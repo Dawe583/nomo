@@ -163,6 +163,38 @@ pub struct WireUsagePanel {
     pub record_count: u64,
 }
 
+/// One signed chain record as the wire carries it: position, stored digest
+/// and verification verdict. The record body never crosses the wire — the
+/// ledger is evidence, not content.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireLedgerRecord {
+    pub id: String,
+    pub seq: u64,
+    pub hash: String,
+    pub status: String,
+    pub reason: Option<String>,
+}
+
+/// One managed workspace chain summary. Counts and heads are verification
+/// output computed server-side; a chain whose key cannot resolve carries
+/// key_error and unverified records rather than silence.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireLedgerChain {
+    pub workspace: String,
+    pub entries: u64,
+    pub verified: u64,
+    pub corrupt: u64,
+    pub unverified: u64,
+    pub head: String,
+    pub head_seq: Option<u64>,
+    pub records: Vec<WireLedgerRecord>,
+    pub key_error: Option<String>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -186,6 +218,12 @@ pub struct WireSnapshot {
     /// not project one.
     #[serde(rename = "usagePanel")]
     pub usage_panel: Option<WireUsagePanel>,
+    /// Workspace-scoped ledger chains surface. Workspace-scoped, not
+    /// session-scoped: chains outlive any one session, so a session switch
+    /// is not a reason to drop them. Absent when the server does not project
+    /// chains or verification is pending — never fabricated rows.
+    #[serde(rename = "ledger")]
+    pub ledger: Option<Vec<WireLedgerChain>>,
 }
 
 // ---------------------------------------------------------------------------

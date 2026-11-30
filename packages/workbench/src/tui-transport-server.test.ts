@@ -735,3 +735,202 @@ test("session.select switches only the projection and validates against live ses
     "the unknown-session select rejection",
   );
 });
+
+test("a ledger append after the projection republishes the snapshot with verification-output chains", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("ledger seed answer");
+  });
+  const session = await fixture.app.start("seed a ledger chain", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  // The client connected before the workspace operation: the ledger append
+  // arrives mid-session, so the rows must reach it through a republished
+  // snapshot rather than only a fresh connect.
+  await waitFor(
+    () => peer.envelopes.length >= 1,
+    "the initial snapshot",
+  );
+
+  await fixture.app.editDocument(session.id, {
+    path: "evidence.md",
+    content: "workspace write one",
+    expectedRevision: null,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.ledger?.some(
+            (chain) => chain.entries > 0,
+          ) ??
+            false),
+      ),
+    "a republished snapshot carrying ledger chains",
+  );
+
+  const carriers = eventsOf(peer.envelopes, "snapshot").filter(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      envelope.event.snapshot.ledger !== undefined,
+  );
+  assert.ok(carriers.length >= 1, "at least one snapshot carries ledger");
+  const latest = carriers[carriers.length - 1]!;
+  if (latest.event.type !== "snapshot") return;
+  const chains = latest.event.snapshot.ledger!;
+  const chain = chains.find(
+    (candidate) => candidate.workspace === session.workspace,
+  );
+  assert.ok(chain, "the session workspace chain rides the wire");
+
+  // Counts are verification output: the truth is the workbench's own
+  // per-record verification, and the wire must agree with it exactly.
+  const truth = await fixture.app.ledgerStatus(session.workspace);
+  assert.ok(truth, "the workbench reports the chain");
+  assert.equal(chain!.entries, truth!.records.length);
+  assert.equal(
+    chain!.verified,
+    truth!.records.filter((record) => record.status === "verified").length,
+    "verified count is verification output, never a guess",
+  );
+  assert.equal(chain!.corrupt, 0, "no tampering means no corrupt records");
+  assert.equal(
+    chain!.unverified,
+    truth!.records.filter((record) => record.status === "unverified").length,
+  );
+  assert.equal(chain!.head, truth!.result.head);
+  assert.equal(chain!.keyError, undefined, "the fixture key resolves");
+  assert.ok(chain!.records.length > 0, "record rows ride the chain");
+  assert.ok(
+    chain!.records.length <= 50,
+    "the record surface stays bounded",
+  );
+  const record = chain!.records[0]!;
+  assert.equal(record.status, "verified");
+  assert.match(record.hash, /^[0-9a-f]{16,}$/, "the digest rides, not a body");
+  // The record body never crosses the wire: no content key, and the file
+  // content itself appears nowhere in the serialized chain.
+  assert.equal("body" in record, false);
+  assert.equal("content" in record, false);
+  assert.equal(
+    JSON.stringify(chain).includes("workspace write one"),
+    false,
+    "record bodies never cross the wire",
+  );
+
+  // A second append mid-connection republishes again: the surface is live,
+  // not a connect-time snapshot.
+  const doc = await fixture.app.document(session.id, "evidence.md");
+  const before = eventsOf(peer.envelopes, "snapshot").length;
+  await fixture.app.editDocument(session.id, {
+    path: "evidence.md",
+    content: "workspace write two",
+    expectedRevision: doc.revision,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.ledger?.some(
+            (candidate) =>
+              candidate.workspace === session.workspace &&
+              candidate.entries === truth!.records.length + 1,
+          ) ??
+            false),
+      ),
+    "a snapshot carrying the grown chain",
+  );
+  assert.ok(
+    eventsOf(peer.envelopes, "snapshot").length > before,
+    "the growth reached the client through a new snapshot",
+  );
+});
+
+test("a workbench without ledger access sends no ledger field rather than fabricated chains", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("no ledger here");
+  });
+  const session = await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "present.md",
+    content: "present",
+    expectedRevision: null,
+  });
+
+  // The structural type makes the ledger read optional: this wrapper drops
+  // it, modelling a workbench that cannot report ledger state at all.
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.ledger,
+    undefined,
+    "absent means no access — never fabricated rows",
+  );
+});
+
+test("a session without workspace writes reports no chain rather than a fabricated empty one", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("quiet chain");
+  });
+  const session = await fixture.app.start("no workspace writes", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.ledger !== undefined,
+      ),
+    "a snapshot carrying verified ledger state",
+  );
+  const carrier = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.ledger !== undefined,
+    )
+    .at(-1)!;
+  if (carrier.event.type !== "snapshot") return;
+  // The workbench itself treats a never-written workspace as no chain — the
+  // ledger read is undefined for it — so the wire omits it rather than
+  // inventing a zero-count chain the verification never produced.
+  assert.equal(
+    await fixture.app.ledgerStatus(session.workspace),
+    undefined,
+    "the workbench itself reports no chain for a never-written workspace",
+  );
+  const chains = carrier.event.snapshot.ledger!;
+  assert.ok(Array.isArray(chains), "the ledger field is an array");
+  assert.equal(
+    chains.some((candidate) => candidate.workspace === session.workspace),
+    false,
+    "no fabricated zero-count chain rides the wire",
+  );
+});

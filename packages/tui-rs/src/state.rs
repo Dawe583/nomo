@@ -13,6 +13,7 @@
 //! anchor precisely; head changes need no adjustment.
 
 use crate::protocol::{
+    WireLedgerChain,
     WireUsagePanel,
     ServerEvent, WireApproval, WirePaletteCommand, WireProjectOffer, WireProviderCatalog,
     WireSession, WireSnapshot, WireUsage,
@@ -58,6 +59,12 @@ pub struct ClientState {
     /// Session-scoped usage panel surface; cloned per snapshot, absent when
     /// the wire does not carry one.
     pub usage_panel: Option<WireUsagePanel>,
+    /// Workspace-scoped ledger chains surface; cloned per snapshot. Chains
+    /// outlive any one session — unlike the usage panel there is no
+    /// session-change reset here, because the wire surface is
+    /// workspace-scoped: a session switch does not invalidate evidence.
+    /// Absent when the wire carries no chains or verification is pending.
+    pub ledger_chains: Option<Vec<WireLedgerChain>>,
     /// Default model for NEW sessions chosen in the picker or via /model.
     /// Client-side only: never a server mutation, survives a rejected
     /// session.create exactly because the server never saw it as state.
@@ -116,6 +123,7 @@ impl ClientState {
             project_offer: None,
             model_catalog: None,
             usage_panel: None,
+            ledger_chains: None,
             pending_model: None,
             ..Self::default()
         }
@@ -287,6 +295,7 @@ impl ClientState {
         self.project_offer = snapshot.project_offer.clone();
         self.model_catalog = snapshot.model_catalog.clone();
         self.usage_panel = snapshot.usage_panel.clone();
+        self.ledger_chains = snapshot.ledger.clone();
         self.palette_len = snapshot.palette.len();
         self.palette = snapshot.palette.clone();
         self.usage = snapshot.usage.clone();

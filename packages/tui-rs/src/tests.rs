@@ -2901,3 +2901,185 @@ fn usage_wire_parsing_partial_numeric_fields() {
     assert_eq!(panel.records[0].cost, None);
     assert_eq!(panel.records[1].cost, Some(0.001));
 }
+
+// ---------------------------------------------------------------------------
+// Ledger panel
+// ---------------------------------------------------------------------------
+
+use crate::slash::ledger_panel_lines;
+use crate::protocol::{WireLedgerChain, WireLedgerRecord};
+
+fn ledger_record(seq: u64, status: &str, reason: Option<&str>) -> WireLedgerRecord {
+    WireLedgerRecord {
+        id: format!("ws-a:{seq}"),
+        seq,
+        hash: format!("{:064x}", seq * 7919 + 1),
+        status: status.to_string(),
+        reason: reason.map(str::to_string),
+    }
+}
+
+fn ledger_chain(entries: u64, verified: u64, corrupt: u64, unverified: u64, records: Vec<WireLedgerRecord>, key_error: Option<&str>) -> WireLedgerChain {
+    WireLedgerChain {
+        workspace: "ws-a".to_string(),
+        entries,
+        verified,
+        corrupt,
+        unverified,
+        head: "ab".repeat(32),
+        head_seq: if entries == 0 { None } else { Some(entries) },
+        records,
+        key_error: key_error.map(str::to_string),
+    }
+}
+
+fn direct_ledger_state(chains: Option<Vec<WireLedgerChain>>) -> ClientState {
+    let mut state = fixture_state();
+    state.ledger_chains = chains;
+    state
+}
+
+#[test]
+fn ledger_wire_parsing_full_chain() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready","providerId":"p","model":"m"},"ledger":[{"workspace":"ws-a","entries":2,"verified":1,"corrupt":1,"unverified":0,"head":"abcdabcdabcdabcdabcdabcdabcdabcd","headSeq":2,"records":[{"id":"ws-a:1","seq":1,"hash":"aaaa1111aaaa1111","status":"verified"},{"id":"ws-a:2","seq":2,"hash":"bbbb2222bbbb2222","status":"corrupt","reason":"body: entry 2 does not hash to its stored digest"}]}]}}}"#;
+    apply_line(&mut state, snap);
+    let chains = state.ledger_chains.as_ref().expect("ledger parsed");
+    assert_eq!(chains.len(), 1);
+    let chain = &chains[0];
+    assert_eq!(chain.workspace, "ws-a");
+    assert_eq!(chain.entries, 2);
+    assert_eq!(chain.verified, 1);
+    assert_eq!(chain.corrupt, 1);
+    assert_eq!(chain.unverified, 0);
+    assert_eq!(chain.head_seq, Some(2));
+    assert_eq!(chain.key_error, None);
+    assert_eq!(chain.records.len(), 2);
+    assert_eq!(chain.records[1].status, "corrupt");
+    assert!(chain.records[1].reason.as_ref().unwrap().contains("does not hash"));
+}
+
+#[test]
+fn ledger_absent_states_are_honest() {
+    // no surface on the wire at all
+    let state = fixture_state();
+    let lines = ledger_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("No ledger verification on the wire.")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("once the server verifies")), "{:?}", lines);
+    // empty chains list: verified, but nothing to report
+    let empty = direct_ledger_state(Some(vec![]));
+    let lines = ledger_panel_lines(&empty);
+    assert!(lines.iter().any(|line| line.contains("No ledger chains reported.")), "{:?}", lines);
+    // neither wording claims zero entries
+    for lines in [ledger_panel_lines(&state), ledger_panel_lines(&empty)] {
+        assert!(!lines.iter().any(|line| line.contains("0 entries")), "absence never flattens to zero counts: {:?}", lines);
+    }
+}
+
+#[test]
+fn ledger_counts_render_as_verification_output() {
+    let state = direct_ledger_state(Some(vec![ledger_chain(
+        3, 2, 1, 0,
+        vec![
+            ledger_record(1, "verified", None),
+            ledger_record(2, "corrupt", Some("body: entry 2 does not hash to its stored digest")),
+            ledger_record(3, "verified", None),
+        ],
+        None,
+    )]));
+    let lines = ledger_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("ws-a")), "{:?}", lines);
+    let counts = lines.iter().find(|line| line.contains("entries")).expect("counts row");
+    assert!(counts.contains("3 entries"), "{counts}");
+    assert!(counts.contains("2 verified"), "{counts}");
+    assert!(counts.contains("1 corrupt"), "{counts}");
+    assert!(counts.contains("0 unverified"), "{counts}");
+    assert!(counts.contains("verification output"), "counts are labelled verification output: {counts}");
+    // record rows: seq, short hash, verdict word, reason when present
+    let corrupt_row = lines.iter().find(|line| line.contains("corrupt") && line.contains("does not hash")).expect("corrupt row");
+    assert!(corrupt_row.contains("does not hash"), "reason rides the row: {corrupt_row}");
+    let verified_row = lines.iter().find(|line| line.contains("verified") && line.trim_start().starts_with('1')).expect("verified row");
+    assert!(!verified_row.contains("does not hash"), "no fabricated reason: {verified_row}");
+}
+
+#[test]
+fn ledger_key_error_carries_unverified_records_never_silence() {
+    let state = direct_ledger_state(Some(vec![ledger_chain(
+        1, 0, 0, 1,
+        vec![ledger_record(1, "unverified", Some("signature: entry 1 not checked, no public key was supplied"))],
+        Some("no verification key could be resolved"),
+    )]));
+    let lines = ledger_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("key unresolved") && line.contains("no verification key could be resolved")),
+        "keyError wording honest: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("unverified")), "unverified records still render: {:?}", lines);
+    // the chain is present, not silent
+    assert!(lines.iter().any(|line| line.contains("ws-a")), "{:?}", lines);
+}
+
+#[test]
+fn ledger_empty_chain_says_no_records() {
+    let state = direct_ledger_state(Some(vec![ledger_chain(0, 0, 0, 0, vec![], None)]));
+    let lines = ledger_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("no signed records yet")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("0 entries")), "a verified empty chain counts as zero honestly: {:?}", lines);
+}
+
+#[test]
+fn ledger_survives_session_switch_snapshot() {
+    // workspace-scoped surface: a snapshot for a different session still
+    // carries the same chains, and the client applies them wholesale.
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"ledger":[{"workspace":"ws-a","entries":1,"verified":1,"corrupt":0,"unverified":0,"head":"ff","headSeq":1,"records":[{"id":"ws-a:1","seq":1,"hash":"abababababababab","status":"verified"}]}]}}}"#;
+    apply_line(&mut state, snap);
+    assert_eq!(state.session_id, "sess-2");
+    assert!(state.ledger_chains.is_some(), "chains apply with the snapshot regardless of session");
+    // a snapshot without the ledger field clears the surface — absence is
+    // not a reason to keep rendering stale verification.
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(state.ledger_chains.is_none(), "absent wire field clears the surface honestly");
+}
+
+#[test]
+fn ledger_panel_scroll_clamps_inside_overlay() {
+    let records: Vec<WireLedgerRecord> = (1..60)
+        .map(|seq| ledger_record(seq, "verified", None))
+        .collect();
+    let state = direct_ledger_state(Some(vec![ledger_chain(59, 59, 0, 0, records, None)]));
+    let content = ledger_panel_lines(&state);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_ledger_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    let text: String = rows.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.len() > 0, "panel renders without panic");
+}
+
+#[test]
+fn ledger_bounded_notice_when_records_truncated() {
+    // entries beyond the wire record bound: the count fields report the
+    // whole chain, the row count is the bounded window, and the panel says
+    // so rather than silently narrowing.
+    let state = direct_ledger_state(Some(vec![ledger_chain(
+        120, 120, 0, 0,
+        (71..121).map(|seq| ledger_record(seq, "verified", None)).collect(),
+        None,
+    )]));
+    let lines = ledger_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("showing newest 50 of 120 records")),
+        "the truncation is named: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("120 entries")), "full count rides: {:?}", lines);
+}
+
+#[test]
+fn ledger_slash_command_opens_panel() {
+    let mut state = fixture_state();
+    state.ledger_chains = Some(vec![]);
+    match crate::slash::interpret("/ledger", &state, false) {
+        crate::slash::SlashAction::OpenLedger => {}
+        other => panic!("/ledger must open the ledger panel, got {:?}", std::mem::discriminant(&other)),
+    }
+}

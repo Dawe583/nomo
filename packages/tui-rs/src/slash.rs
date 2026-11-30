@@ -40,6 +40,8 @@ pub enum SlashAction {
     OpenStatus,
     /// Open the usage detail overlay.
     OpenUsage,
+    /// Open the ledger evidence overlay.
+    OpenLedger,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -121,6 +123,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "exit" | "quit" => SlashAction::Quit,
         "status" => SlashAction::OpenStatus,
         "cost" | "usage" => SlashAction::OpenUsage,
+        "ledger" => SlashAction::OpenLedger,
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
@@ -340,6 +343,77 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
             total,
             cost
         ));
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Ledger evidence overlay: chain summaries plus bounded record rows.
+// Everything printed is verification output computed server-side — the
+// client never recomputes, estimates or flattens absent counts to zero.
+pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["LEDGER EVIDENCE".to_string(), String::new()];
+    let Some(chains) = state.ledger_chains.as_ref() else {
+        rows.push("No ledger verification on the wire.".to_string());
+        rows.push(
+            "Chains appear once the server verifies the workspace evidence.".to_string(),
+        );
+        return rows;
+    };
+    if chains.is_empty() {
+        rows.push("No ledger chains reported.".to_string());
+        rows.push(
+            "A workspace chain appears after its first signed record.".to_string(),
+        );
+        return rows;
+    }
+    for chain in chains {
+        rows.push(format!("workspace {}", chain.workspace));
+        if let Some(key_error) = chain.key_error.as_ref() {
+            rows.push(format!(
+                "  key unresolved — records unverified: {}",
+                key_error
+            ));
+        }
+        rows.push(format!(
+            "  {} entries · {} verified · {} corrupt · {} unverified (verification output)",
+            chain.entries, chain.verified, chain.corrupt, chain.unverified
+        ));
+        let head_short: String = chain.head.chars().take(16).collect();
+        match chain.head_seq {
+            Some(seq) => rows.push(format!("  head {}… (seq {})", head_short, seq)),
+            None => rows.push(format!("  head {}… (no records)", head_short)),
+        };
+        if chain.records.len() < chain.entries as usize {
+            rows.push(format!(
+                "  showing newest {} of {} records",
+                chain.records.len(),
+                chain.entries
+            ));
+        }
+        if chain.records.is_empty() {
+            rows.push("  no signed records yet".to_string());
+        } else {
+            rows.push("  seq    hash              status       reason".to_string());
+            rows.push("  ─────  ────────────────  ───────────  ─────────────────".to_string());
+            for record in &chain.records {
+                let hash_short: String = record.hash.chars().take(14).collect();
+                let verdict = match record.status.as_str() {
+                    "verified" => "verified",
+                    "corrupt" => "corrupt",
+                    "unverified" => "unverified",
+                    // A status outside the protocol contract is reported as
+                    // itself, never rounded up to verified or down to corrupt.
+                    other => other,
+                };
+                let reason = record.reason.clone().unwrap_or_default();
+                rows.push(format!(
+                    "  {:<5}  {:<14}…  {:<11}  {}",
+                    record.seq, hash_short, verdict, reason
+                ));
+            }
+        }
+        rows.push(String::new());
     }
     rows
 }

@@ -6,6 +6,7 @@ import {
   tuiSnapshotFromWorkbench,
   tuiTranscriptPage,
   type TuiApprovalInput,
+  type TuiLedgerChain,
   type TuiPaletteCommand,
   type TuiProviderStatus,
   type TuiServerEvent,
@@ -75,6 +76,29 @@ export type TuiTransportWorkbench = {
       }[];
     }[];
   };
+  /** Ledger mutation revision counter: changes only after a signed ledger
+   * append has been persisted. The cache refresh keys on it exactly like
+   * the TypeScript surface does. Absent on a workbench that cannot report
+   * ledger state; the wire then carries no chains rather than guesses. */
+  ledgerRevision?(): number;
+  /** Every record of one workspace chain with its per-record verdict, the
+   * same read the operator surfaces use. Async because verification walks
+   * the chain cryptographically; the transport never calls it inside the
+   * synchronous snapshot path. */
+  ledgerStatus?(workspace: string): Promise<
+    | {
+        readonly records: readonly {
+          readonly id: string;
+          readonly seq: number;
+          readonly hash: string;
+          readonly status: "verified" | "corrupt" | "unverified";
+          readonly reason?: string;
+        }[];
+        readonly result: { readonly head: string };
+        readonly keyError?: string;
+      }
+    | undefined
+  >;
 };
 
 export type TuiTransportServerOptions = {
@@ -350,6 +374,148 @@ export function createTuiTransportServer(
     };
   };
 
+  // --- Ledger wire surface -------------------------------------------------
+  // Verification is async (verifyChainRecords walks the chain
+  // cryptographically) while snapshotFor is synchronous. The shape that
+  // resolves it is the one the TypeScript surface already uses: an async
+  // refresh keyed on the workbench's ledgerRevision fills a cache, and the
+  // synchronous wire read renders only the cache. This module uses
+  // ledgerStatus rather than the strict ledger() read because the wire type
+  // is designed around per-record verdicts — unverified records under a
+  // keyError are carried honestly instead of hiding the chain.
+  //
+  // Cache states:
+  //  - revision === -1: the workbench exposes no ledger read at all; the
+  //    wire carries no chains (the field is absent), never fabricated rows.
+  //  - refreshedRevision !== current revision: verification is pending; the
+  //    field is absent rather than serving counts computed against a chain
+  //    that has since mutated. The refresh completes in microtasks and
+  //    republishes, so the absent window is bounded and self-healing.
+  let ledgerCache: readonly TuiLedgerChain[] = [];
+  let ledgerCacheRevision = -2; // never equal to a real revision (>= 0)
+  let ledgerCacheKey = "";
+  // Serialization tail: one refresh in flight at a time, a newer revision
+  // requested mid-flight re-verifies afterwards, and the publish of fresh
+  // rows rides the same tail so completions can never interleave.
+  let ledgerRefreshTail: Promise<void> = Promise.resolve();
+  let ledgerRefreshRunning = false;
+  let ledgerRefreshWanted = false;
+
+  // Record rows per chain are bounded at the newest 50. The wire records
+  // are evidence indexes (id/seq/hash/status), never bodies; the bound
+  // mirrors the panel's reading shape — newest records are what an operator
+  // inspects live — without shipping unbounded history down a line-based
+  // protocol on every republish.
+  const LEDGER_WIRE_RECORD_LIMIT = 50;
+
+  const ledgerCapable = (): boolean =>
+    typeof app.ledgerRevision === "function" &&
+    typeof app.ledgerStatus === "function";
+
+  // A workspace set change re-verifies too: sessions sharing a ledger chain
+  // are the only enumeration the server has, and a session can appear
+  // without any append landing in the same revision window.
+  const workspaceKey = () =>
+    [...new Set(app.allViews().map((view) => view.workspace))].sort().join(" ");
+
+  const ledgerStale = (): boolean => {
+    if (!ledgerCapable()) return false;
+    return (
+      app.ledgerRevision!() !== ledgerCacheRevision ||
+      workspaceKey() !== ledgerCacheKey
+    );
+  };
+
+  const ledgerWire = (): readonly TuiLedgerChain[] | undefined => {
+    if (!ledgerCapable()) return undefined;
+    if (ledgerStale()) return undefined;
+    return ledgerCache;
+  };
+
+  const refreshLedger = () => {
+    if (!ledgerCapable() || closed) return;
+    if (ledgerRefreshRunning) {
+      ledgerRefreshWanted = true;
+      return;
+    }
+    ledgerRefreshRunning = true;
+    const revision = app.ledgerRevision!();
+    ledgerRefreshTail = ledgerRefreshTail
+      .then(async () => {
+        // Workspaces are enumerated through the session views: every managed
+        // workspace has at least one session, and dedupe keeps one chain per
+        // workspace even when sessions share one.
+        const workspaces = [
+          ...new Set(app.allViews().map((view) => view.workspace)),
+        ];
+        const chains: TuiLedgerChain[] = [];
+        for (const workspace of workspaces) {
+          try {
+            const status = await app.ledgerStatus!(workspace);
+            if (status === undefined) continue;
+            const records = status.records;
+            // The tail of the chain is the live surface; the bound drops
+            // oldest records first, and the count fields still report the
+            // whole chain so nothing is silently narrowed.
+            const shown = records.slice(-LEDGER_WIRE_RECORD_LIMIT);
+            chains.push({
+              workspace,
+              entries: records.length,
+              verified: records.filter((record) => record.status === "verified")
+                .length,
+              corrupt: records.filter((record) => record.status === "corrupt")
+                .length,
+              unverified: records.filter(
+                (record) => record.status === "unverified",
+              ).length,
+              head: status.result.head,
+              ...(records.length === 0
+                ? {}
+                : { headSeq: records[records.length - 1]!.seq }),
+              records: shown.map((record) => ({
+                id: record.id,
+                seq: record.seq,
+                hash: record.hash,
+                status: record.status,
+                ...(record.reason === undefined
+                  ? {}
+                  : { reason: record.reason.slice(0, 240) }),
+              })),
+              ...(status.keyError === undefined
+                ? {}
+                : { keyError: status.keyError.slice(0, 240) }),
+            });
+          } catch {
+            // A workspace whose verification throws contributes no chain at
+            // all: omitting it is the honest answer because the wire type
+            // carries counts-as-verification-output, and a failed walk has
+            // no counts to report. The other chains still ride.
+          }
+        }
+        if (closed) return;
+        ledgerCache = chains;
+        ledgerCacheRevision = revision;
+        ledgerCacheKey = workspaces.sort().join(" ");
+        ledgerRefreshRunning = false;
+        // Rows changed while verification ran: the cache just written is
+        // already stale, so verify once more rather than publishing counts
+        // against the wrong chain.
+        if (ledgerRefreshWanted || app.ledgerRevision!() !== revision) {
+          ledgerRefreshWanted = false;
+          refreshLedger();
+          return;
+        }
+        // The republish discipline picks the changed ledger up through the
+        // lastLedgerJson comparison, exactly like the usage panel.
+        publish();
+      })
+      .catch(() => {
+        // A defect inside the refresh itself: keep the server alive, mark
+        // nothing verified, and let the next invalidation retry.
+        ledgerRefreshRunning = false;
+      });
+  };
+
   const snapshotFor = (): TuiSnapshot =>
     tuiSnapshotFromWorkbench(app, {
       sessionId: projectedSessionId(),
@@ -366,6 +532,7 @@ export function createTuiTransportServer(
         ? {}
         : { modelCatalog: catalogWire() }),
       ...(usageWire() === undefined ? {} : { usagePanel: usageWire() }),
+      ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
     });
 
   // Incremental streaming state. The invariant: the client has either a full
@@ -381,6 +548,7 @@ export function createTuiTransportServer(
   let approvalJson = new Map<string, string>();
   let lastOfferJson = "unset";
   let lastUsagePanelJson = "unset";
+  let lastLedgerJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -396,10 +564,16 @@ export function createTuiTransportServer(
     );
     lastOfferJson = JSON.stringify(snapshot.projectOffer ?? null);
     lastUsagePanelJson = JSON.stringify(snapshot.usagePanel ?? null);
+    lastLedgerJson = JSON.stringify(snapshot.ledger ?? null);
   };
 
   const publish = () => {
     if (closed) return;
+    // Every publish is the invalidation point the workbench gives us: kick
+    // the async verification when the chain revision or the workspace set
+    // moved. The refresh completion publishes again, so the wire converges
+    // exactly like the TypeScript surface's revision-checked cache.
+    if (ledgerStale()) refreshLedger();
     let snapshot: TuiSnapshot;
     try {
       snapshot = snapshotFor();
@@ -435,6 +609,15 @@ export function createTuiTransportServer(
         // provider usage record arriving mid-stream would otherwise never
         // reach a client connected before the run. Same republish discipline
         // as the offer and approval-vanish paths.
+        publishFull(snapshot);
+        return;
+      }
+      const ledgerJson = JSON.stringify(snapshot.ledger ?? null);
+      if (ledgerJson !== lastLedgerJson) {
+        // Ledger entries arrive mid-session through workspace operations and
+        // there is no granular ledger event: the chains are snapshot-only,
+        // so a change — including the verification-pending absence window —
+        // republishes the full snapshot, same discipline as the usage panel.
         publishFull(snapshot);
         return;
       }

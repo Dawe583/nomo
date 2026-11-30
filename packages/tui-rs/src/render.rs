@@ -2234,6 +2234,19 @@ pub fn minimap_scroll_at_row(
     maximum_offset - top
 }
 
+/// Ledger panel overlay: identical chrome to the usage overlay because both
+/// are scrollable evidence tables. `scroll` is clamped inside.
+pub fn overlay_ledger_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
 /// Usage panel overlay: same chrome discipline as the help overlay, wider
 /// because records are columnar. `scroll` is clamped inside.
 pub fn overlay_usage_panel(

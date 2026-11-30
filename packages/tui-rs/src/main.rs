@@ -20,6 +20,9 @@
 //!                   the wire usage surface; absent metrics print n/a and
 //!                   unmeasured totals say so, never fabricated zeros; panel
 //!                   state resets when the session changes
+//!   l               ledger evidence panel — workspace chains with
+//!                   verification-output counts and bounded record rows;
+//!                   workspace-scoped, so it survives session switches
 //!   /               search the retained transcript window; Enter runs it,
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
@@ -53,6 +56,7 @@
 //!   /stop         stop the active run       /bottom     scroll to the tail
 //!   /chat         close every panel         /help       open help
 //!   /status       status detail overlay     /cost /usage  usage overlay
+//!   /ledger       ledger evidence overlay (same surface as the l key)
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -371,6 +375,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Detail overlay content for /status and /cost|/usage: (title, rows).
     let mut detail_panel: Option<(String, Vec<String>)> = None;
     let mut usage_panel_scroll: Option<usize> = None;
+    // The ledger panel is workspace-scoped on the wire, not session-scoped:
+    // chains outlive any one session, so a session switch neither closes it
+    // nor resets its scroll — unlike the usage panel. `l` opens, Esc or `l`
+    // closes.
+    let mut ledger_panel_scroll: Option<usize> = None;
     // Fresh-start flag armed by /new or /clear: the next plain prompt
     // creates a new session instead of submitting to the current one.
     let mut fresh_start_armed = false;
@@ -439,6 +448,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
+                || ledger_panel_scroll.is_some()
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || search_input.is_some()
@@ -575,6 +585,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            if let Some(ledger_at) = ledger_panel_scroll {
+                let content = slash::ledger_panel_lines(&app);
+                render::overlay_ledger_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    ledger_at,
+                    &symbols,
+                );
+            }
             if let Some(help_at) = help_scroll {
                 let inner = 60usize.min((size.0 as usize).saturating_sub(6));
                 let lines_help = help_rows(inner.saturating_sub(2), &symbols);
@@ -685,6 +706,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 usage_panel_scroll = Some((at + 3).min(max_scroll));
                             }
+                        } else if let Some(at) = ledger_panel_scroll {
+                            let max_scroll = {
+                                let rows = slash::ledger_panel_lines(&app).len();
+                                let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                rows.saturating_sub(visible)
+                            };
+                            if up {
+                                ledger_panel_scroll = Some(at.saturating_sub(3));
+                            } else {
+                                ledger_panel_scroll = Some((at + 3).min(max_scroll));
+                            }
                         } else if let Some(at) = help_scroll {
                             if up {
                                 help_scroll = Some(at.saturating_sub(3));
@@ -758,6 +790,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // The usage panel captures every key while it is open: scrollable,
         // keyboard-driven, Esc or the binding key closes. It is session
         // scoped on the wire, so a session change closes and resets it.
+        // The ledger panel captures every key while it is open: scrollable,
+        // keyboard-driven, Esc or the binding key closes. Workspace-scoped:
+        // unlike the usage panel there is no session-change reset.
+        if let Some(at) = ledger_panel_scroll.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
+                KeyCode::Up => {
+                    *at = at.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    let rows = slash::ledger_panel_lines(&app).len();
+                    *at = (*at + 1).min(rows.saturating_sub(1));
+                }
+                KeyCode::PageUp => {
+                    *at = at.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    let rows = slash::ledger_panel_lines(&app).len();
+                    *at = (*at + 8).min(rows.saturating_sub(1));
+                }
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
         if let Some(at) = usage_panel_scroll.as_mut() {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('u') => usage_panel_scroll = None,
@@ -1127,6 +1184,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             usage_panel_scroll = None;
                                         }
                                     }
+                                    SlashAction::OpenLedger => {
+                                        // Workspace evidence surface: the wire
+                                        // chains are the only verification
+                                        // truth; honest absence wording lives
+                                        // inside the panel itself.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        ledger_panel_scroll = Some(0);
+                                    }
                                 }
                             }
                         }
@@ -1284,6 +1356,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             detail_panel = Some(("usage".to_string(), slash::usage_lines(&app)));
                             usage_panel_scroll = None;
                         }
+                        redraw = true;
+                    }
+                    KeyCode::Char('l') => {
+                        // Ledger evidence surface: workspace chains with
+                        // verification-output counts. Unlike usage there is
+                        // no flat fallback — the wire chains are the only
+                        // verified truth, and honest absence wording lives
+                        // inside the panel itself.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        ledger_panel_scroll = Some(0);
                         redraw = true;
                     }
                         KeyCode::Char('?') => {

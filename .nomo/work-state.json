@@ -8170,6 +8170,48 @@
     "PTY verification on the production chain (pty.fork controlling terminal, isolated data dir, fixture provider whose stream carries usage {312/87/399}, nothing real): 18/18 checks \u2014 TOKEN ACTIVITY panel shows '399 reported tokens \u00b7 1/1 records', cost unmeasured wording, fixture-model row with input/output columns 312/87, Esc closes, /usage slash path opens the same panel, /status flat detail renders, narrow 60x20 repaint correct, q exits rc 0, alternate screen restored. Harness note: python subprocess start_new_session alone gives no controlling terminal on macOS \u2014 pty.fork is required; two initial harness hangs were the fixture MCP listener and probe interval holding the node event loop, unref fixed both; production shutdown verified clean."
    ],
    "recorded": "2026-11-30T23:04:57Z"
+  },
+  {
+   "id": "r19-ledger-wire-panel",
+   "status": "done",
+   "owner": "LedgerWireWave",
+   "goal": "Ledger wire surface end to end \u2014 workspace evidence chains over the R0 protocol into the Rust client, second wire-surface panel wave.",
+   "inputs": [
+    "packages/cli/src/tui/workspace.ts TS ledger access reference (revision-keyed async verification cache)",
+    "packages/workbench/src/index.ts ledgerStatus/ledgerRevision",
+    "packages/workbench/src/tui-protocol.ts TuiLedgerChain/TuiLedgerRecord wire types + validation (pre-existing)"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "actions": [
+    "server async ledger cache keyed on ledgerRevision + workspace set, mirroring the TS surface's refresh shape",
+    "republish discipline lastLedgerJson, same as usage panel",
+    "client wire structs, panel lines, overlay, l key, /ledger slash"
+   ],
+   "acceptance": [
+    "cargo build/test offline green",
+    "node --test transport server green",
+    "PTY verification with production chain"
+   ],
+   "dependsOn": [
+    "r18-usage-wire-panel"
+   ],
+   "evidence": [
+    "Async-verification/synchronous-snapshot resolution: took the parent-proposed shape (same as the TS TUI's revision-keyed cache at workspace.ts ~3701): refreshLedger() verifies per-workspace through workbench.ledgerStatus off the synchronous path on a serialized promise tail, one refresh in flight, re-verify when revision or workspace set moved mid-flight; snapshotFor reads only the cache and omits the ledger field while verification is pending \u2014 bounded self-healing absence window, never stale counts. Access path is the workbench's own ledgerStatus (the per-record-verdict read built for surfaces), not a second invention.",
+    "Record rows bounded at newest 50 per chain (LEDGER_WIRE_RECORD_LIMIT); count fields report the whole chain and the client panel names the truncation ('showing newest N of M records').",
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 13/13 pass \u2014 new tests: editDocument append mid-connection republishes with entries/verified/corrupt/unverified exactly matching workbench.ledgerStatus truth; record bodies never cross the wire (no 'body'/'content' keys, file content absent from serialized chain); keyError undefined on resolving key; a workbench without ledger methods sends no ledger field rather than fabricated chains; a never-written workspace yields no fabricated zero-count chain (workbench ledgerStatus itself is undefined there).",
+    "cargo build --offline exit 0; cargo test --offline 142/142 pass \u2014 new tests: full-chain wire parsing, absent-vs-empty honest absence wording (never flattened to zero), counts labelled verification output, keyError carries unverified records never silence, verified-empty chain, workspace-scoped snapshot semantics (chains apply on session switch; absent wire field clears surface), scroll clamp no-panic, truncation notice, /ledger slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r19_verify.py production chain: 19/19 PASS \u2014 fixture seeded two ledger entries through the real editDocument mutation path (NOMO_FIXTURE_LEDGER_SEED gate added to the throwaway fixture probe); panel counts (2 entries / 2 verified / 0 corrupt / 0 unverified) match the probe's ledgerStatus truth exactly; head hash and record rows render; seeded file content never crosses the wire; scroll keys don't corrupt the frame; Esc closes; /ledger slash path opens the same panel with matching counts; q exits rc 0; alternate screen restored.",
+    "Honest limits: (1) verification-pending absence window \u2014 while refreshLedger is in flight the wire omits ledger entirely, so the panel can flash absence wording once per ledger mutation before converging; documented in the server. (2) 'l' is the binding (no conflict: l was unused); Esc or l closes. (3) Ledger panel is workspace-scoped and deliberately does NOT reset on session change, unlike the session-scoped usage panel. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /ledger entry \u2014 that file is outside this wave's ownership and was not edited."
+   ]
   }
  ]
 }
