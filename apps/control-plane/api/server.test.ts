@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { devKeyProvider, sha256Hex } from "../../../packages/ledger/src/sign.ts";
 import { entryHash } from "../../../packages/ledger/src/canonical.ts";
 import { jsonlStore } from "../../../packages/ledger/src/store.ts";
-import { listenControlPlane, type ApprovalBroker, type PendingApproval } from "./server.ts";
+import { listenControlPlane, standaloneControlPlaneHost, type ApprovalBroker, type PendingApproval } from "./server.ts";
 import { Workbench } from "../../../packages/workbench/src/index.ts";
 import type { AgentRunner } from "../../../packages/workbench/src/agent-runners/agent-runner.ts";
 import { PROJECT_WORKSPACE_LIMITS } from "../../../packages/workbench/src/project-workspace.ts";
@@ -30,6 +30,18 @@ type FeedBody = {
 };
 
 const workspace = "default";
+
+test("standalone HTTP listener stays loopback when remote auth is configured", () => {
+  const token = "t".repeat(32);
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token }), "127.0.0.1");
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "127.0.0.1" }), "127.0.0.1");
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "::1" }), "::1");
+  assert.throws(
+    () => standaloneControlPlaneHost({ NOMO_CONTROL_TOKEN: token, NOMO_CONTROL_HOST: "0.0.0.0" }),
+    /must be a loopback address/,
+  );
+  assert.equal(standaloneControlPlaneHost({ NOMO_CONTROL_HOST: "0.0.0.0" }), "127.0.0.1");
+});
 
 async function seedLedger(count = 2): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "void-control-plane-api-"));

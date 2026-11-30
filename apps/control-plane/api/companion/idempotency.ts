@@ -1,21 +1,22 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { CompanionStoreError, companionDirectory, readStoreFile, writeStoreFile } from "./store.ts";
 
 /**
  * Idempotency for companion mutations.
  *
- * A retry of a `device.revoke` inside the advertised window must produce the
- * receipt the first attempt produced, not a second effect. That is safe because
- * a revoke receipt carries no secret: it is a device id, a timestamp and two
- * booleans.
+ * A revoked device credential cannot authenticate to replay an envelope
+ * response. The revoke effect itself keeps its original timestamp, and a host
+ * retry can repair the durable operation record after the device is retired.
  *
- * It is deliberately NOT used for `device.pair`. A pairing receipt carries the
- * one-time plaintext device token, and storing that on disk to make a retry
- * replayable would trade a replay window for credential material at rest. The
- * protocol requires a key on pairing, so the key is recorded and the operation
- * stays non-replayable: a caller that lost a pairing response pairs again, and
- * the workspace's eight-device cap bounds what that costs. The handshake says so
- * in `pendingBehaviors` rather than advertising a limit it does not honour.
+ * `device.pair` records the key and request digest so a replay cannot mint a
+ * second device or reuse the key for another body, but it never replays the
+ * response. A pairing receipt carries the one-time plaintext device token;
+ * persisting that token for response replay would trade a replay window for
+ * credential material at rest. A caller that loses a pairing response must pair
+ * again, and the workspace's eight-device cap bounds what that costs. The
+ * handshake says so in `pendingBehaviors` rather than advertising a limit it
+ * does not honour.
  */
 export type CompanionIdempotencyRecord = {
   /** Bound to the exact request, so a key reused for a different body is refused
@@ -27,10 +28,25 @@ export type CompanionIdempotencyRecord = {
 
 export type CompanionIdempotencyStore = Record<string, CompanionIdempotencyRecord>;
 
+export type CompanionIdempotencyScope = {
+  readonly deviceId: string;
+  readonly workspaceId: string;
+  readonly operation: string;
+};
+
 const recordKeys = ["requestDigest", "operationId", "recordedAt"] as const;
 const keyPattern = /^[A-Za-z0-9_.:-]{1,160}$/;
 const retentionMs = 24 * 60 * 60 * 1000;
 const maxRecords = 500;
+
+/** Client keys are scoped to the protocol identity tuple, so one device or
+ * operation cannot reserve another caller's key. The digest keeps raw keys
+ * out of filenames and the stored map. */
+export function companionIdempotencyRecordKey(scope: CompanionIdempotencyScope, clientKey: string): string {
+  return createHash("sha256")
+    .update(JSON.stringify([scope.deviceId, scope.workspaceId, scope.operation, clientKey]), "utf8")
+    .digest("hex");
+}
 
 function idempotencyFile(env: Readonly<NodeJS.ProcessEnv>): string {
   return join(companionDirectory(env), "idempotency.json");
@@ -67,41 +83,44 @@ function load(env: Readonly<NodeJS.ProcessEnv>): CompanionIdempotencyStore {
 }
 
 function prune(store: CompanionIdempotencyStore, now: number): CompanionIdempotencyStore {
-  // Expired first, then oldest, so the file stays inside the protocol's
-  // `maxOperationIds` without ever evicting a record that is still in window.
-  const live = Object.entries(store)
-    .filter(([, record]) => record.recordedAt + retentionMs > now)
-    .sort((left, right) => right[1].recordedAt - left[1].recordedAt)
-    .slice(0, maxRecords);
+  // Retention is a correctness bound: evicting a live key could dispatch a
+  // captured mutation again. At capacity, callers must refuse new mutations.
+  const live = Object.entries(store).filter(([, record]) => record.recordedAt + retentionMs > now);
   return Object.fromEntries(live) as CompanionIdempotencyStore;
 }
 
-/** The record a retry should reuse, or null when the key is new or expired. A
- * record for a different request digest is a conflict, never a match. */
+/** The record a retry should reuse. Expired keys are new, a different digest
+ * conflicts, and a full live store refuses a new mutation. */
 export function readIdempotency(
   env: Readonly<NodeJS.ProcessEnv>,
-  key: string,
+  scope: CompanionIdempotencyScope,
+  clientKey: string,
   requestDigest: string,
-): { readonly state: "new" } | { readonly state: "replay"; readonly operationId: string } | { readonly state: "conflict" } {
-  if (!keyPattern.test(key)) {
+  now: number = Date.now(),
+): { readonly state: "new" } | { readonly state: "replay"; readonly operationId: string } | { readonly state: "conflict" } | { readonly state: "full" } {
+  if (!keyPattern.test(scope.deviceId) || !keyPattern.test(scope.workspaceId) || !keyPattern.test(scope.operation) || !keyPattern.test(clientKey)) {
     throw new CompanionStoreError("invalid_idempotency_key", "companion idempotency key is out of bounds");
   }
-  const record = load(env)[key];
-  if (record === undefined) return { state: "new" };
+  const store = prune(load(env), now);
+  const key = companionIdempotencyRecordKey(scope, clientKey);
+  const record = store[key];
+  if (record === undefined) return Object.keys(store).length >= maxRecords ? { state: "full" } : { state: "new" };
   if (record.requestDigest !== requestDigest) return { state: "conflict" };
   return { state: "replay", operationId: record.operationId };
 }
 
 export function recordIdempotency(
   env: Readonly<NodeJS.ProcessEnv>,
-  key: string,
+  scope: CompanionIdempotencyScope,
+  clientKey: string,
   record: CompanionIdempotencyRecord,
 ): void {
-  if (!keyPattern.test(key)) {
+  if (!keyPattern.test(scope.deviceId) || !keyPattern.test(scope.workspaceId) || !keyPattern.test(scope.operation) || !keyPattern.test(clientKey)) {
     throw new CompanionStoreError("invalid_idempotency_key", "companion idempotency key is out of bounds");
   }
   const now = record.recordedAt;
   const store = prune(load(env), now);
+  const key = companionIdempotencyRecordKey(scope, clientKey);
   store[key] = record;
   writeStoreFile(idempotencyFile(env), store);
 }

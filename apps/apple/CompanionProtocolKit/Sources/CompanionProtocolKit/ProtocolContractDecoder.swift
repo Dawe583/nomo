@@ -25,7 +25,7 @@ public enum ProtocolContractDecoder {
         return fixture
     }
 
-    public static func decodeHandshake(_ data: Data) throws -> Handshake {
+    public static func decodeHandshake(_ data: Data, boundTo identity: LocalNetworkIdentity) throws -> Handshake {
         let fixture = try decodeFixture(data)
         guard fixture.request.operation == "capability.handshake",
               fixture.response.operation == "capability.handshake",
@@ -44,6 +44,10 @@ public enum ProtocolContractDecoder {
 
         guard payload.protocolVersions == [CompanionProtocol.identifier] else {
             throw ProtocolContractError.unsupportedVersion
+        }
+        guard payload.executor.executorId == identity.executorId,
+              payload.executor.identityKeyId == identity.identityKeyId else {
+            throw ProtocolContractError.identityMismatch
         }
         guard payload.capabilities.allSatisfy({ $0.status == .pending || $0.status == .unsupported }) else {
             throw ProtocolContractError.capabilityNotPending

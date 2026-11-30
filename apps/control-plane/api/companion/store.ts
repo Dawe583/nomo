@@ -3,14 +3,15 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-/** Owner-only JSON files under the control-plane data directory.
+/** Owner-only companion state under the control-plane data directory.
  *
  * The companion registry is a file store in the same spirit as the approval
  * broker in `packages/policy/src/approvals.ts`: no second database, one atomic
  * temp-plus-rename write, and a mode that keeps credential material unreadable
- * to other local accounts. A malformed file throws instead of being repaired
- * from a guess, because a registry that silently forgot a device would hand
- * authority to whoever pairs next. */
+ * to other local accounts. A rename commits one file, not a read-modify-write
+ * transaction across processes. A malformed store throws instead of being
+ * repaired from a guess, because a registry that silently forgot a device
+ * would hand authority to whoever pairs next. */
 export class CompanionStoreError extends Error {
   readonly code: string;
 
@@ -25,6 +26,24 @@ export function companionDirectory(env: Readonly<NodeJS.ProcessEnv>): string {
   return env.NOMO_COMPANION_DIR ?? join(env.NOMO_DATA_DIR ?? join(homedir(), ".nomo"), "companion");
 }
 
+export function assertOwnerOnlyDirectory(directory: string): void {
+  let stat: Stats;
+  try {
+    stat = lstatSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (!stat.isDirectory() || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) {
+    throw new CompanionStoreError("corrupt_store", "companion state requires an owner-only directory");
+  }
+}
+
+export function ensureOwnerOnlyDirectory(directory: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  assertOwnerOnlyDirectory(directory);
+}
+
 /** The workspace is host configuration, never a request field: the protocol
  * derives it from the device credential and the executor it is paired to. */
 export function companionWorkspace(env: Readonly<NodeJS.ProcessEnv>): string {
@@ -34,6 +53,7 @@ export function companionWorkspace(env: Readonly<NodeJS.ProcessEnv>): string {
 }
 
 export function readStoreFile(path: string): unknown {
+  assertOwnerOnlyDirectory(dirname(path));
   let stat: Stats;
   try {
     stat = lstatSync(path);
@@ -60,7 +80,7 @@ export function readStoreFile(path: string): unknown {
 
 export function writeStoreFile(path: string, value: unknown): void {
   const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  ensureOwnerOnlyDirectory(directory);
   const temporary = join(directory, `.${randomUUID()}.tmp`);
   const fd = openSync(temporary, "wx", 0o600);
   try {

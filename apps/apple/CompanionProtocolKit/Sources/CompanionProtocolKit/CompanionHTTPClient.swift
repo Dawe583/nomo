@@ -19,6 +19,11 @@ public struct LocalNetworkIdentity: Equatable, Sendable {
 
     public init(endpoint: URL, executorId: String, identityKeyId: String, certificateSHA256: String) throws {
         guard endpoint.scheme?.lowercased() == "https" else { throw LocalNetworkError.endpointNotHTTPS }
+        guard endpoint.user == nil,
+              endpoint.password == nil,
+              endpoint.query == nil,
+              endpoint.fragment == nil,
+              endpoint.path == "/api/companion/envelope" else { throw LocalNetworkError.invalidIdentity }
         guard Self.isLocalHost(endpoint.host) else { throw LocalNetworkError.endpointNotLocal }
         guard Self.isBoundedIdentity(executorId), Self.isBoundedIdentity(identityKeyId) else { throw LocalNetworkError.invalidIdentity }
         guard Self.isLowercaseSHA256(certificateSHA256) else { throw LocalNetworkError.invalidCertificateFingerprint }
@@ -85,11 +90,21 @@ public enum ServerTrustDecision: String, Equatable, Sendable {
     }
 }
 
-public final class PinnedTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+public final class PinnedTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let fingerprint: String
 
     public init(fingerprint: String) {
         self.fingerprint = fingerprint
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 
     public func urlSession(
@@ -334,6 +349,9 @@ public struct CompanionHTTPClient: Sendable {
               case .string(let expiresAt)? = fields["expiresAt"], parseUTC(expiresAt) != nil else {
             throw CompanionHTTPError.invalidResponse
         }
+        guard response.deviceId == deviceId,
+              let workspaceId = response.workspaceId,
+              isBoundedID(workspaceId) else { throw CompanionHTTPError.identityMismatch }
     }
 
     /// The window and digest rules every request shares, whether it carries a

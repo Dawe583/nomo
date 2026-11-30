@@ -18,7 +18,7 @@ import { companionDiagnostics } from "./diagnostics.ts";
 import { readOperation, revokeOperationId, type CompanionOperationStatus } from "./operations.ts";
 import { companionWorkspace, CompanionStoreError } from "./store.ts";
 import { consumeInvitation } from "./invitations.ts";
-import { readIdempotency, recordIdempotency } from "./idempotency.ts";
+import { readIdempotency, recordIdempotency, type CompanionIdempotencyScope } from "./idempotency.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -35,6 +35,7 @@ const schemaVersion = 1;
 const maxRequestBytes = 65_536;
 const maxResponseBytes = 1_048_576;
 const maxSkewMs = 60_000;
+const replayWindowMs = 15 * 60 * 1000;
 const credentialTtlMs = 15 * 60 * 1000;
 
 const requestFields = [
@@ -98,6 +99,7 @@ type EchoedScope = { readonly deviceId: string; readonly workspaceId: string } |
 
 type RunContext = {
   readonly env: Readonly<NodeJS.ProcessEnv>;
+  readonly operation: string;
   /** Present on every mutating operation. Paired with `requestDigest` so a
    * retry is distinguishable from a key reused for a different body. */
   readonly idempotencyKey: string;
@@ -151,7 +153,7 @@ const limits: JsonObject = {
   maxEventPageBytes: 1_048_576,
   maxEventBytes: 32_768,
   maxStreamSeconds: 55,
-  replayWindowSeconds: 900,
+  replayWindowSeconds: replayWindowMs / 1000,
   idempotencyRetentionHours: 24,
   deviceCredentialSeconds: 900,
   invitationSeconds: 120,
@@ -164,11 +166,28 @@ const limits: JsonObject = {
   maxErrorCharacters: 320,
 };
 
-/** Every capability this adapter can bind is `pending`: the frozen contract
- * allows no `available` status before contract, security, and device evidence,
- * and an unlisted capability is unsupported for this handshake. The order is
- * the order they are reported in. */
-const capabilityIds = ["capability.handshake", "operation.status", "device.revoke", "diagnostics.read"] as const;
+/** The v1 protocol catalog includes capabilities that this executor has not
+ * bound yet. Bound capabilities remain pending until contract, security, and
+ * device evidence exists; known but unbound capabilities are unsupported. */
+const protocolCapabilityIds = [
+  "capability.handshake",
+  "session.list",
+  "session.read",
+  "session.create",
+  "session.send",
+  "session.cancel",
+  "events.read",
+  "events.stream",
+  "approval.list",
+  "approval.decide",
+  "recovery.preview",
+  "recovery.apply",
+  "recovery.status",
+  "operation.status",
+  "device.revoke",
+  "diagnostics.read",
+  "approval.read",
+] as const;
 
 /** Pairing is the one operation a device without a credential may call, because
  * it is the operation that mints the credential. Every other operation proves
@@ -183,13 +202,18 @@ function handshake(context: RunContext): Reply {
   const body = recordOf(context.request.body);
   const client = body === null ? null : recordOf(body.client);
   const requested = body === null ? null : body.requestedCapabilities;
-  const catalog: readonly string[] = capabilityIds;
+  const seen = new Set<string>();
   if (client === null || !exactKeys(client, ["name", "version", "platform"]) ||
       !boundedIdentity(client.name) || !boundedIdentity(client.version) || !boundedIdentity(client.platform) ||
       !Array.isArray(requested) || requested.length === 0 || requested.length > 16 ||
-      !requested.every(id => typeof id === "string" && catalog.includes(id))) {
+      !requested.every(id => {
+        if (typeof id !== "string" || !protocolCapabilityIds.includes(id as typeof protocolCapabilityIds[number]) || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })) {
     return refused(403, "invalid_request", "The handshake body is not the v1 negotiation shape.");
   }
+  const requestedIds = requested as readonly (typeof protocolCapabilityIds[number])[];
   return {
     httpStatus: 200,
     outcome: "succeeded",
@@ -199,15 +223,18 @@ function handshake(context: RunContext): Reply {
       executor: { ...executor },
       workspace: { workspaceId: context.session.workspaceId },
       device: { deviceId: context.session.deviceId, state: "paired" },
-      capabilities: catalog
-        .filter(id => requested.includes(id))
-        .map(id => ({
+      capabilities: requestedIds.map(id => {
+        const binding = bindings[id];
+        return {
           id,
           version: "1",
-          status: "pending",
-          requiredScope: bindings[id]!.requiredScope,
-          limitation: "The companion envelope adapter is pending device and physical-device evidence.",
-        })),
+          status: binding === undefined ? "unsupported" : "pending",
+          ...(binding === undefined ? {} : { requiredScope: binding.requiredScope }),
+          limitation: binding === undefined
+            ? "This executor does not implement the capability."
+            : "The companion envelope adapter is pending device and physical-device evidence.",
+        };
+      }),
       limits: { ...limits },
       pendingBehaviors: [
         "idempotent replay of a mutation inside the advertised window",
@@ -264,18 +291,31 @@ function statusReply(operationId: string, status: CompanionOperationStatus): Rep
   return { ...refused(410, "request_expired", "The operation record expired."), body: { operationId, status } };
 }
 
+function idempotencyScope(context: RunContext): CompanionIdempotencyScope {
+  return {
+    deviceId: context.session.deviceId,
+    workspaceId: context.session.workspaceId,
+    operation: context.operation,
+  };
+}
+
 function deviceRevoke(context: RunContext): Reply {
-  // The effect is already idempotent: `revokeDevice` keeps the first
-  // `revokedAt` and records nothing the second time, and a revoked device can
-  // no longer authenticate at all. What still has to be refused is a key that
-  // arrives for a different body, so one key can never be steered onto another
-  // request.
-  if (readIdempotency(context.env, context.idempotencyKey, context.requestDigest).state === "conflict") {
+  // `revokeDevice` preserves the first `revokedAt` and repairs its derived
+  // operation receipt on a host retry. If writing that receipt fails after the
+  // effect, this device credential is already retired and cannot retry this
+  // envelope; the host revoke route is the recovery path. The key check still
+  // refuses a different body under the same key.
+  const scope = idempotencyScope(context);
+  const prior = readIdempotency(context.env, scope, context.idempotencyKey, context.requestDigest);
+  if (prior.state === "conflict") {
     return refused(409, "idempotency_key_reused", "The idempotency key belongs to a different request.");
+  }
+  if (prior.state === "full") {
+    return refused(409, "idempotency_store_full", "The mutation ledger is full; wait for a retry record to expire.");
   }
   const receipt = revokeDevice(context.env, context.deviceId);
   if (receipt === null) return refused(403, "authorization_denied", "The device identity is not available to this workspace.");
-  recordIdempotency(context.env, context.idempotencyKey, {
+  recordIdempotency(context.env, scope, context.idempotencyKey, {
     requestDigest: context.requestDigest,
     operationId: revokeOperationId(context.deviceId),
     recordedAt: Date.now(),
@@ -322,7 +362,11 @@ function devicePair(context: RunContext): Reply {
   // one-time plaintext credential, and storing that on disk to make a retry
   // cheap would trade a replay window for credential material at rest. The
   // caller pairs again instead, and the workspace's device cap bounds it.
-  const prior = readIdempotency(context.env, context.idempotencyKey, context.requestDigest);
+  const scope = idempotencyScope(context);
+  const prior = readIdempotency(context.env, scope, context.idempotencyKey, context.requestDigest);
+  if (prior.state === "full") {
+    return refused(409, "idempotency_store_full", "The mutation ledger is full; wait for a retry record to expire.");
+  }
   if (prior.state !== "new") {
     return refused(409, "idempotency_key_reused", "This pairing was already dispatched; pair again to receive a new credential.");
   }
@@ -342,7 +386,7 @@ function devicePair(context: RunContext): Reply {
     throw error;
   }
   const { device, deviceToken } = pairDevice(context.env, input);
-  recordIdempotency(context.env, context.idempotencyKey, {
+  recordIdempotency(context.env, scope, context.idempotencyKey, {
     requestDigest: context.requestDigest,
     operationId: device.deviceId,
     recordedAt: Date.now(),
@@ -487,7 +531,15 @@ export async function handleCompanionEnvelopeRequest(
     const operation = echo.operation;
     const binding = bindings[operation];
     if (binding === undefined) {
-      return sendReply(response, echo, refused(403, "authorization_denied", "The operation is not in the v1 catalog."), null);
+      // Return a denial the credentialed client can associate with its request.
+      // These values are only bounded caller claims: no credential is trusted
+      // and no resource is looked up or operation dispatched on this branch.
+      const deviceId = parsed.deviceId;
+      const workspaceId = parsed.workspaceId;
+      const claim = boundedIdentity(deviceId) && boundedIdentity(workspaceId)
+        ? { deviceId, workspaceId }
+        : null;
+      return sendReply(response, echo, refused(403, "authorization_denied", "The operation is not available on this executor."), claim);
     }
     const credentialed = uncredentialed[operation] !== true;
     const body = recordOf(parsed.body);
@@ -517,7 +569,8 @@ export async function handleCompanionEnvelopeRequest(
     const now = Date.now();
     if (!isUtcTimestamp(parsed.issuedAt) || !isUtcTimestamp(parsed.expiresAt) ||
         Date.parse(parsed.issuedAt) > now + maxSkewMs || Date.parse(parsed.expiresAt) <= now ||
-        Date.parse(parsed.issuedAt) >= Date.parse(parsed.expiresAt)) {
+        Date.parse(parsed.issuedAt) >= Date.parse(parsed.expiresAt) ||
+        Date.parse(parsed.expiresAt) - Date.parse(parsed.issuedAt) > replayWindowMs) {
       return sendReply(response, echo, refused(403, "request_expired", "The request window is not admissible."), null);
     }
     // Every answer past this point echoes the identity the request itself
@@ -556,7 +609,7 @@ export async function handleCompanionEnvelopeRequest(
       if (!session.scopes.includes(binding.requiredScope)) {
         return sendReply(response, echo, refused(403, "authorization_denied", "The device grant does not carry the required scope."), claim);
       }
-      const reply = binding.run({ env, session, request: parsed, operationId: echo.operationId, deviceId: session.deviceId, idempotencyKey: parsed.idempotencyKey as string, requestDigest: digest });
+      const reply = binding.run({ env, operation, session, request: parsed, operationId: echo.operationId, deviceId: session.deviceId, idempotencyKey: parsed.idempotencyKey as string, requestDigest: digest });
       return sendReply(response, echo, reply, claim);
     }
     // Pairing runs as the host that mints the device. The operator identity is
@@ -564,7 +617,7 @@ export async function handleCompanionEnvelopeRequest(
     // already cleared the host gate; its placeholder device identity is never
     // minted into a receipt, because the receipt carries the new one.
     const operator: CompanionSession = { deviceId: unattributed, workspaceId: companionWorkspace(env), label: "host operator", scopes: [readScope, writeScope] };
-    const reply = binding.run({ env, session: operator, request: parsed, operationId: echo.operationId, deviceId: unattributed, idempotencyKey: parsed.idempotencyKey as string, requestDigest: digest });
+    const reply = binding.run({ env, operation, session: operator, request: parsed, operationId: echo.operationId, deviceId: unattributed, idempotencyKey: parsed.idempotencyKey as string, requestDigest: digest });
     const minted = typeof reply.body?.deviceId === "string" ? reply.body.deviceId : null;
     return sendReply(response, echo, reply, minted === null ? null : { deviceId: minted, workspaceId: operator.workspaceId });
   } catch (error) {

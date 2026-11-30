@@ -62,6 +62,8 @@ test('hosted gateway fails closed, authenticates, scopes requests and hides upst
 
   const headers = { host: 'nomo.example.test', cookie: `__Host-void-session=${token}` };
   assert.equal((await call('/api/unknown', { headers })).statusCode, 404);
+  assert.equal((await call('/api/companion/envelope', { headers })).statusCode, 404);
+  assert.equal((await call('/api/companion/invitations', { headers })).statusCode, 404);
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(String(url), 'https://runtime.example.test/api/feed?workspace=beta');
     assert.equal(options.headers.authorization, `Bearer ${token}`);

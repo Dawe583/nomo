@@ -183,6 +183,26 @@ final class CacheAndRemovalTests: XCTestCase {
         XCTAssertNil(readBack)
     }
 
+    func testRemovingCorruptCredentialDeletesItsKeychainBytesBeforeReportingSuccess() async throws {
+        let keychain = RecordingKeychain()
+        let account = KeychainDeviceCredentialStore.credentialAccount
+        keychain.seed(Data("not-json".utf8), account: account)
+        let store = KeychainDeviceCredentialStore(keychain: keychain)
+        let revoked = Recorder()
+        let service = DeviceRemovalService(credentials: store, transcript: TranscriptCache()) { credential in
+            revoked.record(credential.deviceId)
+            return false
+        }
+
+        let receipt = try await service.removeStoredDevice()
+
+        XCTAssertTrue(receipt.credentialDeleted)
+        XCTAssertEqual(receipt.deviceId, "")
+        XCTAssertTrue(revoked.values.isEmpty)
+        XCTAssertFalse(keychain.contains(account: account))
+        XCTAssertEqual(keychain.deletedAccounts, [account])
+    }
+
     func testARemovalThatCannotDeleteTheCredentialReportsFailureRatherThanSuccess() async throws {
         final class FailingStore: DeviceCredentialStore {
             func save(_ credential: DeviceCredential) async throws {}
@@ -217,6 +237,9 @@ final class CacheAndRemovalTests: XCTestCase {
 private final class RecordingKeychain: KeychainStore, @unchecked Sendable {
     private var items: [String: Data] = [:]
     private(set) var deletedAccounts: [String] = []
+
+    func seed(_ data: Data, account: String) { items[account] = data }
+    func contains(account: String) -> Bool { items[account] != nil }
 
     func read(account: String) async throws -> Data? { items[account] }
     func write(_ data: Data, account: String) async throws { items[account] = data }

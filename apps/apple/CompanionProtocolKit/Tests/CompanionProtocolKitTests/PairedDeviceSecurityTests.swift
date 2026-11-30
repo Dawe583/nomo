@@ -88,6 +88,8 @@ final class PairedDeviceSecurityTests: XCTestCase {
         XCTAssertFalse(String(describing: [credential]).contains(token))
         XCTAssertFalse(String(reflecting: [credential]).contains(token))
         XCTAssertTrue(credential.redactedSummary.contains(credential.deviceId))
+        let mirroredToken = Mirror(reflecting: credential).children.first { $0.label == "token" }
+        XCTAssertEqual(mirroredToken.map { String(describing: $0.value) }, "<redacted>")
     }
 
     func testAMalformedCredentialIsRefusedRatherThanStored() async {
@@ -97,6 +99,8 @@ final class PairedDeviceSecurityTests: XCTestCase {
         XCTAssertThrowsError(try DeviceCredential(deviceId: "d", workspaceId: "w", token: "short", issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z"))
         XCTAssertThrowsError(try DeviceCredential(deviceId: "a/b", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z"))
         XCTAssertThrowsError(try DeviceCredential(deviceId: "d", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:15:00Z", expiresAt: "2026-09-26T10:00:00Z"))
+        let invalidCredential = Data(#"{"deviceId":"d","workspaceId":"w","token":"short","issuedAt":"2026-09-26T10:00:00Z","expiresAt":"2026-09-26T10:15:00Z"}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(DeviceCredential.self, from: invalidCredential))
         _ = store
     }
 
@@ -128,11 +132,11 @@ final class PairedDeviceSecurityTests: XCTestCase {
         // three ways this transport would leave the local network or lose the
         // pin, and each has to fail before a socket is opened.
         for candidate in ["https://example.com", "http://127.0.0.1", "https://192.169.0.1", "https://172.32.0.1", "https://[2001:db8::1]"] {
-            let url = URL(string: candidate)!
+            let url = URL(string: candidate + "/api/companion/envelope")!
             XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64)), candidate)
         }
         for accepted in ["https://localhost:7443", "https://void-mac.local", "https://[fe80::1]:7443", "https://192.168.1.4", "https://10.0.0.2"] {
-            let url = URL(string: accepted)!
+            let url = URL(string: accepted + "/api/companion/envelope")!
             XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64)), accepted)
         }
     }

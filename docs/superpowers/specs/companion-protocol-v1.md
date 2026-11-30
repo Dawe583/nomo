@@ -343,6 +343,36 @@ The server behavior is:
 
 Idempotency provides deduplication for the retained request record. It does not make an external side effect and a receipt one distributed transaction. The operation status record is the source of truth after a lost response.
 
+**Implementation status (2026-11-28):** the current Control Plane file store does
+not yet meet the atomic pre-dispatch claim above. Its Companion mutations check
+the idempotency file, apply the effect, and then persist the receipt. Synchronous
+handlers avoid same-process interleaving, but a process loss or storage failure
+can leave an effect without its idempotency record; separate processes sharing
+`NOMO_DATA_DIR` can race the sequence. Pairing can also spend the invitation and
+persist a device before the receipt succeeds, leaving the one-time credential
+unreturned. Revoke receipt recovery is available through the host route, but a
+retired device cannot retry its envelope. The current store key is now derived
+from `(deviceId, workspaceId, operation, idempotencyKey)`, so one paired
+device's key cannot reserve another device's key. This namespacing still does
+not make the claim durable before dispatch or replay a lost response: pairing
+refuses a same-key retry to avoid persisting the one-time plaintext credential,
+and revoked devices fail authentication before idempotency lookup. P04.04 stays
+open until a durable claim/transaction design and the supported process-ownership
+contract satisfy the target above. See `docs/COMPANION-API-INVENTORY.md` for the
+current limits.
+
+The local Apple client source now rejects successful pairing receipts whose
+device/workspace envelope does not bind the issued credential, validates
+decoded Keychain credentials through the same constructor, redacts token
+reflection, constrains the confirmed URL to the exact envelope endpoint,
+rejects redirects, and binds decoded handshake executor/key IDs. These source
+checks have regression tests, but XCTest could not run under the selected
+Command Line Tools; no device or network transport evidence is implied. Event
+pages still need an expected credential scope at the eventual client boundary.
+The JSONL ledger serializes separate store instances sharing one module and
+resolved file path; it does not coordinate separate processes or worker
+isolates. See `docs/COMPANION-API-INVENTORY.md` for current evidence and limits.
+
 A status lookup is read-only. It returns one of `running`, `succeeded`, `denied`, `conflict`, `unknown`, `revoked`, or `expired`, plus a bounded receipt. It never starts, retries, or reverses work.
 
 ## 8. Bounded event cursor

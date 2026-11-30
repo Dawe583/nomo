@@ -9,6 +9,8 @@ import { listenControlPlane, type ListenHandle } from "../server.ts";
 import { canonicalJson } from "../../../../packages/ledger/src/canonical.ts";
 import { readScope, writeScope, type CompanionScope } from "./devices.ts";
 import { recordOperation, revokeOperationId } from "./operations.ts";
+import { companionIdempotencyRecordKey, readIdempotency } from "./idempotency.ts";
+import { writeStoreFile } from "./store.ts";
 
 // The frozen fixture validator is the acceptance gate for this adapter, and it
 // lives in the scripts package as ESM outside this app's TypeScript program, so
@@ -139,6 +141,33 @@ function record(harness: Harness, operationId: string, deviceId: string, status:
   });
 }
 
+function fillIdempotencyStore(
+  harness: Harness,
+  count: number,
+  recordedAt: number,
+  requestDigest: string,
+  scope: { readonly deviceId: string; readonly workspaceId: string; readonly operation: string },
+): void {
+  const store: Record<string, { requestDigest: string; operationId: string; recordedAt: number }> = {};
+  for (let index = 0; index < count; index += 1) {
+    store[companionIdempotencyRecordKey(scope, `idem-fill-${index}`)] = { requestDigest, operationId: `op-fill-${index}`, recordedAt };
+  }
+  writeStoreFile(join(harness.dataDir, "companion", "idempotency.json"), store);
+}
+
+function pairingEnvelope(invitation: string, label: string, idempotencyKey: string, operationId: string): Envelope {
+  const request = envelope({ invitation, label, scopes: [readScope, writeScope] }, {
+    operation: "device.pair",
+    operationId,
+    idempotencyKey,
+    deviceId: undefined,
+    workspaceId: undefined,
+  });
+  delete request.deviceId;
+  delete request.workspaceId;
+  return request;
+}
+
 test("a live envelope round trip is a frozen fixture for every bound operation", async t => {
   const harness = await startHarness();
   t.after(() => harness.close());
@@ -189,6 +218,147 @@ test("a live envelope round trip is a frozen fixture for every bound operation",
     fixtureOf(item.name, item.routes, item.request, item.response);
   }
   assert.deepEqual(cases.map(item => item.response.httpStatus), [200, 200, 200, 200]);
+});
+
+test("handshake reports known but unbound capabilities as unsupported", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness);
+  const requestedCapabilities = [
+    "capability.handshake",
+    "session.read",
+    "approval.decide",
+    "recovery.apply",
+    "operation.status",
+  ];
+  const request = envelope({
+    client: { name: "NOMO Apple companion", version: "0.0.0-fixture", platform: "ios" },
+    requestedCapabilities,
+  }, { operation: "capability.handshake", deviceId: device.deviceId });
+  const httpResponse = await post(harness, request, bearer(device.deviceToken));
+  const response = await httpResponse.json() as Envelope;
+
+  assert.equal(httpResponse.status, 200, JSON.stringify(response));
+  assert.equal(response.outcome, "succeeded");
+  assert.deepEqual(
+    (response.body as { capabilities: Array<{ id: string; status: string }> }).capabilities.map(({ id, status }) => ({ id, status })),
+    [
+      { id: "capability.handshake", status: "pending" },
+      { id: "session.read", status: "unsupported" },
+      { id: "approval.decide", status: "unsupported" },
+      { id: "recovery.apply", status: "unsupported" },
+      { id: "operation.status", status: "pending" },
+    ],
+  );
+  fixtureOf("envelope.capability-handshake-unsupported", ["GET /api/capabilities"], request, response);
+
+  const duplicateRequest = envelope({
+    client: { name: "NOMO Apple companion", version: "0.0.0-fixture", platform: "ios" },
+    requestedCapabilities: ["operation.status", "operation.status"],
+  }, { operation: "capability.handshake", deviceId: device.deviceId });
+  const duplicate = await (await post(harness, duplicateRequest, bearer(device.deviceToken))).json() as Envelope;
+  assertRefusal(duplicate, { httpStatus: 403, outcome: "denied" });
+  assert.equal((duplicate.error as { code: string }).code, "invalid_request");
+});
+
+test("the envelope body accepts exactly the byte ceiling and refuses ceiling plus one", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness);
+  const request = envelope({}, { deviceId: device.deviceId });
+  const encoded = JSON.stringify(request);
+  assert.ok(Buffer.byteLength(encoded) < 65_536);
+
+  const atLimit = `${encoded}${" ".repeat(65_536 - Buffer.byteLength(encoded))}`;
+  const accepted = await (await post(harness, atLimit, bearer(device.deviceToken))).json() as Envelope;
+  assert.equal(accepted.outcome, "succeeded", JSON.stringify(accepted));
+
+  const overLimit = `${atLimit} `;
+  const refused = await (await post(harness, overLimit, bearer(device.deviceToken))).json() as Envelope;
+  assertRefusal(refused, { httpStatus: 403, outcome: "denied" });
+  assert.equal((refused.error as { code: string }).code, "invalid_request");
+});
+
+test("replay-window boundary is enforced by the live envelope endpoint", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness);
+  const issuedAt = new Date(Date.now() - 60_000).toISOString();
+  const request = envelope({}, {
+    deviceId: device.deviceId,
+    issuedAt,
+    expiresAt: new Date(Date.parse(issuedAt) + 900_000).toISOString(),
+  });
+  const accepted = await (await post(harness, request, bearer(device.deviceToken))).json() as Envelope;
+  assert.equal(accepted.outcome, "succeeded", JSON.stringify(accepted));
+
+  const overWindow = envelope({}, {
+    deviceId: device.deviceId,
+    issuedAt,
+    expiresAt: new Date(Date.parse(issuedAt) + 900_001).toISOString(),
+  });
+  const refused = await (await post(harness, overWindow, bearer(device.deviceToken))).json() as Envelope;
+  assertRefusal(refused, { httpStatus: 403, outcome: "denied" });
+  assert.equal((refused.error as { code: string }).code, "request_expired");
+});
+
+test("idempotency capacity preserves live keys and expires at the exact retention boundary", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const env = { NOMO_DATA_DIR: harness.dataDir, NOMO_WORKSPACE: "alpha" };
+  const start = 1_000_000;
+  const digest = "a".repeat(64);
+  const scope = { deviceId: "device-filler", workspaceId: "alpha", operation: "device.revoke" };
+  fillIdempotencyStore(harness, 500, start, digest, scope);
+
+  assert.deepEqual(readIdempotency(env, scope, "idem-fill-0", digest, start + 24 * 60 * 60 * 1000 - 1), {
+    state: "replay",
+    operationId: "op-fill-0",
+  });
+  assert.deepEqual(readIdempotency(env, scope, "idem-new", digest, start + 1), { state: "full" });
+  assert.deepEqual(readIdempotency(env, scope, "idem-fill-0", digest, start + 24 * 60 * 60 * 1000), { state: "new" });
+  assert.deepEqual(readIdempotency(env, scope, "idem-new", digest, start + 24 * 60 * 60 * 1000), { state: "new" });
+});
+
+test("full idempotency storage refuses revoke and pairing before either effect", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness, [readScope, writeScope]);
+  const env = { NOMO_DATA_DIR: harness.dataDir, NOMO_WORKSPACE: "alpha" };
+  const now = Date.now();
+  fillIdempotencyStore(harness, 500, now, "b".repeat(64), {
+    deviceId: "device-filler",
+    workspaceId: "alpha",
+    operation: "device.revoke",
+  });
+
+  const revoke = envelope({ deviceId: device.deviceId }, {
+    operation: "device.revoke",
+    operationId: "op-full-revoke",
+    idempotencyKey: "idem-full-revoke",
+    deviceId: device.deviceId,
+  });
+  const revokeReply = await (await post(harness, revoke, bearer(device.deviceToken))).json() as Envelope;
+  assertRefusal(revokeReply, { httpStatus: 409, outcome: "conflict" });
+  assert.equal((revokeReply.error as { code: string }).code, "idempotency_store_full");
+
+  const invitation = await mint(harness);
+  const pairing = envelope({ invitation, label: "Capacity boundary", scopes: [readScope] }, {
+    operation: "device.pair",
+    operationId: "op-full-pair",
+    idempotencyKey: "idem-full-pair",
+    deviceId: undefined,
+    workspaceId: undefined,
+  });
+  delete pairing.deviceId;
+  delete pairing.workspaceId;
+  const pairReply = await (await post(harness, pairing)).json() as Envelope;
+  assertRefusal(pairReply, { httpStatus: 409, outcome: "conflict" });
+  assert.equal((pairReply.error as { code: string }).code, "idempotency_store_full");
+
+  const devices = JSON.parse(await readFile(join(harness.dataDir, "companion", "devices.json"), "utf8")) as Array<{ deviceId: string; revokedAt: string | null }>;
+  assert.equal(devices.find(item => item.deviceId === device.deviceId)?.revokedAt, null);
+  await assert.rejects(readFile(join(harness.dataDir, "companion", "invitations", `${invitation}.spent`)), { code: "ENOENT" });
 });
 
 test("a refused envelope is still a frozen fixture, and never a success", async t => {
@@ -249,6 +419,68 @@ test("a refused envelope is still a frozen fixture, and never a success", async 
 
   // Every refusal above is an envelope, never a 404 or a bare error object.
   assert.equal((reader.deviceToken.length), 43);
+});
+
+test("phone approval and recovery mutations are explicitly denied without an operation receipt", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness, [readScope]);
+  const cases = [
+    {
+      operation: "approval.decide",
+      operationId: "op-phone-approval-001",
+      idempotencyKey: "idem-phone-approval-001",
+      body: {
+        operationId: "op-phone-approval-001",
+        idempotencyKey: "idem-phone-approval-001",
+        approvalId: "approval-001",
+        requestDigest: "a".repeat(64),
+        decision: "approved",
+        grantId: "grant-001",
+        grantVersion: 1,
+      },
+    },
+    {
+      operation: "recovery.apply",
+      operationId: "op-phone-recovery-001",
+      idempotencyKey: "idem-phone-recovery-001",
+      body: {
+        operationId: "op-phone-recovery-001",
+        idempotencyKey: "idem-phone-recovery-001",
+        jobId: "job-001",
+        planDigest: "b".repeat(64),
+        approved: true,
+        grantId: "grant-001",
+        grantVersion: 1,
+      },
+    },
+  ] as const;
+
+  for (const attempt of cases) {
+    const request = envelope(attempt.body, {
+      operation: attempt.operation,
+      operationId: attempt.operationId,
+      idempotencyKey: attempt.idempotencyKey,
+      deviceId: device.deviceId,
+      sessionId: "session-001",
+    });
+    const refusal = await (await post(harness, request, bearer(device.deviceToken))).json() as Envelope;
+    assertRefusal(refusal, { httpStatus: 403, outcome: "denied" });
+    assert.equal((refusal.error as { code: string }).code, "authorization_denied");
+    assert.equal(refusal.deviceId, device.deviceId);
+    assert.equal(refusal.workspaceId, "alpha");
+    fixtureOf(`envelope.phone-${attempt.operation}.denied`, ["POST /api/companion/envelope"], request, refusal);
+
+    const statusRequest = envelope({ operationId: attempt.operationId }, {
+      operation: "operation.status",
+      operationId: attempt.operationId,
+      deviceId: device.deviceId,
+    });
+    const status = await (await post(harness, statusRequest, bearer(device.deviceToken))).json() as Envelope;
+    assert.equal(status.outcome, "denied");
+    assert.equal((status.error as { code: string }).code, "operation_unknown");
+    assert.deepEqual(status.body, { operationId: attempt.operationId, status: "denied" });
+  }
 });
 
 test("an operation identity the server cannot prove is refused and never becomes an unknown success", async t => {
@@ -546,7 +778,7 @@ test("a replayed pairing does not mint a second device and never replays the cre
   assert.notEqual((fresh.body as { deviceId: string }).deviceId, firstBody.deviceId);
 });
 
-test("a mutation idempotency key reused for a different body is a conflict", async t => {
+test("the same mutation idempotency key can be used by different devices", async t => {
   const harness = await startHarness();
   t.after(() => harness.close());
   const device = await pair(harness, [readScope, writeScope], "owner");
@@ -567,7 +799,8 @@ test("a mutation idempotency key reused for a different body is a conflict", asy
   assert.equal(replay.httpStatus, 403);
   assert.equal((replay.error as { code: string }).code, "authentication_required");
 
-  // A different body under the same key never resolves to the first request.
+  // Each device has its own key namespace, as defined by the protocol request
+  // identity tuple; the first device cannot reserve another device's key.
   const owner = await pair(harness, [readScope, writeScope], "second owner");
   const reused = await (await post(harness, envelope({ deviceId: owner.deviceId }, {
     operation: "device.revoke",
@@ -575,7 +808,29 @@ test("a mutation idempotency key reused for a different body is a conflict", asy
     deviceId: owner.deviceId,
     idempotencyKey: "idem-revoke-1",
   }), bearer(owner.deviceToken))).json() as Envelope;
-  assert.equal(reused.outcome, "conflict", JSON.stringify(reused));
-  assert.equal(reused.httpStatus, 409);
-  assert.equal((reused.error as { code: string }).code, "idempotency_key_reused");
+  assert.equal(reused.outcome, "succeeded", JSON.stringify(reused));
+  assert.equal(reused.httpStatus, 200);
+});
+
+test("idempotency keys are scoped by operation and conflicting bodies remain refused", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const sharedKey = "idem-operation-scope";
+  const paired = await (await post(harness, pairingEnvelope(await mint(harness), "first", sharedKey, "op-pair-scope-1"))).json() as Envelope;
+  assert.equal(paired.outcome, "succeeded", JSON.stringify(paired));
+  const device = paired.body as Paired;
+
+  const revoke = envelope({ deviceId: device.deviceId }, {
+    operation: "device.revoke",
+    operationId: "op-revoke-scope-1",
+    idempotencyKey: sharedKey,
+    deviceId: device.deviceId,
+    workspaceId: "alpha",
+  });
+  const revoked = await (await post(harness, revoke, bearer(device.deviceToken))).json() as Envelope;
+  assert.equal(revoked.outcome, "succeeded", JSON.stringify(revoked));
+
+  const differentPair = await (await post(harness, pairingEnvelope(await mint(harness), "second", sharedKey, "op-pair-scope-2"))).json() as Envelope;
+  assertRefusal(differentPair, { httpStatus: 409, outcome: "conflict" });
+  assert.equal((differentPair.error as { code: string }).code, "idempotency_key_reused");
 });

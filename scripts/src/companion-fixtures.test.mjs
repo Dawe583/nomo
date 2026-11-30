@@ -66,6 +66,26 @@ test("validator applies discriminated operation schemas", async () => {
   assert.throws(() => validateCompanionFixture(approvalBody), /approval\.decide/);
 });
 
+test("approval decision refusals can carry an error without an approval receipt", async () => {
+  const source = JSON.parse(await readFile(join(root, "denied.json"), "utf8"));
+  source.sourceRoutes = ["POST /api/companion/envelope"];
+  source.request.body.decision = "approved";
+  source.request.bodyDigest = digest(source.request.body);
+  source.response.httpStatus = 403;
+  delete source.response.body;
+  source.response.error = {
+    code: "authorization_denied",
+    message: "The operation is not available on this executor.",
+    retryable: false,
+  };
+
+  assert.doesNotThrow(() => validateCompanionFixture(source));
+
+  const missingError = structuredClone(source);
+  delete missingError.response.error;
+  assert.throws(() => validateCompanionFixture(missingError), /approval\.decide/);
+});
+
 test("validator rejects unknown fields for every catalog operation", () => {
   const make = (operation, body, responseBody) => {
     const request = {
@@ -202,6 +222,19 @@ test("validator enforces protocol limit ceilings and outcome status mapping", as
     assert.throws(() => validateCompanionFixture(bounded), /handshake limit/, key);
   }
 
+  const prompt = JSON.parse(await readFile(join(root, "succeeded.json"), "utf8"));
+  prompt.request.operation = "session.send";
+  prompt.request.sessionId = "session-1";
+  prompt.request.idempotencyKey = "idem-prompt-limit";
+  prompt.request.body = { prompt: "x".repeat(32_000) };
+  prompt.request.bodyDigest = digest(prompt.request.body);
+  prompt.response.operation = "session.send";
+  prompt.response.body = { ok: true };
+  assert.doesNotThrow(() => validateCompanionFixture(prompt), "the exact 32,000-character prompt ceiling is accepted");
+  prompt.request.body.prompt += "x";
+  prompt.request.bodyDigest = digest(prompt.request.body);
+  assert.throws(() => validateCompanionFixture(prompt), /session\.send prompt/);
+
   const statusDrift = JSON.parse(await readFile(join(root, "succeeded.json"), "utf8"));
   statusDrift.response.httpStatus = 500;
   assert.throws(() => validateCompanionFixture(statusDrift), /http status/);
@@ -215,11 +248,38 @@ test("P04 rejects oversized event pages and ambiguous success status", async () 
 
   const events = JSON.parse(await readFile(join(root, "succeeded.json"), "utf8"));
   events.request.operation = "events.read";
-  events.request.body = { after: "0" };
+  events.request.sessionId = "session-1";
+  events.request.body = { after: "0", limit: 1000 };
   events.request.bodyDigest = digest(events.request.body);
   events.response.operation = "events.read";
   events.response.httpStatus = 200;
   events.response.outcome = "succeeded";
+  const event = (index) => ({
+    id: `event-${index}`,
+    sessionId: events.request.sessionId,
+    seq: index + 1,
+    at: "2026-09-24T12:00:00.000Z",
+    type: "status",
+    kind: "event",
+    schemaVersion: 1,
+  });
+  events.response.body = {
+    items: Array.from({ length: 1000 }, (_, index) => event(index)),
+    after: "0", nextAfter: "1000", hasMore: false, historyComplete: true,
+    scope: { workspaceId: events.request.workspaceId, sessionId: events.request.sessionId },
+    asOf: "2026-09-24T12:00:00.000Z", replayExpiresAt: "2026-09-24T12:15:00.000Z",
+  };
+  assert.doesNotThrow(() => validateCompanionFixture(events), "the exact 1,000-event ceiling is accepted");
+  const tooManyEvents = structuredClone(events);
+  tooManyEvents.response.body.items.push(event(1000));
+  tooManyEvents.response.body.nextAfter = "1001";
+  assert.throws(() => validateCompanionFixture(tooManyEvents), /events\.read items/);
+
+  const oversizedEvent = structuredClone(events);
+  oversizedEvent.response.body.items = [{ ...event(0), summary: "x".repeat(32_768) }];
+  oversizedEvent.response.body.nextAfter = "1";
+  assert.throws(() => validateCompanionFixture(oversizedEvent), /maxEventBytes/);
+
   events.response.body = {
     items: Array.from({ length: 1000 }, (_, index) => ({
       id: `event-${index}`, sessionId: events.request.sessionId, runId: "r".repeat(120), seq: index + 1,

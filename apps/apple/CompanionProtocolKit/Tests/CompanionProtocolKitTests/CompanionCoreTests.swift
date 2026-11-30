@@ -36,14 +36,14 @@ final class CompanionCoreTests: XCTestCase {
     }
 
     func testLocalNetworkIdentityRejectsPublicAndNonTLSEndpoints() {
-        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local:8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
-        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://example.com")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
-        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "http://mac-mini.local")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
+        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local:8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
+        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://example.com/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
+        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "http://mac-mini.local/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: String(repeating: "a", count: 64)))
     }
 
     func testTLSFingerprintMustBeLowercaseSHA256() {
-        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local")!, executorId: "e", identityKeyId: "k", certificateSHA256: "A"))
-        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local")!, executorId: "e", identityKeyId: "k", certificateSHA256: "A" + String(repeating: "a", count: 63)))
+        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: "A"))
+        XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: "A" + String(repeating: "a", count: 63)))
     }
 
     func testDiagnosticRedactionDoesNotEchoSensitiveContent() {

@@ -74,7 +74,7 @@ final class ProtocolContractDecoderTests: XCTestCase {
             value: "available"
         )
 
-        XCTAssertThrowsError(try ProtocolContractDecoder.decodeHandshake(data)) { error in
+        XCTAssertThrowsError(try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())) { error in
             XCTAssertEqual(error as? ProtocolContractError, .capabilityNotPending)
         }
     }
@@ -82,7 +82,7 @@ final class ProtocolContractDecoderTests: XCTestCase {
     func testDecodesHandshakeAsPendingAndBounded() throws {
         let data = try fixtureData(named: "capability-handshake.json")
 
-        let handshake = try ProtocolContractDecoder.decodeHandshake(data)
+        let handshake = try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())
 
         XCTAssertEqual(handshake.body.executor.executorId, "executor-demo-001")
         XCTAssertEqual(handshake.body.device.state, .pending)
@@ -92,6 +92,25 @@ final class ProtocolContractDecoderTests: XCTestCase {
         XCTAssertEqual(handshake.body.limits.maxEventsPerPage, 1_000)
         XCTAssertEqual(handshake.body.limits.maxStreamSeconds, 55)
         XCTAssertEqual(handshake.body.limits.grantSeconds, 300)
+    }
+
+    func testRejectsHandshakeFromAnotherConfirmedExecutorIdentity() throws {
+        let original = try fixtureData(named: "capability-handshake.json")
+        for path in [["response", "body", "executor", "executorId"], ["response", "body", "executor", "identityKeyId"]] {
+            let data = try replacingNestedValue(in: original, path: path, value: "executor-other")
+            XCTAssertThrowsError(try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())) { error in
+                XCTAssertEqual(error as? ProtocolContractError, .identityMismatch)
+            }
+        }
+    }
+
+    private func fixtureIdentity() throws -> LocalNetworkIdentity {
+        try LocalNetworkIdentity(
+            endpoint: URL(string: "https://mac-mini.local:8443/api/companion/envelope")!,
+            executorId: "executor-demo-001",
+            identityKeyId: "executor-key-demo-001",
+            certificateSHA256: String(repeating: "a", count: 64)
+        )
     }
 
     private func fixtureData(named name: String) throws -> Data {

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,10 +8,10 @@ import { listenControlPlane, type ListenHandle } from "../server.ts";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { projectDiagnostics } from "./diagnostics.ts";
-import { authenticateDevice, readScope, writeScope, type CompanionScope } from "./devices.ts";
+import { authenticateDevice, readScope, revokeDevice, writeScope, type CompanionScope } from "./devices.ts";
 import { consumeInvitation, mintInvitation } from "./invitations.ts";
 import { CompanionStoreError } from "./store.ts";
-import { recordOperation, revokeOperationId } from "./operations.ts";
+import { readOperation, recordOperation, revokeOperationId } from "./operations.ts";
 
 type Paired = { readonly deviceId: string; readonly deviceToken: string; readonly expiresAt: string; readonly scopes: readonly string[] };
 type Minted = { readonly invitation: string; readonly expiresAt: string };
@@ -208,6 +208,9 @@ test("device authentication fails closed for missing, wrong, expired, and revoke
   assert.equal((await revokeRequest(harness, device.deviceId, wrong)).status, 403);
 
   const env = { NOMO_DATA_DIR: harness.dataDir, NOMO_WORKSPACE: "alpha" };
+  const credentialExpiresAt = Date.parse(device.expiresAt);
+  assert.equal(authenticateDevice(env, device.deviceToken, credentialExpiresAt - 1)?.deviceId, device.deviceId);
+  assert.equal(authenticateDevice(env, device.deviceToken, credentialExpiresAt), null);
   assert.equal(authenticateDevice(env, device.deviceToken, Date.now() + 16 * 60 * 1000), null);
   assert.equal(authenticateDevice(env, device.deviceToken, Date.now())?.deviceId, device.deviceId);
   assert.equal(authenticateDevice(env, stranger.deviceToken, Date.now())?.deviceId, stranger.deviceId);
@@ -254,6 +257,52 @@ test("revocation is idempotent and keeps the dispatched effect readable", async 
   const status = await fetch(`${harness.origin}/api/companion/operations/${revokeOperationId(device.deviceId)}`);
   assert.equal(status.status, 200);
   assert.equal(((await status.json()) as { status: string }).status, "succeeded");
+});
+
+test("a retry repairs the operation receipt after the first receipt write fails", async t => {
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const device = await pair(harness);
+  const env = { NOMO_DATA_DIR: harness.dataDir, NOMO_WORKSPACE: "alpha" };
+  const operationsPath = join(harness.dataDir, "companion", "operations.json");
+  await mkdir(operationsPath);
+
+  assert.throws(
+    () => revokeDevice(env, device.deviceId, 1_000_000),
+    error => error instanceof CompanionStoreError && error.code === "corrupt_store",
+  );
+  assert.equal(authenticateDevice(env, device.deviceToken), null);
+
+  await rm(operationsPath, { recursive: true });
+  assert.equal(readOperation(env, "alpha", revokeOperationId(device.deviceId)), null);
+  const retry = await revokeRequest(harness, device.deviceId);
+  assert.equal(retry.status, 200);
+  const receipt = await retry.json() as { deviceId: string; revokedAt: string };
+  assert.equal(receipt.deviceId, device.deviceId);
+  assert.equal(receipt.revokedAt, new Date(1_000_000).toISOString());
+  assert.deepEqual(readOperation(env, "alpha", revokeOperationId(device.deviceId)), {
+    operationId: revokeOperationId(device.deviceId),
+    workspaceId: "alpha",
+    deviceId: device.deviceId,
+    operation: "device.revoke",
+    status: "succeeded",
+    updatedAt: new Date(1_000_000).toISOString(),
+  });
+});
+
+test("minting refuses a preexisting group-readable invitation directory without changing it", { skip: process.platform === "win32" }, async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), "nomo-companion-permissions-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const invitationPath = join(dataDir, "companion", "invitations");
+  await mkdir(invitationPath, { recursive: true, mode: 0o700 });
+  await chmod(invitationPath, 0o755);
+
+  assert.throws(
+    () => mintInvitation({ NOMO_DATA_DIR: dataDir }),
+    error => error instanceof CompanionStoreError && error.code === "corrupt_store",
+  );
+  assert.equal((await stat(invitationPath)).mode & 0o777, 0o755);
+  assert.deepEqual(await readdir(invitationPath), []);
 });
 
 test("a device of another workspace sees neither another workspace's data nor its credential", async t => {

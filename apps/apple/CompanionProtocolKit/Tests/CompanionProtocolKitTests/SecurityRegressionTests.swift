@@ -8,11 +8,23 @@ final class SecurityRegressionTests: XCTestCase {
 
     func testLocalNetworkIdentityRejectsIPv6PrefixImpersonators() {
         for host in ["fcevil.com", "fdpayload", "fe80evil.com"] {
-            XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://\(host):8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
+            XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: "https://\(host):8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
         }
-        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://[fe80::1]:8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
-        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://[fd12:3456::1]:8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
-        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://192.168.1.10:8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
+        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://[fe80::1]:8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
+        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://[fd12:3456::1]:8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
+        XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: URL(string: "https://192.168.1.10:8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint))
+    }
+
+    func testLocalNetworkIdentityRejectsURLComponentsOutsideTheConfirmedEndpoint() {
+        for url in [
+            "https://user:pass@mac-mini.local:8443/api/companion/envelope",
+            "https://mac-mini.local:8443/api/companion/envelope?token=secret",
+            "https://mac-mini.local:8443/api/companion/envelope#fragment",
+            "https://mac-mini.local:8443/api/other",
+            "https://mac-mini.local:8443/api/companion/envelope/",
+        ] {
+            XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: URL(string: url)!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint), url)
+        }
     }
 
     func testMutatingRequestValidationHappensBeforeTransport() async throws {
@@ -125,7 +137,7 @@ final class SecurityRegressionTests: XCTestCase {
     }
 
     func testURLSessionTransportRejectsURLOutsideBoundIdentity() async throws {
-        let identity = try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local:8443")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint)
+        let identity = try LocalNetworkIdentity(endpoint: URL(string: "https://mac-mini.local:8443/api/companion/envelope")!, executorId: "e", identityKeyId: "k", certificateSHA256: fingerprint)
         let transport = URLSessionTransport(identity: identity)
         let request = URLRequest(url: URL(string: "https://other.local:8443")!)
         do {
@@ -134,6 +146,26 @@ final class SecurityRegressionTests: XCTestCase {
         } catch let error as CompanionHTTPError {
             XCTAssertEqual(error, .endpointMismatch)
         }
+    }
+
+    func testPinnedTLSDelegateRefusesHTTPRedirects() {
+        let endpoint = URL(string: "https://mac-mini.local:8443/api/companion/envelope")!
+        let redirected = URL(string: "https://other.local:8443/api/companion/envelope")!
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: endpoint)
+        let response = HTTPURLResponse(url: endpoint, statusCode: 302, httpVersion: nil, headerFields: ["Location": redirected.absoluteString])!
+        var acceptedRequest: URLRequest? = URLRequest(url: redirected)
+
+        PinnedTLSDelegate(fingerprint: fingerprint).urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: redirected)
+        ) { acceptedRequest = $0 }
+
+        task.cancel()
+        session.invalidateAndCancel()
+        XCTAssertNil(acceptedRequest)
     }
 
     private func makeRequest(operation: String, idempotencyKey: String?, bodyDigest: String, workspaceId: String = "workspace-a", issuedAt: String = "2026-01-01T00:00:00Z", expiresAt: String = "2026-01-01T00:01:00Z") -> CompanionRequest {

@@ -2895,16 +2895,22 @@ function selectLedgerPath(
   return join(dir, `${name}.jsonl`);
 }
 
+/** The standalone HTTP listener is local-only; remote access must terminate TLS elsewhere. */
+export function standaloneControlPlaneHost(env: Readonly<NodeJS.ProcessEnv>): string {
+  const token = envValue(env, "NOMO_CONTROL_TOKEN");
+  if (!token || token.length < 32) return "127.0.0.1";
+  const requestedHost = envValue(env, "NOMO_CONTROL_HOST");
+  if (requestedHost === undefined || requestedHost === "127.0.0.1") return "127.0.0.1";
+  if (requestedHost === "::1") return "::1";
+  throw new Error("NOMO_CONTROL_HOST must be a loopback address; expose remote access through a TLS gateway");
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number.parseInt(process.env.PORT ?? "8081", 10);
+  const host = standaloneControlPlaneHost(process.env);
   createControlPlaneServer({ approvals: localApprovals(process.env) }).listen(
     port,
-    (() => {
-      const token =
-        envValue(process.env, "NOMO_CONTROL_TOKEN");
-      if (!token || token.length < 32) return "127.0.0.1";
-      return envValue(process.env, "NOMO_CONTROL_HOST") ?? "127.0.0.1";
-    })(),
+    host,
     () => {
       console.log(
         `VOID control plane API listening on http://127.0.0.1:${port}`,

@@ -200,6 +200,42 @@ final class EnvelopeAdapterTests: XCTestCase {
         XCTAssertEqual(posted, 1)
     }
 
+    func testPairingRejectsCredentialIdentityThatDoesNotMatchTheEnvelope() async throws {
+        let request = pairingRequest(body: .object([:]))
+        let receipt: JSONValue = .object([
+            "deviceId": .string("device-mintedaaaa"),
+            "deviceToken": .string(String(repeating: "b", count: 43)),
+            "expiresAt": .string("2026-09-25T12:15:00.000Z"),
+        ])
+        let identities: [(deviceId: String?, workspaceId: String?)] = [
+            ("device-other", "alpha"),
+            ("device-mintedaaaa", nil),
+        ]
+
+        for identity in identities {
+            let transport = ExecutorTransport(boundEndpoint: endpoint) { posted in
+                let received = try JSONDecoder().decode(CompanionPairingRequest.self, from: posted)
+                return (try Self.responsePayload(
+                    requestId: received.requestId,
+                    operationId: received.operationId,
+                    operation: received.operation,
+                    deviceId: identity.deviceId,
+                    workspaceId: identity.workspaceId,
+                    httpStatus: 201,
+                    outcome: .succeeded,
+                    body: receipt
+                ), 201)
+            }
+
+            do {
+                _ = try await CompanionHTTPClient(transport: transport).pair(request)
+                XCTFail("pairing must reject an unbound credential receipt")
+            } catch {
+                XCTAssertEqual(error as? CompanionHTTPError, .identityMismatch)
+            }
+        }
+    }
+
     func testPairingRefusesAnEnvelopeAnsweringAnotherRequest() async throws {
         let request = pairingRequest(body: .object([:]))
         let transport = ExecutorTransport(boundEndpoint: endpoint) { _ in

@@ -20,12 +20,12 @@ test("PATCH /api/harness-settings applies a limit and GET reports it with its co
   const origin=`http://127.0.0.1:${server.port}`;
   const patch=(body:unknown)=>fetch(origin+"/api/harness-settings",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
 
-  const before=await(await fetch(origin+"/api/harness-settings")).json() as {settings:{maxQueuedRuns:number;maxRequestBytes:number};rows:{key:string;value:number;changed:boolean;consumer:string}[]};
+  const before=await(await fetch(origin+"/api/harness-settings")).json() as {settings:Record<string,number>&{maxQueuedRuns:number;maxRequestBytes:number};rows:{key:string;value:number;changed:boolean;consumer:string}[]};
   assert.equal(before.settings.maxQueuedRuns,20);
   // Every row names what the value governs, so a reader does not have to take
   // the operator-facing label's word for it.
-  assert.equal(before.rows.length,20);
-  assert.deepEqual(before.rows.filter(row=>!row.changed).length,20);
+  assert.equal(before.rows.length,Object.keys(before.settings).length);
+  assert.deepEqual(before.rows.filter(row=>!row.changed).length,before.rows.length);
 
   const applied=await patch({maxQueuedRuns:4});
   assert.equal(applied.status,200);
@@ -35,9 +35,9 @@ test("PATCH /api/harness-settings applies a limit and GET reports it with its co
   // A row that did not change must not be marked changed by a neighbour's patch.
   assert.equal(appliedBody.rows.find(row=>row.key==="maxTurns")!.changed,false);
 
-  const after=await(await fetch(origin+"/api/harness-settings")).json() as {settings:{maxQueuedRuns:number};rows:unknown[]};
+  const after=await(await fetch(origin+"/api/harness-settings")).json() as {settings:Record<string,number>&{maxQueuedRuns:number};rows:unknown[]};
   assert.equal(after.settings.maxQueuedRuns,4);
-  assert.equal(after.rows.length,20);
+  assert.equal(after.rows.length,Object.keys(after.settings).length);
 
   // The advertised capability is the configured one. A client that sized
   // itself against the shipped constant here would be wrong about the only

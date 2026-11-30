@@ -159,10 +159,8 @@ export function authenticateDevice(env: Readonly<NodeJS.ProcessEnv>, token: stri
   return { deviceId: matched.deviceId, workspaceId: matched.workspaceId, label: matched.label, scopes: matched.scopes };
 }
 
-/** Revocation is a durable, workspace-scoped, idempotent receipt. A second
- * call replays the first timestamp instead of minting a new one, and the
- * already dispatched effect keeps its durable outcome instead of being
- * erased or replayed. */
+/** Revocation is a durable, workspace-scoped, idempotent effect. A retry keeps
+ * the first timestamp and ensures its derived operation receipt exists. */
 export function revokeDevice(
   env: Readonly<NodeJS.ProcessEnv>,
   deviceId: string,
@@ -178,15 +176,15 @@ export function revokeDevice(
     const retained = [...devices];
     retained[index] = { ...device, revokedAt };
     writeStoreFile(deviceFile(env), retained);
-    recordOperation(env, {
-      operationId: revokeOperationId(deviceId),
-      workspaceId,
-      deviceId,
-      operation: "device.revoke",
-      status: "succeeded",
-      updatedAt: revokedAt,
-    });
   }
+  recordOperation(env, {
+    operationId: revokeOperationId(deviceId),
+    workspaceId,
+    deviceId,
+    operation: "device.revoke",
+    status: "succeeded",
+    updatedAt: revokedAt,
+  });
   return { deviceId, revokedAt };
 }
 
