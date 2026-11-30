@@ -314,3 +314,39 @@ Session-scoped, server-aggregated, riding every snapshot. Wire-validated;
 live smoke on production data verified real records with measured tokens and
 honest cost absence. This is the first wire-surface panel wave; ledger and
 documents surfaces follow the same strangler shape.
+
+## R25 reconnect and backpressure analysis, 2026-12-01
+
+Topology decides what reconnection can mean. The transport server lives in
+the CLI's node process; the Rust client is its spawned child; the versioned
+NDJSON pipes are the only channel. Death modes: when the client dies the
+pipes close, the server write path throws or closes, the runner settles the
+frontend exit code and the CLI exits; when the server dies the client's
+stdin reaches EOF, the input thread raises ServerGone and the client exits
+after restoring the terminal. There is no third party to reconnect to —
+the workbench state dies with the process that owns it. True reconnection
+would require a daemon architecture where the server outlives any client,
+which is exactly the socket-and-authentication surface the in-process
+design exists to avoid. **Decision: reconnection is out of scope for the
+wire protocol; the security boundary stands.**
+
+What remains is backpressure, and the audit found one real exposure. The
+server's ordered write queue (`pendingWrites` in the transport server) is
+unbounded: when the stream is full the lines stay queued and resume on
+drain, which is honest delivery but no bound. A client process stopped
+(SIGTSTP) or stalled while a long streaming run continues makes the queue
+grow for the run's duration — at model-streaming event rates this is small
+per second but unbounded in total. Coalescing queued granular events is not
+available: the streaming invariant requires the client to hold either a
+full snapshot newer than every mutation or every granular event since the
+last one, so dropping a superseded delta silently breaks reconstruction.
+
+**Decision: bounded queue with honest disconnect.** A cap (order: 8 MiB of
+queued wire bytes) at which the server closes the connection rather than
+buffering without bound. A client that cannot keep up is dropped explicitly
+— the close is itself the honest signal, surfaced to the operator as the
+client's ServerGone exit — instead of memory growing invisibly. The cap is
+two orders of magnitude above anything an interactive session produces, so
+only the pathological case ever hits it. Implementation is a wave-sized
+change to the transport server's flush path plus a server test and a client
+exit-path check; scheduled after the read surfaces close.
