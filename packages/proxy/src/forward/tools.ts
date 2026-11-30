@@ -332,10 +332,10 @@ function chooseBlastRadius(
 }
 
 /**
- * Runs the WP-R02 capture gate. Returns non-null on success, null when the
- * snapshot failed and dispatch must be blocked. Never throws: a throwing
- * capture dependency resolves to a blocked dispatch, and the caller answers
- * deny locally without contacting the upstream.
+ * Runs the WP-R02 capture gate. Returns success or the failure rationale when
+ * dispatch must be blocked. Never throws: a throwing capture dependency
+ * resolves to a blocked dispatch, and the caller answers deny locally without
+ * contacting the upstream.
  */
 type CaptureGateResult =
   | { readonly ok: true }

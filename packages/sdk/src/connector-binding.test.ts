@@ -75,18 +75,59 @@ test("connectorLegacyBinding binds every advertised service tool through its con
     assert.equal((await manifestReader(dir)).length, 1);
     assert.deepEqual(ledger.map((entry) => entry.decision), ["execute:dispatched", "execute:completed"]);
 
-    assert.notEqual(resolver({
+    const deleteCall = {
       tool: "postgres.row.delete",
       connector: "postgres",
-      args: {},
+      args: { table: "public.account", id: 1 },
       workspace: WORKSPACE,
-    }), null);
-    assert.notEqual(resolver({
+    };
+    const deleteBinding = resolver(deleteCall);
+    assert.notEqual(deleteBinding, null);
+    const deleteCapture = await deleteBinding!.capture(deleteCall, "d".repeat(64));
+    await deleteBinding!.dispatched(deleteCapture);
+    assert.equal(
+      (await deleteBinding!.outcome(deleteCapture, {
+        jsonrpc: "2.0",
+        id: 2,
+        result: { applied: true },
+      })).status,
+      "completed",
+    );
+
+    const s3Call = {
       tool: "aws.s3.object.delete",
       connector: "s3",
       args: { bucket: "b", key: "k" },
       workspace: WORKSPACE,
-    }), null);
+    };
+    const s3Binding = resolver(s3Call);
+    assert.notEqual(s3Binding, null);
+    const s3Capture = await s3Binding!.capture(s3Call, "e".repeat(64));
+    await s3Binding!.dispatched(s3Capture);
+    assert.equal(
+      (await s3Binding!.outcome(s3Capture, {
+        jsonrpc: "2.0",
+        id: 3,
+        result: { applied: true },
+      })).status,
+      "completed",
+    );
+
+    assert.deepEqual(postgresCalls.map((call) => call.tool), [
+      "postgres.row.update",
+      "postgres.row.delete",
+    ]);
+    assert.equal(s3Calls.length, 1);
+    assert.equal(s3Calls[0]?.tool, "aws.s3.object.delete");
+    assert.equal((await manifestReader(dir)).length, 3);
+    assert.deepEqual(ledger.map((entry) => entry.decision), [
+      "execute:dispatched",
+      "execute:completed",
+      "execute:dispatched",
+      "execute:completed",
+      "execute:dispatched",
+      "execute:completed",
+    ]);
     assert.equal(resolver({
       tool: "aws.s3.object.put",
       connector: "s3",

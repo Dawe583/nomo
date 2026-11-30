@@ -96,7 +96,7 @@ export type ProxyOptions = {
   readonly onHold?: (queue: HoldQueue) => void | (() => void);
   /** Optional synchronous check immediately before forwarding an agent tool call. */
   readonly beforeToolDispatch?: (requestId: JsonRpcId) => void;
-  /** Ledger directory for the dev tier store. Required for the fail-closed posture. */
+  /** Ledger directory for the dev tier store; fail-closed also accepts ledgerStore. */
   readonly ledgerDir?: string;
   /** Optional signer for an embedded proxy; defaults to the development key. */
   readonly keyProvider?: KeyProvider;
@@ -112,8 +112,8 @@ export type ProxyOptions = {
   /** Optional durable host binding for explicitly supported legacy tools. */
   readonly legacyBinding?: LegacyBindingResolver;
   /**
-   * Refuse a recoverable legacy tool when this host has no durable connector
-   * binding for it. Embedded hosts that intentionally allow envelope-only
+   * In fail-closed mode, refuse a recoverable legacy tool when this host has
+   * no durable connector binding for it. Hosts that allow envelope-only
    * capture leave this off; the standalone binary turns it on because it has
    * no connector wiring.
    */
@@ -191,11 +191,15 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     writeError(`startup failed: ${errorMessage(error)}`);
     throw error;
   }
-  if (options.posture === "fail-closed" && options.ledgerDir === undefined) {
+  if (
+    options.posture === "fail-closed" &&
+    options.ledgerDir === undefined &&
+    options.ledgerStore === undefined
+  ) {
     // The fail-closed posture promises every decided call leaves a ledger
-    // record. Without a ledger directory that promise cannot be kept, so the
+    // record. Without either store input that promise cannot be kept, so the
     // proxy refuses at startup instead of crashing on the first tools/call.
-    throw new Error("fail-closed posture requires a ledger directory");
+    throw new Error("fail-closed posture requires a ledger store or ledger directory");
   }
   const session = new Session();
   const queue = new HoldQueue();
@@ -330,7 +334,22 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       }
       throw new Error(`legacy dispatch evidence failed for request ${JSON.stringify(translated.id)}`);
     }
-    checkBeforeDispatch();
+    try {
+      checkBeforeDispatch();
+    } catch (error) {
+      const failed: JsonRpcError = {
+        jsonrpc: "2.0",
+        id: translated.id,
+        error: { code: INTERNAL_ERROR, message: "pre-dispatch check failed" },
+      };
+      try {
+        const outcome = await bound.binding.outcome(bound.evidence, failed);
+        validateLegacyOutcome(bound.evidence, failed, outcome);
+      } catch {
+        throw new Error(`legacy pre-dispatch and failure evidence recording failed for request ${JSON.stringify(translated.id)}`);
+      }
+      throw error;
+    }
     pendingLegacy.set(translated.id, bound);
     try {
       sendUpstream(translated);
@@ -823,9 +842,9 @@ async function handleToolCall(
     policyDigest: () => policyDigest(policy.policy),
     capture:
       binding === null
-        ? (legacyCapture ??
-          (async (candidate, argsDigest) => {
+        ? async (candidate, argsDigest) => {
             if (
+              posture === "fail-closed" &&
               refuseUnboundLegacyBindings === true &&
               (LEGACY_BINDING_NAMES as readonly string[]).includes(candidate.tool)
             ) {
@@ -833,13 +852,14 @@ async function handleToolCall(
                 `host has no durable connector binding for ${candidate.tool}`,
               );
             }
+            if (legacyCapture !== undefined) return legacyCapture(candidate);
             return captureLegacyEnvelope(
               candidate.tool,
               candidate.args,
               candidate.workspace ?? workspace,
               argsDigest,
             );
-          }))
+          }
         : async (candidate, argsDigest) => {
             const evidence = await binding.capture(candidate, argsDigest);
             validateLegacyCapture(candidate, argsDigest, evidence);
@@ -880,28 +900,21 @@ async function handleToolCall(
     },
   });
 
-  if (verdict.kind === "allow") {
-    await forward(
-      request,
-      binding === null || capturedEvidence === null
-        ? null
-        : { binding, evidence: capturedEvidence },
-      beforeDispatch,
-      onDispatched,
-    );
-    return;
-  }
-
   if (verdict.kind === "deny") {
     sendJson({ ...verdict.error, id: request.id });
     return;
   }
 
-  const held = await verdict.promise;
-  if ("error" in held) {
-    sendJson({ ...held, id: request.id });
-    return;
+  if (verdict.kind === "hold") {
+    const held = await verdict.promise;
+    if ("error" in held) {
+      sendJson({ ...held, id: request.id });
+      return;
+    }
   }
+  // Skip the dispatch record for calls already cancelled. The host check
+  // still runs immediately before the upstream send.
+  signal?.throwIfAborted();
   await forward(
     request,
     binding === null || capturedEvidence === null

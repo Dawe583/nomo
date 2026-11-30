@@ -13,7 +13,7 @@
  * the JSONL implementation the free tier and the test suite run on.
  */
 
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { FileHandle } from "node:fs/promises";
 
@@ -126,6 +126,10 @@ type FileState = {
   inFlight: Promise<void> | null;
 };
 
+// Store objects using this module instance may target the same file. Keep
+// their append queue shared; cross-process coordination remains unsupported.
+const fileStates = new Map<string, FileState>();
+
 /**
  * Where workspace ledger files live.
  *
@@ -163,26 +167,21 @@ export function jsonlStore(
   const dir = options.dir ?? ledgerDir(options.env);
   const file = (workspace: string): string => join(dir, `${sanitizeWorkspace(workspace)}.jsonl`);
 
-  // Appends serialize per workspace. The read-tail-then-write sequence is
-  // not atomic: two appends racing in one process both read the same tail
-  // and mint the same seq, and the chain forks silently. The store is the
-  // only writer, so one in-process queue per workspace file closes the
-  // window without a filesystem lock broker. The queue is released as soon as
-  // the bytes are written, because holding it across the fsync is exactly what
-  // stops the next append from joining the sync in flight.
-  const states = new Map<string, FileState>();
-  const stateFor = (workspace: string): FileState => {
-    const existing = states.get(workspace);
+  // Appends serialize per file across every store instance using this module.
+  // The queue is released after bytes are written so later appends can join
+  // the fsync in flight without reading a stale tail.
+  const stateFor = (path: string): FileState => {
+    const existing = fileStates.get(path);
     if (existing !== undefined) return existing;
     const created: FileState = { lock: Promise.resolve(), written: 0, synced: 0, inFlight: null };
-    states.set(workspace, created);
+    fileStates.set(path, created);
     return created;
   };
   const withTailLock = async <T>(
-    workspace: string,
+    path: string,
     run: (state: FileState) => Promise<T>,
   ): Promise<{ state: FileState; value: T }> => {
-    const state = stateFor(workspace);
+    const state = stateFor(path);
     const previous = state.lock;
     const next = previous.catch(() => {}).then(() => run(state));
     state.lock = next;
@@ -193,7 +192,7 @@ export function jsonlStore(
       // append that arrives later starts a fresh group, which costs one sync
       // it would have shared and can never cost a fork: the chain order was
       // already decided under the lock this append just released.
-      if (state.lock === next && state.inFlight === null) states.delete(workspace);
+      if (state.lock === next && state.inFlight === null) fileStates.delete(path);
     }
   };
 
@@ -316,7 +315,7 @@ export function jsonlStore(
       // The lock is per workspace file: the tail that decides the next seq
       // lives in one file, so appends to different workspaces can still
       // interleave safely. Only the serialisation runs under it.
-      const { state, value } = await withTailLock(workspace, (held) =>
+      const { state, value } = await withTailLock(resolve(file(workspace)), (held) =>
         appendInner(body, held),
       );
       try {

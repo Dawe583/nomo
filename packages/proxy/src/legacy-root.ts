@@ -21,6 +21,7 @@ import type {
   LegacyOutcomeStatus,
   LegacyProxyBinding,
 } from "./forward/legacy-binding.ts";
+import { validateLegacyCapture } from "./forward/legacy-binding.ts";
 import type { JsonRpcError, JsonRpcResult } from "./rpc.ts";
 import type { InterceptedCall } from "./forward/tools.ts";
 
@@ -163,6 +164,16 @@ export function legacyBindingRoot(
         arguments: call.args,
         workspace: call.workspace,
       });
+      const evidence = {
+        schema: "void.legacy.capture.v1",
+        at: snapshot.capturedAt,
+        tool: call.tool,
+        workspace: call.workspace,
+        argsDigest,
+        captureDigest: snapshot.digest,
+        reference: snapshot.reference,
+      } as const;
+      validateLegacyCapture(call, argsDigest, evidence);
       // Durable before the upstream is reachable. A manifest write that fails
       // rejects the capture, the interceptor denies, and the upstream is never
       // called with a write nobody can invert.
@@ -171,15 +182,7 @@ export function legacyBindingRoot(
         digest: snapshot.digest,
         reference: snapshot.reference,
       });
-      return {
-        schema: "void.legacy.capture.v1",
-        at: snapshot.capturedAt,
-        tool: call.tool,
-        workspace: call.workspace,
-        argsDigest,
-        captureDigest: snapshot.digest,
-        reference: snapshot.reference,
-      };
+      return evidence;
     },
     async dispatched(evidence) {
       await deps.ledger.append({

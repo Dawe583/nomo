@@ -136,6 +136,27 @@ test("capture translates args to arguments and records the manifest before retur
   validateLegacyCapture(call("postgres.row.update"), ARGS_DIGEST, evidence);
 });
 
+test("invalid capture evidence is rejected before it reaches the manifest", async () => {
+  const h = harness();
+  const snapshot = h.captureResult.value as LegacyBindingSnapshot;
+  h.captureResult.value = {
+    ...snapshot,
+    reference: {
+      ...snapshot.reference,
+      digest: `sha256:${"b".repeat(64)}`,
+    },
+  };
+  const binding = legacyBindingRoot("postgres.row.update", h.deps)(
+    call("postgres.row.update"),
+  );
+
+  await assert.rejects(
+    binding!.capture(call("postgres.row.update"), ARGS_DIGEST),
+    /legacy capture reference digest mismatch/,
+  );
+  assert.deepEqual(h.manifest, []);
+});
+
 test("a manifest write failure rejects the capture so the upstream is never reached", async () => {
   const { deps, ledger } = harness({
     manifest: {

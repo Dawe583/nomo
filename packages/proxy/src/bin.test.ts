@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { keyProviderFromPkcs8 } from "../../ledger/src/sign.ts";
+import { jsonlStore } from "../../ledger/src/store.ts";
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
 import { createLocalProxyRpcBridge, ProxyStartupError, runProxy } from "./bin.ts";
 import type { ProxyOptions, UpstreamEvents } from "./bin.ts";
+import { legacyBindingRoot } from "./legacy-root.ts";
 import type { HoldQueue } from "../../policy/src/index.ts";
 import type { UpstreamProcess } from "./transport/stdio.ts";
 import type {
@@ -362,6 +364,62 @@ describe("runProxy", () => {
     assert.match(response.error.message, /no durable connector binding/);
     assert.match(response.error.message, /aws\.s3\.object\.delete/);
     assert.match(response.error.message, /upstream was not called/);
+  });
+
+  test("observe posture forwards unbound service tools even when refusal is enabled", async () => {
+    const harness = await makeHarness("deny", "observe", true);
+
+    await harness.run([toolCall(225, "aws.s3.object.delete")]);
+
+    assert.equal(
+      harness.upstreamMessages.filter((message) => message.method === "tools/call").length,
+      1,
+    );
+    assert.equal(harness.outputMessages.length, 1);
+    assert.ok(!("error" in (harness.outputMessages[0] as Record<string, unknown>)));
+  });
+
+  test("precomposed ledger records unbound refusal before fallback capture", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "nomo-proxy-store-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const policyPath = join(directory, "policy.yml");
+    await writeFile(policyPath, policyText("allow"));
+    const signer = keyProviderFromPkcs8(
+      generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }),
+    );
+    const store = jsonlStore(signer, { dir: join(directory, "ledger") });
+    const upstreamMessages: Array<Record<string, unknown>> = [];
+    let fallbackCaptures = 0;
+
+    await runProxy({
+      keyProvider: signer,
+      ledgerStore: store,
+      upstreamCommand: ["fake"],
+      policyPath,
+      posture: "fail-closed",
+      refuseUnboundLegacyBindings: true,
+      async legacyCapture() {
+        fallbackCaptures += 1;
+      },
+      workspace: "test",
+      input: fromLines([JSON.stringify(toolCall(226, "aws.s3.object.delete"))]),
+      output() {},
+      error() {},
+      upstreamSpawn(events) {
+        return fakeUpstream(events, upstreamMessages);
+      },
+    });
+
+    assert.equal(fallbackCaptures, 0);
+    assert.equal(
+      upstreamMessages.filter((message) => message.method === "tools/call").length,
+      0,
+    );
+    assert.deepEqual(await readLedgerDecisions(join(directory, "ledger"), "test"), [
+      "allow",
+      "allow:capture-failed",
+    ]);
+    assert.deepEqual(await store.verify("test"), { ok: true, checked: 2 });
   });
 
   test("cancellation is read while a tool call waits for approval", { timeout: 5_000 }, async (t) => {
@@ -1048,6 +1106,10 @@ test("bound legacy call records capture and outcome before relay", async () => {
   await runBoundProxy({
     binding,
     messages: [toolCall(81, binding.tool)],
+    beforeToolDispatch(requestId) {
+      assert.equal(requestId, 81);
+      events.push("guard");
+    },
     output(line) {
       events.push("agent");
       output.push(JSON.parse(line) as unknown);
@@ -1076,6 +1138,7 @@ test("bound legacy call records capture and outcome before relay", async () => {
   assert.deepEqual(events, [
     "capture",
     "dispatched",
+    "guard",
     "upstream",
     "completed",
     "agent",
@@ -1084,6 +1147,100 @@ test("bound legacy call records capture and outcome before relay", async () => {
   assert.deepEqual(output, [
     { jsonrpc: "2.0", id: 81, result: { applied: true } },
   ]);
+});
+
+test("cancellation during dispatch evidence records a failed outcome before blocking upstream", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-bound-cancel-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const policyPath = join(dir, "policy.yml");
+  await writeFile(policyPath, policyText("allow"));
+  const input = lineQueue();
+  const signer = keyProviderFromPkcs8(
+    generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }),
+  );
+  const ledgerDir = join(dir, "ledger");
+  const store = jsonlStore(signer, { dir: ledgerDir });
+  let startDispatch!: () => void;
+  const dispatchStarted = new Promise<void>((resolve) => { startDispatch = resolve; });
+  let releaseDispatch!: () => void;
+  const dispatchGate = new Promise<void>((resolve) => { releaseDispatch = resolve; });
+  const captureDigest = `sha256:${"a".repeat(64)}` as const;
+  const resolver = legacyBindingRoot("postgres.row.update", {
+    async capture() {
+      return {
+        digest: captureDigest,
+        reference: { namespace: "test/postgres", digest: captureDigest, uri: "file:///snapshot" },
+        capturedAt: new Date().toISOString(),
+      };
+    },
+    manifest: { async write() {} },
+    ledger: {
+      async append(body) {
+        const receipt = await store.append(body);
+        if (body.decision === "execute:dispatched") {
+          startDispatch();
+          await dispatchGate;
+        }
+        return receipt;
+      },
+    },
+    workspace: "test",
+    completed: () => true,
+  });
+  const upstreamMessages: Array<Record<string, unknown>> = [];
+  let resolveBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => { resolveBarrier = resolve; });
+  const output: unknown[] = [];
+
+  const run = runProxy({
+    keyProvider: signer,
+    upstreamCommand: ["fake"],
+    policyPath,
+    posture: "fail-closed",
+    ledgerStore: store,
+    workspace: "test",
+    input,
+    output: (line) => output.push(JSON.parse(line) as unknown),
+    error() {},
+    legacyBinding: resolver,
+    upstreamSpawn(events) {
+      return {
+        send(line) {
+          const message = JSON.parse(line) as { readonly id?: number; readonly method?: string };
+          upstreamMessages.push(message as Record<string, unknown>);
+          if (message.method === "resources/list") {
+            resolveBarrier();
+            events.onMessage(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { resources: [] } }));
+          }
+        },
+        close() {},
+        onStderr() { return () => {}; },
+      };
+    },
+  });
+
+  input.push(JSON.stringify(toolCall(89, "postgres.row.update")));
+  await dispatchStarted;
+  input.push(JSON.stringify({
+    jsonrpc: "2.0",
+    method: "notifications/cancelled",
+    params: { requestId: 89 },
+  }));
+  input.push(JSON.stringify({ jsonrpc: "2.0", id: 90, method: "resources/list" }));
+  await barrier;
+  releaseDispatch();
+  input.close();
+  await run;
+
+  const decisions = await readLedgerDecisions(ledgerDir, "test");
+  assert.ok(decisions.includes("execute:dispatched"));
+  assert.equal(decisions.at(-1), "execute:failed");
+  assert.deepEqual(await store.verify("test"), { ok: true, checked: decisions.length });
+  assert.equal(upstreamMessages.some((message) => message.method === "tools/call"), false);
+  assert.ok(output.some((message) =>
+    (message as { readonly id?: number; readonly error?: { readonly code?: number } }).id === 89 &&
+    (message as { readonly error?: { readonly code?: number } }).error?.code === -32800,
+  ));
 });
 
 test("bound capture failure sends zero upstream requests", async () => {
@@ -1537,6 +1694,7 @@ test("runProxy filters inherited environment and honors explicit upstreamEnv", a
 
 type BoundProxyInput = {
   readonly binding: LegacyProxyBinding;
+  readonly beforeToolDispatch?: ProxyOptions["beforeToolDispatch"];
   readonly resolver?: ProxyOptions["legacyBinding"];
   readonly messages: readonly Record<string, unknown>[];
   readonly posture?: ProxyOptions["posture"];
@@ -1559,6 +1717,7 @@ async function runBoundProxy(input: BoundProxyInput): Promise<void> {
     upstreamCommand: ["fake"],
     policyPath,
     posture: input.posture ?? "fail-closed",
+    beforeToolDispatch: input.beforeToolDispatch,
     ledgerDir: join(dir, "ledger"),
     workspace: "test",
     input: fromLines(input.messages.map((message) => JSON.stringify(message))),
