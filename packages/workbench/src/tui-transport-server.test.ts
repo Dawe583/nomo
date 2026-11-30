@@ -934,3 +934,133 @@ test("a session without workspace writes reports no chain rather than a fabricat
     "no fabricated zero-count chain rides the wire",
   );
 });
+
+test("a document edit after the projection republishes the snapshot with the documents panel", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("documents seed answer");
+  });
+  const session = await fixture.app.start("seed documents", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // The client connected before the edit: the operation arrives mid-session
+  // and must reach it through a republished snapshot.
+  await fixture.app.editDocument(session.id, {
+    path: "notes.md",
+    content: "version one\nline two",
+    expectedRevision: null,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.documents?.operations.length ?? 0) > 0,
+      ),
+    "a republished snapshot carrying documents operations",
+  );
+
+  const carriers = eventsOf(peer.envelopes, "snapshot").filter(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      envelope.event.snapshot.documents !== undefined,
+  );
+  const latest = carriers[carriers.length - 1]!;
+  if (latest.event.type !== "snapshot") return;
+  const panel = latest.event.snapshot.documents!;
+  assert.equal(panel.sessionId, session.id, "session-scoped surface");
+  assert.ok(panel.workspace.length > 0, "the workspace name rides");
+
+  // Files rows: real path and byte size, never host paths.
+  const file = panel.files.find((candidate) => candidate.path === "notes.md");
+  assert.ok(file, "the edited document is listed");
+  assert.equal(file!.bytes, Buffer.byteLength("version one\nline two", "utf8"));
+  assert.match(file!.digestShort, /^[0-9a-f]{12}$/);
+
+  // Operation rows: metadata plus a bounded diff preview on the newest ops.
+  assert.equal(panel.operations.length, 1);
+  const operation = panel.operations[0]!;
+  assert.equal(operation.kind, "write");
+  assert.equal(operation.path, "notes.md");
+  assert.equal(operation.recoverable, "recoverable",
+    "an open operation is recoverable");
+  assert.match(operation.digestShort, /^[0-9a-f]{12}$/);
+  assert.ok(operation.diff, "the newest operation carries a diff preview");
+  assert.ok(
+    operation.diff!.some((line) => line.startsWith("+version one")),
+    "the diff carries the before/after truth as rows",
+  );
+  assert.equal(operation.diffTruncated, undefined,
+    "a small diff is not marked truncated");
+
+  // Raw content fields never ride the wire: before/after appear only inside
+  // the bounded diff rows, never as fields.
+  assert.equal("before" in operation, false);
+  assert.equal("after" in operation, false);
+
+  // A second edit republishes again with both operations and honest
+  // recovery state.
+  const doc = await fixture.app.document(session.id, "notes.md");
+  await fixture.app.editDocument(session.id, {
+    path: "notes.md",
+    content: "version two\nline two",
+    expectedRevision: doc.revision,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.documents?.operations.length ?? 0) === 2,
+      ),
+    "a snapshot carrying both operations",
+  );
+  const grown = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        (envelope.event.snapshot.documents?.operations.length ?? 0) === 2,
+    )
+    .at(-1)!;
+  if (grown.event.type !== "snapshot") return;
+  const second = grown.event.snapshot.documents!.operations[1]!;
+  assert.ok(
+    second.diff!.some((line) => line.startsWith("-version one")) &&
+      second.diff!.some((line) => line.startsWith("+version two")),
+    "the second edit's diff carries both sides of the truth",
+  );
+});
+
+test("a workbench without workspace access sends no documents field", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind");
+  });
+  await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+  const blind = {
+    start: fixture.app.start.bind(fixture.app),
+    send: fixture.app.send.bind(fixture.app),
+    stopRun: fixture.app.stopRun.bind(fixture.app),
+    decide: fixture.app.decide.bind(fixture.app),
+    allViews: fixture.app.allViews.bind(fixture.app),
+    approvals: fixture.app.approvals.bind(fixture.app),
+    subscribe: fixture.app.subscribe.bind(fixture.app),
+    confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
+    providerModelsProjection: fixture.app.providerModelsProjection.bind(fixture.app),
+  };
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.documents,
+    undefined,
+    "absent means no access — never fabricated rows",
+  );
+});

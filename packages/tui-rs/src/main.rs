@@ -23,6 +23,10 @@
 //!   l               ledger evidence panel — workspace chains with
 //!                   verification-output counts and bounded record rows;
 //!                   workspace-scoped, so it survives session switches
+//!   D               documents panel — managed workspace documents and
+//!                   operation history with diff previews; session-scoped,
+//!                   resets on session change. Uppercase because lowercase d
+//!                   denies approval holds
 //!   /               search the retained transcript window; Enter runs it,
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
@@ -57,6 +61,7 @@
 //!   /chat         close every panel         /help       open help
 //!   /status       status detail overlay     /cost /usage  usage overlay
 //!   /ledger       ledger evidence overlay (same surface as the l key)
+//!   /documents    documents overlay (same surface as the D key)
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -380,6 +385,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // nor resets its scroll — unlike the usage panel. `l` opens, Esc or `l`
     // closes.
     let mut ledger_panel_scroll: Option<usize> = None;
+    // The documents panel is session-scoped like usage: documents belong to
+    // the session workspace, so a session change closes and resets it.
+    // `D` opens (lowercase d is the approval-deny binding), Esc or `D` closes.
+    let mut documents_panel_scroll: Option<usize> = None;
     // Fresh-start flag armed by /new or /clear: the next plain prompt
     // creates a new session instead of submitting to the current one.
     let mut fresh_start_armed = false;
@@ -449,6 +458,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
                 || ledger_panel_scroll.is_some()
+                || documents_panel_scroll.is_some()
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || search_input.is_some()
@@ -479,6 +489,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The usage panel is session-scoped on the wire: switching
             // sessions closes it and drops its scroll position.
             usage_panel_scroll = None;
+            // The documents panel is session-scoped like usage: switching
+            // sessions closes it and drops its scroll position.
+            documents_panel_scroll = None;
         } else if !tail_rows.is_empty() {
             let growth = tail_growth(&tail_rows, body_width, &symbols);
             scroll = anchored_scroll(0, growth, scroll, max_scroll);
@@ -593,6 +606,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &content,
                     ledger_at,
+                    &symbols,
+                );
+            }
+            if let Some(documents_at) = documents_panel_scroll {
+                let content = slash::documents_panel_lines(&app);
+                render::overlay_documents_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    documents_at,
                     &symbols,
                 );
             }
@@ -717,6 +741,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 ledger_panel_scroll = Some((at + 3).min(max_scroll));
                             }
+                        } else if let Some(at) = documents_panel_scroll {
+                            let max_scroll = {
+                                let rows = slash::documents_panel_lines(&app).len();
+                                let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                rows.saturating_sub(visible)
+                            };
+                            if up {
+                                documents_panel_scroll = Some(at.saturating_sub(3));
+                            } else {
+                                documents_panel_scroll = Some((at + 3).min(max_scroll));
+                            }
                         } else if let Some(at) = help_scroll {
                             if up {
                                 help_scroll = Some(at.saturating_sub(3));
@@ -793,6 +828,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The ledger panel captures every key while it is open: scrollable,
         // keyboard-driven, Esc or the binding key closes. Workspace-scoped:
         // unlike the usage panel there is no session-change reset.
+        // The documents panel captures every key while it is open. It is
+        // session-scoped on the wire, so a session change closes and resets
+        // it — same semantics as the usage panel.
+        if let Some(at) = documents_panel_scroll.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('D') => documents_panel_scroll = None,
+                KeyCode::Up => {
+                    *at = at.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    let rows = slash::documents_panel_lines(&app).len();
+                    *at = (*at + 1).min(rows.saturating_sub(1));
+                }
+                KeyCode::PageUp => {
+                    *at = at.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    let rows = slash::documents_panel_lines(&app).len();
+                    *at = (*at + 8).min(rows.saturating_sub(1));
+                }
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
         if let Some(at) = ledger_panel_scroll.as_mut() {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
@@ -1199,6 +1259,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         project_panel_open = false;
                                         ledger_panel_scroll = Some(0);
                                     }
+                                    SlashAction::OpenDocuments => {
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        documents_panel_scroll = Some(0);
+                                    }
                                 }
                             }
                         }
@@ -1373,6 +1445,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         ledger_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('D') => {
+                        // Documents surface: managed workspace documents and
+                        // operation history with recovery state. Read-only in
+                        // this wave. Uppercase because lowercase d denies
+                        // approval holds — the binding is documented in the
+                        // crate header.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = Some(0);
                         redraw = true;
                     }
                         KeyCode::Char('?') => {

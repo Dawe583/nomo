@@ -3083,3 +3083,139 @@ fn ledger_slash_command_opens_panel() {
         other => panic!("/ledger must open the ledger panel, got {:?}", std::mem::discriminant(&other)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Documents panel
+// ---------------------------------------------------------------------------
+
+use crate::slash::documents_panel_lines;
+use crate::protocol::{WireDocumentFile, WireDocumentOperation, WireDocumentsPanel};
+
+fn doc_operation(id: &str, kind: &str, path: &str, recoverable: &str, diff: Option<Vec<String>>, truncated: bool) -> WireDocumentOperation {
+    WireDocumentOperation {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        path: path.to_string(),
+        at: "2026-01-01T10:00:00Z".to_string(),
+        digest_short: "abcd1234ef01".to_string(),
+        undoes: None,
+        recoverable: recoverable.to_string(),
+        diff,
+        diff_truncated: if truncated { Some(true) } else { None },
+    }
+}
+
+fn documents_state(panel: Option<WireDocumentsPanel>) -> ClientState {
+    let mut state = fixture_state();
+    state.documents_panel = panel;
+    state
+}
+
+fn sample_panel(files: Vec<WireDocumentFile>, operations: Vec<WireDocumentOperation>) -> WireDocumentsPanel {
+    WireDocumentsPanel {
+        session_id: Some("sess-1".to_string()),
+        workspace: "ws-a".to_string(),
+        files,
+        operations,
+    }
+}
+
+#[test]
+fn documents_wire_parsing_full_panel() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"documents":{"sessionId":"sess-1","workspace":"ws-a","files":[{"path":"notes.md","bytes":21,"digestShort":"aaaa1111bbbb"}],"operations":[{"id":"op-1","kind":"write","path":"notes.md","at":"2026-01-01T10:00:00Z","digestShort":"cccc2222dddd","recoverable":"recoverable","diff":["+version one","+line two"]}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.documents_panel.as_ref().expect("documents parsed");
+    assert_eq!(panel.workspace, "ws-a");
+    assert_eq!(panel.files.len(), 1);
+    assert_eq!(panel.files[0].bytes, 21);
+    assert_eq!(panel.operations.len(), 1);
+    assert_eq!(panel.operations[0].recoverable, "recoverable");
+    assert_eq!(panel.operations[0].diff.as_ref().unwrap()[0], "+version one");
+}
+
+#[test]
+fn documents_absent_states_are_honest() {
+    let state = fixture_state();
+    let lines = documents_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("No documents surface on the wire.")), "{:?}", lines);
+    // empty workspace: no fabricated rows
+    let empty = documents_state(Some(sample_panel(vec![], vec![])));
+    let lines = documents_panel_lines(&empty);
+    assert!(lines.iter().any(|line| line.contains("no managed documents yet")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("no workspace operations recorded")), "{:?}", lines);
+}
+
+#[test]
+fn documents_rows_render_real_metadata_and_recovery() {
+    let panel = sample_panel(
+        vec![WireDocumentFile { path: "notes.md".to_string(), bytes: 21, digest_short: "aaaa1111bbbb".to_string() }],
+        vec![
+            doc_operation("op-1", "write", "notes.md", "recoverable", Some(vec!["+version one".to_string()]), false),
+            doc_operation("op-2", "write", "notes.md", "kept", None, false),
+            doc_operation("op-3", "undo", "notes.md", "already-undone", Some(vec!["-version two".to_string()]), false),
+        ],
+    );
+    let lines = documents_panel_lines(&documents_state(Some(panel)));
+    assert!(lines.iter().any(|line| line.contains("notes.md") && line.contains("21")), "file row: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("recoverable")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("already-undone")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("kept")), "{:?}", lines);
+    // diff rows render for previewed operations
+    assert!(lines.iter().any(|line| line.contains("+version one")), "{:?}", lines);
+    // metadata-only older operation gets the honest no-preview note
+    assert!(lines.iter().any(|line| line.contains("no diff preview")), "{:?}", lines);
+    // read-only footer
+    assert!(lines.iter().any(|line| line.contains("read-only panel")), "{:?}", lines);
+}
+
+#[test]
+fn documents_truncation_marker_renders() {
+    let panel = sample_panel(
+        vec![],
+        vec![doc_operation("op-1", "write", "big.md", "recoverable",
+            Some(vec!["+line".to_string(); 3]), true)],
+    );
+    let lines = documents_panel_lines(&documents_state(Some(panel)));
+    assert!(lines.iter().any(|line| line.contains("truncated at the wire bound")),
+        "honest truncation wording: {:?}", lines);
+}
+
+#[test]
+fn documents_resets_with_snapshot_absence() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"documents":{"workspace":"ws-a","files":[],"operations":[]}}}}"#;
+    apply_line(&mut state, snap);
+    assert!(state.documents_panel.is_some());
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-b","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(state.documents_panel.is_none(), "absent wire field clears the surface on session change");
+}
+
+#[test]
+fn documents_panel_scroll_clamps_inside_overlay() {
+    let operations: Vec<WireDocumentOperation> = (0..40)
+        .map(|i| doc_operation(&format!("op-{i}"), "write", "big.md", "recoverable",
+            Some(vec!["+row".to_string(); 4]), false))
+        .collect();
+    let state = documents_state(Some(sample_panel(vec![], operations)));
+    let content = documents_panel_lines(&state);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_documents_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    let text: String = rows.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(!text.is_empty(), "panel renders without panic");
+}
+
+#[test]
+fn documents_slash_command_opens_panel() {
+    let mut state = fixture_state();
+    state.documents_panel = Some(sample_panel(vec![], vec![]));
+    match crate::slash::interpret("/documents", &state, false) {
+        crate::slash::SlashAction::OpenDocuments => {}
+        other => panic!("/documents must open the panel, got {:?}", std::mem::discriminant(&other)),
+    }
+}

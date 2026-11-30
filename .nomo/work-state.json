@@ -8212,6 +8212,52 @@
     "PTY python3 /tmp/nomo-r18-pty/r19_verify.py production chain: 19/19 PASS \u2014 fixture seeded two ledger entries through the real editDocument mutation path (NOMO_FIXTURE_LEDGER_SEED gate added to the throwaway fixture probe); panel counts (2 entries / 2 verified / 0 corrupt / 0 unverified) match the probe's ledgerStatus truth exactly; head hash and record rows render; seeded file content never crosses the wire; scroll keys don't corrupt the frame; Esc closes; /ledger slash path opens the same panel with matching counts; q exits rc 0; alternate screen restored.",
     "Honest limits: (1) verification-pending absence window \u2014 while refreshLedger is in flight the wire omits ledger entirely, so the panel can flash absence wording once per ledger mutation before converging; documented in the server. (2) 'l' is the binding (no conflict: l was unused); Esc or l closes. (3) Ledger panel is workspace-scoped and deliberately does NOT reset on session change, unlike the session-scoped usage panel. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /ledger entry \u2014 that file is outside this wave's ownership and was not edited."
    ]
+  },
+  {
+   "id": "r20-documents-wire-panel",
+   "status": "done",
+   "owner": "LedgerWireWave",
+   "goal": "Documents/diff wire surface end to end \u2014 managed workspace documents and operation history over the R0 protocol into the Rust client.",
+   "inputs": [
+    "packages/cli/src/tui/workspace.ts openOperations/recoveryRows TS reference",
+    "packages/workbench/src/workspace.ts WorkspaceOperation types",
+    "packages/workbench/src/tui-protocol.ts wire conventions"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "actions": [
+    "wire type TuiDocumentsPanel with validation mirroring TuiUsagePanel/TuiLedgerChain conventions",
+    "server async diff-preview cache keyed on session+operation-log state, same pattern as ledger",
+    "republish discipline lastDocumentsJson",
+    "client D key + /documents slash, session-scoped reset like usage"
+   ],
+   "acceptance": [
+    "cargo build/test offline green",
+    "node --test transport server green",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0",
+    "PTY verification with production chain"
+   ],
+   "dependsOn": [
+    "r19-ledger-wire-panel"
+   ],
+   "evidence": [
+    "Wire: TuiDocumentsPanel/TuiDocumentFile/TuiDocumentOperation added to tui-protocol.ts with validation inside wireSnapshot (kind/recoverable enums closed, digestShort/text bounds). tuiSnapshotFromWorkbench forwarding \u2014 NOTE: the first pass missed the second adapter's forwarding, caught by PTY evidence (snapshots carried no documents despite the cache converging); fixed and regression-covered by the server test.",
+    "Server: session-scoped aggregation through app.workspace(sessionId); recoverable derived exactly mirroring recoveryRows semantics (undo => already-undone, undone target => kept, open => recoverable). Diff previews computed in the async refresh tail (LCS line diff with 2-line context collapsing), newest 10 operations only, hard cap 200 lines / 16KB with an explicit truncation marker line; older operations ride metadata-only with an honest no-preview note. before/after content never crosses raw \u2014 only inside bounded diff rows. Cache key session+operations.length+newest op id; key mismatch omits the surface (bounded self-healing absence, same as ledger). documentsWire computed once per snapshot (file hashing not duplicated).",
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 15/15 pass \u2014 new tests: mid-connection edit republishes with files (real bytes/digestShort) and operations (recoverable marking, diff rows carrying the before/after truth, no raw before/after fields); second edit diff carries both sides; a workbench without workspace access sends no documents field. pnpm exec tsc -p packages/workbench/tsconfig.json exit 0.",
+    "cargo build --offline exit 0; cargo test --offline 149/149 pass \u2014 new tests: full-panel wire parsing, absent-vs-empty honest wording, rows rendering real metadata and all three recovery states, truncation marker, session-scoped reset semantics (absent wire field clears surface), scroll clamp no-panic, /documents slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r20_verify.py production chain (run twice, once before and once after the documentsWire hoist): 17/17 PASS \u2014 fixture seeded two editDocument operations; probe extended to dump workspace truth including before/after; panel shows real path/bytes (23 bytes matched), diff preview carries both after-truth (+seeded ledger write two) and before-truth rows, recoverable marking correct, read-only footer honest, no host paths leak, scroll keys frame-clean, Esc closes, /documents slash path identical, q exits rc 0, alternate screen restored.",
+    "Key binding: 'D' uppercase \u2014 lowercase d denies approval holds (main.rs). Documented in the crate header. Esc or D closes.",
+    "Honest limits: (1) verification/diff-pending absence window \u2014 while the preview refresh is in flight the wire omits documents entirely (same self-healing discipline as ledger). (2) read-only wave: recovery state is rendered but undo intents are not carried \u2014 the panel footer says so. (3) the diff preview is a simple LCS line diff, not the TS surface's Myers-with-hunks; the ledger stays authoritative and the wire rows are labeled preview. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /documents palette entry \u2014 outside this wave's ownership."
+   ]
   }
  ]
 }

@@ -42,6 +42,8 @@ pub enum SlashAction {
     OpenUsage,
     /// Open the ledger evidence overlay.
     OpenLedger,
+    /// Open the documents/operations overlay.
+    OpenDocuments,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -124,6 +126,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "status" => SlashAction::OpenStatus,
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
+        "documents" => SlashAction::OpenDocuments,
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
@@ -415,5 +418,96 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
         }
         rows.push(String::new());
     }
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Documents overlay: managed workspace documents plus operation history.
+// Read-only in this wave — recovery state is rendered, undo actions are a
+// later mutation wave, and the footer says so rather than implying one.
+pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["DOCUMENTS & OPERATIONS".to_string(), String::new()];
+    let Some(panel) = state.documents_panel.as_ref() else {
+        rows.push("No documents surface on the wire.".to_string());
+        rows.push(
+            "The panel appears once the server projects the session workspace.".to_string(),
+        );
+        return rows;
+    };
+    rows.push(format!("workspace {}", panel.workspace));
+    rows.push(String::new());
+    rows.push("documents".to_string());
+    if panel.files.is_empty() {
+        rows.push("  no managed documents yet".to_string());
+    } else {
+        rows.push("  path                                        bytes   digest".to_string());
+        rows.push("  ──────────────────────────────────────────  ──────  ────────────".to_string());
+        for file in &panel.files {
+            rows.push(format!(
+                "  {:<42}  {:>6}  {}",
+                file.path, file.bytes, file.digest_short
+            ));
+        }
+    }
+    rows.push(String::new());
+    rows.push("operations (newest last)".to_string());
+    if panel.operations.is_empty() {
+        rows.push("  no workspace operations recorded".to_string());
+    } else {
+        let mut previous_date = String::new();
+        for operation in &panel.operations {
+            let clock = short_clock(&operation.at);
+            let date: String = operation.at.chars().take(10).collect();
+            if date != previous_date {
+                rows.push(format!("  ── {date}"));
+                previous_date = date;
+            }
+            let recovery = match operation.recoverable.as_str() {
+                "recoverable" => "recoverable",
+                "kept" => "kept",
+                "already-undone" => "already-undone",
+                // A value outside the contract renders as itself, never
+                // rounded into a claim it does not make.
+                other => other,
+            };
+            let undoes = operation
+                .undoes
+                .as_ref()
+                .map(|target| format!(" undoes {}", &target.chars().take(8).collect::<String>()))
+                .unwrap_or_default();
+            rows.push(format!(
+                "  {:<5} {:<7} {:<24} {:<13} {}{}",
+                clock,
+                operation.kind,
+                operation.path,
+                recovery,
+                operation.digest_short,
+                undoes
+            ));
+            match operation.diff.as_ref() {
+                Some(diff) => {
+                    for line in diff {
+                        rows.push(format!("    {line}"));
+                    }
+                    if operation.diff_truncated == Some(true)
+                        && !diff.iter().any(|line| line.contains("truncated at the wire bound"))
+                    {
+                        rows.push(
+                            "    ... diff preview truncated at the wire bound".to_string(),
+                        );
+                    }
+                }
+                None => {
+                    rows.push(
+                        "    (no diff preview — older than the newest preview window)".to_string(),
+                    );
+                }
+            }
+        }
+    }
+    rows.push(String::new());
+    rows.push(
+        "read-only panel — undo actions are not wired in this client yet".to_string(),
+    );
     rows
 }

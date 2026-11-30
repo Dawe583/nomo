@@ -134,6 +134,48 @@ export type TuiLedgerChain = {
   readonly keyError?: string;
 };
 
+/** One managed document as the panel lists it: path and size only — the
+ *  content itself never crosses the wire in the panel surface; diffs ride
+ *  the operation rows instead. */
+export type TuiDocumentFile = {
+  readonly path: string;
+  readonly bytes: number;
+  readonly digestShort: string;
+};
+
+/** One workspace operation on the wire: the mutation metadata plus, for the
+ *  newest operations, a bounded unified diff preview. `before`/`after`
+ *  content never crosses raw — only through the bounded diff rows. */
+export type TuiDocumentOperation = {
+  readonly id: string;
+  readonly kind: "write" | "delete" | "undo";
+  readonly path: string;
+  readonly at: string;
+  readonly digestShort: string;
+  readonly undoes?: string;
+  /** Recovery state derived server-side mirroring the TS surface's
+   *  recoveryRows semantics: undo operations and already-undone operations
+   *  are settled; everything still open is recoverable. */
+  readonly recoverable: "recoverable" | "kept" | "already-undone";
+  /** Bounded unified diff rows, present only on the newest operations the
+   *  panel previews. Absent means not previewed, never empty diff. */
+  readonly diff?: readonly string[];
+  /** Honest truncation marker: true when the diff preview was cut at the
+   *  wire bound. */
+  readonly diffTruncated?: boolean;
+};
+
+/** The operator documents surface: managed workspace documents and their
+ *  operation history for the projected session. Session-scoped like the
+ *  usage panel — documents belong to the session workspace. Read-only in
+ *  this wave: recovery state is rendered, undo intents are not carried. */
+export type TuiDocumentsPanel = {
+  readonly sessionId?: string;
+  readonly workspace: string;
+  readonly files: readonly TuiDocumentFile[];
+  readonly operations: readonly TuiDocumentOperation[];
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -254,6 +296,7 @@ export type TuiSnapshot = {
   readonly modelCatalog?: readonly TuiProviderCatalog[];
   readonly usagePanel?: TuiUsagePanel;
   readonly ledger?: readonly TuiLedgerChain[];
+  readonly documents?: TuiDocumentsPanel;
 };
 
 export type TuiRenderState = {
@@ -736,6 +779,53 @@ function wireSnapshot(value: unknown, field: string): void {
       );
     });
   }
+  if (snapshot.documents !== undefined) {
+    const panel = wireRecord(snapshot.documents, `${field}.documents`);
+    wireText(panel.workspace, `${field}.documents.workspace`, 200);
+    wireArray(panel.files, `${field}.documents.files`).forEach((file, index) => {
+      const row = wireRecord(file, `${field}.documents.files.${index}`);
+      wireText(row.path, `${field}.documents.files.${index}.path`, 400);
+      wireText(
+        row.digestShort,
+        `${field}.documents.files.${index}.digestShort`,
+        40,
+      );
+    });
+    wireArray(panel.operations, `${field}.documents.operations`).forEach(
+      (operation, index) => {
+        const row = wireRecord(
+          operation,
+          `${field}.documents.operations.${index}`,
+        );
+        wireText(row.id, `${field}.documents.operations.${index}.id`, 240);
+        wireText(row.path, `${field}.documents.operations.${index}.path`, 400);
+        wireText(row.at, `${field}.documents.operations.${index}.at`, 60);
+        wireText(
+          row.digestShort,
+          `${field}.documents.operations.${index}.digestShort`,
+          40,
+        );
+        if (
+          row.kind !== "write" &&
+          row.kind !== "delete" &&
+          row.kind !== "undo"
+        )
+          invalidProtocolMessage(
+            `${field}.documents.operations.${index}.kind must be write, delete or undo`,
+          );
+        if (
+          row.recoverable !== "recoverable" &&
+          row.recoverable !== "kept" &&
+          row.recoverable !== "already-undone"
+        )
+          invalidProtocolMessage(
+            `${field}.documents.operations.${index}.recoverable must be recoverable, kept or already-undone`,
+          );
+        if (row.diff !== undefined)
+          wireArray(row.diff, `${field}.documents.operations.${index}.diff`);
+      },
+    );
+  }
 
 }
 
@@ -970,6 +1060,7 @@ export function tuiSnapshot(input: {
   readonly modelCatalog?: readonly TuiProviderCatalog[];
   readonly usagePanel?: TuiUsagePanel;
   readonly ledger?: readonly TuiLedgerChain[];
+  readonly documents?: TuiDocumentsPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1005,6 +1096,9 @@ export function tuiSnapshot(input: {
       ? {}
       : { usagePanel: input.usagePanel }),
     ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
+    ...(input.documents === undefined
+      ? {}
+      : { documents: input.documents }),
   };
 }
 
@@ -1028,6 +1122,7 @@ export function tuiSnapshotFromWorkbench(
     readonly modelCatalog?: readonly TuiProviderCatalog[];
     readonly usagePanel?: TuiUsagePanel;
     readonly ledger?: readonly TuiLedgerChain[];
+    readonly documents?: TuiDocumentsPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -1062,6 +1157,9 @@ export function tuiSnapshotFromWorkbench(
       ? {}
       : { usagePanel: input.usagePanel }),
     ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
+    ...(input.documents === undefined
+      ? {}
+      : { documents: input.documents }),
   });
 }
 

@@ -10146,3 +10146,17 @@ Ledger evidence chains end to end over the R0 protocol: second wire-surface pane
 Verified: `cargo build --offline` exit 0; `cargo test --offline` 142/142; `node --test tui-transport-server.test.ts` 13/13 including the mid-connection ledger republish regression (counts match `ledgerStatus` truth exactly, serialized chain carries no file content); PTY on the production chain 19/19 — fixture seeded two entries through the real `editDocument` mutation path, panel counts 2/2/0/0 match the probe's verification truth, seeded content absent from the wire, scroll keys frame-clean, `/ledger` path identical, q exits rc 0, terminal restored.
 
 Honest limits: the verification-pending window omits ledger from the wire once per mutation before converging (documented, self-healing); a never-written workspace yields no chain at all because the workbench itself reports none — no fabricated zero-count chains. **Left for parent**: `RUST_PALETTE` in `packages/cli/src/tui/rust-frontend.ts` needs a `/ledger` palette entry; the file is outside this wave's ownership.
+
+## 2026-12-01 r20 documents/diff wire surface (omp session)
+
+Documents surface end to end: managed workspace documents and operation history over the R0 protocol, third wire-surface panel wave.
+
+**Wire**: `TuiDocumentsPanel`/`TuiDocumentFile`/`TuiDocumentOperation` in tui-protocol.ts with closed validation (kind/recoverable enums, bounds). Integration catch worth recording: the first pass missed forwarding in `tuiSnapshotFromWorkbench` (there are two adapters) — the cache converged but snapshots carried nothing. Found through PTY evidence, fixed, regression-covered.
+
+**Server**: session-scoped aggregation through `app.workspace(sessionId)`; `recoverable` mirrors the TS surface's recoveryRows semantics exactly (undo => already-undone, undone target => kept, open => recoverable). Diff previews compute in the async refresh tail (same cache pattern as ledger): newest 10 operations only, LCS line diff with 2-line context collapsing, hard cap 200 lines / 16 KB with an explicit truncation marker line; older operations ride metadata-only. `before`/`after` never cross raw — only inside bounded diff rows. `documentsWire` hoisted to one computation per snapshot (file hashing not duplicated). Republish discipline `lastDocumentsJson` mirrors usage/ledger.
+
+**Client**: `D` key (uppercase — lowercase d denies approval holds) and `/documents` slash open the panel; session-scoped reset exactly like usage. Panel renders files (path/bytes/digest), operations newest-last with recovery marking and inline diff rows, honest no-preview notes for older operations, honest empty states, and a read-only footer — undo intents are a later mutation wave.
+
+Verified: `pnpm exec tsc -p packages/workbench/tsconfig.json` exit 0 (new wave gate after the r19 integration catch); `node --test` 15/15; `cargo build --offline` exit 0, `cargo test --offline` 149/149; PTY 17/17 twice (before and after the hoist) — real path/bytes against probe truth (23 bytes), diff rows carry both sides of the seeded before/after content, recoverable marking correct, no host paths leak, scroll keys frame-clean, `/documents` identical, q exits rc 0, terminal restored.
+
+Honest limits: diff-pending absence window (same self-healing discipline as ledger); the preview is a simple LCS diff, not the TS surface's Myers-with-hunks — labeled preview, ledger stays authoritative; read-only wave. **Left for parent**: `RUST_PALETTE` needs a `/documents` entry in `packages/cli/src/tui/rust-frontend.ts`.

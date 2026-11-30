@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { SessionView } from "./index.ts";
 import {
   parseTuiClientMessage,
@@ -6,6 +7,7 @@ import {
   tuiSnapshotFromWorkbench,
   tuiTranscriptPage,
   type TuiApprovalInput,
+  type TuiDocumentsPanel,
   type TuiLedgerChain,
   type TuiPaletteCommand,
   type TuiProviderStatus,
@@ -74,6 +76,23 @@ export type TuiTransportWorkbench = {
         contextWindow?: number;
         capabilities?: readonly string[];
       }[];
+    }[];
+  };
+  /** Managed workspace state for one session: files plus the operation
+   * history. Synchronous in-memory read; the documents panel renders this
+   * directly and only the diff previews go through the async cache. Absent
+   * on a workbench that cannot report workspace state. */
+  workspace?(id: string): {
+    readonly files: Readonly<Record<string, string>>;
+    readonly operations: readonly {
+      readonly id: string;
+      readonly kind: "write" | "delete" | "undo";
+      readonly path: string;
+      readonly before: string | null;
+      readonly after: string | null;
+      readonly at: string;
+      readonly digest: string;
+      readonly undoes?: string;
     }[];
   };
   /** Ledger mutation revision counter: changes only after a signed ledger
@@ -516,8 +535,233 @@ export function createTuiTransportServer(
       });
   };
 
-  const snapshotFor = (): TuiSnapshot =>
-    tuiSnapshotFromWorkbench(app, {
+  // --- Documents wire surface ----------------------------------------------
+  // Session-scoped like the usage panel: documents belong to the session
+  // workspace, so the surface re-keys on the projected session. Files and
+  // operation metadata are synchronous in-memory reads; only the bounded
+  // diff previews are expensive (content-sized Myers diff) and they ride
+  // the same async-cache pattern as the ledger: a refresh tail computes
+  // them off the synchronous publish path, the snapshot reads only the
+  // cache, and the completion republishes.
+  //
+  // Cache key: the projected session plus the newest operation id and the
+  // operation count — an append or an undo invalidates exactly, and a
+  // session switch drops the whole surface rather than showing the previous
+  // workspace's documents.
+  const DOCUMENTS_DIFF_PREVIEW_COUNT = 10;
+  const DOCUMENTS_DIFF_MAX_LINES = 200;
+  const DOCUMENTS_DIFF_MAX_BYTES = 16_384;
+
+  let documentsDiffCache = new Map<string, {
+    readonly diff: readonly string[];
+    readonly truncated: boolean;
+  }>();
+  let documentsDiffKey = "";
+  let documentsRefreshTail: Promise<void> = Promise.resolve();
+  let documentsRefreshRunning = false;
+  let documentsRefreshWanted = false;
+
+  // Small bounded unified diff for wire previews: display only, the ledger
+  // stays authoritative — same discipline as the TS surface's unifiedDiff.
+  // O(n*m) Myers over lines, bounded because workspace documents cap at
+  // 256 KB per file and previews cut at 200 lines / 16 KB regardless.
+  const previewDiff = (
+    before: string | null,
+    after: string | null,
+  ): { diff: readonly string[]; truncated: boolean } => {
+    const a = (before ?? "").split("\n");
+    const b = (after ?? "").split("\n");
+    // Simple LCS over lines. Document sizes are workspace-bounded; the
+    // preview path only ever diffs before/after pairs the workspace itself
+    // already holds in memory.
+    const rows = a.length + 1;
+    const cols = b.length + 1;
+    const table = new Uint32Array(rows * cols);
+    for (let i = a.length - 1; i >= 0; i -= 1)
+      for (let j = b.length - 1; j >= 0; j -= 1)
+        table[i * cols + j] =
+          a[i] === b[j]
+            ? table[(i + 1) * cols + j + 1]! + 1
+            : Math.max(table[(i + 1) * cols + j]!, table[i * cols + j + 1]!);
+    const ops: string[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        ops.push(` ${a[i]!}`);
+        i += 1;
+        j += 1;
+      } else if (table[(i + 1) * cols + j]! >= table[i * cols + j + 1]!) {
+        ops.push(`-${a[i]!}`);
+        i += 1;
+      } else {
+        ops.push(`+${b[j]!}`);
+        j += 1;
+      }
+    }
+    while (i < a.length) {
+      ops.push(`-${a[i]!}`);
+      i += 1;
+    }
+    while (j < b.length) {
+      ops.push(`+${b[j]!}`);
+      j += 1;
+    }
+    if (ops.every((op) => op.startsWith(" ")))
+      return { diff: ["No changes."], truncated: false };
+    // Collapse unchanged runs to 2 lines of context on each side of a change
+    // so previews stay panel-sized even when the documents are large.
+    const out: string[] = [];
+    let index = 0;
+    while (index < ops.length) {
+      if (ops[index]!.startsWith(" ")) {
+        let runEnd = index;
+        while (runEnd < ops.length && ops[runEnd]!.startsWith(" ")) runEnd += 1;
+        const keepHead = index === 0 ? 0 : 2;
+        const keepTail = runEnd === ops.length ? 0 : 2;
+        const head = ops.slice(index, index + keepHead);
+        const tail = ops.slice(Math.max(index + keepHead, runEnd - keepTail), runEnd);
+        if (index + keepHead < runEnd - keepTail && runEnd !== ops.length && index !== 0)
+          out.push("@@");
+        out.push(...head, ...tail);
+        index = runEnd;
+      } else {
+        out.push(ops[index]!);
+        index += 1;
+      }
+    }
+    let truncated = false;
+    let lines = out;
+    if (lines.length > DOCUMENTS_DIFF_MAX_LINES) {
+      lines = lines.slice(0, DOCUMENTS_DIFF_MAX_LINES);
+      truncated = true;
+    }
+    let bytes = 0;
+    const sized: string[] = [];
+    for (const line of lines) {
+      bytes += line.length + 1;
+      if (bytes > DOCUMENTS_DIFF_MAX_BYTES) {
+        truncated = true;
+        break;
+      }
+      sized.push(line);
+    }
+    if (truncated)
+      sized.push("... diff preview truncated at the wire bound — full content stays in the workspace, never on the wire");
+    return { diff: sized, truncated };
+  };
+
+  type WorkspaceRead = NonNullable<ReturnType<NonNullable<typeof app.workspace>>>;
+
+  const documentsSessionKey = (sessionId: string, workspace: WorkspaceRead): string =>
+    `${sessionId}:${workspace.operations.length}:${workspace.operations.at(-1)?.id ?? "empty"}`;
+
+  const refreshDocuments = (sessionId: string, workspace: WorkspaceRead) => {
+    if (documentsRefreshRunning) {
+      documentsRefreshWanted = true;
+      return;
+    }
+    documentsRefreshRunning = true;
+    const key = documentsSessionKey(sessionId, workspace);
+    const operations = [...workspace.operations];
+    const previewTargets = operations.slice(-DOCUMENTS_DIFF_PREVIEW_COUNT);
+    documentsRefreshTail = documentsRefreshTail
+      .then(async () => {
+        const diffs = new Map<string, {
+          readonly diff: readonly string[];
+          readonly truncated: boolean;
+        }>();
+        for (const operation of previewTargets) {
+          try {
+            diffs.set(operation.id, previewDiff(operation.before, operation.after));
+          } catch {
+            // A preview that cannot be computed rides metadata-only rather
+            // than failing the panel: absence of diff is the honest state.
+          }
+        }
+        if (closed) return;
+        documentsDiffCache = diffs;
+        documentsDiffKey = key;
+        documentsRefreshRunning = false;
+        if (documentsRefreshWanted) {
+          documentsRefreshWanted = false;
+          const current = documentsWorkspace();
+          if (current) refreshDocuments(current.sessionId, current.workspace);
+          return;
+        }
+        publish();
+      })
+      .catch(() => {
+        documentsRefreshRunning = false;
+      });
+  };
+
+  const documentsWorkspace = () => {
+    if (typeof app.workspace !== "function") return undefined;
+    const sessionId = projectedSessionId();
+    if (sessionId === undefined) return undefined;
+    let workspace: WorkspaceRead;
+    try {
+      workspace = app.workspace(sessionId);
+    } catch {
+      return undefined;
+    }
+    return { sessionId, workspace };
+  };
+
+  const documentsWire = (): TuiDocumentsPanel | undefined => {
+    const current = documentsWorkspace();
+    if (current === undefined) return undefined;
+    const { sessionId, workspace } = current;
+    const key = documentsSessionKey(sessionId, workspace);
+    if (documentsDiffKey !== key) return undefined;
+    const undone = new Set(
+      workspace.operations.flatMap((operation) =>
+        operation.undoes ? [operation.undoes] : [],
+      ),
+    );
+    return {
+      sessionId,
+      workspace: app.allViews().find((view) => view.id === sessionId)?.workspace ?? "",
+      files: Object.entries(workspace.files).map(([path, content]) => ({
+        path,
+        bytes: Buffer.byteLength(content, "utf8"),
+        digestShort: createHash("sha256")
+          .update(content, "utf8")
+          .digest("hex")
+          .slice(0, 12),
+      })),
+      operations: workspace.operations.map((operation) => {
+        const settled = operation.kind === "undo" || undone.has(operation.id);
+        const cached = documentsDiffCache.get(operation.id);
+        return {
+          id: operation.id,
+          kind: operation.kind,
+          path: operation.path,
+          at: operation.at,
+          digestShort: operation.digest.slice(0, 12),
+          ...(operation.undoes === undefined ? {} : { undoes: operation.undoes }),
+          recoverable: settled
+            ? operation.kind === "undo"
+              ? ("already-undone" as const)
+              : ("kept" as const)
+            : ("recoverable" as const),
+          ...(cached === undefined
+            ? {}
+            : {
+                diff: cached.diff,
+                ...(cached.truncated ? { diffTruncated: true } : {}),
+              }),
+        };
+      }),
+    };
+  };
+
+  const snapshotFor = (): TuiSnapshot => {
+    // Computed once per snapshot: the documents wire walk hashes every file,
+    // and a double invocation would pay that twice per publish.
+    const documents = documentsWire();
+    return tuiSnapshotFromWorkbench(app, {
       sessionId: projectedSessionId(),
       provider: providerStatus(app, options.provider),
       ...(options.palette === undefined ? {} : { palette: options.palette }),
@@ -533,7 +777,9 @@ export function createTuiTransportServer(
         : { modelCatalog: catalogWire() }),
       ...(usageWire() === undefined ? {} : { usagePanel: usageWire() }),
       ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
+      ...(documents === undefined ? {} : { documents }),
     });
+  };
 
   // Incremental streaming state. The invariant: the client has either a full
   // snapshot newer than every mutation the server knows about, or a snapshot
@@ -549,6 +795,7 @@ export function createTuiTransportServer(
   let lastOfferJson = "unset";
   let lastUsagePanelJson = "unset";
   let lastLedgerJson = "unset";
+  let lastDocumentsJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -565,6 +812,7 @@ export function createTuiTransportServer(
     lastOfferJson = JSON.stringify(snapshot.projectOffer ?? null);
     lastUsagePanelJson = JSON.stringify(snapshot.usagePanel ?? null);
     lastLedgerJson = JSON.stringify(snapshot.ledger ?? null);
+    lastDocumentsJson = JSON.stringify(snapshot.documents ?? null);
   };
 
   const publish = () => {
@@ -574,6 +822,18 @@ export function createTuiTransportServer(
     // moved. The refresh completion publishes again, so the wire converges
     // exactly like the TypeScript surface's revision-checked cache.
     if (ledgerStale()) refreshLedger();
+    // Same invalidation point for the documents surface: the workspace
+    // operation log is read synchronously, but the diff previews are not
+    // free, so a changed key kicks the async preview refresh and the panel
+    // rides the republish when it lands.
+    {
+      const current = documentsWorkspace();
+      if (
+        current !== undefined &&
+        documentsDiffKey !== documentsSessionKey(current.sessionId, current.workspace)
+      )
+        refreshDocuments(current.sessionId, current.workspace);
+    }
     let snapshot: TuiSnapshot;
     try {
       snapshot = snapshotFor();
@@ -618,6 +878,15 @@ export function createTuiTransportServer(
         // there is no granular ledger event: the chains are snapshot-only,
         // so a change — including the verification-pending absence window —
         // republishes the full snapshot, same discipline as the usage panel.
+        publishFull(snapshot);
+        return;
+      }
+
+      const documentsJson = JSON.stringify(snapshot.documents ?? null);
+      if (documentsJson !== lastDocumentsJson) {
+        // Workspace operations arrive mid-session through document edits;
+        // there is no granular documents event, so a change republishes the
+        // full snapshot — same discipline as usage and ledger.
         publishFull(snapshot);
         return;
       }

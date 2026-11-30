@@ -195,6 +195,50 @@ pub struct WireLedgerChain {
     pub key_error: Option<String>,
 }
 
+/// One managed document row: path, size and short digest. Content never
+/// crosses the wire in the files list; diffs ride the operation rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDocumentFile {
+    pub path: String,
+    pub bytes: u64,
+    pub digest_short: String,
+}
+
+/// One workspace operation as the wire carries it: mutation metadata plus,
+/// for the newest operations, a bounded unified diff preview. before/after
+/// content never crosses raw — only through the bounded diff rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDocumentOperation {
+    pub id: String,
+    pub kind: String,
+    pub path: String,
+    pub at: String,
+    pub digest_short: String,
+    pub undoes: Option<String>,
+    /// Server-derived recovery state mirroring recoveryRows semantics.
+    pub recoverable: String,
+    /// Bounded diff rows; absent means not previewed, never empty diff.
+    pub diff: Option<Vec<String>>,
+    pub diff_truncated: Option<bool>,
+}
+
+/// The operator documents surface: managed workspace documents and their
+/// operation history for the projected session. Session-scoped like the
+/// usage panel — a session change drops it.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDocumentsPanel {
+    pub session_id: Option<String>,
+    pub workspace: String,
+    pub files: Vec<WireDocumentFile>,
+    pub operations: Vec<WireDocumentOperation>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -224,6 +268,10 @@ pub struct WireSnapshot {
     /// chains or verification is pending — never fabricated rows.
     #[serde(rename = "ledger")]
     pub ledger: Option<Vec<WireLedgerChain>>,
+    /// Session-scoped documents surface; absent when the server does not
+    /// project one or diff previews are still computing.
+    #[serde(rename = "documents")]
+    pub documents: Option<WireDocumentsPanel>,
 }
 
 // ---------------------------------------------------------------------------

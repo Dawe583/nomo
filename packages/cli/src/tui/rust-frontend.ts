@@ -54,6 +54,7 @@ const RUST_PALETTE = [
   ["cost", "Token usage and cost"],
   ["usage", "Model usage"],
   ["ledger", "Ledger chain evidence"],
+  ["documents", "Workspace documents and operations"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {
