@@ -7,6 +7,11 @@ Apple 1.0.1 release planning and exact evidence now live in
 `docs/RELEASE-1.0.1-MATRIX.md`. This 0.1.0 development/npm runbook remains
 historical; it does not certify a Mac App Store or native iOS release.
 
+The current GitHub Packages CLI path is documented in
+`docs/GITHUB-PACKAGES.md`. It publishes a separately bundled `@dawe583/nomo`
+artifact from the private `@nomo/cli` workspace package. The package has not
+been published.
+
 ## Status and version policy
 
 0.1.0 is a coherent development release, not an npm publication or a production
@@ -97,22 +102,20 @@ Wave 5 source status, pending integrated verification:
 
 ## Blocks public release
 
-1. **npm organization and credential.** Confirm ownership of the `@void` scope
-   and choose a scoped publish token or trusted publishing identity. No npm
-   credential has been verified here. Never put tokens in a manifest, shell
-   transcript, log, test, or release document.
-2. **Hosted publish workflow retired.** Do not create or rely on a publishing
-   workflow. Keep packages private until the owner approves a local publication
-   procedure with an explicit package allowlist, protected human approval,
-   provenance and a clean install test. Local verification does not itself
-   authorize publication.
-3. **Installable artifacts.** Current exports point to TypeScript source and
-   several modules use relative imports across package directories. Node does
-   not strip TypeScript inside `node_modules`, and a separately packed package
-   cannot assume its sibling source tree exists. Define and test a compiled or
-   bundled distribution before npm publication. Include policy pack YAML,
-   registry disclaimers, license text, and required runtime assets. Root bin
-   mappings only expose development entrypoints; they do not solve this.
+1. **npmjs.org publication remains separate.** No npmjs.org scope or credential
+   is configured. Never put tokens in a manifest, shell transcript, log, test,
+   or release document. GitHub Packages uses the repository `GITHUB_TOKEN` in
+   its manually dispatched workflow; that workflow has not been run.
+2. **Hosted npmjs publish workflow retired.** The separate GitHub Packages
+   workflow publishes only when manually dispatched from `main`; tags and
+   GitHub Releases do not trigger it. The owner must dispatch it to publish.
+3. **Installable CLI artifact prepared, consumer install unverified.**
+   `scripts/src/package-github-cli.mjs` bundles the CLI as `@dawe583/nomo` with
+   its runtime dependencies, license and required runtime assets. A local
+   `npm pack --dry-run` and `nomo --version`/`--help` checks passed, but no
+   clean external install or publication was performed. GitHub creates the
+   first package as private; the owner must change visibility to public for
+   public distribution.
 4. **Real-service e2e.** Use a service machine with disposable Postgres and
    S3-compatible storage. Prove direct versus proxied transcripts, an R3 hold
    cancelled before any write, an inverse with exact before/after comparison,
@@ -125,10 +128,11 @@ Wave 5 source status, pending integrated verification:
    evidence must be gathered through the local checks and release-specific
    evidence described in this runbook. A local pass does not prove behavior on
    a clean machine or another operating system.
-6. **WP-15 delivery evidence.** A published `@nomo/cli` version, clean-machine
-   quickstart under five minutes, Docker image, and MCP registry listing still
-   require release evidence. The WP-15 exit is not complete just because the
-   source and metadata are present.
+6. **WP-15 distribution evidence.** The GitHub Packages path targets
+   `@dawe583/nomo`; it does not satisfy the MCP Registry's npmjs.org-only
+   package requirement. A separate npmjs.org package and MCP Registry listing
+   remain distinct work. A clean-machine quickstart, Docker image, and registry
+   listing still require release evidence; metadata alone does not close WP-15.
 8. **Apple signing and notarization.** Local macOS builds are ad-hoc signed
    for bundle integrity only, not Apple notarization. Public distribution
    needs a paid Apple Developer identity: Developer ID certificate,
@@ -175,8 +179,9 @@ Wave 5 source status, pending integrated verification:
     cannot close these cases.
 7. **Security and licensing signoff.** Resolve release-blocking findings in
    `packages/security-notes.md` after the wave 5 adversarial review. In
-   particular, unclassified calls permitted by broad allow rules remain a
-   blocker. Agent-provided blast radius was removed on 11 September 2026,
+   particular, S07 now refuses unclassified calls under broad allow rules.
+   Release verification must rerun the shared policy and proxy regressions
+   on the candidate revision. Agent-provided blast radius was removed on 11 September 2026,
    with regression tests for missing, failed and invalid probes; hash-only views labeled verified are closed
    for the control plane, which now distinguishes chain integrity from
    signature-checked verification and never reports verified without a
@@ -230,11 +235,11 @@ verification run.
    intended public package. Inspect every file. Install the resulting tarballs
    in a clean external directory, without workspace symlinks, and run both
    bins, policy pack loading, and the five-minute first-hold quickstart.
-7. Obtain human approval for publishing, confirm npm identity without exposing
-   credentials, run the approved local checks, and publish only reviewed
-   artifacts. Verify the published version with `npm view @nomo/cli version`.
-   Record the tag, commit, artifact digests and provenance. This runbook does not
-   authorize publication or create a hosted workflow.
+7. Publishing requires an explicit owner action: dispatch the workflow from
+   `main` after reviewing the version and artifact. The current task prepared
+   the workflow but did not publish. Verify the package version in GitHub
+   Packages and record the commit and artifact digest. This historical runbook
+   does not trigger publication automatically.
 
 ### What the packaging gate now executes
 

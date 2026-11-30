@@ -1772,3 +1772,21 @@ state, so it goes first.
 **Rollback.** Revert the ladder constant and the label rule; this decision
 stays unless a mode chip is wanted, in which case remove the status-row pill
 first.
+
+## GitHub Packages CLI identity, 2026-11-30
+
+**Decision.** Prepare an installable NOMO CLI package in GitHub Packages while
+the GitHub namespace `nomo` is unavailable.
+
+**Choice.** Keep the internal workspace package named `@nomo/cli`. Build a
+standalone distribution named `@dawe583/nomo`, matching the existing GitHub
+repository owner. The artifact bundles workspace code and keeps its runtime
+dependencies in the published manifest. Publish only through the manual
+`workflow_dispatch` workflow with the repository `GITHUB_TOKEN`; do not publish
+automatically on tags or releases. GitHub creates the first package as private.
+Its owner changes visibility to public after the first publish if public
+distribution is intended.
+
+**Compatibility.** This does not claim or reserve the `@nomo` GitHub namespace,
+rename internal workspace packages, or publish to npmjs.org. Moving to a future
+`@nomo` package name requires a separate, explicit package migration.

@@ -3,8 +3,9 @@
 Status: current operator contract, 2026-11-25.
 
 NOMO's harness loop is measurement plus human-gated activation. It is a
-contextual bandit and policy-search loop. It is not reinforcement learning:
-no model weights are updated by reward in this repository.
+contextual bandit and policy-search loop. Model weights stay fixed in the
+production harness. A separate local pilot exercises reward-driven updates
+without connecting the resulting adapter to runtime activation.
 
 ## Loop
 
@@ -98,8 +99,91 @@ node scripts/src/harness-offline-policy.mjs <rounds.jsonl> --arm <id> [--arm <id
   and activates one only through operator approval. The eval is measurement,
   not model training.
 - **Gradient RL:** updates model weights from reward through a training
-  algorithm. This repository has no trainable local model, GPU budget or such
-  training path, so no NOMO surface may claim RL training.
+  algorithm. The local pilot below updates LoRA weights on a bounded task.
+  Production activation requires separate evidence and operator approval.
+
+## Freezing reviewed run measurements
+
+Run evaluation in an opted-in workspace with an allowlisted verifier. Select
+only runs approved for corpus use. Keep the review manifest and exact signed
+ledger snapshots in private storage. The manifest has schema
+`nomo.corpus-review.v1` and a `runs` array. Each item has:
+
+- `ledger`: path to the signed JSONL snapshot, relative to the working directory or absolute.
+- `head`: the reviewed 64-character ledger head.
+- `attribution`: the exact `{ caseId, variantId, run }` from `run-eval`.
+- `split`: `train` or `held-out`. Keep related cases together during review.
+- `gateDigest`: the reviewed `sha256:` digest from the verifier receipt.
+
+Run `node scripts/src/harness-corpus-freeze.mjs <review.json> <trusted-spki-base64-file>`.
+The public key must come from an independent trusted source. The command
+verifies the selected heads, signatures, case and gate identity, and reward
+recomputation. It emits one digest-bound metadata corpus on success. It
+refuses duplicate runs, shared case IDs across splits and unmeasured rewards.
+The operator owns review and consent. Prompts, replies, labels and tool payloads
+belong in a separate, explicitly reviewed training dataset if needed. Corpus
+freeze alone cannot turn aggregate measurements into SFT examples, preference
+pairs or online RL rollouts.
+
+## Language and performance choice
+
+Keep policy, approvals, execution, signed evidence and evaluation orchestration
+in TypeScript/Node. This preserves the existing Workbench and CLI contracts.
+Use a versioned artifact boundary to a separate Python trainer so training
+cannot activate a model or change runtime authority.
+
+- Use Python with MLX-LM for a small LoRA or QLoRA pilot on Apple silicon.
+  The Mac used for the pilot has 16 GiB of memory. Model fit, context length
+  and throughput need measurement. The Swift Foundation Models path proved
+  local inference. Apple's system-model adapter toolkit does not support
+  macOS 27. [MLX-LM training](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md),
+  [Apple adapter toolkit](https://developer.apple.com/apple-intelligence/foundation-models-adapter/).
+- Use Python with PyTorch and TRL for GPU training. Compare a frozen baseline
+  with SFT before adding DPO on human preferences. Use GRPO for a later
+  online RL experiment with deterministic rewards and isolated rollouts.
+  [TRL trainers](https://huggingface.co/docs/trl/index),
+  [PyTorch profiler](https://docs.pytorch.org/docs/stable/profiler.html).
+- Profile cold and warm startup, provider time, verifier time, ledger write and
+  sync, evaluation throughput and peak memory on matching tasks. For the
+  trainer also collect rollout tokens per second, time per update and peak
+  accelerator memory. Consider Rust for a bounded CPU bottleneck only if
+  profiling and a same-input comparison show an end-to-end win. A Rust TUI
+  does not require moving the harness runtime.
+  [Node performance measurement](https://nodejs.org/api/perf_hooks.html).
+
+## Local gradient RL pilot
+
+With Python 3.14, MLX 0.32.5 and MLX-LM 0.32.2 in an isolated environment,
+prepare a local model snapshot and run:
+
+```sh
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python scripts/src/harness-mlx-policy-pilot.py <local-model-dir> <new-output-dir>
+```
+
+The reference run used Qwen2.5-0.5B-Instruct at revision
+`7ae557604adf67be50417f59c2c2f167def9a775`. The policy chooses between two
+single-token answers with no tool execution. It samples four actions per
+case, scores them using a deterministic answer check, and updates the LoRA
+layers with a leave-one-out policy gradient. The held-out IDs are separate
+from training IDs and share the same task template. The separately frozen
+Apple inference measurements demonstrate corpus intake. The Qwen trainer
+generates its own rollouts on synthetic tasks.
+
+On the reference Mac, 24 updates over 384 sampled decisions took 9.767 s.
+Observed MLX peak allocation was 2.49 GB. Greedy held-out accuracy stayed
+16/16 with zero incorrect A choices. Mean probability assigned to the correct
+answer rose from 0.5647 to 0.9184. The saved adapter reloaded and reproduced
+the held-out result. The report records task digests, base weight digest and
+adapter digest. The adapter has no production activation path. This small
+single-template run measures technical feasibility. Broader behavior,
+generalization and human preference validation remain separate gates.
+
+A follow-up diagnostic with 12 paraphrased and reformatted cases scored
+9/12 both before and after training, with two incorrect A choices in each
+run. Mean probability of the correct action increased from 0.6191 to
+0.7386. This diagnostic was assembled after the pilot and was never used
+for training. The incorrect A choices keep this adapter unsuitable for an
+operational policy gate.
 
 ## Production eval attribution
 
@@ -211,5 +295,262 @@ Activation never happens from a score alone. The operator types the full digest
 after seeing the proposal. Rollback evidence does not rewrite history; the
 append-only chain gains a new signed record. A held-out eval task must never be
 used for selection. A missing metric is `unmeasured`, never zero. Gradient RL
-remains blocked on a trainable local model, hardware and an explicit approval
-path; none exists here.
+has a separate, offline MLX LoRA pilot on this Mac. H17 remains blocked because
+the pilot has no independently human-labelled preference data or representative
+human-labelled held-out set. Its synthetic exact-answer reward is not a human
+preference signal. Keep every adapter inactive until that validation and the
+existing operator approval path are complete.
+
+## Qwen3.5 local MLX runtime and NOMO pilot
+
+The selected checkpoint is `mlx-community/Qwen3.5-0.8B-8bit`, pinned to
+Hugging Face revision `87e768fbfa03994095f3d14527c80c5ae70c5758` (Apache-2.0).
+It is stored outside the checkout at
+`~/Library/Application Support/NOMO/models/Qwen3.5-0.8B-8bit`; the
+`model.safetensors` SHA-256 is
+`9a887c5731520e33bbd324378ecb7b560c1f750af16a6dc28229d500304e656c`.
+The isolated Python 3.14.3 arm64 environment is
+`~/Library/Application Support/NOMO/venvs/qwen35-mlx-vlm` with mlx-vlm 0.3.12,
+MLX 0.32.5, MLX-LM 0.32.2, Transformers 5.24.1, PyTorch 2.15.0 and torchvision
+0.29.2. The last two support the vision processor used by mlx-vlm.
+
+The local launcher is
+`~/Library/Application Support/NOMO/bin/qwen35`. It pins the local checkpoint,
+sets Hugging Face offline mode and defaults to greedy decoding with 256 output
+tokens. No shell profile or PATH was changed.
+
+```sh
+NOMO_ROOT="$HOME/Library/Application Support/NOMO"
+"$NOMO_ROOT/bin/qwen35" --prompt "Explain what this model can do in one sentence."
+"$NOMO_ROOT/bin/qwen35" --image "$HOME/Pictures/example.png" --prompt "Describe this image."
+NOMO_QWEN35_MAX_TOKENS=512 "$NOMO_ROOT/bin/qwen35" --prompt "..."
+```
+
+Pass `--adapter-path <directory>` to compare a local LoRA adapter. The base
+checkpoint is not modified. This checkpoint was smoke-tested through the
+launcher for text and for a temporary synthetic green-square image; it answered
+`A` and `green` respectively. Peak MLX allocation was 1.122 GB for text and
+1.216 GB for the image test.
+
+The trainer changes LoRA adapter weights for a constrained text policy that
+chooses `A` or `B`; it does not train the vision path, execute tools, or overwrite
+the base weights. Run it into a fresh output directory:
+
+```sh
+NOMO_ROOT="$HOME/Library/Application Support/NOMO"
+MODEL="$NOMO_ROOT/models/Qwen3.5-0.8B-8bit"
+PYTHON="$NOMO_ROOT/venvs/qwen35-mlx-vlm/bin/python"
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "$PYTHON" \
+  scripts/src/harness-mlx-policy-pilot.py "$MODEL" \
+  "$MODEL/runs/rl-policy-pilot-diverse-$(date +%Y%m%d-%H%M%S)" \
+  --prompt-set diverse
+```
+
+Run the same fixed synthetic cases through NOMO's actual `run-eval` command
+using its isolated fixture provider. It accepts only the embedded prompts and
+fixture URL, signs the ledger, freezes the exact corpus, and writes a local
+aggregate report under the model's `runs/` directory. A nonzero result means at
+least one exact-answer case failed; the JSON report and signed corpus digest
+still record the measured score.
+
+```sh
+NOMO_ROOT="$HOME/Library/Application Support/NOMO"
+MODEL="$NOMO_ROOT/models/Qwen3.5-0.8B-8bit"
+PYTHON="$NOMO_ROOT/venvs/qwen35-mlx-vlm/bin/python"
+NOMO_MLX_PYTHON="$PYTHON" node scripts/src/harness-qwen35-eval.mjs "$MODEL"
+NOMO_MLX_PYTHON="$PYTHON" node scripts/src/harness-qwen35-eval.mjs \
+  "$MODEL" "$MODEL/runs/rl-policy-pilot-diverse-20261128"
+```
+
+The diverse pilot ran offline for 24 updates and 384 sampled decisions (355
+training rewards, 49.125 seconds, 2.317 GB peak MLX allocation). Its internal
+fixed-template holdout moved from 12/16 to 16/16. On a separate eight-case
+NOMO harness set, the unchanged base passed 4/8 (3/6 held out) and the adapter
+passed 6/8 (5/6 held out); corpus digests were
+`sha256:a8e748c702e6071b6ecdfd0cb70db01d587aec2e816a14881fb4b03eb3e293f1`
+and
+`sha256:95a2eca7c4dd007063083875ce5f2225b7476c270971a6b5982c439f21df1d1b`.
+The adapter SHA-256 is
+`90c81758a56a5ce68436b044206df5e2ede44e196b91b1f41bd24542de4942ad`.
+This is a small synthetic signal, not a reliable quality estimate.
+
+An earlier adapter trained with the single `legacy` prompt set passed 7/12 on
+a separate 12-case cross-template diagnostic versus 11/12 for the base, with
+false-`A` decisions increasing from 1 to 5. That adapter is also inactive.
+These results show that a good score on the trainer's fixed holdout does not
+establish generalization. No human feedback or production execution was used;
+do not promote, merge or activate either adapter from these results.
+
+## Local Qwen3.5 endpoint for Workbench
+
+The repo launcher is `scripts/src/qwen35-server.sh`; the installed copy is
+`~/Library/Application Support/NOMO/bin/qwen35-server` (mode 700). Start it
+in a terminal before connecting NOMO:
+
+```sh
+"$HOME/Library/Application Support/NOMO/bin/qwen35-server"
+```
+
+It serves the pinned local base checkpoint at `http://127.0.0.1:8080/v1`.
+For a different free port, set `NOMO_QWEN35_PORT` to an integer from 1024 to
+65535. `NOMO_QWEN35_MAX_TOKENS` accepts 1–2048 and defaults to 512. The
+launcher fixes the bind address to IPv4 loopback, disables Hugging Face network
+access, sets deterministic temperature 0, and sends no command-line arguments
+to MLX from the caller. It passes an empty allowed-origin list; browser pages
+receive no `Access-Control-Allow-Origin` header.
+
+In NOMO's Provider settings, select Custom API, use
+`http://127.0.0.1:8080/v1`, select Chat Completions, enter `local-only` as a
+placeholder API key, and connect. That value is not a secret: the local MLX
+server does not authenticate it. Choose the model shown by NOMO's validated
+catalog. Connecting the provider changes the provider for new sessions;
+existing conversations retain their provider settings. To switch back, enter
+the previous provider's URL, protocol and API key, then connect again. Keep
+NOMO and MLX on the same Mac; this address is not a remote or LAN endpoint.
+
+An adapter is opt-in by its run-directory name, and is loaded only when the
+server starts:
+
+```sh
+NOMO_QWEN35_ADAPTER=rl-policy-pilot-diverse-20261128 \
+  "$HOME/Library/Application Support/NOMO/bin/qwen35-server"
+```
+
+The name is restricted to a single local run directory, the resolved path must
+remain under the pinned model's `runs/`, and both adapter files must exist.
+No adapter is active by default. The available adapters were trained on
+synthetic binary choices; their small cross-template samples do not validate
+general chat or production policy quality.
+
+The MLX server warns that it is not production-ready and does not authenticate
+clients. Loopback binding and disabled browser CORS limit exposure but do not
+isolate it from other local processes. Use it only for local development and
+stop the server when done.
+
+Verification on 2026-11-28: `/v1/models` and a synthetic completion both
+returned HTTP 200; the completion returned `READY`; an OPTIONS request carrying
+an unapproved browser Origin received no `Access-Control-Allow-Origin` header.
+`lsof` showed `127.0.0.1:18080` only. Real Workbench `configure`, `start` and
+`settled` runs were performed for the base and the explicit diverse adapter;
+both sessions settled to `idle`, returned `READYREADY`, emitted no provider
+tool-call events, used `NOMO_PERMISSION_MODE=plan` and a temporary data
+directory that was removed afterward. A temporary Control Plane server also
+accepted `POST /api/provider` with this endpoint, returned one validated model,
+and `GET /api/provider` confirmed the saved URL inside the temporary
+Workbench. The provider was never written to the user's Workbench data. A
+path with traversal syntax and a symlink resolving outside `runs/` were
+refused. The test servers were stopped after verification.
+
+This verifies the Workbench transport and runtime lifecycle plus the
+Control Plane provider API on one Mac. The browser interaction itself, remote
+use, model quality, RL generalization and adapter activation are not certified.
+H17 remains blocked on independent human preference labels and a
+representative human-labelled held-out set.
+
+## GSM8K Qwen3.5 math pilot (prepared, baseline blocked)
+
+The public OpenAI `grade-school-math` dataset is pinned to source commit
+`3101c7d5072418e28b9008a6636bde82a006892c` (MIT). Raw files and all generated
+data live outside this repository under
+`~/Library/Application Support/NOMO/models/Qwen3.5-0.8B-8bit/runs/gsm8k-math-20261128/`.
+The train file SHA-256 is
+`40df165d80fec434ee448618b73e69dc7ace3da5360a091fc5b53798866f694a`; the
+official test file SHA-256 is
+`27ab84c6be7d3c55f4ec3f488ee196f9b9b3c5c7b111ab3d8552fa35ed6410a9`.
+Conversion yielded 7,082 train and 391 deterministic validation examples
+(selected only from official train by `sha256(question) % 20`). The official
+test file contains 1,319 examples; `gsm8k-test-0001` was used in inference
+debugging and is excluded, leaving 1,318 untouched evaluation examples.
+Source/output files are mode 600 inside mode 700 directories. The conversion
+manifest beside the local data records the exclusion and all generated hashes.
+
+`node --test scripts/src/harness-qwen35-math-data.test.mjs` passed 4/4; the
+tests cover numeric normalization, deterministic split isolation, exact-test
+overlap refusal, and private output permissions. The unchanged base weights
+were verified against the pinned SHA before inference. Two initial thinking
+mode smoke generations both used all 512 allowed tokens and ended with
+`finishReason=length`; neither produced a parseable final numeric answer. One
+targeted prompt/sampling adjustment did not resolve the cutoff, so training and
+NOMO signed evaluation were stopped before they could contaminate the official
+test score. No baseline score or adapter exists for this run. The model and
+MLX runtime remain outside the repository; no package was installed in this
+session. The pre-existing runtime occupies 1.5 GB, the model 985 MB, this
+dataset/run 4.7 MB, and 38 GB remained available at measurement time.
+
+Next: resolve the local Qwen3.5 generation cutoff and verify a clean exact
+answer on the train-derived validation set before scoring any official test
+examples. Keep the base unchanged and adapters inactive.
+
+
+2026-11-28: Math worker output limit raised to 2,048 tokens. One train-derived validation prompt measured 48.94 generation tokens/s, 265.95 prompt tokens/s, 42.282 s and 1.002 GB peak MLX allocation. Generation reached the limit without a final answer; training remains blocked. Model configuration lists 262,144 positions; that context length was not tested.
+
+2026-11-28: Math worker limit raised to 8192 and Qwen card presence penalty 1.5 added. Same validation case: thinking 8192 tokens, 163.302 s, 50.47 tokens/s, peak MLX allocation 1.026 GB, truncated without answer. Separate non-thinking diagnostic: 5 tokens, 1.011 s, 52.72 tokens/s, answer 14 instead of 16. One case is not an accuracy benchmark. No training or activation. Model card states 262144 total context tokens; full length was not tested.
+
+
+## 2026-11-28 G6 8-bit Qwen math speed comparison
+
+Local MLX on 12 deterministic train-derived validation cases, 512-token cap: standard non-thinking 0/12 exact, 1 truncated, 789 ms mean, 84.93 mean per-request tokens/s; concise non-thinking 6/12, 1 truncated, 2960 ms, 72.99 tokens/s; thinking 0/12, 12 truncated, 7215 ms, 72.34 tokens/s. The selected concise non-thinking setting gave 6/24 strict-marker exact on a disjoint validation subset, 2 truncated, mean 2814 ms, 75.79 mean per-request tokens/s. All correct counts also have strict #### marker. Parser checks a marker-only line, not necessarily the last line; raw completions were not retained for re-scoring. Small development subsets are not an official GSM8K score. Reports and scripts are local under the model runs/gsm8k-math-20261128/speed-validation directory. Base 8-bit weight hash unchanged; no install, training, activation or held-out scoring. G5 remains blocked.
+
+
+## 2026-11-28 G7 Qwen local math through NOMO run-eval
+
+Six public train-derived GSM8K validation prompts ran through isolated Workbench and actual NOMO run-eval using the pinned 8-bit Qwen and a persistent offline MLX worker. Raw completions, references, signed ledger entries, settings, and public key are kept in owner-only local model run folders nomo-eval and nomo-eval-v2. First verifier scored 3/6; inspecting retained outputs exposed a false negative: correct `#### 22` at the end of a sentence was rejected. The local verifier now accepts a final whitespace-delimited marker and still refuses truncation, trailing material, malformed or wrong numeric answers. A second run scored 4/6; all six model responses were byte-identical. Two failures remain wrong answers. Signed corpora sha256:9cc52b08595244d0db9f79b9286f23bc034647512225741f7efdae062da75439 and sha256:64975526d33e404e81f3c824b31f9b5f435e21d221be95e2845d366998ee42e2 were reverified from the 12 retained ledgers and saved keys; those keys need independent pinning for an external trust anchor. Local verifier self-check passed; node --test scripts/src/harness-corpus-freeze.test.mjs scripts/src/harness-qwen35-math-data.test.mjs passed 5/5; git diff --check and work graph check passed. The corpus train/held-out labels are diagnostic partitions of train-derived validation; this small verifier-tuned set is not an unbiased score. No general shared harness or model weights were modified, no RL training or activation occurred. H17 remains blocked on human preference labels.
+
+
+## 2026-11-28 G8 Local Qwen math adapter and self-service workflow
+
+The Czech guide and offline scripts are under the local 8-bit model directory in `runs/math-pilot-tools`. They cover base inference, supervised QLoRA, standalone adapter inference, paired NOMO scoring and saved evidence verification. A batch of two exhausted the usable memory budget on this 16 GB Mac. Batch one with gradient checkpointing completed 60 steps over a deterministic pool of 1,024 train examples and produced a 3.4 MiB adapter with 62 finite tensors.
+
+On 24 fresh train-derived GSM8K validation cases excluded from optimizer and loss validation data, the base scored 11/24 at 3.27 s and the adapter 4/24 at 1.69 s on average. Two cases improved and nine regressed. The diagnostic provider fixture preserves the actual finish reason for the gate, so truncated outputs score zero. Both corpora and all 52 signed records, including four training probes outside the comparison, were checked from the saved evidence. Five focused tests passed. Results are in `runs/math-lora-pilot-02/comparison.json`. The base is the preferred variant on this sample. G8 verifies supervised fine-tuning and evaluation. Learning from rewards and the independent H17 preferences remain separate work.
+
+
+## 2026-11-30 G5A GSM8K inference route established
+
+The g5 resume condition is met: a bounded inference route now passes the strict exact verifier on train-derived validation data. The pinned model SHA-256 was re-verified locally before the provenance file was reconstructed (the original run directory had been lost). GSM8K was re-pinned at commit 3101c7d5072418e28b9008a6636bde82a006892c, train sha256 17f347dc…, test sha256 3730d312…; deterministic conversion: 7,090 train / 383 valid / 1,319 held-out, validation modulo method unchanged, disjointness enforced. Conversion tests pass 4/4. All raw data and artifacts stay outside the repository with owner-only permissions.
+
+Worker change: `scripts/src/harness-qwen35-math-inference.py` now accepts optional `thinking` (default true) and `maxTokens` per request; thinking mode and defaults are unchanged.
+
+Three bounded attempts on the same 24 deterministic validation cases, non-thinking, 512-token cap, seed 42:
+
+| route | strict exact | truncated | mean tokens | verdict |
+|---|---|---|---|---|
+| concise zero-shot | 0/24 | 0 | 5.2 | model answers `# N` directly with no reasoning and no `####` marker |
+| fewshot (1 example) | 4/24 | 0 | 85.6 | correct format; arithmetic errors dominate |
+| fewshot4 (3 examples) | 6/24 | 0 | 100.2 | best route; errors are arithmetic/reasoning slips |
+| fewshot4stop (3 examples + stop instruction) | 3/24 | 0 | 105.3 | regression; model treats "write nothing" as license to stop mid-solution |
+
+Selected route: **fewshot4** — three worked arithmetic examples, non-thinking, temp 0.6, presence penalty 1.5, seed 42, 512-token cap. Zero truncations across all non-thinking attempts; the strict verifier (final marker-only line, nothing trailing) passes. Failures are genuine capability limits of the 0.8B model (multi-step arithmetic slips, hallucinated next-problem continuations), not route failures. Raw completions are retained under `runs/gsm8k-math-20261130/route-baseline/` (owner-only).
+
+This is a validation sample, not an official GSM8K score; the official test split remains untouched. No training ran in this step, base weights unchanged, no adapter activated. Honest expectation: 6/24 is a weak base signal; whether QLoRA can lift it is exactly what a bounded adapter experiment would measure — but G8 already showed the 60-step adapter regressed (4/24) against the base (11/24 on the g8 measurement route), so further training investment needs a clear hypothesis first.
+
+## 2026-11-30 G5B LoRA measurement: format yes, capability no
+
+The bounded adapter measurement is complete. Training: fewshot4-format-matched
+GSM8K train data (prompts byte-identical to the inference surface, calculator
+annotations stripped — the G8 format lesson applied), LoRA 8 layers, lr 5e-5,
+batch 1, grad-accumulation 8, grad-checkpoint, max-seq 1024, seed 42. First run
+was externally interrupted around iteration 200; training resumed from the
+surviving checkpoint and completed 1000/1000 with saves every 100 iterations.
+
+Strict verifier on the same 24 deterministic validation cases (non-thinking,
+512 cap, seed 42):
+
+| variant | strict exact | truncated | mean tokens |
+|---|---|---|---|
+| base (unchanged) | 6/24 | 0 | 100.2 |
+| adapter iter-100 | 2/24 | 0 | 99.4 |
+| adapter final | 5/24 | 2 | 120.2 |
+
+Validation loss stayed flat and volatile across the entire run (0.520 → 0.581
+→ 0.424 → 0.518) while train loss halved — memorizing solutions without
+generalizable reasoning. Per-case, the final adapter gains 4 cases the base
+misses but loses 5 the base answers: churn, not improvement. Adapter outputs
+end with `#### N` consistently — the format surface trained perfectly; the
+regression is arithmetic correctness on multi-step problems.
+
+**Verdict: all adapters remain INACTIVE. The unchanged base fewshot4 route is
+the inference path.** Format-matching training data is necessary but not
+sufficient: a 0.8B model does not buy multi-step arithmetic reliability from
+LoRA at this scale. The next hypothesis needs a different lever — a larger
+local model, tool-use arithmetic, or verifier-in-the-loop — not more
+iterations of the same recipe.

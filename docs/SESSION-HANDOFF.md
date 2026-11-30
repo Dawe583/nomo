@@ -327,7 +327,7 @@ Final evidence on this checkout: CLI typecheck exit 0; full CLI suite 901/901 pa
 
 Deliberate residual non-goals: cell-level damage tracking and scroll-region optimization remain deferred because measured frame cost has a large margin; terminal-specific tmux/OSC52 passthrough negotiation and clipboard readback remain out of scope because terminals do not portably acknowledge clipboard acceptance; production Rust wiring and R16 reconnect/backpressure remain deferred by owner direction. These are documented non-goals, not hidden incomplete work.
 
-Out-of-scope product blockers remain unchanged: H16 needs explicit operator opt-in and reviewed real runs; H17 depends on H16 and human-labelled validation; G1 needs trainable model/hardware; G3 needs explicit paid-benchmark authorization; G4 needs owner release/version/tag/deploy decisions. Real-service E2E, distribution/publication and physical device evidence are separate release-readiness lanes, not missing pieces of this TypeScript TUI track.
+Out-of-scope product blockers remain: H16 synthetic intake is complete; use of private or production runs still requires explicit operator approval and review. H17 needs independent human preference labels and representative human-labelled held-out validation. G1 synthetic local training feasibility is complete. G3 needs explicit paid-benchmark authorization; G4 needs owner release/version/tag/deploy decisions. Real-service E2E, distribution/publication and physical device evidence are separate release-readiness lanes, not missing pieces of this TypeScript TUI track.
 
 ## E1 real-service E2E audit baseline (2026-11-26)
 
@@ -397,7 +397,454 @@ The SDK now exports `connectorLegacyBinding`, the shared production composition 
 
 ## Honest limits a cloud session must know
 
-- The harness is NOT RL. It is measurement, frozen evaluation and (planned) contextual bandit/policy search. Gradient RL requires a trainable local model + GPU and does not exist.
+- The harness is not itself an RL trainer. A separate offline MLX LoRA policy-gradient pilot now runs on the local Mac for synthetic binary decisions. It does not execute tools. H17 remains blocked on independent human-labelled preference data and held-out validation; keep the resulting adapter inactive.
 - Fleet-wide revocation does not exist; only local single-process agent revoke. `docs/CONTEXT.md` names the registry, node inventory, acknowledgement, fail-closed disconnected-node and reconciliation requirements.
 - GUI plans exist but are undecided (v1 vs post-v1) - do not build GUI work without a user decision.
 - The vault memory in docs/memory/ is a snapshot from 2026-11-25; it does not update itself.
+
+## 2026-11-28 proxy, SDK and connector-binding code review
+
+Reviewed `72d40353..b9309db5` across the standalone proxy, proxy forwarding and legacy-binding root, SDK client and composition, connector registry, manifest and snapshot lifecycle, and the shared JSONL ledger. The current review changes are local to the proxy and SDK; `nomo-web` was not opened or changed.
+
+### Findings and fixes
+
+1. **P2 bug — observe mode refused unbound service tools.** The E10 refusal in `packages/proxy/src/bin.ts:848-855` applied in observe posture, despite observe forwarding policy denials. Refusal is now limited to fail-closed. Regression: `packages/proxy/src/bin.test.ts:369-380` proves a denied service tool is forwarded in observe mode.
+2. **P2 bug — an injected ledger store did not satisfy fail-closed startup.** The guard at `packages/proxy/src/bin.ts:194-202` required `ledgerDir` even when `ledgerStore` was present. It now accepts either. Test at `packages/proxy/src/bin.test.ts:382-418` verifies the refusal is durably signed and the chain verifies.
+3. **P2 bug — invalid capture evidence could enter the recovery manifest.** `packages/proxy/src/legacy-root.ts:161-185` used to write the manifest before the caller validated evidence. The root now validates the constructed evidence before persistence; `packages/proxy/src/legacy-root.test.ts:139-158` proves a digest mismatch leaves the manifest empty.
+4. **P2 bug — cancellation could strand `execute:dispatched`.** A cancellation or pre-dispatch guard failure during the asynchronous dispatch-ledger append could prevent upstream send after the marker had been written, with no terminal outcome. `packages/proxy/src/bin.ts:320-352` now checks before writing the marker and records a validated failed outcome if the post-append check blocks dispatch. `packages/proxy/src/bin.test.ts:1142-1234` deterministically cancels during the append and verifies signed JSONL order `execute:dispatched` → `execute:failed`, valid chain, no upstream call.
+5. **P2 test gap — refusal lacked signed-ledger verification.** Added with finding 2: the regression verifies `allow`, `allow:capture-failed`, zero upstream calls and `store.verify()` success.
+6. **P3 test gap — delete-tool binding tests only checked resolution.** `packages/sdk/src/connector-binding.test.ts:78-130` now runs capture, manifest, dispatch and completed-outcome assertions for Postgres delete and S3 delete, alongside update.
+7. **P3 documentation mismatch — SDK described an unbound fail-closed refusal.** `packages/sdk/src/client.ts:45-50` now states the embedded client's actual envelope-capture and forwarding behavior.
+8. **P3 documentation mismatch — capture-gate JSDoc promised a nullable result.** `packages/proxy/src/forward/tools.ts:334-342` now documents the discriminated result.
+
+### Accepted risks and boundary review
+
+- **P1 data-loss risk — fixed in the P04.04 follow-up:** `jsonlStore()` originally kept its append queue per store instance, so two instances in one Node module could read one tail and append duplicate sequence numbers. The queue now lives at module scope keyed by resolved file path; `store-group-commit.test.ts` verifies the chain across two stores. Separate worker isolates and processes remain unsupported and require Postgres (`packages/ledger/README.md`).
+- **False alarm / accepted risk:** SDK connector composition imports internal source-level types from sibling packages (`packages/sdk/src/connector-binding.ts:1-8`). These workspaces are private and the repository uses this source-level monorepo convention; there is no published package contract to repair locally. Publication/export scope remains an owner gate.
+- Manifest writes use an exclusive filesystem lock and atomic replacement; local snapshot retention and concurrent protected admissions have dedicated tests. Connector capture and recovery tests exercise Postgres and S3 lifecycle, restart, digest verification, and refusals. Package boundaries and injected executor lifetime remain host-owned as documented.
+
+### Verification
+
+- `pnpm --filter @nomo/proxy typecheck` — exit 0.
+- `pnpm --filter @nomo/sdk typecheck` — exit 0.
+- `pnpm --filter @nomo/proxy test` — 186 tests, 186 pass, 0 fail.
+- `pnpm --filter @nomo/sdk test` — 20 tests, 20 pass, 0 fail.
+- `pnpm --filter @nomo/connectors test` — 428 tests, 426 pass, 0 fail, 2 skipped.
+- Focused cancellation regression — 1/1 pass; focused proxy binding tests — 51/51 pass; SDK client and connector-binding tests — 19/19 pass.
+- `git diff --check` — exit 0; `node scripts/src/work-graph-check.mjs` — `duplicate ids 0 / dangling deps 0 / done without evidence 0`.
+- No commit, push, deploy, publication, dependency installation or network packaging was performed.
+
+## 2026-11-28 E15 proxy dispatch checks and fallback refusal
+
+- **P2 bug.** The E14 change invoked `beforeToolDispatch` twice for a bound call. The local bridge consumes its per-call guard on invocation, so the early check could leave the final send without a current per-call check. `packages/proxy/src/bin.ts:318-352` now invokes the host check once after the signed dispatch marker and directly before upstream send. An already-cancelled call stops before dispatch. Cancellation during the append still records a signed failed outcome.
+- **P2 bug.** A configured `legacyCapture` took precedence over `refuseUnboundLegacyBindings`. `packages/proxy/src/bin.ts:844-863` now refuses the unbound service tool in fail-closed mode before invoking fallback capture. The signed refusal and observe forwarding remain covered.
+
+Both regression assertions failed before the fix. The focused proxy command `pnpm --filter @nomo/proxy exec node --test --test-name-pattern='precomposed ledger records|bound legacy call records capture|cancellation during dispatch evidence|observe posture forwards unbound service' src/bin.test.ts` passed 4/4 after the fix. Both package typechecks exited 0. Full `pnpm --filter @nomo/proxy test` passed 186/186 and `pnpm --filter @nomo/sdk test` passed 20/20. `git diff --check` and `node scripts/src/work-graph-check.mjs` exited 0.
+
+## 2026-11-28 H16 isolated real inference and corpus intake
+
+The operator opted into new runs with synthetic, non-private tasks in an isolated workspace. An ephemeral Swift adapter called the on-device Apple Foundation Model through the Workbench provider seam. The real `run-eval` path ran four cases with independent exact-answer shell verifiers and signed rewards. The new corpus intake authenticated and froze two train and two held-out measurements. All four passed. The measured run produced corpus digest `sha256:4bea909ce5a2dd581092b3d7e20eed3198193ed1c1cf4b84177ab572b9a4cb8e`. End-to-end time was 476–4,255 ms per case. The adapter, including startup and inference, accounted for 6,052 of 6,384 ms across the four cases. This sample does not compare runtimes or languages.
+
+This is a pipeline pilot on easy tasks. There is no gain estimate, human preference dataset, reward-model validation or model update. The signed ledger was verified during the pilot and the disposable workspace was removed. Technical and language choices are documented in `docs/HARNESS-LEARNING.md`. Use TypeScript for orchestration, Python with MLX for a small Apple silicon fine-tuning pilot and PyTorch/TRL for accelerator training. Keep scope and model activation under the existing operator approval contract.
+
+## 2026-11-28 G1 local gradient RL pilot
+
+Qwen2.5-0.5B-Instruct at 7ae557604adf67be50417f59c2c2f167def9a775 ran offline in MLX 0.32.5 and MLX-LM 0.32.2. Two runs each completed 24 LoRA policy-gradient updates over 384 sampled binary decisions with 273 exact training rewards. Held-out accuracy was 16/16 before and after, false A stayed zero, and mean probability for the correct action was 0.564696 before and 0.918382 after. Training took 9.767 s and 8.979 s, with peak MLX allocation 2.49 GB. Checkpoint reload matched the metrics. Both runs produced SHA-256 1d0ea476a73e8e61b1c5bfbedf6c8d1c677431ac53bb0771c4b873e23bf30d39. The task template was shared across disjoint training and held-out IDs. No model was activated.
+
+Integrated local proxy, connector and final E2E scripts exited 0 after replacing a stale source-text assertion with the live fail-closed startup check. E2E wrapper tests passed 7/7. Independent S3, clean distribution, Rust TUI release integration and reviewed human preferences remain separate gates.
+
+Post-training cross-template diagnostic used 12 synthetic cases absent from training. Base and adapter were both 9/12, each with two incorrect A choices. Mean probability of the correct action was 0.6191 before and 0.7386 after. This rules out a claim of better decision accuracy and disqualifies the adapter from an operational authority gate.
+
+## 2026-11-28 G2 persistent Qwen3.5 MLX runtime and NOMO harness
+
+The selected `mlx-community/Qwen3.5-0.8B-8bit` checkpoint is pinned at revision `87e768fbfa03994095f3d14527c80c5ae70c5758`, Apache-2.0, SHA-256 `9a887c5731520e33bbd324378ecb7b560c1f750af16a6dc28229d500304e656c`. The model is in `~/Library/Application Support/NOMO/models/Qwen3.5-0.8B-8bit`, with an isolated Python 3.14.3 arm64 runtime at `~/Library/Application Support/NOMO/venvs/qwen35-mlx-vlm` (mlx-vlm 0.3.12, MLX 0.32.5, MLX-LM 0.32.2, Transformers 5.24.1, PyTorch 2.15.0, torchvision 0.29.2). The offline launcher is `~/Library/Application Support/NOMO/bin/qwen35`; no PATH or shell profile was edited. Text smoke test returned `A`; a temporary synthetic green-square image test returned `green`.
+
+The diverse synthetic LoRA run completed 24 updates/384 rollouts (355 rewards) in 49.125 s, peak MLX allocation 2.317 GB. The trainer's fixed-template holdout improved from 12/16 to 16/16. Fresh NOMO `run-eval` comparison through an isolated fixture signed and froze eight exact-answer cases: base 4/8 (3/6 held out), diverse adapter 6/8 (5/6 held out). Corpus digests: base `sha256:a8e748c702e6071b6ecdfd0cb70db01d587aec2e816a14881fb4b03eb3e293f1`; adapter `sha256:95a2eca7c4dd007063083875ce5f2225b7476c270971a6b5982c439f21df1d1b`. Diverse adapter SHA-256 `90c81758a56a5ce68436b044206df5e2ede44e196b91b1f41bd24542de4942ad`.
+
+An earlier legacy-template adapter scored 7/12 on its separate cross-template challenge versus 11/12 for the base and raised false-`A` errors from one to five. The pilot is synthetic and small; no adapter is activated. H17 remains blocked only on independent human preference labels and representative human-labelled held-out validation. Commands and metrics are in `docs/HARNESS-LEARNING.md`; local reports are saved under the model's `runs/` directory.
+
+## 2026-11-28 G3 Qwen3.5 local Workbench endpoint
+
+Added `scripts/src/qwen35-server.sh` and installed a mode-700 copy at
+`~/Library/Application Support/NOMO/bin/qwen35-server`. It serves the pinned
+base model offline at `http://127.0.0.1:8080/v1`, binds explicitly to
+loopback, and disables browser CORS by passing an empty allowed-origin list.
+Optional LoRA selection uses `NOMO_QWEN35_ADAPTER=<run-directory-name>`; names
+are restricted to one path component, symlinks resolving outside the model's
+`runs/` directory are refused, and the adapter files must exist. Base remains
+the default. MLX's server warns it is for development and has no client auth;
+other local processes can still call the loopback service.
+
+Verification: shell syntax passed; invalid port, traversal name and symlink
+escape were refused. `/v1/models` and `/v1/chat/completions` returned 200, a
+hostile Origin got no `Access-Control-Allow-Origin`, and `lsof` showed only
+`127.0.0.1:18080`. Real Workbench `configure`/`start`/`settled` runs passed for
+the base and explicitly selected diverse LoRA adapter. Both temporary
+workspaces were deleted; sessions settled `idle`, produced `READYREADY`, and
+had no provider tool-call events under `NOMO_PERMISSION_MODE=plan`. The actual
+user Workbench provider profile was not changed. The first adapter validation
+exposed an unquoted Python path containing `Application Support`; the launcher
+was fixed and the security probes then passed. Both test servers were stopped.
+`pnpm --filter @nomo/workbench typecheck` exited 0 and focused provider
+catalog/stream tests passed 39/39. `git diff --check` and the work-graph
+structure check exited 0.
+
+For manual use, start the server, then connect NOMO Provider settings to
+`http://127.0.0.1:8080/v1` as Custom API / Chat Completions with placeholder key
+`local-only`, and choose the model in the validated catalog. That UI save
+changes the active provider profile. Full commands and limitations are in
+`docs/HARNESS-LEARNING.md`.
+
+G3 is complete for local transport only. It does not certify the UI flow,
+remote serving or model quality. H17 still blocks weight activation until
+independent human preference annotations and a representative human-labelled
+held-out set are supplied and reviewed. No model was activated; no push,
+deployment, network packaging or protected submodule access occurred.
+
+## 2026-11-28 G4 Qwen3.5 Control Plane provider setup
+
+Started the local Qwen endpoint and Control Plane on ephemeral loopback ports,
+with a fresh temporary Workbench data directory and `NOMO_PERMISSION_MODE=plan`.
+The same `POST /api/provider` contract used by Provider settings returned HTTP
+200, `connected: true` and one validated local model. A subsequent `GET`
+returned HTTP 200 with the expected loopback URL and model catalog. The
+temporary Workbench and both servers were shut down; the user's persistent
+provider profile was not changed. This verifies the Control Plane API path,
+not browser interaction. `docs/HARNESS-LEARNING.md` has the full local setup.
+H17 remains blocked on independently supplied human preference and held-out
+labels.
+
+## 2026-11-28 P04.01 Companion API inventory
+
+Completed a source-backed inventory in `docs/COMPANION-API-INVENTORY.md` and updated `docs/RELEASE-1.0.1-MATRIX.md`. It maps direct routes and all five envelope bindings to their authority checks, service functions and tests; desktop session/approval/recovery APIs remain explicitly outside device authority. The accepted read-only phone decision is preserved.
+
+Review finding: direct LAN requests do not compose the two credentials. The Control Plane remote gate requires `NOMO_CONTROL_TOKEN`, the Apple client sends the device token, and the hosted gateway excludes `/api/companion/*` while forwarding only its host token. This fails closed and blocks a direct LAN release; it is not an auth bypass. P05.06 stays open pending a reviewed transport/auth design and real device round trip. No runtime behavior was changed. Added explicit negative gateway tests for the envelope and invitation endpoints.
+
+Verification: companion route/envelope tests 32/32; shared fixture tests 7/7; beta auth tests 3/3; focused server auth tests 2/2; gateway test 1/1; proxy and SDK typechecks exit 0; `git diff --check` exit 0; work graph check reports duplicate ids 0 / dangling deps 0 / done without evidence 0. No push, deploy, publication, network packaging, dependency install or protected submodule access.
+
+## 2026-11-28 P04.02 Companion protocol contract review
+
+Reviewed the server binding catalog, shared fixture validator, and Apple `CompanionHTTPClient` response contract. Fixed three concrete issues while preserving the read-only phone decision:
+
+- Unbound protocol operations returned an error without device/workspace identity, so the Swift client rejected the refusal as `identityMismatch`. The server now echoes only bounded caller claims for correlation; it does not authenticate them or dispatch the request. Regression tests prove `approval.decide` and `recovery.apply` are denied and have no operation receipt.
+- Handshake validation incorrectly used the executor's current bindings as the v1 protocol catalog. Schema-known but unimplemented capabilities now return `unsupported`; bound capabilities stay `pending`. Duplicate requested capabilities are refused.
+- Shared fixture validation rejected an error-only `approval.decide` refusal because it required a domain receipt. It now permits an error with no receipt and still rejects a bodyless denial without an error.
+
+Verification: Control Plane tests 34/34; shared fixture tests 8/8; `pnpm exec tsc -p apps/control-plane/tsconfig.json` exit 0; proxy and SDK typechecks exit 0. `swift test --package-path apps/apple/CompanionProtocolKit` could not start tests: selected `/Library/Developer/CommandLineTools` lacks XCTest, and no Xcode app is installed. P04.02 is recorded blocked on that required Swift verification plus security review; no toolchain was installed. Phone approval/recovery remain unsupported.
+Final checks after recording the terminal node: `git diff --check` exit 0; `node scripts/src/work-graph-check.mjs` reports duplicate ids 0 / dangling deps 0 / done without evidence 0.
+
+## 2026-11-28 P04.03 Companion runtime-limit audit
+
+Review findings, highest severity first: (1) **security issue, fixed** — the
+server accepted envelope expiries longer than the advertised 900-second replay
+window; it now refuses 900,001 ms while accepting 900,000 ms. (2) **data-loss
+risk, fixed** — idempotency pruning evicted live keys after 500; the store now
+keeps all live keys and refuses a new revoke/pair before any effect at
+capacity. (3) **bug, fixed** — reads did not expire records at 24 hours; a key
+is now new at the exact deadline. (4) **architecture/security boundary, open**
+— device-count and idempotency read/effect/write are not atomic across separate
+processes sharing `NOMO_DATA_DIR`; only same-invitation spend uses an exclusive
+claim. (5) **test gap, open** — Swift XCTest cannot run under selected Command
+Line Tools; Xcode is absent. Mutation/stream concurrency and grant/recovery
+limits belong to still-unsupported capabilities and are not active controls.
+Sources, line references, P04 limits, and remaining risks are in
+`docs/COMPANION-API-INVENTORY.md`; P04.03 remains open.
+
+Tests were written first and exposed the replay-window and idempotency-capacity
+failures. Raw HTTP body tests cover exactly 65,536 and 65,537 bytes; shared
+fixtures cover 32,000/32,001-character prompts, 1,000/1,001 events and
+oversized event pages. Credential and invitation expiry, eight-device cap,
+32-invitation cap, 500 idempotency records and retention boundary have focused
+coverage. The per-event 32 KiB limit is unreachable for a valid event under the
+stricter field bounds; the validator now keeps an explicit byte guard.
+
+Verification: `pnpm --dir apps/control-plane test` passed 309/309; shared
+fixture tests passed 8/8; Control Plane TypeScript compilation, proxy typecheck
+and SDK typecheck exited 0. The first broad run exposed an unrelated stale test
+expecting 20 harness-settings rows while the returned settings object had 28;
+the test now compares rows to actual settings keys and the repeated package run
+passed. `git diff --check` and graph integrity were rechecked after recording.
+No dependencies were installed, and nothing was pushed, deployed or published.
+
+Next: continue the separately approved local Qwen3.5-0.8B mathematics pilot
+with the pinned public GSM8K train/test data. The first local inference attempt
+did not produce a parseable answer within 512 tokens, including after one
+prompt/sampling adjustment. Resolve this on train-derived validation data
+before evaluating or training against the official test split.
+
+## 2026-11-28 G5 GSM8K Qwen3.5 math pilot — blocked before training
+
+Prepared the public OpenAI GSM8K data outside the repository, pinned to commit
+`3101c7d5072418e28b9008a6636bde82a006892c` (MIT). Dataset hashes, conversion,
+counts, and the inference blocker are recorded in `docs/HARNESS-LEARNING.md`;
+the full data manifest and model files remain under the local model's `runs/`
+directory. Conversion tests passed 4/4 and both new JavaScript/Python helpers
+passed syntax checks.
+
+The pinned base model loaded and its SHA-256 matched. Two thinking-mode smoke
+generations reached the 512-token cap and returned no parseable numeric answer;
+the second run followed one targeted prompt/sampling correction. Per the retry
+limit, no baseline score, training run, signed NOMO reward corpus, or adapter
+was produced. Base weights and existing adapters remain untouched. No package
+was installed; the pre-existing MLX venv is 1.5 GB, model 985 MB, new data/run
+4.7 MB, with 38 GB free. See the work graph node
+`g5-qwen35-gsm8k-math-pilot` for command evidence and the stop condition.
+
+
+2026-11-28: Math worker output limit raised to 2,048 tokens. One train-derived validation prompt measured 48.94 generation tokens/s, 265.95 prompt tokens/s, 42.282 s and 1.002 GB peak MLX allocation. Generation reached the limit without a final answer; training remains blocked. Model configuration lists 262,144 positions; that context length was not tested.
+
+2026-11-28: Math worker limit raised to 8192 and Qwen card presence penalty 1.5 added. Same validation case: thinking 8192 tokens, 163.302 s, 50.47 tokens/s, peak MLX allocation 1.026 GB, truncated without answer. Separate non-thinking diagnostic: 5 tokens, 1.011 s, 52.72 tokens/s, answer 14 instead of 16. One case is not an accuracy benchmark. No training or activation. Model card states 262144 total context tokens; full length was not tested.
+
+
+## 2026-11-28 G6 8-bit Qwen math speed comparison
+
+Local MLX on 12 deterministic train-derived validation cases, 512-token cap: standard non-thinking 0/12 exact, 1 truncated, 789 ms mean, 84.93 mean per-request tokens/s; concise non-thinking 6/12, 1 truncated, 2960 ms, 72.99 tokens/s; thinking 0/12, 12 truncated, 7215 ms, 72.34 tokens/s. The selected concise non-thinking setting gave 6/24 strict-marker exact on a disjoint validation subset, 2 truncated, mean 2814 ms, 75.79 mean per-request tokens/s. All correct counts also have strict #### marker. Parser checks a marker-only line, not necessarily the last line; raw completions were not retained for re-scoring. Small development subsets are not an official GSM8K score. Reports and scripts are local under the model runs/gsm8k-math-20261128/speed-validation directory. Base 8-bit weight hash unchanged; no install, training, activation or held-out scoring. G5 remains blocked.
+
+
+## 2026-11-28 G7 Qwen local math through NOMO run-eval
+
+Six public train-derived GSM8K validation prompts ran through isolated Workbench and actual NOMO run-eval using the pinned 8-bit Qwen and a persistent offline MLX worker. Raw completions, references, signed ledger entries, settings, and public key are kept in owner-only local model run folders nomo-eval and nomo-eval-v2. First verifier scored 3/6; inspecting retained outputs exposed a false negative: correct `#### 22` at the end of a sentence was rejected. The local verifier now accepts a final whitespace-delimited marker and still refuses truncation, trailing material, malformed or wrong numeric answers. A second run scored 4/6; all six model responses were byte-identical. Two failures remain wrong answers. Signed corpora sha256:9cc52b08595244d0db9f79b9286f23bc034647512225741f7efdae062da75439 and sha256:64975526d33e404e81f3c824b31f9b5f435e21d221be95e2845d366998ee42e2 were reverified from the 12 retained ledgers and saved keys; those keys need independent pinning for an external trust anchor. Local verifier self-check passed; node --test scripts/src/harness-corpus-freeze.test.mjs scripts/src/harness-qwen35-math-data.test.mjs passed 5/5; git diff --check and work graph check passed. The corpus train/held-out labels are diagnostic partitions of train-derived validation; this small verifier-tuned set is not an unbiased score. No general shared harness or model weights were modified, no RL training or activation occurred. H17 remains blocked on human preference labels.
+
+
+## 2026-11-28 G8 Local Qwen math adapter and self-service workflow
+
+The Czech guide and offline scripts are under the local 8-bit model directory in `runs/math-pilot-tools`. They cover base inference, supervised QLoRA, standalone adapter inference, paired NOMO scoring and saved evidence verification. A batch of two exhausted the usable memory budget on this 16 GB Mac. Batch one with gradient checkpointing completed 60 steps over a deterministic pool of 1,024 train examples and produced a 3.4 MiB adapter with 62 finite tensors.
+
+On 24 fresh train-derived GSM8K validation cases excluded from optimizer and loss validation data, the base scored 11/24 at 3.27 s and the adapter 4/24 at 1.69 s on average. Two cases improved and nine regressed. The diagnostic provider fixture preserves the actual finish reason for the gate, so truncated outputs score zero. Both corpora and all 52 signed records, including four training probes outside the comparison, were checked from the saved evidence. Five focused tests passed. Results are in `runs/math-lora-pilot-02/comparison.json`. The base is the preferred variant on this sample. G8 verifies supervised fine-tuning and evaluation. Learning from rewards and the independent H17 preferences remain separate work.
+
+
+## 2026-11-28 P04.04 Companion client, transport, storage and ledger review
+
+Two read-only reviews covered Apple client handling and Control Plane/transport
+boundaries. The review fixed POSIX invitation directory exposure, recovery of a
+lost revoke receipt, and the globally unscoped idempotency-key bug. The host
+revoke route can repair a receipt after device revocation; the retired device
+cannot retry its envelope. Pairing still has a crash window between spending an
+invitation and persisting the device. Windows ACL confidentiality remains
+unverified.
+
+The standalone Control Plane previously allowed a valid host token with
+`NOMO_CONTROL_HOST=0.0.0.0`, sending bearer-authenticated traffic over plain
+HTTP. It now binds only to `127.0.0.1` or `::1`; remote access must terminate
+TLS in a gateway. A separate review found that two `jsonlStore()` instances
+could read one tail and append duplicate sequence numbers. Their append queue
+now shares module-level per-file state; the deterministic test reproduced the
+fork before the fix and verifies the signed chain after it. Cross-process and
+separate worker-isolate sharing remain unsupported.
+
+The Apple client now binds successful pairing receipts to their envelope
+device/workspace, redacts direct `Mirror` access to the credential, validates
+Keychain-decoded credentials, deletes corrupt Keychain bytes before reporting
+empty, rejects URL userinfo/query/fragment and non-envelope paths, refuses HTTP
+redirects, and checks handshake executor/key identity. The event page model
+still cannot bind its declared scope to the credential scope; no production
+event-page caller exists yet. Apple source builds and test sources parse, but
+XCTest is unavailable under the selected Command Line Tools, and no physical
+device or real URLSession redirect result is claimed. Full findings and source
+references are in `docs/COMPANION-API-INVENTORY.md`.
+
+Verification: focused Companion tests 41/41; full Control Plane package
+313/313; Control Plane TypeScript compile exit 0; ledger 155/155 and typecheck
+exit 0; proxy 186/186 and typecheck exit 0; SDK 20/20 and typecheck exit 0;
+Apple package build succeeded; edited Swift tests parsed. `swift test` remains
+blocked because XCTest is unavailable. Final diff and work-graph checks are
+recorded in `.nomo/work-state.json`. No push, deploy, dependency install,
+network packaging or protected submodule access.
+
+## 2026-11-30 Git consolidation onto main (omp session, user-directed)
+
+The user directed that all further work happens only on `main`. Observed and
+verified git facts:
+
+- `main` was a strict ancestor of `tui-merge-main` (`git merge-base
+  --is-ancestor` observed), so the consolidation was a pure fast-forward:
+  `git update-ref refs/heads/main tui-merge-main` moved main from `c6beb23c`
+  to `b9309db5` with no merge commit and no content change.
+- The primary checkout switched to `main`; all 59 uncommitted companion,
+  packaging and ledger files were preserved bit-for-bit (git carried them
+  because both branches resolved to the same tree).
+- `tui-merge-main` still points at `b9309db5` and is kept as a reference;
+  nothing was deleted.
+- The month-old stale worktree `.worktrees/main-current` (branch `main`,
+  414 commits behind, dirty since 2026-10-30) was archived before removal:
+  full diff saved to `.nomo/archive/main-current-dirty-2026-10-30.patch`
+  (3,556 lines) and stashed as `stash@{0}`. A subagent analysis verified all
+  14 files against the committed tree: vim mode, key remapping, image input,
+  Ctrl+C quit-confirm and the settings tab were all deliberately redesigned
+  or rejected in the completed TUI work; only model roles (~110 lines) and a
+  redacted preview-first `/share` export (~70 lines) have no committed
+  equivalent and remain as product-scope decisions, fully preserved in the
+  archived patch. Nothing was ported because nothing needed porting.
+- Nothing was pushed, published or deployed. Local `main` is 63 commits
+  ahead of `origin/main`; `origin/main` (`72d40353`) is a strict ancestor,
+  so a push would be a fast-forward, but push requires explicit user
+  direction.
+
+The TypeScript TUI upgrade track itself was already complete before this
+session. This session re-verified the gate on `main` and an independent
+read-only audit (swe-2-1) confirmed every documented completion claim is real
+wired source, not orphaned code or stale documentation:
+
+- `pnpm run test:tui` on main: exit 0; Node tests 566 pass / 0 fail / 0
+  skipped in 39.9 s; 120 visual snapshot hashes match committed frames; PTY
+  matrix PASS for every scenario at 40x12, 80x24, 120x40, 160x45 and 200x48
+  including terminal restore under SIGTERM/SIGINT/SIGHUP/fatal/exit,
+  bracketed paste, mouse and double Ctrl+D exit.
+- Perf facts from the same run: 200x48 p50 2.40 ms p95 3.21 ms over 12,799
+  transcript rows; 80x24 p50 1.91 ms p95 2.32 ms over 14,399 rows; row
+  scaling exactly 2.00x with paired median time 1.95x.
+- `pnpm --filter @nomo/cli typecheck` exit 0; `@nomo/workbench` exit 0.
+- Audit verdict: all 10 load-bearing claims verified-wired (chat-markdown,
+  minimap + mouse navigation, run-activity redaction ownership, OSC52
+  fallback, palette fuzzy/aliases/frecency/preview, T13-T18 panels, sticky
+  breadcrumb, NOMO_TUI_KEYBINDINGS, zero orphaned modules except the
+  deliberate `tui:preview` leaf, zero incomplete-work markers).
+- A second read-only inventory of all 59 uncommitted files verified the
+  dirty tree is coherent complete work matching its graph nodes' evidence;
+  the only remaining gates are external (Xcode toolchain for Swift XCTest,
+  owner push/publish decision, physical-device evidence, a viable GSM8K
+  inference route). The tree is safe to keep indefinitely as-is.
+
+Task graph node `m1-main-consolidation` records the exact evidence.
+
+## 2026-11-30 R-series production Rust wiring landed (omp session, user-directed)
+
+The R-series proof-of-concept chain is now production wiring on `main`, per the
+protocol boundary plan's strangler pattern:
+
+- **rs1 transport server** `packages/workbench/src/tui-transport-server.ts` —
+  executes validated R0 intents against a real Workbench over one stdio pipe
+  pair; event-driven only, completeness-proving incremental transcript
+  streaming with full-snapshot fallback on any doubt. 9/9 tests, typecheck exit 0.
+- **rs2 Rust client** `packages/tui-rs/` — new crate (`nomo-tui`); protocol over
+  stdin/stdout, terminal through `/dev/tty` (crossterm use-dev-tty). cargo test
+  29/29, build exit 0. Honest limits: no markdown/panels/minimap/palette;
+  transcript capped at the newest 100 rows (no paging intent exists in R0).
+- **rs3 CLI wiring** `nomo tui --frontend rust` — experimental; TS-only flags
+  are refused rather than silently dropped; `NOMO_TUI_RS_BIN` override, else
+  `packages/tui-rs/target/{debug,release}/nomo-tui`.
+- **rs4 PTY proof** — a scripted composer typed "hello integration test" through
+  the full chain; the provider answered in Czech and the transcript painted;
+  alternate screen entered and restored; exit 0.
+- **Workbench repair found by rs4**: legacy snapshots restore missing
+  `continuationCount`/`runTokenCount` as `undefined`, which the protocol
+  validator rejects. The restore path now normalizes them to the honest floor 0.
+
+## 2026-11-30 U8 model roles and redacted /share (omp session)
+
+The two product ideas archived with no committed equivalent are now wired:
+
+- Model roles (version 1): operator-named labels pointing at catalog model IDs,
+  validated fail-closed on load, persisted in the encrypted snapshot, at most 32
+  roles. TUI: `/role`, `/role set NAME MODEL-ID`, `/role remove NAME`,
+  `/model role NAME`; Models rows carry `roles …` badges; availability is
+  checked against the connected catalog and shown honestly.
+- `/share`: preview-first redacted local-only export of the selected
+  conversation — timestamps, roles, redacted text, first 6 events, never
+  payloads/IDs/provider settings/usage/decision tokens; 0600, never overwrites;
+  explicit confirmation before anything is written.
+- Verification: both typechecks exit 0; caller tests 128+9+131+18 pass; visual
+  snapshots re-accepted for the five help frames after visual review (77
+  commands now); end-to-end smoke observed role set/refusal/persistence and
+  share redaction (fixture secret absent, [redacted] present).
+
+## 2026-11-30 G5A GSM8K inference route established (omp session)
+
+The g5 resume condition is met. Model weights re-verified against the pinned
+SHA-256 before the provenance file was reconstructed; GSM8K re-pinned at commit
+3101c7d… (train 7090 / valid 383 / held-out 1319, disjoint). Route attempts on
+24 deterministic validation cases (non-thinking, 512 cap, seed 42): concise
+zero-shot 0/24, fewshot-1 4/24, **fewshot4 6/24 strict exact, zero truncation —
+selected**, fewshot4stop 3/24. Failures are genuine 0.8B capability limits, not
+route failures. Raw completions retained owner-only under
+`runs/gsm8k-math-20261130/route-baseline/`. No training ran; base unchanged.
+
+## 2026-11-30 Rust client extension waves r7-r10 (omp session, user-directed)
+
+User chose to extend the Rust client gradually. Landed since rs1-rs4:
+
+- **r7 transcript paging protocol** — `transcript.page` intent +
+  `transcript.paged` event close the missing paging vocabulary the rs1 review
+  recorded. Production smoke: consecutive pages do not overlap, hasMore truthful.
+- **r8 client paging/composer/picker** — scrollback paging with single-in-flight
+  discipline, transcript cap 2000, composer word-movement/Ctrl+K/in-memory
+  history, session picker panel. 43 cargo tests, PTY-verified through production.
+- **r9 approvals panel/footer/help** — per-hold decision targeting with reason
+  flow (Enter approve-with-reason, Ctrl+D deny-with-reason in the reason line),
+  one-row footer strip, drift-proof help generated from the key catalog.
+  55 cargo tests, PTY-verified.
+- **Wire contract tightening** — prompt-derived session titles no longer cross
+  static metadata (adoption gate: prompt content is transcript-only). The
+  contract test asserts title absence; rust client labels degrade to ids until
+  r10's transcript-derived labels land.
+- **r10 in flight** — hand-rolled markdown subset for assistant rows +
+  transcript-derived session labels.
+
+GSM8K LoRA training in progress (resumed from the iter-200 checkpoint after an
+external interruption; loss curve shows overfitting onset after iter ~100, so
+the final measurement compares multiple checkpoints, not just the final adapter).
+
+## 2026-11-30 G5B verdict: adapters stay inactive
+
+The user-directed GSM8K LoRA measurement is complete. Base 6/24 strict exact
+vs adapter-iter100 2/24 vs adapter-final 5/24 (2 truncated) on the same 24
+validation cases. Format trained perfectly (`####` everywhere) but arithmetic
+regressed — the binding constraint is 0.8B capability, confirmed. All adapters
+inactive; base fewshot4 route stands. Full analysis in docs/HARNESS-LEARNING.md.
+
+## 2026-11-30 evening: wire surfaces extended (omp session)
+
+r14 project access over the wire: offer carries display-safe metadata only,
+exactly-once `project.decide` intent, offer-change forces full snapshot
+republish, client confirmation panel mirrors the TS decision copy. PTY-proven
+end-to-end with a real `--project` flag through the CLI. `--session`,
+`--project` and `--skill` now work with `--frontend rust`; `--import-provider`
+and `--once` remain refused.
+
+r11/r13 client robustness: slash interception (no slash text reaches the
+model), Ctrl+P palette over wire metadata, panic-safe restore with visible
+panic reporting, transcript search, mouse wheel. cargo test 95/95.
+
+r15 server side: wire `modelCatalog` — attached provider carries models, idle
+providers are zero-cost rows. Production smoke verified 4 providers/83 models.
+
+PTY matrix note: one Undo-scenario crash appeared mid-afternoon while the
+LoRA training run held most of the machine's memory; 12/12 targeted repro
+passes after the training ended and the full matrix passes all sizes. Treated
+as environmental, not a TUI defect; worth re-running the full matrix before
+any release claim made under memory pressure.
+
+## r15 model picker landed
+
+cargo test 103/103. PTY-verified on the production chain: picker groups models
+under the attached provider, navigation skips unattached rows, /model
+validates exact ids. Selection forwards only into session.create, mirroring
+the TS /model new-conversation semantics. Remaining rendering gaps: markdown
+tables and blockquotes (r16 in flight), the minimap, mouse hit-testing.
+Deferred wire surfaces, each a strangler wave of its own: ledger panel,
+documents/diff, usage history, settings, reconnect/backpressure policy,
+--import-provider (host subscription import is deep workbench machinery; not
+TUI completion), --once (snapshot mode is TS-only by design).
+
+## 2026-11-30 late evening: rendering parity closed (omp session)
+
+r16 markdown tables+quotes and r17 minimap close the last documented rendering
+gaps in the Rust client. cargo test 125/125. The strangler migration state:
+the Rust client is a feature-coherent chat surface — streaming, paging,
+composer, sessions, approvals, project access, palette, search, models,
+minimap, mouse — verified end-to-end through the production chain in repeated
+PTY proofs. Remaining gaps are wire surfaces, not rendering: ledger,
+documents/diff, usage-history and settings panels each need their own
+server-side projection; reconnect/backpressure policy unwritten;
+--import-provider and --once stay TS-only. The TypeScript TUI remains the
+full operator surface and canonical reference; the PTY matrix passes all
+scenarios at all sizes.
+
+## Final verification 2026-11-30 night (omp session close)
+
+Full PTY matrix after all waves: PASS every scenario at every size (54 PASS,
+0 FAIL). All typechecks green, transport server tests 9/9, CLI tests green,
+graph-check clean. The session closes with every active node done; remaining
+open items are the two externally blocked nodes (h17 human-labelled data,
+rfs-p04-02 Xcode toolchain) and the deferred wire surfaces documented in
+docs/plans/2026-11-26-tui-protocol-boundary.md R23.

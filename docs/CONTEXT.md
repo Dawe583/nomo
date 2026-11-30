@@ -123,6 +123,12 @@ The private Harness packages `@nomo/agent-policy`, `@nomo/connectors`,
 `@nomo/cli`, root workspace `@nomo/workspace`, and tooling `@nomo/scripts`, use
 the NOMO namespace. The standalone ledger verifier is named `@nomo/verifier`;
 it was not found in the npm registry on 2026-10-28 and has not been published.
+The installable CLI is a separate bundled artifact named `@dawe583/nomo` for
+GitHub Packages. It is built from the internal `@nomo/cli` workspace package;
+that workspace identity and the other private package names do not change. The
+GitHub Packages publish workflow is manual, uses the repository `GITHUB_TOKEN`,
+and has not been run. A first publish is private until its owner changes
+visibility.
 Protected control-plane and desktop package identities are outside this
 namespace slice. Older environment aliases, encrypted state and signed ledgers
 remain compatible; no persistent state is silently renamed or deleted. NOMO

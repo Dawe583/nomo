@@ -215,3 +215,102 @@ Live application chrome now shows status and session position in the connected R
 ## R16 mouse wheel scrollback, 2026-11-26
 
 The connected Rust proof now enables mouse capture, maps wheel up/down to three-line scrollback movement, and disables capture before terminal restore. Real PTY proof uses SGR wheel sequences to reach the oldest transcript rows and return to bottom. Evidence: cargo 15/15; transport PASS including mouse wheel; PTY matrix PASS; parity 1/1. Limit: wheel scrolling only, no click/drag/selection/production wiring.
+
+## R17 production wiring landed, 2026-11-30
+
+The plan's final phase is now implemented on `main`: the production transport
+server executes validated intents against a real Workbench over stdio pipes,
+the new `packages/tui-rs` crate renders through `/dev/tty`, and
+`nomo tui --frontend rust` wires them end-to-end. The PTY integration proof
+observed a real provider answer painting through the full chain with clean
+terminal restore. The protocol additionally carries `transcript.page` /
+`transcript.paged` paging (r7), closing the gap the transport server's review
+recorded. Remaining honest limits live in `.nomo/work-state.json` nodes rs1-rs4
+and r8: no markdown/panels beyond the session picker in flight, no reconnect,
+in-memory transcript window only.
+
+## R18 client extension waves, 2026-11-30
+
+The Rust client now pages older transcript rows through `transcript.page` with
+single-in-flight discipline (2000-row cap), renders a hand-rolled markdown
+subset for assistant rows (fenced code, inline emphasis, headers, links),
+carries a session picker, a per-hold approvals panel with decision reasons, a
+one-row footer strip, and a drift-proof help panel generated from its key
+catalog. Composer gained word movement, kill-to-end and in-memory history.
+Session labels derive client-side from the first user transcript row because
+the wire contract tightening removed prompt-derived titles from static
+metadata entirely — the adoption gate's "no prompt content in static
+metadata" now holds exactly, verified by the updated contract test.
+cargo test: 70 passed. PTY-verified end-to-end after each wave.
+
+## R19 operator surface extensions, 2026-11-30
+
+The wire protocol now carries project access end-to-end (r14): the snapshot
+may carry `projectOffer` with only display-safe metadata — canonical root,
+skill ids, lock-drift hashes and the sandbox label; skill content never
+crosses the wire because the server holds the material in memory and executes
+`confirmProjectAccess` itself. The client decides through the exactly-once
+`project.decide` intent. Incremental publishing treats any offer change as a
+full-snapshot trigger, since no granular offer event exists. CLI flags
+`--session`, `--project` and `--skill` are now supported by
+`--frontend rust`; `--import-provider` and `--once` remain refused. The
+client additionally gained slash command interception (r11 — slash text never
+reaches the model), a Ctrl+P command palette over wire palette metadata,
+panic-safe terminal restore with operator-visible panic reporting, transcript
+search over the retained window, and mouse wheel scrollback (r13).
+
+## R20 wire model catalog, 2026-11-30
+
+The snapshot now carries `modelCatalog`: every configured provider as a
+picker row (id, name, attached flag, catalog status) with models only on the
+attached provider — idle providers are rows, not payload, so the wire cost of
+an unconnected catalog is a few bytes per provider. Validation pins the shape
+(positive integer context windows, bounded text fields). Client-side model
+selection stays client-owned render context: a chosen model is forwarded on
+the next `session.create`, matching the TS semantics of `/model` for new
+conversations.
+
+## R21 client data panels, 2026-11-30
+
+The client now ships a model picker over the wire catalog (r15): provider
+grouping with glyph markers, filter narrowing, `/model` slash command, and
+selection forwarding strictly into `session.create` — mirroring the TS
+`/model` new-conversation semantics, never mutating a running conversation.
+cargo test 103/103. Open rendering gaps remaining for full parity: markdown
+tables and blockquotes, the minimap, mouse hit-testing beyond the wheel, and
+the deferred wire surfaces (ledger panel, documents/diff, usage history,
+settings, reconnect/backpressure policy) — each a strangler wave of its own.
+
+## R22 rendering parity closes, 2026-11-30
+
+Markdown tables and blockquotes landed in the hand-rolled subset (r16): tables
+render as width-adaptive plain-text grids with unicode display-width padding,
+alignment and three-stage honest compression, ragged rows degrade to verbatim;
+quotes carry gutter bars per nesting depth with dim styling. Scroll anchoring
+shares the identical row constructor with the frame. cargo test 114/114, PTY
+smoke 13/13 including narrow-terminal compression.
+
+## R23 minimap closes rendering parity, 2026-11-30
+
+The conversation minimap landed in the Rust client (r17), mirroring
+`packages/cli/src/tui/minimap.ts` exactly: per-kind positional glyphs in both
+presets, sequence-gap rows, the pinned TS position sampling, viewport override
+markers, click/drag proportional navigation clamped at both ends, dual-rail
+geometry at 72+ columns with the rail costing exactly one transcript column
+through a shared width helper. cargo test 125/125. This closes the last
+documented rendering gap: markdown subset, tables, blockquotes, minimap,
+mouse wheel and hit-testing are all in. What remains are wire surfaces, not
+rendering: the ledger, documents/diff, usage-history and settings panels each
+need server-side projections of their own (strangler waves), plus the
+reconnect/backpressure policy. `--import-provider` stays TS-only as deep
+provider machinery; `--once` stays TS-only by design.
+
+## R24 usage wire surface, 2026-11-30
+
+The snapshot now carries `usagePanel`: per-record provider usage exactly as
+the transcript window reports it (input/output/total tokens, cost, model),
+harness-reviewer spend excluded, absent numbers never flattened to zero.
+Session-scoped, server-aggregated, riding every snapshot. Wire-validated;
+live smoke on production data verified real records with measured tokens and
+honest cost absence. This is the first wire-surface panel wave; ledger and
+documents surfaces follow the same strangler shape.
