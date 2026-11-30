@@ -390,3 +390,44 @@ Wave order: undo first (highest operator value, richest analysis done),
 settings writes second (mechanical once undo's intent machinery exists).
 Both after the bounded-queue implementation, since mutation waves raise the
 cost of a silently stuck client.
+
+## R27 full parity inventory, 2026-12-01
+
+The earlier audit undercounted: the TypeScript TUI's slash registry is far
+wider than the read surfaces. The honest inventory, classified:
+
+**Wire surfaces in progress or done** — transcript, approvals, models,
+project offer, usage (r18), ledger (r19), documents (r20), settings read
+(r21 running).
+
+**Mutations, TS-only so far, scheduled after the bounded queue** — `/undo`
+and `/rewind` (signed workspace mutations, drift-checked, R26 analysis),
+`/settings` writes, `/rename` (session metadata mutation, trivial but a wire
+intent), `/compact` (server-side compaction with its own re-check
+discipline, workspace.ts prepareCompact), `/recovery` (recovery job
+lifecycle), `/export` (ledger/chat/document export; the TS surface gates
+ledger export on verification success — the wire must carry that gate, never
+export unverified chains silently).
+
+**Conversation surfaces, TS-only so far** — `/queue` (queued prompt
+inspection and resume), `/branch` (branch at sequence), `/resume` and
+`/open` (session navigation beyond the picker the Rust client already has),
+`/document` and `/open` deep links into the documents surface.
+
+**Client-owned render context, no wire ever** — `/theme` and `/keybindings`
+(render preferences; the Rust client keeps its own fixed render behavior for
+now, parity here means implementing client-local configuration, not a wire
+surface), `/filter` (client-side transcript filtering).
+
+**TS-only by design, permanently** — `--import-provider`, `--once`,
+`/connect` and `/login` (provider credential flows crossing the deepest
+authority boundary), `/mcp`, `/conformance`, `/agent-file`, `/policy-file`,
+`/hook-file`, `/connector-file`, `/project-file`, `/revoke-agent`, `/role`,
+`/subagent`, `/harness` cloud operations — deep provider/agent/harness
+machinery whose migration is not planned; the Rust client is the operator
+surface, not the administration surface. If any of these is ever scheduled,
+it requires its own boundary analysis first.
+
+This inventory replaces the earlier "remaining surfaces" list; wave order
+stands: read surfaces close with r21, then the bounded write queue, then
+mutations in R26 order, conversation surfaces after.
