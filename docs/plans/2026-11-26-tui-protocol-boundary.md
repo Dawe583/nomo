@@ -350,3 +350,43 @@ two orders of magnitude above anything an interactive session produces, so
 only the pathological case ever hits it. Implementation is a wave-sized
 change to the transport server's flush path plus a server test and a client
 exit-path check; scheduled after the read surfaces close.
+
+## R26 mutation-wave design, 2026-12-01
+
+Read surfaces close with settings (r21). What remains unwired in the Rust
+client are mutations, and each class needs its own honesty analysis before a
+wave is scheduled. Ordered by consequence:
+
+**workspace.undo.** The TS surface's discipline is the contract: `/undo`
+previews through `undoPreview`, the operator confirms a specific diff, and
+the apply path re-previews and refuses when the canonical preview drifted.
+Over the wire the server must own that check, because the operator confirmed
+a particular transition, not whatever state is current when the intent
+arrives. The intent therefore carries the preview digest the operator
+confirmed (`confirmedPreviewDigest`); the server recomputes the preview,
+compares, and rejects with a drift error rather than applying blindly.
+Idempotency: the key discipline of session.create applies — an undo is a
+signed ledger append, so a retried key must return the same accepted outcome
+without double-applying. The client side is a confirmation overlay fed by a
+preview the server projects into the documents surface; the digest never
+leaves the channel as content, only as hash.
+
+**settings.patch.** Naturally idempotent: setting a key to a value converges.
+`patchHarnessSettings` already validates and clamps; over the wire invalid
+patches surface as intent.rejected with the validation message, never
+silently clamped into a different value than the operator typed. The
+settings panel republish echoes the applied state, so the operator sees what
+the harness actually resolved. `permissionMode` stays refused — authority is
+not a preference, and the wire must not become a path around that.
+
+**Provider operations.** The TS surface's deep provider machinery
+(`--import-provider`, configure/test flows) stays TS-only by design; what
+the Rust client may eventually carry is the read surface (provider status,
+already wired) plus model selection, which already exists. No further
+provider mutation wave is planned; if one is ever scheduled it requires its
+own approval analysis because provider credentials cross the boundary.
+
+Wave order: undo first (highest operator value, richest analysis done),
+settings writes second (mechanical once undo's intent machinery exists).
+Both after the bounded-queue implementation, since mutation waves raise the
+cost of a silently stuck client.
