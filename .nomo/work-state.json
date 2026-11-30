@@ -8258,6 +8258,51 @@
     "Key binding: 'D' uppercase \u2014 lowercase d denies approval holds (main.rs). Documented in the crate header. Esc or D closes.",
     "Honest limits: (1) verification/diff-pending absence window \u2014 while the preview refresh is in flight the wire omits documents entirely (same self-healing discipline as ledger). (2) read-only wave: recovery state is rendered but undo intents are not carried \u2014 the panel footer says so. (3) the diff preview is a simple LCS line diff, not the TS surface's Myers-with-hunks; the ledger stays authoritative and the wire rows are labeled preview. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /documents palette entry \u2014 outside this wave's ownership."
    ]
+  },
+  {
+   "id": "r21-settings-wire-panel",
+   "status": "done",
+   "owner": "LedgerWireWave",
+   "goal": "Settings wire surface (read-only) \u2014 harness run limits and selections over the R0 protocol into the Rust client.",
+   "inputs": [
+    "packages/workbench/src/harness-settings.ts harnessSettingsView/harnessTextSettingsView projections",
+    "packages/workbench/src/index.ts harnessSettings/harnessTextSettings/patchHarnessSettings/patchHarnessTextSettings"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "actions": [
+    "wire type TuiSettingsPanel with validation, forwarding in BOTH snapshot adapters",
+    "synchronous settingsWire projection of the server's own view helpers \u2014 no async cache (reads are shallow copies)",
+    "republish discipline lastSettingsJson",
+    "client S key + /settings slash, workbench-scoped"
+   ],
+   "acceptance": [
+    "cargo build/test offline green",
+    "node --test transport server green",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0",
+    "PTY verification with production chain"
+   ],
+   "dependsOn": [
+    "r20-documents-wire-panel"
+   ],
+   "evidence": [
+    "Wire: TuiSettingsPanel/TuiSettingsNumericRow/TuiSettingsTextRow with validation inside wireSnapshot; forwarding in BOTH snapshot adapters (the r20 lesson applied). Both reads synchronous shallow copies \u2014 no async cache needed or built, per the parent's audit. The view row omits the spec's maxLength; the wire carries it from HARNESS_TEXT_SETTINGS so the selection's honest shape rides.",
+    "Validation catch worth recording: wireText rejects empty strings, but an empty refinementModel is the legitimate unset default \u2014 the first pass broke EVERY snapshot (projection streaming failed diagnostics, 9/17 tests red). Text selection values validate as bounded strings with empty allowed. Lesson: wire validation must match the honest empty states of the surface it guards.",
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 17/17 pass \u2014 new tests: rows are the exact view projection (maxTurns label/value/default/min/max/changed), patchHarnessSettings mid-connection republishes with changed:true and the compiled default still riding, patchHarnessTextSettings republishes, a workbench without settings access sends no settings field. pnpm exec tsc exit 0.",
+    "cargo build --offline exit 0; cargo test --offline 155/155 pass \u2014 new tests: full-panel wire parsing (empty selection parses), absent-vs-empty honest wording, value/default/bounds rendering, \u00b7changed marking honest on patched rows and absent on defaults, unset selection renders as (unset\u2026) never blank, workbench-scoped semantics, scroll clamp no-panic, /settings slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r21_verify.py production chain: 16/16 PASS \u2014 Turns per run label with default 20 and bounds 1\u201320 visible, no changed marking on compiled defaults, Output tokens rows, selections section reached by scrolling (table is longer than the viewport; the driver first asserted off-screen rows \u2014 fixed honestly by scrolling), unset selection wording, read-only footer, scroll keys frame-clean, Esc closes, /settings identical, q exits rc 0, alternate screen restored.",
+    "Key binding: 'S' uppercase \u2014 lowercase s stops the active run. Documented in the crate header. Esc or S closes.",
+    "Honest limits: (1) read-only wave \u2014 recovery of write intents is a later mutation wave, the footer says so. (2) workbench-scoped: no session-change reset. (3) client-owned settings (terminal/theme/chat render context) are out of scope entirely \u2014 not wire. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /settings entry \u2014 outside this wave's ownership."
+   ]
   }
  ]
 }

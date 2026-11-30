@@ -14,6 +14,7 @@
 
 use crate::protocol::{
     WireDocumentsPanel,
+    WireSettingsPanel,
     WireLedgerChain,
     WireUsagePanel,
     ServerEvent, WireApproval, WirePaletteCommand, WireProjectOffer, WireProviderCatalog,
@@ -71,6 +72,10 @@ pub struct ClientState {
     /// belong to the session workspace, so the panel resets on session
     /// change exactly like usage.
     pub documents_panel: Option<WireDocumentsPanel>,
+    /// Harness settings surface; cloned per snapshot. Workbench-scoped, not
+    /// session-scoped: the limits govern every run, so a session switch is
+    /// not a reason to drop or reset anything here.
+    pub settings_panel: Option<WireSettingsPanel>,
     /// Default model for NEW sessions chosen in the picker or via /model.
     /// Client-side only: never a server mutation, survives a rejected
     /// session.create exactly because the server never saw it as state.
@@ -131,6 +136,7 @@ impl ClientState {
             usage_panel: None,
             ledger_chains: None,
             documents_panel: None,
+            settings_panel: None,
             pending_model: None,
             ..Self::default()
         }
@@ -304,6 +310,7 @@ impl ClientState {
         self.usage_panel = snapshot.usage_panel.clone();
         self.ledger_chains = snapshot.ledger.clone();
         self.documents_panel = snapshot.documents.clone();
+        self.settings_panel = snapshot.settings.clone();
         self.palette_len = snapshot.palette.len();
         self.palette = snapshot.palette.clone();
         self.usage = snapshot.usage.clone();

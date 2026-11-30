@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  HARNESS_TEXT_SETTINGS,
+  harnessSettingsView,
+  harnessTextSettingsView,
+} from "./harness-settings.ts";
 import type { SessionView } from "./index.ts";
 import {
   parseTuiClientMessage,
@@ -95,6 +100,11 @@ export type TuiTransportWorkbench = {
       readonly undoes?: string;
     }[];
   };
+  /** Numeric harness run limits as resolved, a copy. Synchronous shallow
+   * read; absent on a workbench that cannot report harness state. */
+  harnessSettings?(): Record<string, number>;
+  /** Text selections (currently just the reviewer model), a copy. */
+  harnessTextSettings?(): Record<string, string>;
   /** Ledger mutation revision counter: changes only after a signed ledger
    * append has been persisted. The cache refresh keys on it exactly like
    * the TypeScript surface does. Absent on a workbench that cannot report
@@ -757,6 +767,37 @@ export function createTuiTransportServer(
     };
   };
 
+  // --- Settings wire surface ------------------------------------------------
+  // Harness run limits and selections. Unlike ledger and documents these
+  // reads are synchronous shallow copies of in-memory state — trivially
+  // cheap — so there is no async cache here: the rows project the server's
+  // own view helpers directly inside the synchronous snapshot path, exactly
+  // like usageWire. Workbench-scoped, not session-scoped: the limits govern
+  // every run. Read-only in this wave.
+  const settingsWire = () => {
+    if (
+      typeof app.harnessSettings !== "function" ||
+      typeof app.harnessTextSettings !== "function"
+    )
+      return undefined;
+    try {
+      const numeric = harnessSettingsView(app.harnessSettings() as never);
+      const text = harnessTextSettingsView(
+        app.harnessTextSettings() as never,
+      ).map((row) => ({
+        ...row,
+        // The view row omits the spec's length bound; the wire carries it so
+        // a client can render the honest shape of the selection.
+        maxLength:
+          HARNESS_TEXT_SETTINGS[row.key as keyof typeof HARNESS_TEXT_SETTINGS]
+            ?.maxLength ?? 0,
+      }));
+      return { numeric, text };
+    } catch {
+      return undefined;
+    }
+  };
+
   const snapshotFor = (): TuiSnapshot => {
     // Computed once per snapshot: the documents wire walk hashes every file,
     // and a double invocation would pay that twice per publish.
@@ -778,6 +819,7 @@ export function createTuiTransportServer(
       ...(usageWire() === undefined ? {} : { usagePanel: usageWire() }),
       ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
       ...(documents === undefined ? {} : { documents }),
+      ...(settingsWire() === undefined ? {} : { settings: settingsWire() }),
     });
   };
 
@@ -796,6 +838,7 @@ export function createTuiTransportServer(
   let lastUsagePanelJson = "unset";
   let lastLedgerJson = "unset";
   let lastDocumentsJson = "unset";
+  let lastSettingsJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -813,6 +856,7 @@ export function createTuiTransportServer(
     lastUsagePanelJson = JSON.stringify(snapshot.usagePanel ?? null);
     lastLedgerJson = JSON.stringify(snapshot.ledger ?? null);
     lastDocumentsJson = JSON.stringify(snapshot.documents ?? null);
+    lastSettingsJson = JSON.stringify(snapshot.settings ?? null);
   };
 
   const publish = () => {
@@ -878,6 +922,16 @@ export function createTuiTransportServer(
         // there is no granular ledger event: the chains are snapshot-only,
         // so a change — including the verification-pending absence window —
         // republishes the full snapshot, same discipline as the usage panel.
+        publishFull(snapshot);
+        return;
+      }
+
+      const settingsJson = JSON.stringify(snapshot.settings ?? null);
+      if (settingsJson !== lastSettingsJson) {
+        // Settings patch through patchHarnessSettings/patchHarnessTextSettings
+        // persist and invalidate like any mutation; there is no granular
+        // settings event, so a change republishes the full snapshot — same
+        // discipline as usage, ledger and documents.
         publishFull(snapshot);
         return;
       }

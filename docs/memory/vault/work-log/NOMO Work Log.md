@@ -10160,3 +10160,15 @@ Documents surface end to end: managed workspace documents and operation history 
 Verified: `pnpm exec tsc -p packages/workbench/tsconfig.json` exit 0 (new wave gate after the r19 integration catch); `node --test` 15/15; `cargo build --offline` exit 0, `cargo test --offline` 149/149; PTY 17/17 twice (before and after the hoist) — real path/bytes against probe truth (23 bytes), diff rows carry both sides of the seeded before/after content, recoverable marking correct, no host paths leak, scroll keys frame-clean, `/documents` identical, q exits rc 0, terminal restored.
 
 Honest limits: diff-pending absence window (same self-healing discipline as ledger); the preview is a simple LCS diff, not the TS surface's Myers-with-hunks — labeled preview, ledger stays authoritative; read-only wave. **Left for parent**: `RUST_PALETTE` needs a `/documents` entry in `packages/cli/src/tui/rust-frontend.ts`.
+
+## 2026-12-01 r21 settings wire surface read-only (omp session)
+
+Harness settings over the wire, fourth panel wave. Simplest wave so far structurally: the reads are synchronous shallow copies, so no async cache — `settingsWire()` projects the server's own `harnessSettingsView`/`harnessTextSettingsView` directly in the synchronous snapshot path, plus `maxLength` from the text spec. Republish discipline `lastSettingsJson` mirrors the other surfaces; numeric and text patches mid-connection republish with honest `·changed` marking while compiled defaults still ride.
+
+**Validation lesson worth keeping**: wireText rejects empty strings everywhere, but an empty refinementModel is the legitimate unset default — the first validation pass rejected every snapshot entirely (9/17 tests red, "projection streaming failed" diagnostics). Text selection values now validate as bounded strings with empty allowed. Wire validation must match the honest empty states of the surface it guards.
+
+**Client**: `S` key (uppercase — lowercase s stops the run) and `/settings`; workbench-scoped, no session-change reset. Panel renders run limits with value/default/bounds and per-row description+consumer, selections section after, unset selection as "(unset — the conversation's own model)", read-only footer.
+
+Verified: tsc exit 0; node --test 17/17; cargo test 155/155; PTY 16/16 — real default rows against the compiled table, no changed marking on defaults, selections reached by scrolling (the table is longer than the viewport; the driver initially asserted off-screen rows and was fixed honestly), scroll frame-clean, q exits rc 0, terminal restored.
+
+Left for parent: RUST_PALETTE needs `/settings` (plus `/documents` and `/ledger` from r20/r19).

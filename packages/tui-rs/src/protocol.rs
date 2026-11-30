@@ -239,6 +239,50 @@ pub struct WireDocumentsPanel {
     pub operations: Vec<WireDocumentOperation>,
 }
 
+/// One numeric harness limit row: label, bounds, resolved value and honest
+/// changed-marking against the compiled default.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSettingsNumericRow {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub consumer: String,
+    pub icon: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub value: f64,
+    pub changed: bool,
+}
+
+/// One text selection row.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSettingsTextRow {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub consumer: String,
+    pub icon: String,
+    pub default: String,
+    pub value: String,
+    pub changed: bool,
+    pub max_length: u64,
+}
+
+/// The operator settings surface: harness run limits and selections,
+/// read-only in this wave. Workbench-scoped, not session-scoped.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSettingsPanel {
+    pub numeric: Vec<WireSettingsNumericRow>,
+    pub text: Vec<WireSettingsTextRow>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -272,6 +316,10 @@ pub struct WireSnapshot {
     /// project one or diff previews are still computing.
     #[serde(rename = "documents")]
     pub documents: Option<WireDocumentsPanel>,
+    /// Harness settings surface; absent when the server does not project
+    /// one — never fabricated rows.
+    #[serde(rename = "settings")]
+    pub settings: Option<WireSettingsPanel>,
 }
 
 // ---------------------------------------------------------------------------

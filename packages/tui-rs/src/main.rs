@@ -27,6 +27,9 @@
 //!                   operation history with diff previews; session-scoped,
 //!                   resets on session change. Uppercase because lowercase d
 //!                   denies approval holds
+//!   S               settings panel — harness run limits and selections,
+//!                   read-only; workbench-scoped, survives session switches.
+//!                   Uppercase because lowercase s stops the active run
 //!   /               search the retained transcript window; Enter runs it,
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
@@ -62,6 +65,7 @@
 //!   /status       status detail overlay     /cost /usage  usage overlay
 //!   /ledger       ledger evidence overlay (same surface as the l key)
 //!   /documents    documents overlay (same surface as the D key)
+//!   /settings     settings overlay (same surface as the S key)
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -389,6 +393,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the session workspace, so a session change closes and resets it.
     // `D` opens (lowercase d is the approval-deny binding), Esc or `D` closes.
     let mut documents_panel_scroll: Option<usize> = None;
+    // The settings panel is workbench-scoped: harness limits govern every
+    // run regardless of the projected session, so a session change neither
+    // closes it nor resets its scroll. `S` opens (lowercase s stops the
+    // active run), Esc or `S` closes.
+    let mut settings_panel_scroll: Option<usize> = None;
     // Fresh-start flag armed by /new or /clear: the next plain prompt
     // creates a new session instead of submitting to the current one.
     let mut fresh_start_armed = false;
@@ -459,6 +468,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || usage_panel_scroll.is_some()
                 || ledger_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
+                || settings_panel_scroll.is_some()
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || search_input.is_some()
@@ -620,6 +630,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            if let Some(settings_at) = settings_panel_scroll {
+                let content = slash::settings_panel_lines(&app);
+                render::overlay_settings_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    settings_at,
+                    &symbols,
+                );
+            }
             if let Some(help_at) = help_scroll {
                 let inner = 60usize.min((size.0 as usize).saturating_sub(6));
                 let lines_help = help_rows(inner.saturating_sub(2), &symbols);
@@ -752,6 +773,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 documents_panel_scroll = Some((at + 3).min(max_scroll));
                             }
+                        } else if let Some(at) = settings_panel_scroll {
+                            let max_scroll = {
+                                let rows = slash::settings_panel_lines(&app).len();
+                                let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                rows.saturating_sub(visible)
+                            };
+                            if up {
+                                settings_panel_scroll = Some(at.saturating_sub(3));
+                            } else {
+                                settings_panel_scroll = Some((at + 3).min(max_scroll));
+                            }
                         } else if let Some(at) = help_scroll {
                             if up {
                                 help_scroll = Some(at.saturating_sub(3));
@@ -831,6 +863,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The documents panel captures every key while it is open. It is
         // session-scoped on the wire, so a session change closes and resets
         // it — same semantics as the usage panel.
+        // The settings panel captures every key while it is open.
+        // Workbench-scoped: no session-change reset.
+        if let Some(at) = settings_panel_scroll.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('S') => settings_panel_scroll = None,
+                KeyCode::Up => {
+                    *at = at.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    let rows = slash::settings_panel_lines(&app).len();
+                    *at = (*at + 1).min(rows.saturating_sub(1));
+                }
+                KeyCode::PageUp => {
+                    *at = at.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    let rows = slash::settings_panel_lines(&app).len();
+                    *at = (*at + 8).min(rows.saturating_sub(1));
+                }
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
         if let Some(at) = documents_panel_scroll.as_mut() {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('D') => documents_panel_scroll = None,
@@ -1271,6 +1327,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         project_panel_open = false;
                                         documents_panel_scroll = Some(0);
                                     }
+                                    SlashAction::OpenSettings => {
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        documents_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        settings_panel_scroll = Some(0);
+                                    }
                                 }
                             }
                         }
@@ -1463,6 +1532,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('S') => {
+                        // Harness settings surface: run limits and
+                        // selections, read-only. Uppercase because lowercase
+                        // s stops the active run.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        documents_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        settings_panel_scroll = Some(0);
                         redraw = true;
                     }
                         KeyCode::Char('?') => {

@@ -1064,3 +1064,130 @@ test("a workbench without workspace access sends no documents field", async (t) 
     "absent means no access — never fabricated rows",
   );
 });
+
+test("settings ride the snapshot as view-projection rows and a patch republishes", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("settings seed answer");
+  });
+  const session = await fixture.app.start("settings session", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings !== undefined,
+      ),
+    "a snapshot carrying settings",
+  );
+  const carrier = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.settings !== undefined,
+    )
+    .at(-1)!;
+  if (carrier.event.type !== "snapshot") return;
+  const panel = carrier.event.snapshot.settings!;
+
+  // Rows are the projection of the server's own view helpers: the numeric
+  // table covers every compiled harness key with bounds, defaults and honest
+  // changed-marking.
+  assert.ok(panel.numeric.length >= 5, "the numeric table rides in full");
+  const maxTurns = panel.numeric.find((row) => row.key === "maxTurns");
+  assert.ok(maxTurns, "maxTurns row present");
+  assert.equal(maxTurns!.label, "Turns per run");
+  assert.equal(maxTurns!.value, 20, "fixture default value");
+  assert.equal(maxTurns!.default, 20);
+  assert.equal(maxTurns!.min, 1);
+  assert.equal(maxTurns!.max, 20);
+  assert.equal(maxTurns!.changed, false, "defaults are not changed");
+  assert.ok(maxTurns!.description.length > 0);
+  assert.ok(panel.text.length >= 1, "the selections ride");
+  const refinement = panel.text.find((row) => row.key === "refinementModel");
+  assert.ok(refinement, "refinementModel row present");
+  assert.equal(refinement!.value, "", "empty default selection");
+  assert.equal(refinement!.changed, false);
+  assert.ok(refinement!.maxLength > 0, "the length bound rides");
+
+  // A patch mid-connection republishes with the changed row honestly marked.
+  fixture.app.patchHarnessSettings({ maxOutputTokens: 8192 });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings?.numeric.some(
+            (row) => row.key === "maxOutputTokens" && row.value === 8192,
+          ),
+      ),
+    "a republished snapshot carrying the patched value",
+  );
+  const patched = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.settings?.numeric.some(
+          (row) => row.key === "maxOutputTokens" && row.value === 8192,
+        ),
+    )
+    .at(-1)!;
+  if (patched.event.type !== "snapshot") return;
+  const row = patched.event.snapshot.settings!.numeric.find(
+    (candidate) => candidate.key === "maxOutputTokens",
+  )!;
+  assert.equal(row.value, 8192);
+  assert.equal(row.default, 4096, "the compiled default still rides");
+  assert.equal(row.changed, true, "the patch is honestly marked changed");
+
+  // Text settings patch republishes too.
+  fixture.app.patchHarnessTextSettings({ refinementModel: "fixture" });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings?.text.some(
+            (candidate) =>
+              candidate.key === "refinementModel" &&
+              candidate.value === "fixture" &&
+              candidate.changed === true,
+          ),
+      ),
+    "a republished snapshot carrying the patched selection",
+  );
+});
+
+test("a workbench without settings access sends no settings field", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind");
+  });
+  await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+  const blind = {
+    start: fixture.app.start.bind(fixture.app),
+    send: fixture.app.send.bind(fixture.app),
+    stopRun: fixture.app.stopRun.bind(fixture.app),
+    decide: fixture.app.decide.bind(fixture.app),
+    allViews: fixture.app.allViews.bind(fixture.app),
+    approvals: fixture.app.approvals.bind(fixture.app),
+    subscribe: fixture.app.subscribe.bind(fixture.app),
+    confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
+    providerModelsProjection: fixture.app.providerModelsProjection.bind(fixture.app),
+  };
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.settings,
+    undefined,
+    "absent means no access — never fabricated rows",
+  );
+});

@@ -2234,6 +2234,18 @@ pub fn minimap_scroll_at_row(
     maximum_offset - top
 }
 
+/// Settings panel overlay: identical chrome to the usage overlay.
+pub fn overlay_settings_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
 /// Documents panel overlay: identical chrome to the usage overlay — the
 /// operations history is a scrollable evidence table too.
 pub fn overlay_documents_panel(

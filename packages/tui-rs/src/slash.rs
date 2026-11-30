@@ -44,6 +44,8 @@ pub enum SlashAction {
     OpenLedger,
     /// Open the documents/operations overlay.
     OpenDocuments,
+    /// Open the settings overlay.
+    OpenSettings,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -127,6 +129,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
         "documents" => SlashAction::OpenDocuments,
+        "settings" => SlashAction::OpenSettings,
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
@@ -510,4 +513,83 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
         "read-only panel — undo actions are not wired in this client yet".to_string(),
     );
     rows
+}
+
+// ---------------------------------------------------------------------------
+// Settings overlay: harness run limits and selections, read-only. Every row
+// is the server's own view projection — value, compiled default, bounds and
+// honest changed-marking; the client never recomputes or re-derives.
+pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["HARNESS SETTINGS".to_string(), String::new()];
+    let Some(panel) = state.settings_panel.as_ref() else {
+        rows.push("No settings surface on the wire.".to_string());
+        rows.push(
+            "The panel appears when the server projects harness settings.".to_string(),
+        );
+        return rows;
+    };
+    if panel.numeric.is_empty() && panel.text.is_empty() {
+        rows.push("No harness settings reported.".to_string());
+        rows.push("The server projected an empty settings table.".to_string());
+        return rows;
+    }
+    rows.push("run limits".to_string());
+    rows.push(
+        "  label                          value     default   bounds".to_string(),
+    );
+    rows.push(
+        "  ─────────────────────────────  ────────  ────────  ─────────────".to_string(),
+    );
+    for row in &panel.numeric {
+        let value = format_number(row.value);
+        let default = format_number(row.default);
+        let marking = if row.changed { " ·changed" } else { "" };
+        rows.push(format!(
+            "  {} {:<28} {:>8}  {:>8}  {}–{}{}",
+            row.icon,
+            row.label,
+            value,
+            default,
+            format_number(row.min),
+            format_number(row.max),
+            marking
+        ));
+        rows.push(format!(
+            "      {} [{}]",
+            row.description, row.consumer
+        ));
+    }
+    if !panel.text.is_empty() {
+        rows.push(String::new());
+        rows.push("selections".to_string());
+        for row in &panel.text {
+            let display = if row.value.is_empty() {
+                "(unset — the conversation's own model)".to_string()
+            } else {
+                row.value.clone()
+            };
+            let marking = if row.changed { " ·changed" } else { "" };
+            rows.push(format!(
+                "  {} {:<28} {}{}",
+                row.icon, row.label, display, marking
+            ));
+            rows.push(format!(
+                "      {} [{}]",
+                row.description, row.consumer
+            ));
+        }
+    }
+    rows.push(String::new());
+    rows.push(
+        "read-only panel — settings writes are not wired in this client yet".to_string(),
+    );
+    rows
+}
+
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
 }

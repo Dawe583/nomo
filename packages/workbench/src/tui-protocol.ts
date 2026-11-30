@@ -176,6 +176,43 @@ export type TuiDocumentsPanel = {
   readonly operations: readonly TuiDocumentOperation[];
 };
 
+/** One numeric harness limit row as the wire carries it: the projection of
+ *  harnessSettingsView — label, bounds, resolved value and honest
+ *  changed-marking against the compiled default. */
+export type TuiSettingsNumericRow = {
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly consumer: string;
+  readonly icon: string;
+  readonly min: number;
+  readonly max: number;
+  readonly default: number;
+  readonly value: number;
+  readonly changed: boolean;
+};
+
+/** One text selection row as the wire carries it. */
+export type TuiSettingsTextRow = {
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly consumer: string;
+  readonly icon: string;
+  readonly default: string;
+  readonly value: string;
+  readonly changed: boolean;
+  readonly maxLength: number;
+};
+
+/** The operator settings surface: harness run limits and selections,
+ *  read-only in this wave. Workbench-scoped, not session-scoped — the
+ *  limits govern every run regardless of which session is projected. */
+export type TuiSettingsPanel = {
+  readonly numeric: readonly TuiSettingsNumericRow[];
+  readonly text: readonly TuiSettingsTextRow[];
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -297,6 +334,7 @@ export type TuiSnapshot = {
   readonly usagePanel?: TuiUsagePanel;
   readonly ledger?: readonly TuiLedgerChain[];
   readonly documents?: TuiDocumentsPanel;
+  readonly settings?: TuiSettingsPanel;
 };
 
 export type TuiRenderState = {
@@ -826,6 +864,32 @@ function wireSnapshot(value: unknown, field: string): void {
       },
     );
   }
+  if (snapshot.settings !== undefined) {
+    const panel = wireRecord(snapshot.settings, `${field}.settings`);
+    wireArray(panel.numeric, `${field}.settings.numeric`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.settings.numeric.${index}`);
+      wireText(entry.key, `${field}.settings.numeric.${index}.key`, 80);
+      wireText(entry.label, `${field}.settings.numeric.${index}.label`, 200);
+      wireText(entry.icon, `${field}.settings.numeric.${index}.icon`, 16);
+    });
+    wireArray(panel.text, `${field}.settings.text`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.settings.text.${index}`);
+      wireText(entry.key, `${field}.settings.text.${index}.key`, 80);
+      wireText(entry.label, `${field}.settings.text.${index}.label`, 200);
+      // Empty is the legitimate unset selection — wireText's non-empty rule
+      // would reject the honest default state, so the value validates as a
+      // bounded string only.
+      const value = entry.value;
+      if (typeof value !== "string")
+        invalidProtocolMessage(
+          `${field}.settings.text.${index}.value must be a string`,
+        );
+      if ((value as string).length > 200)
+        invalidProtocolMessage(
+          `${field}.settings.text.${index}.value exceeds 200 characters`,
+        );
+    });
+  }
 
 }
 
@@ -1061,6 +1125,7 @@ export function tuiSnapshot(input: {
   readonly usagePanel?: TuiUsagePanel;
   readonly ledger?: readonly TuiLedgerChain[];
   readonly documents?: TuiDocumentsPanel;
+  readonly settings?: TuiSettingsPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1099,6 +1164,9 @@ export function tuiSnapshot(input: {
     ...(input.documents === undefined
       ? {}
       : { documents: input.documents }),
+    ...(input.settings === undefined
+      ? {}
+      : { settings: input.settings }),
   };
 }
 
@@ -1123,6 +1191,7 @@ export function tuiSnapshotFromWorkbench(
     readonly usagePanel?: TuiUsagePanel;
     readonly ledger?: readonly TuiLedgerChain[];
     readonly documents?: TuiDocumentsPanel;
+    readonly settings?: TuiSettingsPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -1160,6 +1229,9 @@ export function tuiSnapshotFromWorkbench(
     ...(input.documents === undefined
       ? {}
       : { documents: input.documents }),
+    ...(input.settings === undefined
+      ? {}
+      : { settings: input.settings }),
   });
 }
 

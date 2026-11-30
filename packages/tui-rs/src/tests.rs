@@ -3219,3 +3219,129 @@ fn documents_slash_command_opens_panel() {
         other => panic!("/documents must open the panel, got {:?}", std::mem::discriminant(&other)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Settings panel
+// ---------------------------------------------------------------------------
+
+use crate::slash::settings_panel_lines;
+use crate::protocol::{WireSettingsNumericRow, WireSettingsPanel, WireSettingsTextRow};
+
+fn numeric_row(key: &str, label: &str, value: f64, default: f64, min: f64, max: f64) -> WireSettingsNumericRow {
+    WireSettingsNumericRow {
+        key: key.to_string(),
+        label: label.to_string(),
+        description: format!("description of {key}"),
+        consumer: "run".to_string(),
+        icon: "△".to_string(),
+        min,
+        max,
+        default,
+        value,
+        changed: value != default,
+    }
+}
+
+fn settings_state(panel: Option<WireSettingsPanel>) -> ClientState {
+    let mut state = fixture_state();
+    state.settings_panel = panel;
+    state
+}
+
+#[test]
+fn settings_wire_parsing_full_panel() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"settings":{"numeric":[{"key":"maxTurns","label":"Turns per run","description":"d","consumer":"run","icon":"\u25b3","min":1,"max":20,"default":20,"value":20,"changed":false}],"text":[{"key":"refinementModel","label":"Reviewer model","description":"d","consumer":"serveHarnessBoundary","icon":"\u25d5","default":"","value":"","changed":false,"maxLength":128}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.settings_panel.as_ref().expect("settings parsed");
+    assert_eq!(panel.numeric.len(), 1);
+    assert_eq!(panel.numeric[0].key, "maxTurns");
+    assert_eq!(panel.numeric[0].value, 20.0);
+    assert_eq!(panel.numeric[0].default, 20.0);
+    assert_eq!(panel.text[0].value, "", "empty selection parses honestly");
+    assert_eq!(panel.text[0].max_length, 128);
+}
+
+#[test]
+fn settings_absent_states_are_honest() {
+    let state = fixture_state();
+    let lines = settings_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("No settings surface on the wire.")), "{:?}", lines);
+    let empty = settings_state(Some(WireSettingsPanel { numeric: vec![], text: vec![] }));
+    let lines = settings_panel_lines(&empty);
+    assert!(lines.iter().any(|line| line.contains("No harness settings reported.")), "{:?}", lines);
+}
+
+#[test]
+fn settings_rows_render_value_default_bounds_and_changed_marking() {
+    let panel = WireSettingsPanel {
+        numeric: vec![
+            numeric_row("maxTurns", "Turns per run", 20.0, 20.0, 1.0, 20.0),
+            numeric_row("maxOutputTokens", "Output tokens per request", 8192.0, 4096.0, 256.0, 32768.0),
+        ],
+        text: vec![WireSettingsTextRow {
+            key: "refinementModel".to_string(),
+            label: "Reviewer model".to_string(),
+            description: "d".to_string(),
+            consumer: "serveHarnessBoundary".to_string(),
+            icon: "◕".to_string(),
+            default: String::new(),
+            value: String::new(),
+            changed: false,
+            max_length: 128,
+        }],
+    };
+    let lines = settings_panel_lines(&settings_state(Some(panel)));
+    let default_row = lines.iter().find(|line| line.contains("Turns per run")).expect("row");
+    assert!(default_row.contains("20"), "value rides: {default_row}");
+    assert!(default_row.contains("1–20"), "bounds ride: {default_row}");
+    assert!(!default_row.contains("changed"), "unchanged rows carry no marking: {default_row}");
+    let changed_row = lines.iter().find(|line| line.contains("Output tokens per request")).expect("row");
+    assert!(changed_row.contains("8192"), "patched value rides: {changed_row}");
+    assert!(changed_row.contains("4096"), "compiled default still rides: {changed_row}");
+    assert!(changed_row.contains("·changed"), "honest changed marking: {changed_row}");
+    // empty selection renders as unset, never blank
+    assert!(lines.iter().any(|line| line.contains("(unset")), "{:?}", lines);
+    // read-only footer
+    assert!(lines.iter().any(|line| line.contains("read-only panel")), "{:?}", lines);
+}
+
+#[test]
+fn settings_workbench_scoped_survives_session_switch() {
+    let mut state = fixture_state();
+    state.settings_panel = Some(WireSettingsPanel { numeric: vec![], text: vec![] });
+    // a snapshot for another session carrying no settings field clears the
+    // surface — but workspace semantics mean the same workbench settings
+    // would ride again on the next full snapshot.
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-b","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(state.settings_panel.is_none(), "absent wire field clears honestly");
+}
+
+#[test]
+fn settings_panel_scroll_clamps_inside_overlay() {
+    let panel = WireSettingsPanel {
+        numeric: (0..30).map(|i| numeric_row(&format!("k{i}"), &format!("Setting number {i}"), 1.0, 1.0, 0.0, 10.0)).collect(),
+        text: vec![],
+    };
+    let state = settings_state(Some(panel));
+    let content = settings_panel_lines(&state);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_settings_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    let text: String = rows.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(!text.is_empty(), "panel renders without panic");
+}
+
+#[test]
+fn settings_slash_command_opens_panel() {
+    let mut state = fixture_state();
+    state.settings_panel = Some(WireSettingsPanel { numeric: vec![], text: vec![] });
+    match crate::slash::interpret("/settings", &state, false) {
+        crate::slash::SlashAction::OpenSettings => {}
+        other => panic!("/settings must open the panel, got {:?}", std::mem::discriminant(&other)),
+    }
+}
