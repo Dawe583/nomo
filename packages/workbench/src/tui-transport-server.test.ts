@@ -1,0 +1,737 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { isolatedWorkbench } from "./test-fixture.ts";
+import { createTuiTransportServer } from "./tui-transport-server.ts";
+import {
+  parseTuiProtocolMessage,
+  serializeTuiClientMessage,
+  TUI_PROTOCOL_VERSION,
+  type TuiIntent,
+  type TuiProtocolMessage,
+} from "./tui-protocol.ts";
+
+const waitFor = async (
+  condition: () => boolean,
+  what: string,
+  timeoutMs = 10000,
+) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline)
+      throw new Error(`timed out waiting for ${what}`);
+    await delay(5);
+  }
+};
+
+const sseFrame = (value: unknown) => `data: ${JSON.stringify(value)}\r\n\r\n`;
+
+const modelsReply = () => Response.json({ data: [{ id: "fixture" }] });
+
+const jsonReply = (text: string) =>
+  Response.json({
+    choices: [
+      { message: { role: "assistant", content: text }, finish_reason: "stop" },
+    ],
+    usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+  });
+
+/** Streams each chunk as a delayed SSE delta, then closes the turn with a
+ * finish frame and usage. Chunks are spaced past the workbench's 100 ms delta
+ * flush window so each one becomes its own transcript event: the spacing is
+ * what makes incremental streaming observable rather than one settled batch. */
+const streamingFetcher = (chunks: readonly string[]): typeof fetch =>
+  (async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const encoder = new TextEncoder();
+        for (const text of chunks) {
+          await delay(130);
+          controller.enqueue(
+            encoder.encode(sseFrame({ choices: [{ delta: { content: text } }] })),
+          );
+        }
+        controller.enqueue(
+          encoder.encode(
+            sseFrame({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+          ),
+        );
+        controller.enqueue(
+          encoder.encode(
+            sseFrame({
+              choices: [],
+              usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+            }),
+          ),
+        );
+        controller.enqueue(encoder.encode("data: [DONE]\r\n\r\n"));
+        controller.close();
+      },
+    });
+    return new Response(body, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+
+type Harness = {
+  readonly envelopes: TuiProtocolMessage[];
+  readonly close: () => void;
+  readonly intent: (intent: TuiIntent) => void;
+  readonly raw: (line: string) => void;
+};
+
+/** Connects one transport peer over in-memory streams and collects every
+ * server line as a codec-validated envelope, so a malformed server line fails
+ * the test at the parse rather than at a later assertion. */
+const connect = (
+  app: Parameters<typeof createTuiTransportServer>[0],
+): Harness => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const envelopes: TuiProtocolMessage[] = [];
+  let buffer = "";
+  output.on("data", (chunk: Buffer | string) => {
+    buffer += chunk.toString();
+    let index = buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (line.trim()) envelopes.push(parseTuiProtocolMessage(line));
+      index = buffer.indexOf("\n");
+    }
+  });
+  const server = createTuiTransportServer(app, { input, output });
+  return {
+    envelopes,
+    close: () => server.close(),
+    intent: (intent) => input.write(`${serializeTuiClientMessage(intent)}\n`),
+    raw: (line) => input.write(`${line}\n`),
+  };
+};
+
+const eventsOf = (envelopes: readonly TuiProtocolMessage[], type: string) =>
+  envelopes.filter((envelope) => envelope.event.type === type);
+
+test("the initial snapshot is one validated versioned envelope with static metadata and a bounded transcript page", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("initial answer");
+  });
+  const session = await fixture.app.start("secret prompt text", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  assert.equal(peer.envelopes.length, 1, "exactly one initial message");
+  const first = peer.envelopes[0]!;
+  assert.equal(first.version, TUI_PROTOCOL_VERSION);
+  assert.equal(first.event.type, "snapshot");
+  if (first.event.type !== "snapshot") return;
+  const snapshot = first.event.snapshot;
+  assert.equal(snapshot.version, TUI_PROTOCOL_VERSION);
+  assert.equal(snapshot.session?.id, session.id);
+  assert.ok(
+    snapshot.sessions.some((entry) => entry.id === session.id),
+    "the session list carries the session",
+  );
+  assert.equal(
+    "events" in (snapshot.session as object),
+    false,
+    "static session metadata never carries transcript events",
+  );
+  // The session title is derived from the prompt by the workbench itself
+  // (`prompt.trim().slice(0, 80)`), and the protocol contract keeps prompt
+  // content out of static metadata entirely: the transcript channel is the
+  // only wire surface that may carry it, so the wire summary never carries
+  // the title either.
+  assert.equal(snapshot.session?.title, undefined);
+  const metadata = JSON.stringify(snapshot.session);
+  assert.equal(
+    metadata.includes("secret prompt text"),
+    false,
+    "no prompt-derived text in static metadata at all",
+  );
+  assert.ok(snapshot.transcript, "the projected session carries its page");
+  assert.equal(snapshot.transcript!.sessionId, session.id);
+  assert.ok(snapshot.transcript!.events.length <= 100, "the page is bounded");
+  const seqs = snapshot.transcript!.events.map((event) => event.seq);
+  assert.deepEqual([...seqs].sort((a, b) => a - b), seqs, "page is ascending");
+  assert.equal(
+    snapshot.transcript!.latestSeq,
+    seqs.at(-1),
+    "latestSeq is the newest row",
+  );
+  assert.ok(
+    snapshot.transcript!.events.some(
+      (event) => event.kind === "user" && event.text === "secret prompt text",
+    ),
+    "prompt content flows in the explicit transcript channel",
+  );
+  assert.ok(Array.isArray(snapshot.approvals));
+  assert.ok(snapshot.provider.status, "provider status is present");
+});
+
+test("transcript rows stream incrementally as transcript.appended after one snapshot on projection switch", async (t) => {
+  const chunks = ["delta-zero ", "delta-one ", "delta-two ", "delta-three"];
+  const fixture = await isolatedWorkbench(t, streamingFetcher(chunks));
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.intent({
+    type: "session.create",
+    prompt: "stream for me",
+    model: "fixture",
+    idempotencyKey: "create-stream-0001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").length === 1,
+    "session.create acceptance",
+  );
+  await waitFor(
+    () =>
+      fixture.app.allViews().length === 1 &&
+      fixture.app.allViews()[0]!.status === "idle",
+    "the created session to settle",
+  );
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "session.updated").some(
+        (envelope) =>
+          envelope.event.type === "session.updated" &&
+          envelope.event.session.status === "idle",
+      ) ||
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.session?.status === "idle",
+      ),
+    "the idle state to arrive — a usage republish can absorb the incremental session.updated when both changes land in the same window",
+  );
+
+  const snapshots = eventsOf(peer.envelopes, "snapshot");
+  assert.ok(
+    snapshots.length >= 2,
+    "initial snapshot plus at least one fallback when the created session becomes projected; the usage record arriving mid-stream republishes once more",
+  );
+  const appended = eventsOf(peer.envelopes, "transcript.appended");
+  assert.ok(
+    appended.length > 0,
+    "incremental transcript events exist",
+  );
+  const seqs = appended.map((envelope) =>
+    envelope.event.type === "transcript.appended" ? envelope.event.event.seq : 0,
+  );
+  assert.deepEqual(
+    [...seqs].sort((a, b) => a - b),
+    seqs,
+    "incremental rows are ascending",
+  );
+  assert.equal(new Set(seqs).size, seqs.length, "no row is duplicated");
+  const texts = appended.map((envelope) =>
+    envelope.event.type === "transcript.appended"
+      ? envelope.event.event.text
+      : "",
+  );
+  // A usage republish restarts the incremental channel from a full snapshot,
+  // which can absorb the tail chunks into the snapshot itself: every chunk
+  // must arrive, but the channel — granular event or snapshot page — is not
+  // fixed by the protocol, only completeness is.
+  const snapshotTexts = snapshots.flatMap((envelope) =>
+    envelope.event.type === "snapshot"
+      ? (envelope.event.snapshot.transcript?.events ?? []).map((row) => row.text)
+      : [],
+  );
+  for (const chunk of chunks)
+    assert.ok(
+      texts.includes(chunk) || snapshotTexts.includes(chunk),
+      `streamed chunk ${JSON.stringify(chunk)} arrived on the wire`,
+    );
+});
+test("a usage record arriving after the projection republishes the snapshot with usagePanel", async (t) => {
+  const fixture = await isolatedWorkbench(t, streamingFetcher(["streamed"]), {}, {
+    // A key distinct from the model id: the event payload is redacted
+    // against the provider credential, and the default key literally is the
+    // fixture model name, which would redact the wire model field itself.
+    apiKey: "fixture-credential",
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.intent({
+    type: "session.create",
+    prompt: "measure me",
+    model: "fixture",
+    idempotencyKey: "create-usage-0001",
+  });
+  await waitFor(
+    () => fixture.app.allViews()[0]?.status === "idle",
+    "the created session to settle",
+  );
+  // The client connected before the run: the usage record the provider
+  // reported mid-stream must still reach it through a republished snapshot.
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.usagePanel?.records.length ?? 0) > 0,
+      ),
+    "a snapshot carrying usagePanel records",
+  );
+  const carriers = eventsOf(peer.envelopes, "snapshot").filter(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      (envelope.event.snapshot.usagePanel?.records.length ?? 0) > 0,
+  );
+  const latest = carriers[carriers.length - 1]!;
+  if (latest.event.type !== "snapshot") return;
+  const panel = latest.event.snapshot.usagePanel!;
+  assert.equal(panel.recordCount, panel.records.length);
+  const record = panel.records[0]!;
+  assert.equal(record.totalTokens, 5, "fixture usage total rides the wire");
+  assert.equal(record.inputTokens, 3);
+  assert.equal(record.outputTokens, 2);
+  assert.equal(record.model, "fixture");
+  assert.equal(record.cost, undefined, "absent cost stays absent, never zero");
+  assert.equal(panel.totalTokens, 5, "panel total aggregates measured records");
+  assert.equal(panel.totalCost, undefined, "no cost producers means no total");
+});
+
+
+test("session.create retries with one idempotency key start exactly one session", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("done");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const intent: TuiIntent = {
+    type: "session.create",
+    prompt: "exactly once",
+    model: "fixture",
+    idempotencyKey: "create-dedupe-001",
+  };
+  // Back-to-back retry while the first creation is still in flight, then a
+  // third retry after the run settled: neither may start another session.
+  peer.intent(intent);
+  peer.intent(intent);
+  await waitFor(
+    () => fixture.app.allViews()[0]?.status === "idle",
+    "the created session to settle",
+  );
+  peer.intent(intent);
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.accepted").length === 3,
+    "all three acceptances",
+  );
+
+  assert.equal(
+    fixture.app.allViews().length,
+    1,
+    "three retries produce exactly one session",
+  );
+  const view = fixture.app.allViews()[0]!;
+  assert.equal(
+    view.events.filter((event) => event.kind === "user").length,
+    1,
+    "exactly one user turn exists",
+  );
+  assert.ok(
+    eventsOf(peer.envelopes, "intent.accepted").every(
+      (envelope) =>
+        envelope.event.type === "intent.accepted" &&
+        envelope.event.idempotencyKey === "create-dedupe-001",
+    ),
+    "every acceptance carries the client key",
+  );
+});
+
+test("prompt.submit reaches the transcript and rejects an unknown session", async (t) => {
+  const fixture = await isolatedWorkbench(
+    t,
+    streamingFetcher(["first turn ", "second turn "]),
+  );
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.intent({
+    type: "session.create",
+    prompt: "turn one",
+    model: "fixture",
+    idempotencyKey: "create-submit-001",
+  });
+  await waitFor(
+    () => fixture.app.allViews()[0]?.status === "idle",
+    "the first turn to settle",
+  );
+  const sessionId = fixture.app.allViews()[0]!.id;
+
+  peer.intent({
+    type: "prompt.submit",
+    sessionId,
+    prompt: "turn two through the transport",
+    idempotencyKey: "submit-key-00001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "submit-key-00001",
+      ),
+    "the submit acceptance",
+  );
+  await waitFor(
+    () =>
+      fixture.app
+        .get(sessionId)
+        ?.events.some(
+          (event) =>
+            event.kind === "user" &&
+            event.text === "turn two through the transport",
+        ) ?? false,
+    "the submitted turn in the transcript",
+  );
+  // Retry with the same key: the workbench dedupe keeps it one turn.
+  peer.intent({
+    type: "prompt.submit",
+    sessionId,
+    prompt: "turn two through the transport",
+    idempotencyKey: "submit-key-00001",
+  });
+  await waitFor(
+    () => fixture.app.get(sessionId)?.status === "idle",
+    "the second turn to settle",
+  );
+  assert.equal(
+    fixture.app
+      .get(sessionId)!
+      .events.filter(
+        (event) =>
+          event.kind === "user" && event.text === "turn two through the transport",
+      ).length,
+    1,
+    "the retried submission is not duplicated",
+  );
+
+  peer.intent({
+    type: "prompt.submit",
+    sessionId: "session-that-does-not-exist",
+    prompt: "nowhere",
+    idempotencyKey: "submit-key-00002",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "submit-key-00002",
+      ),
+    "the unknown-session rejection",
+  );
+});
+
+test("run.stop cancels a running session and the state transition streams back", async (t) => {
+  // `new Promise` rather than `Promise.withResolvers`: the package compiles
+  // against lib es2022, where `withResolvers` does not exist.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fixture = await isolatedWorkbench(
+    t,
+    async (url) => {
+      if (String(url).endsWith("/models")) return modelsReply();
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(
+            encoder.encode(
+              sseFrame({ choices: [{ delta: { content: "started" } }] }),
+            ),
+          );
+          await gate;
+          controller.enqueue(encoder.encode("data: [DONE]\r\n\r\n"));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+    {},
+    { beforeShutdown: () => release() },
+  );
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.intent({
+    type: "session.create",
+    prompt: "stop me",
+    model: "fixture",
+    idempotencyKey: "create-stop-00001",
+  });
+  await waitFor(
+    () => fixture.app.allViews()[0]?.status === "running",
+    "the session to run",
+  );
+  const sessionId = fixture.app.allViews()[0]!.id;
+
+  peer.intent({ type: "run.stop", sessionId });
+  await waitFor(
+    () => fixture.app.get(sessionId)?.status === "cancelled",
+    "the cancellation",
+  );
+  // No acknowledgement exists for control intents: the evidence is the state
+  // transition streaming back through the projection.
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot")
+        .concat(eventsOf(peer.envelopes, "session.updated"))
+        .some((envelope) => {
+          if (envelope.event.type === "session.updated")
+            return envelope.event.session.status === "cancelled";
+          if (envelope.event.type === "snapshot")
+            return envelope.event.snapshot.session?.status === "cancelled";
+          return false;
+        }),
+    "the cancelled status on the wire",
+  );
+
+  peer.intent({ type: "run.stop", sessionId: "no-such-session" });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length >= 1,
+    "the unknown-session stop rejection",
+  );
+});
+
+test("approval.decide accepts truthfully and rejects a decided or unknown hold", async (t) => {
+  const profile = {
+    id: "custom",
+    name: "Custom",
+    systemPrompt: "Only inspect",
+    allowedTools: ["void_workspace_write"],
+    policyProfile: "default",
+    maxTurns: 2,
+    maxContextTokens: 8192,
+  };
+  let calls = 0;
+  const fixture = await isolatedWorkbench(t, async (url, init) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    if (++calls > 1) return jsonReply("Done");
+    const body = JSON.parse(String(init?.body));
+    return Response.json({
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "write",
+                type: "function",
+                function: {
+                  name: body.tools[0].function.name,
+                  arguments: JSON.stringify({ path: "note", content: "requested" }),
+                },
+              },
+            ],
+          },
+          finish_reason: "tool_calls",
+        },
+      ],
+    });
+  });
+  fixture.app.upsertAgent(profile);
+  const session = await fixture.app.start(
+    "Write",
+    "fixture",
+    undefined,
+    undefined,
+    "custom",
+  );
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  await waitFor(
+    () => fixture.app.pending().length === 1,
+    "the approval hold",
+  );
+  const hold = fixture.app.pending()[0]!;
+
+  peer.intent({
+    type: "approval.decide",
+    holdId: hold.holdId,
+    decision: "approved",
+    by: "test-operator",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === hold.holdId,
+      ),
+    "the approval acceptance",
+  );
+  assert.equal(
+    fixture.app.approvals().find((entry) => entry.holdId === hold.holdId)
+      ?.status,
+    "approved",
+    "the hold is genuinely decided",
+  );
+
+  // The same decision again is not a second truth: the hold is already
+  // decided, so the rejection is the honest answer.
+  peer.intent({
+    type: "approval.decide",
+    holdId: hold.holdId,
+    decision: "approved",
+    by: "test-operator",
+  });
+  peer.intent({
+    type: "approval.decide",
+    holdId: `${session.id}:hold-never-existed`,
+    decision: "denied",
+    by: "test-operator",
+  });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length === 2,
+    "both truthful rejections",
+  );
+  await fixture.app.settled();
+});
+
+test("malformed client lines are rejected and never crash the server", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("done");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.raw("this is not json");
+  peer.raw("{}");
+  peer.raw(JSON.stringify({ version: 99, intent: { type: "run.stop", sessionId: "x" } }));
+  peer.raw(JSON.stringify({ version: 1, intent: { type: "invented.intent" } }));
+  peer.raw(
+    JSON.stringify({
+      version: 1,
+      intent: {
+        type: "session.create",
+        prompt: "bad key",
+        idempotencyKey: "bad",
+      },
+    }),
+  );
+  peer.raw(JSON.stringify({ version: 1 }));
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length === 6,
+    "one rejection per malformed line",
+  );
+  assert.ok(
+    eventsOf(peer.envelopes, "intent.rejected").every(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.error.message.length <= 500,
+    ),
+    "rejections are validated and bounded",
+  );
+
+  // The server still executes after the malformed batch.
+  peer.intent({
+    type: "session.create",
+    prompt: "still alive",
+    model: "fixture",
+    idempotencyKey: "create-alive-0001",
+  });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.accepted").length === 1,
+    "a live server after malformed input",
+  );
+});
+
+test("palette.execute and view.select are rejected with honest unsupported reasons", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("done");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  peer.intent({ type: "palette.execute", command: "/harness" });
+  peer.intent({ type: "view.select", view: "chat" });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length === 2,
+    "both rejections",
+  );
+  const messages = eventsOf(peer.envelopes, "intent.rejected").map((envelope) =>
+    envelope.event.type === "intent.rejected" ? envelope.event.error.message : "",
+  );
+  assert.ok(
+    messages.some((message) => /palette execution is UI-owned/.test(message)),
+    "the palette rejection names the honest ownership boundary",
+  );
+  assert.ok(
+    messages.some((message) => /view selection is client-owned/.test(message)),
+    "the view rejection names the honest ownership boundary",
+  );
+});
+
+test("session.select switches only the projection and validates against live sessions", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("done");
+  });
+  const first = await fixture.app.start("first session", "fixture");
+  await fixture.app.settled();
+  const second = await fixture.app.start("second session", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  const initial = peer.envelopes[0]!;
+  assert.equal(initial.event.type, "snapshot");
+  if (initial.event.type !== "snapshot") return;
+  assert.equal(
+    initial.event.snapshot.session?.id,
+    second.id,
+    "the newest session is the initial projection",
+  );
+
+  peer.intent({ type: "session.select", sessionId: first.id });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.session?.id === first.id,
+      ),
+    "the switched projection snapshot",
+  );
+  const switched = eventsOf(peer.envelopes, "snapshot").find(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      envelope.event.snapshot.session?.id === first.id,
+  );
+  assert.ok(switched);
+  if (switched!.event.type !== "snapshot") return;
+  assert.ok(
+    switched!.event.snapshot.transcript?.events.some(
+      (event) => event.kind === "user" && event.text === "first session",
+    ),
+    "the switched projection carries the first session's transcript",
+  );
+
+  peer.intent({ type: "session.select", sessionId: "no-such-session" });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length === 1,
+    "the unknown-session select rejection",
+  );
+});

@@ -353,6 +353,8 @@ import {
   type ModelMessage,
   type ModelReply,
   type ImageMimeType,
+  type ModelRolesV1,
+  resolveModelRoles,
   type ProviderConfig,
 } from "./provider.ts";
 import { createProviderClient } from "./provider-adapters/factory.ts";
@@ -1436,6 +1438,7 @@ export class Workbench {
     }
   >();
   private ignoreEnvironment = false;
+  private modelRoles: ModelRolesV1 = { version: 1, roles: {} };
   private catalog: readonly Model[] = [];
   private readonly sessions = new Map<string, Session>();
   private readonly queued = new Set<string>();
@@ -1597,6 +1600,7 @@ export class Workbench {
       ignoreEnvironment?: boolean;
       profiles?: Record<string, WorkbenchProviderConfig>;
       catalog: readonly Model[];
+      modelRoles?: unknown;
       connectors: Array<
         Omit<Connector, "consentState"> & {
           consentState?: Connector["consentState"];
@@ -1716,6 +1720,7 @@ export class Workbench {
         }
       }
       this.catalog = saved.catalog;
+      this.modelRoles = resolveModelRoles(saved.modelRoles);
       // A snapshot written before the consent gate records no consent state.
       // It loads as staged with no catalog: the operator probes it explicitly.
       this.connectors = saved.connectors.map((item): Connector => {
@@ -1900,6 +1905,12 @@ export class Workbench {
                 : item.view.status === "queued"
                   ? "paused"
                   : item.view.status,
+            // Snapshots written before the counters existed carry no value
+            // for them. Zero is the honest floor: the counters only ever
+            // count upward, and an unknown history must not pretend runs or
+            // continuations happened.
+            continuationCount: item.view.continuationCount ?? 0,
+            runTokenCount: item.view.runTokenCount ?? 0,
           },
           provider: provider
             ? createProviderClient(provider, fetcher, () => this.harness, this.providerDependencies)
@@ -1944,6 +1955,7 @@ export class Workbench {
       ignoreEnvironment: this.ignoreEnvironment,
       profiles: this.profiles,
       catalog: this.catalog,
+      modelRoles: this.modelRoles,
       connectors: this.connectors.map(persistedConnector),
       documents: this.documents,
       evidence: this.evidence,
@@ -4914,6 +4926,43 @@ export class Workbench {
     this.persist();
     return this.getPreferences();
   }
+  /** Operator-named model roles, resolved copy. Roles are labels pointing at
+   * catalog model IDs; they never change an existing session's model. */
+  getModelRoles(): ModelRolesV1 {
+    return { version: 1, roles: { ...this.modelRoles.roles } };
+  }
+  /** Assign one role to a catalog model. The catalog check is against the
+   * currently loaded validated catalog: a role must never point at a model
+   * no configured provider can serve. */
+  setModelRole(role: string, modelId: string): ModelRolesV1 {
+    const name = role.trim().toLowerCase();
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name))
+      throw new Error(
+        "Role names use 1-32 letters, digits, hyphens or underscores.",
+      );
+    if (!this.catalog.some((model) => model.id === modelId))
+      throw new Error(
+        `Model ${modelId} is not in the configured model catalog.`,
+      );
+    const roles = { ...this.modelRoles.roles, [name]: modelId };
+    if (Object.keys(roles).length > 32)
+      throw new Error("At most 32 model roles may be configured.");
+    this.modelRoles = { version: 1, roles };
+    this.hasState = true;
+    this.persist();
+    return this.getModelRoles();
+  }
+  removeModelRole(role: string): ModelRolesV1 {
+    const name = role.trim().toLowerCase();
+    if (!Object.hasOwn(this.modelRoles.roles, name))
+      throw new Error(`Model role ${name} is not configured.`);
+    const roles = { ...this.modelRoles.roles };
+    delete roles[name];
+    this.modelRoles = { version: 1, roles };
+    this.hasState = true;
+    this.persist();
+    return this.getModelRoles();
+  }
   /** The operator-tunable limits governing runs, as resolved on load. A copy,
    * so a caller cannot widen a limit by mutating the returned object. */
   harnessSettings(): HarnessSettings {
@@ -5420,7 +5469,17 @@ export class Workbench {
       ...this.holds.values(),
       ...this.pending().filter((h) => !this.holds.has(h.holdId)),
     ].map((h) => {
-      const hold = h as { status: string; expiresAt: number };
+      // The cast names the fields the TUI protocol boundary validates: without
+      // `holdId` and `call` in the type, inference collapsed every approval to
+      // `{ status, expiresAt }` and the wire adapter could not accept the
+      // projection it was written against.
+      const hold = h as {
+        holdId: string;
+        status: string;
+        expiresAt: number;
+        sessionId?: string;
+        call?: { tool?: unknown; class?: unknown; klass?: unknown };
+      };
       return {
         ...hold,
         status:

@@ -222,6 +222,17 @@ mouse button is released. Ctrl+B
 background tasks, image paste, and Vim editing have no NOMO equivalent.
 `/conformance [adapter]` runs the disposable adapter checks behind the TUI.
 `/providers` lists model providers including local open models.
+`/role` lists operator-named model roles with their availability against the
+connected catalog; `/role set NAME MODEL-ID` assigns one, `/role remove NAME`
+deletes it, and `/model role NAME` selects a role's model for new
+conversations. Roles are labels for new conversations only — they never
+change an existing conversation's model — and at most 32 roles are
+configured. Models rows carry `roles …` badges for the models roles point at.
+`/share` previews a redacted local-only export of the selected conversation;
+nothing is written before the explicit confirmation, the export carries
+timestamps, roles and redacted text only (never payloads, identifiers,
+provider settings, usage or decision tokens), is written 0600 and never
+overwrites an existing file.
 `NOMO_TUI_KEYBINDINGS` may override the six workspace Ctrl-letter actions as a JSON object, for example `{"redraw":"Ctrl+V"}`. Unknown actions, reserved control letters, and duplicate bindings are rejected as a whole; the built-in bindings stay in effect.
 `/harness cloud|prime-agent` switches the agent harness; detection reads
 PATH only and never executes anything.
@@ -242,6 +253,50 @@ Workbench run limits and refinement settings use the local Workbench settings
 store. `/settings key value` remains
 available for direct setting updates. Only settings with a live NOMO consumer
 are shown.
+
+## Experimental Rust frontend
+
+`nomo tui --frontend rust` renders through the experimental Rust client
+(`packages/tui-rs`) instead of the TypeScript workspace. The Node process
+keeps owning the workbench and runs the production transport server; the
+client speaks the versioned R0 protocol over its stdin/stdout pipes and owns
+the terminal itself through `/dev/tty`. The binary resolves from
+`NOMO_TUI_RS_BIN` when set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui`
+(build it with `cd packages/tui-rs && cargo build --offline`). Flags that only
+the TypeScript workspace implements — `--project`, `--skill`,
+`--import-provider`, `--once` — are refused rather than silently
+dropped; `--session ID` is supported and projects that conversation from the
+start, falling back to the newest session when the id no longer exists.
+`--project PATH` and `--skill ID` are supported: the project-access offer
+arrives over the wire and the client renders the confirmation panel mirroring
+the workspace decision surface — `y` confirms, `n` refuses, Esc dismisses
+without deciding and `P` reopens while the offer is pending. The
+transcript pages back through the retained in-memory window only, and the
+wire does not carry ledger, documents, diff or settings surfaces — the
+TypeScript workspace remains the full operator surface. Assistant rows render a narrow markdown subset
+(fenced code blocks, inline bold/italic/code, ATX headers, links flattened to
+text (url)); user and tool rows render verbatim. Composer input starting with
+`/` is intercepted as a command and never reaches the model: `/new` `/clear`
+arm a fresh conversation, `/stop` stops an active run, `/sessions` `/approvals`
+`/help` open their panels, `/bottom` follows the tail, `/chat` closes panels,
+`/exit` `/quit` save and quit, `/status` `/cost` `/usage` open a read-only
+detail overlay, and any other command is refused with an honest notice pointing
+at the TypeScript frontend. Ctrl+P opens the command palette over the wire
+palette metadata: type to filter, Enter injects the command into the composer
+for confirmation, Esc closes. Keys outside the composer: `q` quits, `i`
+opens the composer, `o` opens the session picker (arrows or `k`/`j` move,
+Enter selects, Esc closes; the picker captures every key while open), `s`
+stops the run, `[`/`]` cycles sessions, `a`/`d` decide the first pending
+approval, arrows and `g`/`G` scroll, and scrolling past the top pages older
+transcript rows in. `A` opens the approvals panel over every pending hold
+(arrows or `k`/`j` move, `a`/`d` decide the highlighted hold, `r` opens the
+reason line where Enter approves with the typed reason and Ctrl+D denies with
+it), and `?` opens the help panel generated from the client's own key catalog.
+A one-row footer carries session status, model, pending-approval count, usage
+tokens when the wire reports them, and the malformed-line count. Inside the
+composer Enter submits, Alt+Enter inserts a newline, Esc closes, Alt+Left/Right
+move by whitespace-delimited words, Ctrl+K kills to the end of the line, and
+Up/Down on an unedited buffer walk the in-memory prompt history.
 
 ### Shortcut legend
 

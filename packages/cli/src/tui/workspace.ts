@@ -5563,6 +5563,37 @@ ${(doc.content ?? "").slice(0, 2000)}`;
     const status = String(provider?.status ?? "unavailable");
     return `${providerStatusIcon(status)} Provider ${provider?.providerId ?? "unknown"} | ${status}`;
   }
+  /** Model roles with their availability against the current connected
+   * provider catalog. A role pointing at a model no connected provider
+   * serves is shown as unavailable rather than hidden, because the operator
+   * needs to know which roles are dead after a provider change. */
+  modelRoleLines(): string[] {
+    const roles = this.workbench.getModelRoles();
+    const assignments = Object.entries(roles.roles).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    if (!assignments.length)
+      return [
+        "MODEL ROLES",
+        "",
+        "No roles configured.",
+        "Use /role set NAME MODEL-ID from /models.",
+        "Roles are labels for new conversations only; they never change an active conversation.",
+      ];
+    const catalog = this.activeModelCatalog();
+    return [
+      "MODEL ROLES",
+      "",
+      ...assignments.map(([name, modelId]) => {
+        const available = catalog.some((model) => model.id === modelId);
+        return `${name} → ${modelId}  ${available ? "available" : "unavailable"}`;
+      }),
+      "",
+      "/model role NAME selects the role's model for new conversations.",
+      "/role remove NAME deletes one assignment.",
+    ];
+  }
+
   providerLines() {
     const provider = this.provider;
     // The provider is the single most common source of a run that silently
@@ -7323,14 +7354,23 @@ ${(doc.content ?? "").slice(0, 2000)}`;
           ...(check.remedy ? [`Next step: ${sanitizeText(check.remedy)}`] : []),
         ],
       }));
-    if (this.tab === "models")
+    if (this.tab === "models") {
+      const roleNamesByModel = new Map<string, string[]>();
+      for (const [name, modelId] of Object.entries(
+        this.workbench.getModelRoles().roles,
+      ))
+        roleNamesByModel.set(modelId, [
+          ...(roleNamesByModel.get(modelId) ?? []),
+          name,
+        ]);
       rows = this.activeModelCatalog().map((m) => ({
         id: m.id,
         // The [*] marker is what says which model new conversations get. The
         // glyph in front is only a shape to scan by; the marker stays.
-        label: `${this.providerGlyph(this.provider?.baseUrl ?? "", this.provider?.providerId ?? "")} ${this.modelGlyph()} ${m.id === this.model ? "[*]" : "[ ]"} ${m.name}  ${m.id}`,
+        label: `${this.providerGlyph(this.provider?.baseUrl ?? "", this.provider?.providerId ?? "")} ${this.modelGlyph()} ${m.id === this.model ? "[*]" : "[ ]"} ${m.name}  ${m.id}${(roleNamesByModel.get(m.id) ?? []).length ? `  roles ${(roleNamesByModel.get(m.id) ?? []).sort().join(",")}` : ""}`,
         lines: json(m),
       }));
+    }
     if (this.tab === "usage")
       rows = activity(this.workbench.allViews()).usage
         .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
@@ -9634,6 +9674,27 @@ ${(doc.content ?? "").slice(0, 2000)}`;
       return;
     }
     if (cmd === "model") {
+      if (arg === "role" || arg?.startsWith("role ")) {
+        const match = /^role\s+([a-z][a-z0-9_-]{0,31})$/i.exec(arg);
+        if (!match) throw Error("/model role NAME");
+        const name = match[1]!.toLowerCase();
+        const roles = this.workbench.getModelRoles();
+        const modelId = roles.roles[name];
+        if (!modelId)
+          throw Error(
+            `Model role ${name} is not configured. Use /role to inspect roles.`,
+          );
+        if (!this.activeModelCatalog().some((model) => model.id === modelId))
+          throw Error(
+            `Model role ${name} maps to unavailable model ${modelId}. Connect the provider that serves it, or reassign the role.`,
+          );
+        this.workbench.patchPreferences({ defaultModel: modelId });
+        this.model = modelId;
+        if (this.provider)
+          this.provider = { ...this.provider, defaultModel: modelId };
+        this.notice = `Model for new conversations: ${modelId} from role ${name}; active conversation keeps its model.`;
+        return;
+      }
       if (!this.activeModelCatalog().some((model) => model.id === arg))
         throw Error(
           "Select a current connected-provider model ID from /models.",
@@ -9643,6 +9704,29 @@ ${(doc.content ?? "").slice(0, 2000)}`;
       if (this.provider)
         this.provider = { ...this.provider, defaultModel: arg };
       this.notice = `Model for new conversations: ${arg}; active conversation keeps its model.`;
+      return;
+    }
+    if (cmd === "role") {
+      if (!arg?.trim()) {
+        this.detail = this.modelRoleLines();
+        this.scroll = 0;
+        return;
+      }
+      const setMatch = /^set\s+([a-z][a-z0-9_-]{0,31})\s+(\S+)$/i.exec(
+        arg.trim(),
+      );
+      const removeMatch = /^remove\s+([a-z][a-z0-9_-]{0,31})$/i.exec(
+        arg.trim(),
+      );
+      if (setMatch) {
+        this.workbench.setModelRole(setMatch[1]!, setMatch[2]!);
+        this.notice = `Role ${setMatch[1]!.toLowerCase()} now points at ${setMatch[2]}.`;
+      } else if (removeMatch) {
+        this.workbench.removeModelRole(removeMatch[1]!);
+        this.notice = `Role ${removeMatch[1]!.toLowerCase()} removed.`;
+      } else throw Error("/role | /role set NAME MODEL-ID | /role remove NAME");
+      this.detail = this.modelRoleLines();
+      this.scroll = 0;
       return;
     }
     if (cmd === "connect" || cmd === "login") {
@@ -9951,6 +10035,11 @@ ${(doc.content ?? "").slice(0, 2000)}`;
       this.detail = json(await this.workbench.testConnector(arg));
       return;
     }
+    if (cmd === "share") {
+      if (arg?.trim()) throw Error("Usage: /share");
+      this.prepareShare();
+      return;
+    }
     if (cmd === "export") {
       await this.export(arg || "ledger");
       return;
@@ -10028,6 +10117,71 @@ ${(doc.content ?? "").slice(0, 2000)}`;
     }
     throw Error("Unknown command. Use /help to see available commands.");
   }
+  /** Previewed, redacted, local-only export of the selected conversation.
+   * Nothing is written or sent before the operator confirms the exact
+   * preview; the share format carries timestamps, roles and redacted text
+   * only — never IDs, provider settings, tool payloads, usage frames or
+   * decision tokens. */
+  private prepareShare() {
+    const session = this.session();
+    if (!session) throw Error("Select a conversation.");
+    const redact = (value: string): string =>
+      redactSecrets(sanitizeText(value))
+        .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+        .replace(
+          /\b([A-Za-z_][A-Za-z0-9_-]*(?:api[_-]?key|token|password|secret)|api[_-]?key|token|password|secret)\s*[:=]\s*["']?[^"'\s,;]+/gi,
+          "$1=[redacted]",
+        );
+    const events = session.events
+      .filter((event) => event.kind !== "usage" && event.type !== "message.delta")
+      .map((event) => ({
+        at: event.at,
+        kind: event.kind,
+        ...(event.type ? { type: sanitizeText(event.type) } : {}),
+        text: redact(event.text),
+      }));
+    const share = {
+      format: "nomo-session-share",
+      version: 1,
+      title: redact(session.title ?? "Conversation"),
+      events,
+    };
+    const folder = resolve(this.env.NOMO_EXPORT_DIR ?? "nomo-exports");
+    const path = join(
+      folder,
+      `session-share-${Date.now()}-${randomUUID().slice(0, 8)}.json`,
+    );
+    this.confirmation = {
+      title: "PREVIEW REDACTED SESSION SHARE",
+      lines: [
+        `Conversation: ${share.title}`,
+        `Events: ${events.length}`,
+        "Includes timestamps, roles and redacted text; excludes IDs, provider settings, tool payloads, usage and decision tokens.",
+        `Destination: local file only (${path})`,
+        "No network request is made.",
+        "",
+        "Preview:",
+        ...events.slice(-4).map((event) => {
+          const excerpt =
+            event.text.length > 180
+              ? `${event.text.slice(0, 180)}…`
+              : event.text;
+          return `${event.kind.toUpperCase()}: ${excerpt}`;
+        }),
+      ],
+      apply: async () => {
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+        await writeFile(path, JSON.stringify(share, null, 2), {
+          flag: "wx",
+          mode: 0o600,
+        });
+        this.notice = `Local share export saved: ${path}`;
+      },
+    };
+    this.notice =
+      "Review the local share preview; nothing is written until you confirm.";
+  }
+
   async export(kind: string) {
     const folder = resolve(this.env.NOMO_EXPORT_DIR ?? "nomo-exports");
     await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -12373,6 +12527,8 @@ export const TUI_COMMANDS = [
   ["/settings", "Interactive appearance and workspace settings"],
   ["/memory", "Retained local history"],
   ["/model", "Set model for new chats"],
+  ["/role", "Model roles: /role, /role set NAME MODEL-ID, /role remove NAME"],
+  ["/share", "Previewed redacted local export of this conversation"],
   ["/plan", "Switch to plan mode"],
   ["/stats", "Token usage and cost"],
   ["/diff", "Outstanding document changes"],

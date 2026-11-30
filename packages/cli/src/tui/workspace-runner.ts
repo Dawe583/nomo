@@ -51,6 +51,7 @@ import {
   kittyTabIconsTransfer,
 } from "./brand.ts";
 import { detectCapabilities } from "./caps.ts";
+import { runRustFrontend } from "./rust-frontend.ts";
 import {
   OSC52_CLIPBOARD_MAX_BYTES,
   copyTextToClipboard,
@@ -1262,7 +1263,8 @@ export async function runWorkspaceTui(
     once = false,
     source: string | undefined,
     sessionId: string | undefined,
-    projectPath: string | undefined;
+    projectPath: string | undefined,
+    frontend: "ts" | "rust" = "ts";
   const skillIds: string[] = [];
   let tab: WorkspaceTab = "chat";
   for (let i = 0; i < argv.length; i++) {
@@ -1270,9 +1272,14 @@ export async function runWorkspaceTui(
     if (arg === "--once") once = true;
     else if (arg === "--help") {
       console.log(
-        "nomo tui [--once] [--project PATH] [--skill ID ...] [--view chat|sessions|documents|ledger|approvals|policy|tools|models|usage|help] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]",
+        "nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view chat|sessions|documents|ledger|approvals|policy|tools|models|usage|help] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]",
       );
       return 0;
+    } else if (arg === "--frontend") {
+      const value = argv[++i];
+      if (value !== "ts" && value !== "rust")
+        throw Error("--frontend requires ts or rust");
+      frontend = value;
     } else if (arg === "--project" || arg === "--skill") {
       const value = argv[++i];
       if (!value || value.startsWith("--"))
@@ -1311,6 +1318,77 @@ export async function runWorkspaceTui(
   // TUI entry point directly sees the same settings an operator configured
   // under the old names.
   Object.assign(env, normalizeOwnedEnv(env));
+  if (frontend === "rust") {
+    // The experimental Rust client is the render surface. Flags that only the
+    // TypeScript workspace implements are refused rather than silently
+    // dropped: an operator who passed them expects them in force.
+    for (const [name, active] of [
+      ["--import-provider", source !== undefined],
+      ["--once", once],
+    ] as const)
+      if (active)
+        throw Error(
+          `${name} is not supported by the experimental Rust frontend yet`,
+        );
+    if (!interactive) {
+      console.error(
+        "The Rust frontend requires an interactive TTY; it owns the terminal itself.",
+      );
+      return 2;
+    }
+    if (skillIds.length && !projectPath)
+      throw Error("--skill requires --project");
+    // Project material resolves before the client owns the terminal: the
+    // confirmation itself is operator-decided inside the client through the
+    // wire offer, but reading the skills and the sandbox label is host work
+    // that must fail here, not in a half-painted frame.
+    const rustProjectRoot = projectPath
+      ? await canonicalProjectRoot(resolve(projectPath))
+      : undefined;
+    const rustProjectSkills = rustProjectRoot
+      ? await readProjectSkills(rustProjectRoot, skillIds)
+      : [];
+    let rustSandbox = "unavailable";
+    if (rustProjectRoot) {
+      try {
+        const config = projectSandboxConfig(env);
+        rustSandbox = `${config.runtime} ${config.imageId}`;
+      } catch (error) {
+        rustSandbox = `unavailable: ${error instanceof Error ? error.message : "unknown"}`;
+      }
+    }
+    const app = new Workbench(env);
+    // The id must exist before the client takes the terminal over: a typo
+    // would otherwise open a blank surface with no signal why.
+    if (
+      sessionId !== undefined &&
+      !app.allViews().some((view) => view.id === sessionId)
+    )
+      throw Error(`unknown session ${sessionId}`);
+    const frontendHandle = runRustFrontend(app, env, {
+      ...(sessionId === undefined ? {} : { initialSessionId: sessionId }),
+      ...(rustProjectRoot === undefined
+        ? {}
+        : {
+            projectOffer: {
+              root: rustProjectRoot,
+              skills: rustProjectSkills,
+              sandbox: rustSandbox,
+            },
+          }),
+    });
+    const onTerminate = () => frontendHandle.close();
+    process.once("SIGINT", onTerminate);
+    process.once("SIGTERM", onTerminate);
+    try {
+      return await frontendHandle.code;
+    } finally {
+      process.off("SIGINT", onTerminate);
+      process.off("SIGTERM", onTerminate);
+      frontendHandle.close();
+      await app.shutdown();
+    }
+  }
   if (skillIds.length && !projectPath)
     throw Error("--skill requires --project");
   if (projectPath && (once || !interactive)) {

@@ -99,5 +99,6 @@ __pycache__/
 # Local advisor harness config. Personal tooling, not product code.
 WATCHDOG.yml
 
-# Rust spike build output
+# Rust build output
 scripts/tui-rs-spike/target/
+packages/tui-rs/target/

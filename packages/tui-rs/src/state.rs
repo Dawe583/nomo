@@ -1,0 +1,423 @@
+//! Client-side model rebuilt from server protocol events.
+//!
+//! Every `snapshot` event replaces the model wholesale; granular events
+//! patch it incrementally. Transcript rows deduplicate by `seq`. Rows stream
+//! in two directions: `transcript.appended` grows the tail live, while
+//! `transcript.paged` prepends older history fetched through the paging
+//! channel. Retention is capped at 2000 rows; rows drop only at the head.
+//!
+//! Scroll anchoring note: the viewport scroll offset is measured from the
+//! bottom, so head growth (paging) and head drops (capping) never move the
+//! content the operator is reading — only tail growth does. Rows appended at
+//! the tail are therefore tracked in `tail_appended` so the event loop can
+//! anchor precisely; head changes need no adjustment.
+
+use crate::protocol::{
+    WireUsagePanel,
+    ServerEvent, WireApproval, WirePaletteCommand, WireProjectOffer, WireProviderCatalog,
+    WireSession, WireSnapshot, WireUsage,
+};
+use std::collections::{HashMap, HashSet};
+
+pub const TRANSCRIPT_CAP: usize = 2000;
+
+#[derive(Clone, Debug)]
+pub struct TranscriptRow {
+    pub seq: u64,
+    pub kind: String,
+    pub text: String,
+    /// Wire event type when the server sent one; empty string otherwise.
+    pub wire_type: String,
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    /// True once the first snapshot has arrived; before that the UI shows a
+    /// waiting surface rather than fabricated session facts.
+    pub connected: bool,
+    pub session_id: String,
+    pub model: String,
+    pub status: String,
+    pub run_tokens: u64,
+    /// Tokens exactly as the wire carries them: totalTokens preferred,
+    /// runTokenCount otherwise. None when the snapshot carries no usage
+    /// object at all — the footer strip stays honestly blank then.
+    pub usage_tokens: Option<u64>,
+    pub latest_seq: u64,
+    pub transcript: Vec<TranscriptRow>,
+    pub sessions: Vec<WireSession>,
+    pub approvals: Vec<WireApproval>,
+    pub provider_status: String,
+    /// Pending project-access offer straight from the wire. Absent means
+    /// none was offered or it was decided — the client never invents one.
+    pub project_offer: Option<WireProjectOffer>,
+    /// Wire model catalog. `None` means the server does not project one at
+    /// all (older server); `Some(vec![])` means an empty catalog — distinct
+    /// honest states for the picker.
+    pub model_catalog: Option<Vec<WireProviderCatalog>>,
+    /// Session-scoped usage panel surface; cloned per snapshot, absent when
+    /// the wire does not carry one.
+    pub usage_panel: Option<WireUsagePanel>,
+    /// Default model for NEW sessions chosen in the picker or via /model.
+    /// Client-side only: never a server mutation, survives a rejected
+    /// session.create exactly because the server never saw it as state.
+    pub pending_model: Option<String>,
+    pub palette_len: usize,
+    /// Palette command metadata exactly as the wire carries it. May be
+    /// empty — the palette panel then shows the honest empty state.
+    pub palette: Vec<WirePaletteCommand>,
+    /// Full usage object when the wire carries one, for detail panels.
+    pub usage: Option<WireUsage>,
+    pub server_diagnostics: Vec<String>,
+    /// Count of malformed stdin lines skipped. Surfaced in the footer.
+    pub malformed_lines: u64,
+    /// Server-reported truth: older rows exist beyond what is retained.
+    pub has_more: bool,
+    /// Cursor for the next older page, exactly as the server reports it.
+    pub next_before_seq: Option<u64>,
+    /// `beforeSeq` of the single in-flight page request, if any.
+    pub paging_in_flight: Option<u64>,
+    /// Every `beforeSeq` ever requested for the current transcript. A page is
+    /// never requested twice, even if its response carried no usable rows.
+    pub pages_requested: HashSet<u64>,
+    /// Rows appended at the tail since the last viewport reconciliation.
+    /// Drained by the event loop; used only for scroll anchoring.
+    tail_appended: Vec<TranscriptRow>,
+    /// Session display labels derived client-side from the earliest user
+    /// transcript row ever seen per session (seq, label). Survives session
+    /// switches because transcripts for other sessions are never retained —
+    /// this memo is the only place their text persists. Sessions without
+    /// any loaded user rows honestly show their id.
+    session_labels: HashMap<String, (u64, String)>,
+}
+
+/// First line of the prompt, truncated to at most 40 characters at a char
+/// boundary. NOTE: char boundaries, not full grapheme clusters — a
+/// trailing combining mark can theoretically split (no grapheme crate in
+/// the pinned dependency set); documented, practically invisible.
+pub fn derive_label(text: &str) -> String {
+    let first_line = text.lines().next().unwrap_or("").trim();
+    let mut out = String::new();
+    for (count, ch) in first_line.chars().enumerate() {
+        if count >= 40 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+impl ClientState {
+    pub fn new() -> Self {
+        Self {
+            status: "connecting".to_string(),
+            provider_status: "unknown".to_string(),
+            project_offer: None,
+            model_catalog: None,
+            usage_panel: None,
+            pending_model: None,
+            ..Self::default()
+        }
+    }
+
+    pub fn has_active_session(&self) -> bool {
+        self.connected && !self.session_id.is_empty()
+    }
+
+    pub fn pending_approvals(&self) -> Vec<&WireApproval> {
+        self.approvals
+            .iter()
+            .filter(|approval| approval.status == "pending")
+            .collect()
+    }
+
+    /// Rows appended at the tail since the last drain, for anchoring math.
+    pub fn take_tail_appended(&mut self) -> Vec<TranscriptRow> {
+        std::mem::take(&mut self.tail_appended)
+    }
+
+    /// Whether a page request should be issued for the current transcript
+    /// when the operator scrolls to the oldest retained row. Never more than
+    /// one in flight; never the same `beforeSeq` twice.
+    pub fn page_request_needed(&self) -> Option<u64> {
+        if !self.has_more || !self.has_active_session() {
+            return None;
+        }
+        let before = self.next_before_seq?;
+        if self.paging_in_flight.is_some() || self.pages_requested.contains(&before) {
+            return None;
+        }
+        Some(before)
+    }
+
+    /// Mark a page request as emitted.
+    pub fn note_page_requested(&mut self, before_seq: u64) {
+        self.paging_in_flight = Some(before_seq);
+        self.pages_requested.insert(before_seq);
+    }
+
+    /// Apply one server event. Returns true when the projected session
+    /// changed (the caller resets scroll to the bottom).
+    pub fn apply(&mut self, event: ServerEvent) -> bool {
+        let previous_session = self.session_id.clone();
+        match event {
+            ServerEvent::Snapshot(snapshot) => self.apply_snapshot(&snapshot),
+            ServerEvent::TranscriptAppended { session_id, event } => {
+                if event.kind == "user" {
+                    self.note_user_row(&session_id, event.seq, &event.text);
+                }
+                if session_id != self.session_id
+                    || self.transcript.iter().any(|row| row.seq == event.seq)
+                {
+                    return false;
+                }
+                let row = TranscriptRow {
+                    seq: event.seq,
+                    kind: event.kind,
+                    text: event.text,
+                    wire_type: event.event_type.unwrap_or_default(),
+                };
+                self.transcript.push(row.clone());
+                self.transcript.sort_by_key(|existing| existing.seq);
+                self.cap_transcript();
+                self.tail_appended.push(row);
+                if let Some(last) = self.transcript.last() {
+                    self.latest_seq = self.latest_seq.max(last.seq);
+                }
+            }
+            ServerEvent::TranscriptPaged(page) => {
+                // Whatever the in-flight request was, it is now answered.
+                self.paging_in_flight = None;
+                for event in &page.events {
+                    if event.kind == "user" {
+                        self.note_user_row(&page.session_id, event.seq, &event.text);
+                    }
+                }
+                if page.session_id != self.session_id {
+                    return self.session_id != previous_session;
+                }
+                let existing: HashSet<u64> =
+                    self.transcript.iter().map(|row| row.seq).collect();
+                let mut fresh: Vec<TranscriptRow> = page
+                    .events
+                    .iter()
+                    .filter(|event| !existing.contains(&event.seq))
+                    .map(|event| TranscriptRow {
+                    seq: event.seq,
+                    kind: event.kind.clone(),
+                    text: event.text.clone(),
+                    wire_type: event.event_type.clone().unwrap_or_default(),
+                })
+                    .collect();
+                if !fresh.is_empty() {
+                    fresh.extend(self.transcript.iter().cloned());
+                    fresh.sort_by_key(|row| row.seq);
+                    self.transcript = fresh;
+                    self.cap_transcript();
+                }
+                self.has_more = page.has_more;
+                self.next_before_seq = page.next_before_seq;
+            }
+            ServerEvent::SessionUpdated(session) => {
+                if session.id == self.session_id {
+                    self.model = session.model.clone();
+                    self.status = session.status.clone();
+                    self.run_tokens = session.run_token_count;
+                }
+                if let Some(existing) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|existing| existing.id == session.id)
+                {
+                    *existing = session;
+                } else {
+                    self.sessions.push(session);
+                }
+            }
+            ServerEvent::ApprovalChanged(approval) => {
+                if let Some(existing) = self
+                    .approvals
+                    .iter_mut()
+                    .find(|existing| existing.hold_id == approval.hold_id)
+                {
+                    *existing = approval;
+                } else {
+                    self.approvals.push(approval);
+                }
+                self.approvals
+                    .retain(|existing| existing.status == "pending");
+            }
+            ServerEvent::ProviderChanged(provider) => {
+                self.provider_status = provider.status;
+            }
+            ServerEvent::IntentAccepted(_) => {}
+            ServerEvent::IntentRejected {
+                code, message, ..
+            } => {
+                self.server_diagnostics.push(format!("intent rejected: {code}: {message}"));
+                if self.server_diagnostics.len() > 20 {
+                    let drop = self.server_diagnostics.len() - 20;
+                    self.server_diagnostics.drain(..drop);
+                }
+            }
+            ServerEvent::Diagnostic(message) => {
+                self.server_diagnostics.push(message);
+                if self.server_diagnostics.len() > 20 {
+                    let drop = self.server_diagnostics.len() - 20;
+                    self.server_diagnostics.drain(..drop);
+                }
+            }
+        }
+        self.session_id != previous_session
+    }
+
+    fn cap_transcript(&mut self) {
+        if self.transcript.len() > TRANSCRIPT_CAP {
+            let drop = self.transcript.len() - TRANSCRIPT_CAP;
+            self.transcript.drain(..drop);
+        }
+    }
+
+    fn apply_snapshot(&mut self, snapshot: &WireSnapshot) {
+        self.connected = true;
+        self.sessions = snapshot.sessions.clone();
+        self.approvals = snapshot.approvals.clone();
+        self.provider_status = snapshot.provider.status.clone();
+        self.project_offer = snapshot.project_offer.clone();
+        self.model_catalog = snapshot.model_catalog.clone();
+        self.usage_panel = snapshot.usage_panel.clone();
+        self.palette_len = snapshot.palette.len();
+        self.palette = snapshot.palette.clone();
+        self.usage = snapshot.usage.clone();
+        self.server_diagnostics = snapshot.diagnostics.clone();
+        self.session_id = snapshot
+            .session
+            .as_ref()
+            .map(|session| session.id.clone())
+            .unwrap_or_default();
+        self.model = snapshot
+            .session
+            .as_ref()
+            .map(|session| session.model.clone())
+            .unwrap_or_default();
+        self.status = snapshot
+            .session
+            .as_ref()
+            .map(|session| session.status.clone())
+            .unwrap_or_else(|| "no-session".to_string());
+        self.run_tokens = snapshot
+            .usage
+            .as_ref()
+            .map(|usage: &WireUsage| usage.run_token_count)
+            .or_else(|| {
+                snapshot
+                    .session
+                    .as_ref()
+                    .map(|session| session.run_token_count)
+            })
+            .unwrap_or(0);
+        self.usage_tokens = snapshot.usage.as_ref().map(|usage: &WireUsage| {
+            usage.total_tokens.unwrap_or(usage.run_token_count)
+        });
+        self.tail_appended = Vec::new();
+        self.paging_in_flight = None;
+        self.pages_requested = HashSet::new();
+        if let Some(page) = snapshot.transcript.as_ref() {
+            self.latest_seq = page.latest_seq;
+            self.has_more = page.has_more;
+            self.next_before_seq = page.next_before_seq;
+            for event in &page.events {
+                if event.kind == "user" {
+                    self.note_user_row(&page.session_id, event.seq, &event.text);
+                }
+            }
+            let mut rows: Vec<TranscriptRow> = page
+                .events
+                .iter()
+                .map(|event| TranscriptRow {
+                    seq: event.seq,
+                    kind: event.kind.clone(),
+                    text: event.text.clone(),
+                    wire_type: event.event_type.clone().unwrap_or_default(),
+                })
+                .collect();
+            rows.sort_by_key(|row| row.seq);
+            self.transcript = rows;
+            self.cap_transcript();
+        } else {
+            self.latest_seq = 0;
+            self.transcript = Vec::new();
+            self.has_more = false;
+            self.next_before_seq = None;
+        }
+    }
+
+    /// Record a user row for label derivation. The memo keeps the row with
+    /// the LOWEST seq ever seen: paged history can only improve the label
+    /// towards the true first user prompt, never regress it.
+    fn note_user_row(&mut self, session_id: &str, seq: u64, text: &str) {
+        let better = self
+            .session_labels
+            .get(session_id)
+            .is_none_or(|(existing_seq, _)| seq < *existing_seq);
+        if better {
+            self.session_labels
+                .insert(session_id.to_string(), (seq, derive_label(text)));
+        }
+    }
+
+    /// Display label for a session: the derived first-prompt label when the
+    /// client has ever loaded one, otherwise the honest bare id.
+    pub fn session_label<'a>(&'a self, session_id: &'a str) -> &'a str {
+        self.session_labels
+            .get(session_id)
+            .map(|(_, label)| label.as_str())
+            .unwrap_or(session_id)
+    }
+
+    /// Sessions in snapshot order, position of the projected session 1-based.
+    pub fn session_position(&self) -> (usize, usize) {
+        let total = self.sessions.len();
+        let current = self
+            .sessions
+            .iter()
+            .position(|session| session.id == self.session_id)
+            .map_or(0, |index| index + 1);
+        (current, total)
+    }
+
+    /// Cycle target for `[` (back) or `]` (forward). Returns None when there
+    /// is nothing to cycle to.
+    pub fn cycle_target(&self, forward: bool) -> Option<String> {
+        if self.sessions.len() < 2 {
+            return None;
+        }
+        let current = self
+            .sessions
+            .iter()
+            .position(|session| session.id == self.session_id)
+            .unwrap_or(0);
+        let len = self.sessions.len() as isize;
+        let delta: isize = if forward { 1 } else { -1 };
+        let next = (current as isize + delta).rem_euclid(len) as usize;
+        let target = self.sessions[next].id.clone();
+        (target != self.session_id).then_some(target)
+    }
+}
+
+/// True when `id` is a model of an ATTACHED provider in the catalog —
+/// unattached providers carry no models, so the check is honest either way.
+pub fn model_exists(
+    catalog: &Option<Vec<crate::protocol::WireProviderCatalog>>,
+    id: &str,
+) -> bool {
+    catalog
+        .as_ref()
+        .map(|providers| {
+            providers
+                .iter()
+                .any(|provider| provider.models.iter().any(|model| model.id == id))
+        })
+        .unwrap_or(false)
+}

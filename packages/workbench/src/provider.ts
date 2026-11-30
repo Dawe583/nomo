@@ -174,6 +174,47 @@ export async function catalogFor(
   }
   return config.model ? [{ id: config.model, name: config.model }] : [];
 }
+/** Operator-named roles point only at catalog model IDs. The version is
+ * persisted so future role shapes can evolve without guessing at old state. */
+export type ModelRolesV1 = {
+  readonly version: 1;
+  readonly roles: Readonly<Record<string, string>>;
+};
+
+/** Resolve persisted model roles without trusting them: a hand-edited or
+ * truncated snapshot degrades to an empty role set rather than injecting
+ * arbitrary keys or oversized values into operator-visible state. */
+export function resolveModelRoles(value: unknown): ModelRolesV1 {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return { version: 1, roles: {} };
+  const stored = value as { version?: unknown; roles?: unknown };
+  if (
+    stored.version !== 1 ||
+    typeof stored.roles !== "object" ||
+    stored.roles === null ||
+    Array.isArray(stored.roles)
+  )
+    return { version: 1, roles: {} };
+  const roles: Record<string, string> = {};
+  let count = 0;
+  for (const [name, modelId] of Object.entries(stored.roles)) {
+    if (count >= 32) break;
+    const normalized = name.toLowerCase();
+    if (
+      /^[a-z][a-z0-9_-]{0,31}$/i.test(name) &&
+      !Object.hasOwn(roles, normalized) &&
+      typeof modelId === "string" &&
+      modelId.length > 0 &&
+      modelId.length <= 128 &&
+      !/[\x00-\x1f\x7f]/.test(modelId)
+    ) {
+      roles[normalized] = modelId;
+      count++;
+    }
+  }
+  return { version: 1, roles };
+}
+
 export type Model = {
   readonly id: string;
   readonly name: string;

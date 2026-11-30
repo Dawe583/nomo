@@ -1,0 +1,1401 @@
+//! NOMO production Rust TUI client.
+//!
+//! Transport: versioned R0 NDJSON protocol over stdio pipes. Server messages
+//! arrive on stdin, client intents leave on stdout. The terminal UI renders
+//! to `/dev/tty` (stderr fallback) and never writes escape sequences to
+//! stdout, so the protocol stream stays clean NDJSON.
+//!
+//! Keys (outside the composer):
+//!   q / Ctrl+C      quit
+//!   i               open the prompt composer
+//!   s               stop the active run (run.stop)
+//!   [ / ]           cycle sessions (session.select)
+//!   o               session picker panel
+//!   Ctrl+P          command palette (wire palette commands)
+//!   P               reopen a pending project-access confirmation
+//!   m               model picker — filter, navigate, Enter sets the default
+//!                   model for NEW sessions (never mutates the running one);
+//!                   the footer shows `next: <id>` while it differs
+//!   u               token activity panel — session-scoped usage records off
+//!                   the wire usage surface; absent metrics print n/a and
+//!                   unmeasured totals say so, never fabricated zeros; panel
+//!                   state resets when the session changes
+//!   /               search the retained transcript window; Enter runs it,
+//!                   n/N jump next/previous match, Esc clears; hit rows get a
+//!                   gutter marker glyph
+//!   mouse wheel     scrolls the transcript three rows per notch (also while
+//!                   the composer is open); scrolls picker and help content
+//!                   while those panels are open
+//!   a / d           approve / deny the first pending approval hold
+//!   Up/Down k/j     scroll one row
+//!   PgUp/PgDn       scroll one page
+//!   g/Home G/End    oldest / newest transcript
+//!   mouse wheel     scroll three rows
+//!
+//! Keys (inside the composer):
+//!   Enter           submit: prompt.submit when a session exists,
+//!                   session.create otherwise, always with a fresh
+//!                   idempotency key; empty prompts never emit
+//!   Alt+Enter       insert a newline
+//!   Esc / Ctrl+C    close the composer without submitting
+//!   Left/Right/Home/End, Backspace/Delete, Ctrl+U  editing
+//!   Alt+Left/Right  move by whitespace-delimited words
+//!   Ctrl+K          kill from cursor to end of line
+//!   Up/Down         prompt history — only while the buffer is empty or
+//!                   still holds the unedited recalled entry; typing or
+//!                   horizontal cursor movement ends history navigation
+//!   bracketed paste inserts at the cursor
+//!
+//! Slash commands (composer submits starting with / are intercepted before
+//! any intent is created — they never reach the model):
+//!   /new /clear   arm fresh start: next plain prompt creates a new session
+//!   /sessions     open the session picker   /approvals  approvals panel
+//!   /stop         stop the active run       /bottom     scroll to the tail
+//!   /chat         close every panel         /help       open help
+//!   /status       status detail overlay     /cost /usage  usage overlay
+//!   /model        open the model picker; /model exact-id sets directly
+//!   /exit /quit   quit
+//! Unknown /xxx commands render an honest notice and are never sent to the
+//! model. A bare / inside the composer is legitimate text and submits
+//! normally — outside the composer, / opens transcript search instead.
+//!
+//! Project access: when the snapshot carries a projectOffer the
+//! confirmation panel opens automatically (nothing else open). y emits
+//! project.decide confirmed, n refused — exactly once, no idempotency key;
+//! Esc dismisses without deciding (latched per root so it never loops), P
+//! reopens while the offer is pending. The client never invents offer
+//! state: no wire offer, no panel.
+//!
+//! Panics are captured by a hook installed before raw mode: TerminalGuard
+//! unwinds first (terminal restores), then the exit path prints the panic
+//! to stderr.
+//!
+//! Session picker panel (key o): Up/Down or k/j move, Enter selects the
+//! highlighted session and closes, Esc closes without action. While open the
+//! panel captures every key: the composer cannot open and q does not quit.
+//!
+//! Scrollback paging: scrolling up to the oldest retained transcript row
+//! while the server reports hasMore emits one in-flight transcript.page
+//! intent for nextBeforeSeq; a page is never requested twice. Paged rows
+//! prepend into the transcript deduplicated by seq. Because the scroll
+//! offset is measured from the bottom, prepending older rows and dropping
+//! capped rows at the head can never move the content under the viewport —
+//! only live tail appends need anchoring, and those are tracked exactly.
+//!
+//! Environment:
+//!   NOMO_TUI_SYMBOLS=ascii   ASCII glyphs (default unicode)
+//!   NO_COLOR                 no foreground color; role emphasis degrades
+//!                            to bold/dim modifiers
+
+mod markdown;
+mod protocol;
+mod search;
+mod slash;
+mod render;
+mod state;
+#[cfg(test)]
+mod tests;
+
+use crossterm::{
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+        EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+    },
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use protocol::{
+    approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
+    prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
+    transcript_page_intent, ServerLine,
+};
+use render::{
+    anchored_scroll, approval_row, body_budget, draw_lines,
+    help_rows, history_active, history_down, history_up, overlay_approvals_panel,
+    overlay_detail_panel, overlay_help_panel, overlay_palette_panel, overlay_session_panel,
+    status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer, FrameOptions,
+    line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel, SessionPicker,
+};
+use slash::SlashAction;
+use state::ClientState;
+
+const APPROVAL_OPERATOR: &str = "tui-rust-operator";
+const HISTORY_CAP: usize = 100;
+
+enum Input {
+    Event(protocol::ServerEvent),
+    Malformed,
+    /// Envelope version other than 1: the client must exit cleanly.
+    VersionMismatch(u64),
+    /// Server closed its pipe; nothing more can ever arrive.
+    ServerGone,
+}
+
+/// Open the terminal for UI output. `/dev/tty` keeps escape sequences off
+/// the stdout protocol pipe; stderr is the fallback when `/dev/tty` is
+/// unavailable (some service managers), since stderr is never protocol data.
+#[cfg(unix)]
+fn open_ui_output() -> Result<Box<dyn Write + Send>, Box<dyn std::error::Error>> {
+    match std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        Ok(tty) => Ok(Box::new(tty)),
+        Err(_) => Ok(Box::new(std::io::stderr())),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_ui_output() -> Result<Box<dyn Write + Send>, Box<dyn std::error::Error>> {
+    Ok(Box::new(std::io::stderr()))
+}
+
+/// Restores the terminal no matter which exit path unwinds past it.
+// ---------------------------------------------------------------------------
+// Panic capture
+// ---------------------------------------------------------------------------
+//
+// A panic inside the UI loop unwinds through TerminalGuard's Drop, so the
+// terminal restores — but the panic text would vanish into the alternate
+// screen. The hook (installed before raw mode) records payload + location
+// here; the normal exit path prints it AFTER restore, where the operator
+// can actually read and copy it. Cargo.toml has no `panic = "abort"` —
+// unwinding is what makes guard Drop run at all.
+static PANIC_CAPTURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Pure formatting extracted for testing: mirrors what the hook records.
+fn format_panic(payload: Option<&str>, location: Option<(&str, u32, u32)>) -> String {
+    let message = payload.unwrap_or("unknown panic");
+    match location {
+        Some((file, line, column)) => format!("{message} at {file}:{line}:{column}"),
+        None => message.to_string(),
+    }
+}
+
+fn record_panic(text: String) {
+    if let Ok(mut slot) = PANIC_CAPTURE.lock() {
+        if slot.is_none() {
+            *slot = Some(text);
+        }
+    }
+}
+
+fn take_panic() -> Option<String> {
+    PANIC_CAPTURE.lock().ok().and_then(|mut slot| slot.take())
+}
+
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned());
+        let location = info.location().map(|at| (at.file(), at.line(), at.column()));
+        record_panic(format_panic(payload.as_deref(), location));
+        // The default hook still runs: when the panic happens before the
+        // alternate screen exists, stderr output is the only honest trace.
+        default_hook(info);
+    }));
+}
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        if let Ok(mut out) = open_ui_output() {
+            let _ = execute!(
+                out,
+                DisableBracketedPaste,
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            );
+        }
+    }
+}
+
+/// Emit the staged decision for the highlighted hold with the typed reason
+/// (empty reason is omitted, never sent as an empty string), then close the
+/// reason line back to the panel.
+fn decide_with_reason(
+    out: &mut impl Write,
+    panel: &mut ApprovalsPanel,
+    pending: &[&crate::protocol::WireApproval],
+    decision: &str,
+    typed: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let typed = typed.trim();
+    if let Some(hold) = pending.get(panel.selected) {
+        let line = approval_decide_intent(
+            &hold.hold_id,
+            decision,
+            APPROVAL_OPERATOR,
+            (!typed.is_empty()).then_some(typed),
+        );
+        emit(out, line)?;
+    }
+    panel.reason = None;
+    Ok(())
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit(stdout: &mut impl Write, line: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(line) = line {
+        stdout.write_all(line.as_bytes())?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+/// Wrapped line contribution of rows appended at the tail. Assistant rows
+/// use the markdown pipeline so anchoring math matches what is painted;
+/// other roles use the plain legacy wrap. Empty rows contribute nothing.
+fn tail_growth(rows: &[state::TranscriptRow], width: usize, symbols: &render::Symbols) -> usize {
+    rows.iter()
+        .filter(|row| !row.text.trim().is_empty())
+        .map(|row| {
+            if row.kind == "assistant" {
+                // The same row construction the frame uses — table layout
+                // and quote gutters included — so anchor math counts exactly
+                // what the renderer will paint. Style choice is irrelevant
+                // to counts, so the default label style is honest here.
+                render::assistant_event_rows(
+                    row.seq,
+                    &row.kind,
+                    &row.text,
+                    width,
+                    symbols,
+                    ratatui::style::Style::default(),
+                )
+                .len()
+            } else {
+                wrap_cells(&format!("{} {}", row.kind, row.text), width, symbols).len()
+            }
+        })
+        .sum()
+}
+
+/// Rich transcript length through the shared cache: scroll math must measure
+/// exactly the rows the renderer draws, or the viewport drifts whenever
+/// markdown consumption changes wrap counts.
+/// Jump the viewport so the search state's current match sits at the top of
+/// the viewport. Returns the new bottom-relative scroll offset.
+fn jump_to_match(
+    app: &ClientState,
+    search: &search::Search,
+    width: usize,
+    symbols: &render::Symbols,
+    color: bool,
+    cache: &mut render::MarkdownCache,
+    rows_count: usize,
+) -> usize {
+    let lines = render::transcript_rich_lines_cached(app, width, symbols, color, cache);
+    let Some(target) = app.transcript.get(search.target_index()) else {
+        return 0;
+    };
+    match line_index_of_seq(&lines, target.seq) {
+        Some(line) => search::scroll_to_line(lines.len(), render::body_budget(rows_count), line),
+        None => 0,
+    }
+}
+
+fn transcript_len(
+    app: &ClientState,
+    width: usize,
+    symbols: &render::Symbols,
+    color: bool,
+    cache: &mut render::MarkdownCache,
+) -> usize {
+    render::transcript_rich_lines_cached(app, width, symbols, color, cache).len()
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    install_panic_hook();
+    // Protocol input thread: stdin is NDJSON, never keystrokes. Crossterm is
+    // built with use-dev-tty so terminal input and raw mode both target
+    // /dev/tty independently of the pipes.
+    let (tx, rx) = mpsc::channel::<Input>();
+    thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let reader = BufReader::new(stdin.lock());
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let input = match parse_server_line(&line) {
+                ServerLine::Event(event) => Input::Event(event),
+                ServerLine::Malformed => Input::Malformed,
+                ServerLine::Ignored => continue,
+                ServerLine::VersionMismatch(version) => Input::VersionMismatch(version),
+            };
+            if tx.send(input).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Input::ServerGone);
+    });
+
+    enable_raw_mode()?;
+    let guard = TerminalGuard;
+    let mut ui_out = open_ui_output()?;
+    execute!(
+        ui_out,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
+    let backend = CrosstermBackend::new(&mut ui_out);
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut size = crossterm::terminal::size()?;
+    let mut app = ClientState::new();
+    let mut scroll = 0usize;
+    let mut composer: Option<Composer> = None;
+    let mut picker: Option<SessionPicker> = None;
+    let mut approvals_panel: Option<ApprovalsPanel> = None;
+    let mut help_scroll: Option<usize> = None;
+    let mut palette_panel: Option<PalettePanel> = None;
+    // Detail overlay content for /status and /cost|/usage: (title, rows).
+    let mut detail_panel: Option<(String, Vec<String>)> = None;
+    let mut usage_panel_scroll: Option<usize> = None;
+    // Fresh-start flag armed by /new or /clear: the next plain prompt
+    // creates a new session instead of submitting to the current one.
+    let mut fresh_start_armed = false;
+    // One-line notice shown in the composer row after slash interception.
+    let mut notice: Option<String> = None;
+    // Project-access confirmation: the panel auto-opens when a snapshot
+    // carries an offer and nothing else is open; Esc latches dismissal
+    // per root so it never loops frame to frame, and P reopens manually.
+    let mut model_picker: Option<render::ModelPicker> = None;
+    let mut project_panel_open = false;
+    let mut project_dismissed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Transcript search: the input editor is a reused Composer (minimal line
+    // editor — same insertion/backspace/left-right mechanics); the active
+    // search result state lives separately so n/N navigate after the input
+    // closes.
+    let mut search_input: Option<Composer> = None;
+    let mut search_state: Option<search::Search> = None;
+    let mut search_hits: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut quit = false;
+    let mut history: Vec<String> = Vec::new();
+    let mut markdown_cache = render::MarkdownCache::new();
+    let mut redraw = true;
+    let mut exit_error: Option<String> = None;
+    let mut server_gone = false;
+    let symbols = symbols_from_env();
+    let color = std::env::var_os("NO_COLOR").is_none();
+    let mut protocol_out = std::io::stdout();
+
+    loop {
+        // Drain every queued protocol input before painting.
+        let body_width = render::transcript_width(size.0 as usize);
+        let budget = body_budget(size.1 as usize);
+        let mut updated = false;
+        let mut session_changed = false;
+        while let Ok(input) = rx.try_recv() {
+            match input {
+                Input::Event(event) => {
+                    if app.apply(event) {
+                        session_changed = true;
+                    }
+                    updated = true;
+                }
+                Input::Malformed => {
+                    app.malformed_lines += 1;
+                    updated = true;
+                }
+                Input::VersionMismatch(version) => {
+                    exit_error = Some(format!(
+                        "unsupported TUI protocol version {version} (client speaks 1)"
+                    ));
+                    break;
+                }
+                Input::ServerGone => {
+                    server_gone = true;
+                    break;
+                }
+            }
+        }
+        // Project offer auto-open: only when no panel or editor is open and
+        // the operator has not dismissed this root. Re-offers after a server
+        // restart re-appear because the dismissal latch is keyed by root and
+        // the client never invents offer state.
+        if let Some(offer) = app.project_offer.clone() {
+            let anything_open = project_panel_open
+                || picker.is_some()
+                || approvals_panel.is_some()
+                || help_scroll.is_some()
+                || usage_panel_scroll.is_some()
+                || palette_panel.is_some()
+                || detail_panel.is_some()
+                || search_input.is_some()
+                || composer.is_some();
+            if !project_panel_open && !anything_open && !project_dismissed.contains(&offer.root) {
+                project_panel_open = true;
+                redraw = true;
+            }
+        } else if project_panel_open {
+            // Offer left the snapshot (decided server-side or withdrawn) —
+            // an open panel must never keep showing a dead offer.
+            project_panel_open = false;
+            redraw = true;
+        }
+
+        if exit_error.is_some() || server_gone || quit {
+            break;
+        }
+
+        // Anchoring: only rows appended at the tail can push content down.
+        // Paged rows prepend at the head, and cap drops happen at the head —
+        // neither moves bottom-relative scroll offsets.
+        let tail_rows = app.take_tail_appended();
+        let total = transcript_len(&app, body_width, &symbols, color, &mut markdown_cache);
+        let mut max_scroll = total.saturating_sub(budget);
+        if session_changed {
+            scroll = 0;
+            // The usage panel is session-scoped on the wire: switching
+            // sessions closes it and drops its scroll position.
+            usage_panel_scroll = None;
+        } else if !tail_rows.is_empty() {
+            let growth = tail_growth(&tail_rows, body_width, &symbols);
+            scroll = anchored_scroll(0, growth, scroll, max_scroll);
+        }
+        scroll = scroll.min(max_scroll);
+
+        // Scrollback paging: hitting the oldest retained row with more
+        // history available requests exactly one older page.
+        if scroll >= max_scroll {
+            if let Some(before) = app.page_request_needed() {
+                let line = transcript_page_intent(&app.session_id, Some(before), None);
+                emit(&mut protocol_out, line)?;
+                app.note_page_requested(before);
+            }
+        }
+
+        if redraw || updated {
+            let mut lines = render::frame_lines_cached(
+                size.0 as usize,
+                size.1 as usize,
+                &app,
+                &FrameOptions {
+                    symbols: &symbols,
+                    scroll,
+                    composer: composer.as_ref(),
+                    color,
+                    notice: notice.as_deref(),
+                    search: search_input.as_ref(),
+                    search_hits: Some(&search_hits),
+                },
+                &mut markdown_cache,
+            );
+            if let Some(panel) = approvals_panel.as_mut() {
+                panel.clamp(app.pending_approvals().len());
+                let now = now_millis();
+                let rows: Vec<String> = app
+                    .pending_approvals()
+                    .iter()
+                    .map(|approval| approval_row(approval, &symbols, now))
+                    .collect();
+                overlay_approvals_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    panel,
+                    &rows,
+                    &symbols,
+                );
+            }
+            if project_panel_open {
+                if let Some(offer) = app.project_offer.as_ref() {
+                    overlay_project_panel(
+                        &mut lines,
+                        size.0 as usize,
+                        size.1 as usize,
+                        offer,
+                        &symbols,
+                    );
+                }
+            }
+            if let Some(panel) = palette_panel.as_ref() {
+                let filtered = panel.filtered(&app.palette);
+                overlay_palette_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    panel,
+                    &filtered,
+                    app.palette.is_empty(),
+                    &symbols,
+                );
+            }
+            if let Some(panel) = model_picker.as_ref() {
+                let rows = render::model_rows(app.model_catalog.as_deref().unwrap_or(&[]));
+                let filtered = panel.filtered(&rows);
+                overlay_model_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    panel,
+                    &filtered,
+                    app.model_catalog.as_deref(),
+                    &symbols,
+                );
+            }
+            if let Some((title, content)) = detail_panel.as_ref() {
+                overlay_detail_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    title,
+                    content,
+                    &symbols,
+                );
+            }
+            if let Some(usage_at) = usage_panel_scroll {
+                let content = slash::usage_panel_lines(&app);
+                render::overlay_usage_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    usage_at,
+                    &symbols,
+                );
+            }
+            if let Some(help_at) = help_scroll {
+                let inner = 60usize.min((size.0 as usize).saturating_sub(6));
+                let lines_help = help_rows(inner.saturating_sub(2), &symbols);
+                overlay_help_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &lines_help,
+                    help_at,
+                    &symbols,
+                );
+            }
+            if let Some(panel) = picker.as_ref() {
+                let session_rows: Vec<String> = app
+                    .sessions
+                    .iter()
+                    .map(|session| {
+                        format!(
+                            "{} {} {}",
+                            status_glyph(&session.status, &symbols),
+                            app.session_label(&session.id),
+                            session.model
+                        )
+                    })
+                    .collect();
+                overlay_session_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    panel,
+                    &session_rows,
+                    &symbols,
+                );
+            }
+            let strip_row = size.1.saturating_sub(1) as usize;
+            terminal.draw(|frame| draw_lines(frame, &lines, color, Some(strip_row)))?;
+            redraw = false;
+            // Test-only hook: proves the panic path end-to-end (hook capture,
+            // guard unwind, post-restore stderr print). Never fires without
+            // the env var, which the production server never sets.
+            if std::env::var_os("NOMO_TUI_FORCE_PANIC").is_some() {
+                panic!("forced panic for verification");
+            }
+        }
+
+        if !event::poll(Duration::from_millis(100))? {
+            continue;
+        }
+        match event::read()? {
+            Event::Mouse(mouse) => {
+                // The minimap rail owns its painted column over the body
+                // rows: clicks and drags jump the viewport proportionally,
+                // the wheel scrolls exactly as over the transcript, and the
+                // hit bounds are exactly the painted column and rows — one
+                // column off or outside the band does nothing. Panels draw
+                // over the rail but the hit-test is positional, matching the
+                // TS reading; the rail never starts text selection (the
+                // client implements none, so the property is structural).
+                let minimap_hit = {
+                    let columns = size.0 as usize;
+                    let budget = render::body_budget(size.1 as usize);
+                    let in_band = budget > 0
+                        && (mouse.row as usize) >= 2
+                        && (mouse.row as usize) < 2 + budget;
+                    columns >= render::MINIMAP_MIN_WIDTH
+                        && in_band
+                        && mouse.column as usize + 1 == columns
+                };
+                if minimap_hit
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(_) | MouseEventKind::Drag(_)
+                    )
+                {
+                    let width = render::transcript_width(size.0 as usize);
+                    let total =
+                        transcript_len(&app, width, &symbols, color, &mut markdown_cache);
+                    let budget = render::body_budget(size.1 as usize);
+                    let row_index = (mouse.row as usize).saturating_sub(2).min(budget - 1);
+                    scroll = render::minimap_scroll_at_row(row_index, budget, total, budget)
+                        .min(max_scroll);
+                    redraw = true;
+                    continue;
+                }
+                match mouse.kind {
+                    // Panels with scrollable content consume the wheel;
+                    // the transcript scrolls otherwise, including while the
+                    // composer or search input is open.
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                        let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                        if picker.is_some() {
+                            let count = app.sessions.len();
+                            if let Some(panel) = picker.as_mut() {
+                                if up {
+                                    panel.move_up(count);
+                                } else {
+                                    panel.move_down(count);
+                                }
+                            }
+                        } else if let Some(at) = usage_panel_scroll {
+                            let max_scroll = {
+                                let rows = slash::usage_panel_lines(&app).len();
+                                let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                rows.saturating_sub(visible)
+                            };
+                            if up {
+                                usage_panel_scroll = Some(at.saturating_sub(3));
+                            } else {
+                                usage_panel_scroll = Some((at + 3).min(max_scroll));
+                            }
+                        } else if let Some(at) = help_scroll {
+                            if up {
+                                help_scroll = Some(at.saturating_sub(3));
+                            } else {
+                                help_scroll = Some(at + 3);
+                            }
+                        } else if approvals_panel.is_none()
+                            && palette_panel.is_none()
+                            && detail_panel.is_none()
+                            && !project_panel_open
+                            && model_picker.is_none()
+                        {
+                            // Bottom-relative offset: wheel up moves toward
+                            // older rows and disengages tail-follow; back to
+                            // zero re-engages it — same as the keyboard keys.
+                            if up {
+                                scroll = (scroll + 3).min(max_scroll);
+                            } else {
+                                scroll = scroll.saturating_sub(3);
+                            }
+                        }
+                        redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            Event::Paste(text) => {
+                if picker.is_none() {
+                    if let Some(buffer) = composer.as_mut() {
+                        buffer.insert_str(&text);
+                        redraw = true;
+                    }
+                }
+            }
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // The project-access confirmation captures every key while
+                // open — it is a security decision, nothing leaks through.
+                if project_panel_open {
+                    match key.code {
+                        KeyCode::Char('y') => {
+                            emit(&mut protocol_out, project_decide_intent("confirmed"))?;
+                            project_panel_open = false;
+                            // A decision ends this offer instance: the
+                            // dismissal latch clears so a genuinely new offer
+                            // for the same root (server restart, re-provision)
+                            // auto-opens again instead of staying silenced.
+                            if let Some(offer) = &app.project_offer {
+                                project_dismissed.remove(&offer.root);
+                            }
+                            notice = Some("project access confirmed".to_string());
+                        }
+                        KeyCode::Char('n') => {
+                            emit(&mut protocol_out, project_decide_intent("refused"))?;
+                            project_panel_open = false;
+                            if let Some(offer) = &app.project_offer {
+                                project_dismissed.remove(&offer.root);
+                            }
+                            notice = Some("project access refused".to_string());
+                        }
+                        KeyCode::Esc => {
+                            if let Some(offer) = &app.project_offer {
+                                project_dismissed.insert(offer.root.clone());
+                            }
+                            project_panel_open = false;
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The usage panel captures every key while it is open: scrollable,
+        // keyboard-driven, Esc or the binding key closes. It is session
+        // scoped on the wire, so a session change closes and resets it.
+        if let Some(at) = usage_panel_scroll.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('u') => usage_panel_scroll = None,
+                KeyCode::Up => {
+                    *at = at.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    let rows = slash::usage_panel_lines(&app).len();
+                    *at = (*at + 1).min(rows.saturating_sub(1));
+                }
+                KeyCode::PageUp => {
+                    *at = at.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    let rows = slash::usage_panel_lines(&app).len();
+                    *at = (*at + 8).min(rows.saturating_sub(1));
+                }
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
+        // The detail overlay captures every key while it is open.
+                if detail_panel.is_some() {
+                    if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                        detail_panel = None;
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The model picker captures every key while it is open.
+                if let Some(panel) = model_picker.as_mut() {
+                    let rows = render::model_rows(
+                        app.model_catalog.as_deref().unwrap_or(&[]),
+                    );
+                    // Selection always lands on a selectable row even when
+                    // filtering pushed it onto a provider-only row.
+                    panel.clamp(&panel.filtered(&rows));
+                    match key.code {
+                        KeyCode::Esc => model_picker = None,
+                        KeyCode::Up => {
+                            let filtered = panel.filtered(&rows);
+                            panel.move_up(&filtered);
+                        }
+                        KeyCode::Down => {
+                            let filtered = panel.filtered(&rows);
+                            panel.move_down(&filtered);
+                        }
+                        KeyCode::Backspace => panel.backspace(),
+                        KeyCode::Enter => {
+                            let filtered = panel.filtered(&rows);
+                            // Enter on a non-selectable row (or empty list) is
+                            // an honest no-op — unattached providers are not
+                            // choices.
+                            if let Some(model) = panel.chosen_model(&filtered) {
+                                let id = model.to_string();
+                                app.pending_model = Some(id.clone());
+                                notice = Some(format!("next sessions will use model {id}"));
+                            }
+                            model_picker = None;
+                        }
+                        KeyCode::Char(ch)
+                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                        {
+                            panel.type_char(ch);
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The palette panel captures every key while it is open.
+                if let Some(panel) = palette_panel.as_mut() {
+                    match key.code {
+                        KeyCode::Esc => palette_panel = None,
+                        KeyCode::Up => {
+                            let count = panel.filtered(&app.palette).len();
+                            panel.move_up(count);
+                        }
+                        KeyCode::Down => {
+                            let count = panel.filtered(&app.palette).len();
+                            panel.move_down(count);
+                        }
+                        KeyCode::Backspace => panel.backspace(),
+                        KeyCode::Enter => {
+                            let filtered = panel.filtered(&app.palette);
+                            if let Some(command) = filtered.get(panel.selected) {
+                                // Inject into the composer for confirmation —
+                                // never execute blind. The composer submit
+                                // path applies slash interception from there.
+                                let mut buffer = Composer::new();
+                                buffer.insert_str(&format!("/{}", command.command));
+                                composer = Some(buffer);
+                            }
+                            palette_panel = None;
+                        }
+                        KeyCode::Char(ch)
+                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                        {
+                            panel.type_char(ch);
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The help panel captures every key while it is open.
+                if let Some(at) = help_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('?') => help_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            *at = at.saturating_add(1).min(usize::MAX / 2);
+                        }
+                        KeyCode::PageUp => *at = at.saturating_sub(8),
+                        KeyCode::PageDown => *at = at.saturating_add(8),
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The approvals panel captures every key while it is open.
+                if approvals_panel.is_some() {
+                    let pending = app.pending_approvals();
+                    let count = pending.len();
+                    let panel = approvals_panel.as_mut().expect("checked");
+                    if let Some(reason) = panel.reason.as_mut() {
+                        // Reason input owns keys inside the panel:
+                        // Enter = approve with reason, Ctrl+D = deny with
+                        // reason, Esc = cancel back to the panel.
+                        match key.code {
+                            KeyCode::Esc => panel.reason = None,
+                            KeyCode::Enter => {
+                                let typed = reason.text.clone();
+                                let _ = reason;
+                                decide_with_reason(&mut protocol_out, panel, &pending, "approved", &typed)?;
+                            }
+                            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                let typed = reason.text.clone();
+                                let _ = reason;
+                                decide_with_reason(&mut protocol_out, panel, &pending, "denied", &typed)?;
+                            }
+                            KeyCode::Backspace => reason.backspace(),
+                            KeyCode::Delete => reason.delete(),
+                            KeyCode::Left => reason.left(),
+                            KeyCode::Right => reason.right(),
+                            KeyCode::Home => reason.cursor = 0,
+                            KeyCode::End => reason.cursor = reason.text.len(),
+                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => reason.clear(),
+                            KeyCode::Char(ch) if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                                reason.insert_char(ch);
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        match key.code {
+                            KeyCode::Esc => approvals_panel = None,
+                            KeyCode::Up | KeyCode::Char('k') => panel.move_up(count),
+                            KeyCode::Down | KeyCode::Char('j') => panel.move_down(count),
+                            KeyCode::Char('a') | KeyCode::Char('d') => {
+                                if let Some(hold) = pending.get(panel.selected) {
+                                    let decision = if key.code == KeyCode::Char('a') { "approved" } else { "denied" };
+                                    let line = approval_decide_intent(&hold.hold_id, decision, APPROVAL_OPERATOR, None);
+                                    emit(&mut protocol_out, line)?;
+                                }
+                            }
+                            KeyCode::Char('r') => {
+                                if count > 0 {
+                                    panel.reason = Some(Composer::new());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The session picker captures every key while it is open.
+                if let Some(panel) = picker.as_mut() {
+                    match key.code {
+                        KeyCode::Esc => picker = None,
+                        KeyCode::Up | KeyCode::Char('k') => panel.move_up(app.sessions.len()),
+                        KeyCode::Down | KeyCode::Char('j') => panel.move_down(app.sessions.len()),
+                        KeyCode::Enter => {
+                            if let Some(session) = app.sessions.get(panel.selected) {
+                                let session_id = session.id.clone();
+                                emit(&mut protocol_out, session_select_intent(&session_id))?;
+                            }
+                            picker = None;
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The search input captures every key while it is open.
+                if let Some(buffer) = search_input.as_mut() {
+                    match key.code {
+                        KeyCode::Esc => {
+                            // Esc cancels the input; an active search survives
+                            // (it clears on its own Esc in the global keys).
+                            search_input = None;
+                        }
+                        KeyCode::Enter => {
+                            let query = buffer.text.trim().to_string();
+                            search_input = None;
+                            let (state_out, notice_text) = search::Search::run(&app.transcript, &query);
+                            if let Some(active) = state_out {
+                                search_hits = active
+                                    .matches
+                                    .iter()
+                                    .filter_map(|index| app.transcript.get(*index))
+                                    .map(|row| row.seq)
+                                    .collect();
+                                let width = render::transcript_width(size.0 as usize);
+                                scroll = jump_to_match(
+                                    &app, &active, width, &symbols, color,
+                                    &mut markdown_cache, size.1 as usize,
+                                );
+                                search_state = Some(active);
+                            } else {
+                                search_state = None;
+                                search_hits.clear();
+                            }
+                            notice = Some(notice_text);
+                        }
+                        KeyCode::Backspace => buffer.backspace(),
+                        KeyCode::Left => buffer.left(),
+                        KeyCode::Right => buffer.right(),
+                        KeyCode::Home => buffer.cursor = 0,
+                        KeyCode::End => buffer.cursor = buffer.text.len(),
+                        KeyCode::Char(ch)
+                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                        {
+                            buffer.insert_char(ch);
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(buffer) = composer.as_mut() {
+                    let nav_active = history_active(buffer, &history);
+                    match key.code {
+                        KeyCode::Esc => composer = None,
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            composer = None
+                        }
+                        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.insert_char('\n');
+                        }
+                        KeyCode::Enter => {
+                            let prompt = buffer.text.trim().to_string();
+                            composer = None;
+                            if !prompt.is_empty() {
+                                match slash::interpret(&prompt, &app, fresh_start_armed) {
+                                    SlashAction::Passthrough => {
+                                        let key = next_idempotency_key();
+                                        // The armed fresh-start flag routes
+                                        // this prompt to session.create even
+                                        // while a session is active.
+                                        let line = if app.has_active_session() && !fresh_start_armed {
+                                            prompt_submit_intent(&app.session_id, &prompt, &key)
+                                        } else {
+                                            session_create_intent(&prompt, &key, app.pending_model.as_deref())
+                                        };
+                                        if line.is_some() {
+                                            fresh_start_armed = false;
+                                            history.push(prompt.clone());
+                                            if history.len() > HISTORY_CAP {
+                                                let drop = history.len() - HISTORY_CAP;
+                                                history.drain(..drop);
+                                            }
+                                        }
+                                        emit(&mut protocol_out, line)?;
+                                    }
+                                    SlashAction::Notice(text) => notice = Some(text),
+                                    SlashAction::ArmFreshStart(text) => {
+                                        fresh_start_armed = true;
+                                        notice = Some(text);
+                                    }
+                                    SlashAction::OpenSessions => {
+                                        let current = app
+                                            .sessions
+                                            .iter()
+                                            .position(|session| session.id == app.session_id)
+                                            .unwrap_or(0);
+                                        picker = Some(SessionPicker::new(current));
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                    }
+                                    SlashAction::OpenApprovals => {
+                                        approvals_panel = Some(ApprovalsPanel::new());
+                                        picker = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                    }
+                                    SlashAction::StopRun => {
+                                        emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                                        notice = Some("run.stop sent".to_string());
+                                    }
+                                    SlashAction::ScrollBottom => {
+                                        scroll = 0;
+                                        notice = Some("bottom — following the tail".to_string());
+                                    }
+                                    SlashAction::ClosePanels => {
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        notice = Some("chat".to_string());
+                                    }
+                                    SlashAction::OpenHelp => {
+                                        help_scroll = Some(0);
+                                        picker = None;
+                                        approvals_panel = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                    }
+                                    SlashAction::Quit => quit = true,
+                                    SlashAction::OpenModels => {
+                                        model_picker = Some(render::ModelPicker::new());
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        project_panel_open = false;
+                                    }
+                                    SlashAction::SetModel { id, notice: note } => {
+                                        app.pending_model = Some(id);
+                                        notice = Some(note);
+                                    }
+                                    SlashAction::OpenStatus => {
+                                        detail_panel = Some(("status".to_string(), slash::status_lines(&app)));
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::OpenUsage => {
+                                        // The session-scoped wire usage panel
+                                        // supersedes the flat usage detail; when
+                                        // no usagePanel rides the wire yet, the
+                                        // flat detail still shows the snapshot
+                                        // usage object instead of an empty panel.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        palette_panel = None;
+                                        if app.usage_panel.is_some() {
+                                            detail_panel = None;
+                                            usage_panel_scroll = Some(0);
+                                        } else {
+                                            detail_panel = Some(("usage".to_string(), slash::usage_lines(&app)));
+                                            usage_panel_scroll = None;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        KeyCode::Up if buffer.text.is_empty() || nav_active => {
+                            history_up(buffer, &history);
+                        }
+                        KeyCode::Down if nav_active => {
+                            history_down(buffer, &history);
+                        }
+                        KeyCode::Backspace => buffer.backspace(),
+                        KeyCode::Delete => buffer.delete(),
+                        KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.word_left()
+                        }
+                        KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.word_right()
+                        }
+                        KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.word_left()
+                        }
+                        KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.word_right()
+                        }
+                        KeyCode::Left => buffer.left(),
+                        KeyCode::Right => buffer.right(),
+                        KeyCode::Home => buffer.cursor = 0,
+                        KeyCode::End => buffer.cursor = buffer.text.len(),
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.clear();
+                        }
+                        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.kill_to_end();
+                        }
+                        KeyCode::Char(ch)
+                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                        {
+                            buffer.insert_char(ch);
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Char('q') => break,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::Char('/') => {
+                        search_input = Some(Composer::new());
+                        composer = None;
+                        redraw = true;
+                    }
+                    KeyCode::Char('n') if search_state.is_some() => {
+                        let width = render::transcript_width(size.0 as usize);
+                        if let Some(active) = search_state.as_mut() {
+                            active.next();
+                            scroll = jump_to_match(
+                                &app, active, width, &symbols, color,
+                                &mut markdown_cache, size.1 as usize,
+                            );
+                            notice = Some(active.describe());
+                        }
+                        redraw = true;
+                    }
+                    KeyCode::Char('N') if search_state.is_some() => {
+                        let width = render::transcript_width(size.0 as usize);
+                        if let Some(active) = search_state.as_mut() {
+                            active.previous();
+                            scroll = jump_to_match(
+                                &app, active, width, &symbols, color,
+                                &mut markdown_cache, size.1 as usize,
+                            );
+                            notice = Some(active.describe());
+                        }
+                        redraw = true;
+                    }
+                    KeyCode::Esc if search_state.is_some() => {
+                        search_state = None;
+                        search_hits.clear();
+                        notice = Some("search cleared".to_string());
+                        redraw = true;
+                    }
+                    KeyCode::Char('i') => {
+                        composer = Some(Composer::new());
+                        redraw = true;
+                    }
+                    KeyCode::Char('o') => {
+                        let current = app
+                            .sessions
+                            .iter()
+                            .position(|session| session.id == app.session_id)
+                            .unwrap_or(0);
+                        picker = Some(SessionPicker::new(current));
+                        approvals_panel = None;
+                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        redraw = true;
+                    }
+                    KeyCode::Char('A') => {
+                        approvals_panel = Some(ApprovalsPanel::new());
+                        picker = None;
+                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        redraw = true;
+                    }
+                    KeyCode::Char('m') => {
+                        model_picker = Some(render::ModelPicker::new());
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        composer = None;
+                        search_input = None;
+                        redraw = true;
+                    }
+                    KeyCode::Char('P') => {
+                        if app.project_offer.is_some() {
+                            project_panel_open = true;
+                            picker = None;
+                            approvals_panel = None;
+                            help_scroll = None;
+                                        usage_panel_scroll = None;
+                            palette_panel = None;
+                            detail_panel = None;
+                            composer = None;
+                            search_input = None;
+                        } else {
+                            notice = Some("no project offer pending".to_string());
+                        }
+                        redraw = true;
+                    }
+                    KeyCode::Char('u') => {
+                        // Usage surface: the wire records panel when it rides
+                        // the snapshot, the flat usage detail otherwise — an
+                        // operator with no records still sees the measured
+                        // run tokens instead of an empty panel.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        palette_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        if app.usage_panel.is_some() {
+                            detail_panel = None;
+                            usage_panel_scroll = Some(0);
+                        } else {
+                            detail_panel = Some(("usage".to_string(), slash::usage_lines(&app)));
+                            usage_panel_scroll = None;
+                        }
+                        redraw = true;
+                    }
+                        KeyCode::Char('?') => {
+                        help_scroll = Some(0);
+                        picker = None;
+                        approvals_panel = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        redraw = true;
+                    }
+                    KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        palette_panel = Some(PalettePanel::new());
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        redraw = true;
+                    }
+                    KeyCode::Char('s') => {
+                        if app.has_active_session() {
+                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                        }
+                    }
+                    KeyCode::Char('[') | KeyCode::Char(']') => {
+                        let forward = key.code == KeyCode::Char(']');
+                        if let Some(target) = app.cycle_target(forward) {
+                            emit(&mut protocol_out, session_select_intent(&target))?;
+                        }
+                    }
+                    KeyCode::Char('a') | KeyCode::Char('d') => {
+                        let pending = app.pending_approvals();
+                        if let Some(first) = pending.first() {
+                            let decision = if key.code == KeyCode::Char('a') {
+                                "approved"
+                            } else {
+                                "denied"
+                            };
+                            let line = approval_decide_intent(
+                                &first.hold_id,
+                                decision,
+                                APPROVAL_OPERATOR,
+                                None,
+                            );
+                            emit(&mut protocol_out, line)?;
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        scroll = (scroll + 1).min(max_scroll);
+                        redraw = true;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        scroll = scroll.saturating_sub(1);
+                        redraw = true;
+                    }
+                    KeyCode::PageUp => {
+                        scroll = (scroll + body_budget(size.1 as usize)).min(max_scroll);
+                        redraw = true;
+                    }
+                    KeyCode::PageDown => {
+                        scroll = scroll.saturating_sub(body_budget(size.1 as usize));
+                        redraw = true;
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        scroll = max_scroll;
+                        redraw = true;
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        scroll = 0;
+                        redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            Event::Resize(columns, rows) => {
+                size = (columns, rows);
+                let width = render::transcript_width(columns as usize);
+                max_scroll = transcript_len(&app, width, &symbols, color, &mut markdown_cache)
+                    .saturating_sub(body_budget(rows as usize));
+                scroll = scroll.min(max_scroll);
+                redraw = true;
+            }
+            _ => {}
+        }
+    }
+
+    // Restore the terminal before printing anything: the guard owns restore.
+    drop(guard);
+
+    if let Some(error) = exit_error {
+        // stderr, never stdout: the protocol stream stays clean NDJSON.
+        eprintln!("nomo-tui: {error}");
+    }
+    Ok(())
+}
+
+fn main() {
+    // catch_unwind converts a UI panic into a reportable exit: the unwinding
+    // already dropped TerminalGuard (terminal restored), so the captured
+    // panic text can print to a clean stderr the operator can copy.
+    let outcome = std::panic::catch_unwind(run);
+    if let Some(panic_text) = take_panic() {
+        eprintln!("nomo-tui: panic: {panic_text}");
+    }
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            eprintln!("nomo-tui: {error}");
+            std::process::exit(1);
+        }
+        Err(_) => std::process::exit(2),
+    }
+}

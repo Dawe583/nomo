@@ -1,0 +1,502 @@
+//! Versioned R0 NDJSON wire codec for the NOMO TUI protocol.
+//!
+//! Server messages arrive on stdin as `{version: 1, event: ...}` envelopes,
+//! one JSON object per line. Client intents leave on stdout as
+//! `{version: 1, intent: ...}` envelopes. This module is transport-agnostic:
+//! framing newlines are owned by the transport, not by the codec.
+
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const PROTOCOL_VERSION: u64 = 1;
+
+// ---------------------------------------------------------------------------
+// Server wire shapes (subset of packages/workbench/src/tui-protocol.ts)
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSession {
+    pub id: String,
+    pub workspace: String,
+    pub model: String,
+    pub title: Option<String>,
+    pub status: String,
+    pub provider: Option<String>,
+    pub continuation_count: u64,
+    pub run_token_count: u64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+pub struct WireTranscriptEvent {
+    pub seq: u64,
+    pub kind: String,
+    pub text: String,
+    pub at: String,
+    /// Server-side event type ("approval.hold", …); optional on the wire.
+    /// The minimap kind mapping needs it exactly like the TS client.
+    #[serde(rename = "type")]
+    pub event_type: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireTranscriptPage {
+    pub session_id: String,
+    pub events: Vec<WireTranscriptEvent>,
+    pub latest_seq: u64,
+    pub oldest_seq: u64,
+    pub has_more: bool,
+    pub next_before_seq: Option<u64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireApproval {
+    pub hold_id: String,
+    pub session_id: Option<String>,
+    pub tool: String,
+    pub reversibility_class: Option<String>,
+    pub status: String,
+    pub expires_at: Option<u64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProvider {
+    pub status: String,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDriftedSkill {
+    pub id: String,
+    pub locked_hash: String,
+    pub actual_hash: String,
+}
+
+#[allow(dead_code)] // wire contract fidelity — `name` renders when distinct
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireModelEntry {
+    pub id: String,
+    pub name: String,
+    pub context_window: Option<u64>,
+    pub capabilities: Option<Vec<String>>,
+}
+
+/// One provider row of the wire model catalog. Only attached providers
+/// carry models; idle ones are zero-cost rows.
+#[allow(dead_code)] // `id` is wire contract fidelity even when not rendered
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProviderCatalog {
+    pub id: String,
+    pub name: String,
+    pub attached: bool,
+    pub catalog_status: String,
+    #[serde(default)]
+    pub models: Vec<WireModelEntry>,
+}
+
+/// Pending project-access offer. The wire carries only what the operator
+/// reads to decide; skill content never crosses the wire.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProjectOffer {
+    pub root: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub drifted: Vec<WireDriftedSkill>,
+    pub sandbox: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireUsage {
+    pub context_messages: u64,
+    pub run_token_count: u64,
+    pub total_tokens: Option<u64>,
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub cost: Option<f64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+pub struct WirePaletteCommand {
+    pub command: String,
+    pub description: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireUsageRecord {
+    pub seq: u64,
+    pub at: String,
+    pub model: Option<String>,
+    pub input_tokens: Option<f64>,
+    pub output_tokens: Option<f64>,
+    pub total_tokens: Option<f64>,
+    pub cost: Option<f64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireUsagePanel {
+    pub session_id: String,
+    pub records: Vec<WireUsageRecord>,
+    pub total_tokens: Option<f64>,
+    pub total_cost: Option<f64>,
+    pub record_count: u64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+pub struct WireSnapshot {
+    pub version: u64,
+    pub session: Option<WireSession>,
+    pub sessions: Vec<WireSession>,
+    pub transcript: Option<WireTranscriptPage>,
+    pub approvals: Vec<WireApproval>,
+    pub provider: WireProvider,
+    pub usage: Option<WireUsage>,
+    pub palette: Vec<WirePaletteCommand>,
+    pub diagnostics: Vec<String>,
+    /// Absent when there is no pending offer or it was already decided.
+    #[serde(rename = "projectOffer")]
+    pub project_offer: Option<WireProjectOffer>,
+    /// Absent on older servers or when there is no projection — the picker
+    /// then shows the honest empty state, never fabricated rows.
+    #[serde(rename = "modelCatalog")]
+    pub model_catalog: Option<Vec<WireProviderCatalog>>,
+    /// Session-scoped usage records surface; absent when the server does
+    /// not project one.
+    #[serde(rename = "usagePanel")]
+    pub usage_panel: Option<WireUsagePanel>,
+}
+
+// ---------------------------------------------------------------------------
+// Server line codec
+// ---------------------------------------------------------------------------
+
+/// What one stdin line means after validation.
+pub enum ServerLine {
+    /// Well-formed, version-correct message; carry the parsed event.
+    Event(ServerEvent),
+    /// Well-formed envelope whose event type the client does not implement.
+    /// Ignored without counting as malformed (forward compatibility).
+    Ignored,
+    /// Not JSON, not an envelope, or a required wire field is broken.
+    Malformed,
+    /// Envelope carries a version other than 1. The client must exit cleanly.
+    VersionMismatch(u64),
+}
+
+#[allow(dead_code)] // wire fields are contract fidelity even when the UI ignores them
+pub enum ServerEvent {
+    Snapshot(Box<WireSnapshot>),
+    TranscriptAppended {
+        session_id: String,
+        event: WireTranscriptEvent,
+    },
+    TranscriptPaged(WireTranscriptPage),
+    SessionUpdated(WireSession),
+    ApprovalChanged(WireApproval),
+    ProviderChanged(WireProvider),
+    IntentAccepted(String),
+    IntentRejected {
+        idempotency_key: Option<String>,
+        code: String,
+        message: String,
+    },
+    Diagnostic(String),
+}
+
+/// Parse and validate one server NDJSON line. Never panics; every outcome is
+/// classified so the UI loop can skip, ignore or exit as appropriate.
+pub fn parse_server_line(raw: &str) -> ServerLine {
+    let value: serde_json::Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => return ServerLine::Malformed,
+    };
+    let Some(object) = value.as_object() else {
+        return ServerLine::Malformed;
+    };
+    let Some(version) = object.get("version").and_then(|v| v.as_u64()) else {
+        return ServerLine::Malformed;
+    };
+    if version != PROTOCOL_VERSION {
+        return ServerLine::VersionMismatch(version);
+    }
+    let Some(event) = object.get("event") else {
+        return ServerLine::Malformed;
+    };
+    let Some(kind) = event.get("type").and_then(|v| v.as_str()) else {
+        return ServerLine::Malformed;
+    };
+    match kind {
+        "snapshot" => {
+            let Ok(snapshot) =
+                serde_json::from_value::<WireSnapshot>(event["snapshot"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            if snapshot.version != PROTOCOL_VERSION {
+                return ServerLine::VersionMismatch(snapshot.version);
+            }
+            ServerLine::Event(ServerEvent::Snapshot(Box::new(snapshot)))
+        }
+        "transcript.appended" => {
+            let Some(session_id) = event.get("sessionId").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            let Ok(inner) =
+                serde_json::from_value::<WireTranscriptEvent>(event["event"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::TranscriptAppended {
+                session_id: session_id.to_string(),
+                event: inner,
+            })
+        }
+        "transcript.paged" => {
+            let Ok(page) =
+                serde_json::from_value::<WireTranscriptPage>(event["page"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::TranscriptPaged(page))
+        }
+        "session.updated" => {
+            let Ok(session) = serde_json::from_value::<WireSession>(event["session"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::SessionUpdated(session))
+        }
+        // The workbench contract emits "approval.changed"; the rs2 node
+        // contract text names the same event "approval.updated". Accept both
+        // so the client tracks whichever the transport server ships.
+        "approval.changed" | "approval.updated" => {
+            let Ok(approval) =
+                serde_json::from_value::<WireApproval>(event["approval"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ApprovalChanged(approval))
+        }
+        "provider.changed" => {
+            let Ok(provider) =
+                serde_json::from_value::<WireProvider>(event["provider"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ProviderChanged(provider))
+        }
+        "intent.accepted" => {
+            let Some(key) = event.get("idempotencyKey").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::IntentAccepted(key.to_string()))
+        }
+        "intent.rejected" => {
+            let Some(error) = event.get("error") else {
+                return ServerLine::Malformed;
+            };
+            let (Some(code), Some(message)) = (
+                error.get("code").and_then(|v| v.as_str()),
+                error.get("message").and_then(|v| v.as_str()),
+            ) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::IntentRejected {
+                idempotency_key: event
+                    .get("idempotencyKey")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                code: code.to_string(),
+                message: message.to_string(),
+            })
+        }
+        "diagnostic" => {
+            let Some(message) = event.get("message").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::Diagnostic(message.to_string()))
+        }
+        _ => ServerLine::Ignored,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Client intent serialization
+// ---------------------------------------------------------------------------
+
+pub fn valid_idempotency_key(key: &str) -> bool {
+    (8..=128).contains(&key.len())
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '-'))
+}
+
+static INTENT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Fresh key shaped like `cli-<nanos>-<counter>` per the contract suggestion.
+pub fn next_idempotency_key() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let counter = INTENT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("cli-{nanos}-{counter}")
+}
+
+fn valid_session_id(session_id: &str) -> bool {
+    !session_id.trim().is_empty() && session_id.len() <= 160
+}
+
+fn envelope(intent: serde_json::Value) -> String {
+    serde_json::json!({
+        "version": 1,
+        "intent": intent,
+    })
+    .to_string()
+}
+
+pub fn session_create_intent(
+    prompt: &str,
+    idempotency_key: &str,
+    model: Option<&str>,
+) -> Option<String> {
+    if prompt.trim().is_empty() || prompt.len() > 32000 || !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "session.create",
+        "prompt": prompt,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(model) = model {
+        // The wire validates model text up to 200 chars; longer ids are
+        // rejected server-side anyway, so an over-long selection degrades
+        // to no model rather than a guaranteed-invalid intent.
+        if !model.is_empty() && model.len() <= 200 {
+            intent["model"] = serde_json::Value::String(model.to_string());
+        }
+    }
+    Some(envelope(intent))
+}
+
+pub fn prompt_submit_intent(
+    session_id: &str,
+    prompt: &str,
+    idempotency_key: &str,
+) -> Option<String> {
+    if !valid_session_id(session_id)
+        || prompt.trim().is_empty()
+        || prompt.len() > 32000
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "prompt.submit",
+        "sessionId": session_id,
+        "prompt": prompt,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+pub fn session_select_intent(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "session.select",
+        "sessionId": session_id,
+    })))
+}
+
+pub fn transcript_page_intent(
+    session_id: &str,
+    before_seq: Option<u64>,
+    limit: Option<u64>,
+) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    if matches!(before_seq, Some(0)) || matches!(limit, Some(0) | Some(501..)) {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "transcript.page",
+        "sessionId": session_id,
+    });
+    if let Some(before) = before_seq {
+        intent["beforeSeq"] = serde_json::Value::from(before);
+    }
+    if let Some(limit) = limit {
+        intent["limit"] = serde_json::Value::from(limit);
+    }
+    Some(envelope(intent))
+}
+
+pub fn run_stop_intent(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "run.stop",
+        "sessionId": session_id,
+    })))
+}
+
+/// project.decide — exactly-once server state, no idempotency key.
+/// `decision` is "confirmed" or "refused"; a second decide is rejected
+/// server-side, so the client emits exactly one per keypress.
+pub fn project_decide_intent(decision: &str) -> Option<String> {
+    let intent = serde_json::json!({
+        "type": "project.decide",
+        "decision": decision,
+    });
+    Some(envelope(intent))
+}
+
+pub fn approval_decide_intent(
+    hold_id: &str,
+    decision: &str,
+    by: &str,
+    reason: Option<&str>,
+) -> Option<String> {
+    if hold_id.trim().is_empty()
+        || hold_id.len() > 160
+        || !matches!(decision, "approved" | "denied")
+        || by.trim().is_empty()
+    {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "approval.decide",
+        "holdId": hold_id,
+        "decision": decision,
+        "by": by,
+    });
+    if let Some(reason) = reason {
+        intent["reason"] = serde_json::Value::String(reason.to_string());
+    }
+    Some(envelope(intent))
+}

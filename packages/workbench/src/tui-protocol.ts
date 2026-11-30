@@ -84,6 +84,56 @@ export type TuiUsageStatus = {
   readonly cost?: number;
 };
 
+/** One usage record exactly as the transcript reported it: provider numbers
+ *  or their absence, never invented. Harness-reviewer spend rides its own
+ *  account and is excluded from operator totals. */
+export type TuiUsageRecord = {
+  readonly seq: number;
+  readonly at: string;
+  readonly model?: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
+  readonly cost?: number;
+};
+
+/** The operator usage surface: records of the active session plus the
+ *  rollup the panel header prints. Absent means unmeasured, never zero. */
+export type TuiUsagePanel = {
+  readonly sessionId?: string;
+  readonly records: readonly TuiUsageRecord[];
+  readonly totalTokens?: number;
+  readonly totalCost?: number;
+  readonly recordCount: number;
+};
+
+/** One signed chain record as the operator needs to read it: position,
+ *  stored digest and the verdict verification returned. The record body
+ *  itself never crosses the wire — the ledger is evidence, not content. */
+export type TuiLedgerRecord = {
+  readonly id: string;
+  readonly seq: number;
+  readonly hash: string;
+  readonly status: "verified" | "corrupt" | "unverified";
+  readonly reason?: string;
+};
+
+/** The operator ledger surface: one chain summary per managed workspace.
+ *  Counts and heads are verification output, never guesses; a chain whose
+ *  key cannot resolve carries keyError and unverified records rather than
+ *  silence. */
+export type TuiLedgerChain = {
+  readonly workspace: string;
+  readonly entries: number;
+  readonly verified: number;
+  readonly corrupt: number;
+  readonly unverified: number;
+  readonly head: string;
+  readonly headSeq?: number;
+  readonly records: readonly TuiLedgerRecord[];
+  readonly keyError?: string;
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -143,6 +193,25 @@ export type TuiProviderStatus = {
   readonly detail?: string;
 };
 
+/** One model in the wire catalog. Prices and capabilities are display facts
+ * the picker needs; nothing here is a credential or a prompt. */
+export type TuiModelEntry = {
+  readonly id: string;
+  readonly name: string;
+  readonly contextWindow?: number;
+  readonly capabilities?: readonly string[];
+};
+
+/** The wire model catalog. Only the attached provider carries models —
+ * configured-but-idle providers are rows in the picker, not payload. */
+export type TuiProviderCatalog = {
+  readonly id: string;
+  readonly name: string;
+  readonly attached: boolean;
+  readonly catalogStatus: "ready" | "unavailable" | "idle";
+  readonly models: readonly TuiModelEntry[];
+};
+
 export type TuiPaletteCommand = {
   readonly command: string;
   readonly description: string;
@@ -151,6 +220,21 @@ export type TuiPaletteCommand = {
 export type TuiClientContext = {
   readonly activeView: TuiViewName;
   readonly terminal: TuiTerminalCapabilities;
+};
+
+/** A pending project-access offer. The wire carries only what the operator
+ * must read to decide: the canonical root, skill ids and lock-drift hashes,
+ * and the sandbox label. Skill content never crosses the wire — the server
+ * holds the material in memory and executes the confirmation itself. */
+export type TuiProjectOffer = {
+  readonly root: string;
+  readonly skills: readonly string[];
+  readonly drifted: readonly {
+    readonly id: string;
+    readonly lockedHash: string;
+    readonly actualHash: string;
+  }[];
+  readonly sandbox: string;
 };
 
 /** Server-owned workbench state. Active panel and terminal capabilities are
@@ -166,6 +250,10 @@ export type TuiSnapshot = {
   readonly usage?: TuiUsageStatus;
   readonly palette: readonly TuiPaletteCommand[];
   readonly diagnostics: readonly string[];
+  readonly projectOffer?: TuiProjectOffer;
+  readonly modelCatalog?: readonly TuiProviderCatalog[];
+  readonly usagePanel?: TuiUsagePanel;
+  readonly ledger?: readonly TuiLedgerChain[];
 };
 
 export type TuiRenderState = {
@@ -186,6 +274,10 @@ export type TuiServerEvent =
       readonly type: "transcript.appended";
       readonly sessionId: string;
       readonly event: TuiTranscriptEvent;
+    }
+  | {
+      readonly type: "transcript.paged";
+      readonly page: TuiTranscriptPage;
     }
   | { readonly type: "session.updated"; readonly session: TuiSessionSummary }
   | { readonly type: "approval.changed"; readonly approval: TuiApprovalSummary }
@@ -227,6 +319,12 @@ export type TuiIntent =
   | { readonly type: "session.select"; readonly sessionId: string }
   | { readonly type: "run.stop"; readonly sessionId: string }
   | {
+      readonly type: "transcript.page";
+      readonly sessionId: string;
+      readonly beforeSeq?: number;
+      readonly limit?: number;
+    }
+  | {
       readonly type: "approval.decide";
       readonly holdId: string;
       readonly decision: "approved" | "denied";
@@ -234,6 +332,10 @@ export type TuiIntent =
       readonly reason?: string;
     }
   | { readonly type: "palette.execute"; readonly command: string }
+  | {
+      readonly type: "project.decide";
+      readonly decision: "confirmed" | "refused";
+    }
   | { readonly type: "view.select"; readonly view: TuiViewName };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -309,6 +411,30 @@ export function parseTuiIntent(
       sessionId: text(value.sessionId, "sessionId", 160),
     };
   }
+  if (value.type === "transcript.page") {
+    const beforeSeq = value.beforeSeq;
+    const limit = value.limit;
+    if (
+      beforeSeq !== undefined &&
+      (!Number.isInteger(beforeSeq) || (beforeSeq as number) < 1)
+    )
+      invalid("beforeSeq must be a positive integer");
+    if (
+      limit !== undefined &&
+      (!Number.isInteger(limit) ||
+        (limit as number) < 1 ||
+        (limit as number) > TUI_TRANSCRIPT_PAGE_MAX_LIMIT)
+    )
+      invalid(
+        `limit must be an integer between 1 and ${TUI_TRANSCRIPT_PAGE_MAX_LIMIT}`,
+      );
+    return {
+      type: "transcript.page",
+      sessionId: text(value.sessionId, "sessionId", 160),
+      ...(beforeSeq === undefined ? {} : { beforeSeq: beforeSeq as number }),
+      ...(limit === undefined ? {} : { limit: limit as number }),
+    };
+  }
   if (value.type === "approval.decide") {
     const decision = value.decision;
     if (decision !== "approved" && decision !== "denied")
@@ -330,6 +456,11 @@ export function parseTuiIntent(
         pattern: /^\/\S(?:[^\n\r]*)$/,
       }),
     };
+  }
+  if (value.type === "project.decide") {
+    if (value.decision !== "confirmed" && value.decision !== "refused")
+      invalid("project.decide decision is not confirmed or refused");
+    return { type: "project.decide", decision: value.decision };
   }
   if (value.type === "view.select") {
     const view = TUI_VIEWS.find((candidate) => candidate === value.view);
@@ -466,6 +597,146 @@ function wireSnapshot(value: unknown, field: string): void {
     (diagnostic, index) =>
       wireText(diagnostic, `${field}.diagnostics.${index}`, 1000),
   );
+  if (snapshot.projectOffer !== undefined) {
+    const offer = wireRecord(
+      snapshot.projectOffer,
+      `${field}.projectOffer`,
+    );
+    wireText(offer.root, `${field}.projectOffer.root`, 1000);
+    wireArray(offer.skills, `${field}.projectOffer.skills`).forEach(
+      (skill, index) =>
+        wireText(skill, `${field}.projectOffer.skills.${index}`, 200),
+    );
+    wireArray(offer.drifted, `${field}.projectOffer.drifted`).forEach(
+      (drift, index) => {
+        const row = wireRecord(drift, `${field}.projectOffer.drifted.${index}`);
+        wireText(row.id, `${field}.projectOffer.drifted.${index}.id`, 200);
+        wireText(
+          row.lockedHash,
+          `${field}.projectOffer.drifted.${index}.lockedHash`,
+          200,
+        );
+        wireText(
+          row.actualHash,
+          `${field}.projectOffer.drifted.${index}.actualHash`,
+          200,
+        );
+      },
+    );
+    wireText(offer.sandbox, `${field}.projectOffer.sandbox`, 500);
+  }
+  if (snapshot.modelCatalog !== undefined) {
+    wireArray(snapshot.modelCatalog, `${field}.modelCatalog`).forEach(
+      (provider, index) => {
+        const row = wireRecord(
+          provider,
+          `${field}.modelCatalog.${index}`,
+        );
+        wireText(row.id, `${field}.modelCatalog.${index}.id`, 200);
+        wireText(row.name, `${field}.modelCatalog.${index}.name`, 200);
+        if (typeof row.attached !== "boolean")
+          invalidProtocolMessage(
+            `${field}.modelCatalog.${index}.attached must be a boolean`,
+          );
+        if (
+          row.catalogStatus !== "ready" &&
+          row.catalogStatus !== "unavailable" &&
+          row.catalogStatus !== "idle"
+        )
+          invalidProtocolMessage(
+            `${field}.modelCatalog.${index}.catalogStatus is not a protocol status`,
+          );
+        wireArray(row.models, `${field}.modelCatalog.${index}.models`).forEach(
+          (model, modelIndex) => {
+            const entry = wireRecord(
+              model,
+              `${field}.modelCatalog.${index}.models.${modelIndex}`,
+            );
+            wireText(
+              entry.id,
+              `${field}.modelCatalog.${index}.models.${modelIndex}.id`,
+              200,
+            );
+            wireText(
+              entry.name,
+              `${field}.modelCatalog.${index}.models.${modelIndex}.name`,
+              200,
+            );
+            if (
+              entry.contextWindow !== undefined &&
+              (!Number.isInteger(entry.contextWindow) ||
+                (entry.contextWindow as number) < 1)
+            )
+              invalidProtocolMessage(
+                `${field}.modelCatalog.${index}.models.${modelIndex}.contextWindow must be a positive integer`,
+              );
+            if (entry.capabilities !== undefined)
+              wireArray(
+                entry.capabilities,
+                `${field}.modelCatalog.${index}.models.${modelIndex}.capabilities`,
+              ).forEach((capability, capIndex) =>
+                wireText(
+                  capability,
+                  `${field}.modelCatalog.${index}.models.${modelIndex}.capabilities.${capIndex}`,
+                  100,
+                ),
+              );
+          },
+        );
+      },
+    );
+  }
+  if (snapshot.usagePanel !== undefined) {
+    const panel = wireRecord(snapshot.usagePanel, `${field}.usagePanel`);
+    wireArray(panel.records, `${field}.usagePanel.records`).forEach(
+      (record, index) => {
+        const row = wireRecord(record, `${field}.usagePanel.records.${index}`);
+        wireText(row.at, `${field}.usagePanel.records.${index}.at`, 60);
+        if (
+          typeof row.seq !== "number" ||
+          !Number.isInteger(row.seq) ||
+          row.seq < 0
+        )
+          invalidProtocolMessage(
+            `${field}.usagePanel.records.${index}.seq must be a non-negative integer`,
+          );
+      },
+    );
+  }
+  if (snapshot.ledger !== undefined) {
+    wireArray(snapshot.ledger, `${field}.ledger`).forEach((chain, index) => {
+      const row = wireRecord(chain, `${field}.ledger.${index}`);
+      wireText(row.workspace, `${field}.ledger.${index}.workspace`, 200);
+      wireText(row.head, `${field}.ledger.${index}.head`, 200);
+      wireArray(row.records, `${field}.ledger.${index}.records`).forEach(
+        (record, recordIndex) => {
+          const entry = wireRecord(
+            record,
+            `${field}.ledger.${index}.records.${recordIndex}`,
+          );
+          wireText(
+            entry.id,
+            `${field}.ledger.${index}.records.${recordIndex}.id`,
+            240,
+          );
+          wireText(
+            entry.hash,
+            `${field}.ledger.${index}.records.${recordIndex}.hash`,
+            200,
+          );
+          if (
+            entry.status !== "verified" &&
+            entry.status !== "corrupt" &&
+            entry.status !== "unverified"
+          )
+            invalidProtocolMessage(
+              `${field}.ledger.${index}.records.${recordIndex}.status must be verified, corrupt or unverified`,
+            );
+        },
+      );
+    });
+  }
+
 }
 
 function wireServerEvent(event: Record<string, unknown>): void {
@@ -477,6 +748,10 @@ function wireServerEvent(event: Record<string, unknown>): void {
   if (type === "transcript.appended") {
     wireText(event.sessionId, "event.sessionId", 160);
     wireTranscriptEvent(event.event, "event.event");
+    return;
+  }
+  if (type === "transcript.paged") {
+    wireTranscriptPage(event.page, "event.page");
     return;
   }
   if (type === "session.updated") {
@@ -582,7 +857,11 @@ export function tuiSessionSummary(view: SessionView): TuiSessionSummary {
     id: view.id,
     workspace: view.workspace,
     model: view.model,
-    ...(view.title === undefined ? {} : { title: view.title }),
+    // `title` is deliberately absent even though the type still carries it:
+    // the workbench derives it from prompt text, and the protocol contract
+    // keeps prompt content out of static metadata — the transcript channel
+    // is the only wire surface that may carry it. Clients that need a label
+    // derive one from the transcript rows they already hold.
     status: view.status,
     ...(view.state === undefined ? {} : { state: view.state }),
     ...(view.provider === undefined ? {} : { provider: view.provider }),
@@ -687,6 +966,10 @@ export function tuiSnapshot(input: {
   readonly diagnostics?: readonly string[];
   readonly transcriptLimit?: number;
   readonly transcriptBeforeSeq?: number;
+  readonly projectOffer?: TuiProjectOffer;
+  readonly modelCatalog?: readonly TuiProviderCatalog[];
+  readonly usagePanel?: TuiUsagePanel;
+  readonly ledger?: readonly TuiLedgerChain[];
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -712,8 +995,19 @@ export function tuiSnapshot(input: {
     provider: input.provider,
     palette: input.palette ?? [],
     diagnostics: input.diagnostics ?? [],
+    ...(input.projectOffer === undefined
+      ? {}
+      : { projectOffer: input.projectOffer }),
+    ...(input.modelCatalog === undefined
+      ? {}
+      : { modelCatalog: input.modelCatalog }),
+    ...(input.usagePanel === undefined
+      ? {}
+      : { usagePanel: input.usagePanel }),
+    ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
   };
 }
+
 
 /** Adapt the read-only workbench projection into the wire snapshot without
  * probing providers or letting the client choose server state. The active
@@ -730,6 +1024,10 @@ export function tuiSnapshotFromWorkbench(
     readonly diagnostics?: readonly string[];
     readonly transcriptLimit?: number;
     readonly transcriptBeforeSeq?: number;
+    readonly projectOffer?: TuiProjectOffer;
+    readonly modelCatalog?: readonly TuiProviderCatalog[];
+    readonly usagePanel?: TuiUsagePanel;
+    readonly ledger?: readonly TuiLedgerChain[];
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -754,6 +1052,16 @@ export function tuiSnapshotFromWorkbench(
     ...(input.transcriptBeforeSeq === undefined
       ? {}
       : { transcriptBeforeSeq: input.transcriptBeforeSeq }),
+    ...(input.projectOffer === undefined
+      ? {}
+      : { projectOffer: input.projectOffer }),
+    ...(input.modelCatalog === undefined
+      ? {}
+      : { modelCatalog: input.modelCatalog }),
+    ...(input.usagePanel === undefined
+      ? {}
+      : { usagePanel: input.usagePanel }),
+    ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
   });
 }
 

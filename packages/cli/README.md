@@ -1,7 +1,32 @@
-# @nomo/cli
+# NOMO CLI
 
-The development `nomo` command. It runs locally with no production account.
-Packages remain private workspace packages, so use the repository binary:
+The internal workspace package is `@nomo/cli`. The standalone CLI release is
+bundled as `@dawe583/nomo` for GitHub Packages.
+
+## Install from GitHub Packages
+
+Create a GitHub personal access token (classic) with `read:packages`. Keep the
+token outside the repository and configure npm:
+
+```ini
+@dawe583:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GH_PACKAGES_TOKEN}
+```
+
+Set `GH_PACKAGES_TOKEN` in your shell, then install the CLI:
+
+```sh
+npm install --global @dawe583/nomo
+nomo --help
+```
+
+New GitHub Packages start private. After the first publish, change the package
+visibility to public in its GitHub package settings if public distribution is
+intended.
+
+## Run from a checkout
+
+Until the package is published, run the development command directly:
 
 ```sh
 node packages/cli/bin/nomo.mjs --help

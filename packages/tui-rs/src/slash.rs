@@ -1,0 +1,345 @@
+//! Slash-command interception for composer submits.
+//!
+//! Correctness boundary: any composer input starting with `/` and longer
+//! than one character is intercepted BEFORE any session/prompt intent is
+//! created — it is never sent to the model. A bare `/` is legitimate text
+//! and passes through as a normal prompt. Unknown commands produce an honest
+//! notice, never a fake success and never a silent pass-through.
+//!
+//! This module is pure decision logic; the event loop owns effects.
+
+use crate::state::ClientState;
+
+/// What the UI should do with a composer submit.
+pub enum SlashAction {
+    /// Not a slash command (or a bare `/`): submit normally.
+    Passthrough,
+    /// Show a one-line notice in the composer row; nothing else happens.
+    Notice(String),
+    /// Arm or report the fresh-start flag for `/new` and `/clear`.
+    ArmFreshStart(String),
+    /// Open the session picker.
+    OpenSessions,
+    /// Open the approvals panel.
+    OpenApprovals,
+    /// Emit run.stop for the active session.
+    StopRun,
+    /// Scroll to the transcript tail (same as `G`).
+    ScrollBottom,
+    /// Close every panel, back to composer-less chat.
+    ClosePanels,
+    /// Open the help panel.
+    OpenHelp,
+    /// Quit exactly like `q`.
+    Quit,
+    /// Open the model picker panel.
+    OpenModels,
+    /// Set the default model for new sessions directly (/model exact-id).
+    SetModel { id: String, notice: String },
+    /// Open the status detail overlay.
+    OpenStatus,
+    /// Open the usage detail overlay.
+    OpenUsage,
+}
+
+const UNSUPPORTED_NOTE: &str =
+    "is not available in the Rust frontend yet — use nomo tui (TypeScript) for it";
+
+/// Decide what a composer submit means. `text` is the raw composer buffer.
+pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> SlashAction {
+    if !text.starts_with('/') || text.len() == 1 {
+        return SlashAction::Passthrough;
+    }
+    // Command = first whitespace-delimited token; extra tokens are arguments.
+    // The supported subset takes no arguments — arguments are honestly
+    // ignored with the same effect, documented in the crate behavior.
+    let command = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let canonical = command.to_ascii_lowercase();
+    match canonical.as_str() {
+        "new" | "clear" => {
+            if fresh_start_armed {
+                SlashAction::Notice(
+                    "fresh start already armed — the next prompt creates a new session".to_string(),
+                )
+            } else if !state.has_active_session() {
+                SlashAction::Notice(
+                    "no active session — the next prompt already creates a new session".to_string(),
+                )
+            } else {
+                SlashAction::ArmFreshStart(format!(
+                    "/{canonical}: fresh start armed — the next prompt creates a new session"
+                ))
+            }
+        }
+        "model" => {
+            // First whitespace-delimited argument after the command word.
+            let argument = text.split_whitespace().nth(1).unwrap_or("");
+            if argument.is_empty() {
+                SlashAction::OpenModels
+            } else if crate::state::model_exists(&state.model_catalog, argument) {
+                SlashAction::SetModel {
+                    id: argument.to_string(),
+                    notice: format!("next sessions will use model {argument}"),
+                }
+            } else if state.model_catalog.is_none() {
+                SlashAction::Notice(
+                    "no model catalog on the wire — cannot validate model ids".to_string(),
+                )
+            } else {
+                SlashAction::Notice(format!(
+                    "unknown model '{argument}' — /model opens the catalog browser"
+                ))
+            }
+        }
+        "sessions" => SlashAction::OpenSessions,
+        "approvals" => {
+            if state.pending_approvals().is_empty() {
+                SlashAction::Notice("no pending approvals".to_string())
+            } else {
+                SlashAction::OpenApprovals
+            }
+        }
+        "stop" => {
+            if state.has_active_session() && matches!(state.status.as_str(), "running" | "working") {
+                SlashAction::StopRun
+            } else if !state.has_active_session() {
+                SlashAction::Notice("no active session — nothing to stop".to_string())
+            } else {
+                SlashAction::Notice(format!(
+                    "nothing is running — session status is {}",
+                    state.status
+                ))
+            }
+        }
+        "bottom" => SlashAction::ScrollBottom,
+        "chat" => SlashAction::ClosePanels,
+        "help" => SlashAction::OpenHelp,
+        "exit" | "quit" => SlashAction::Quit,
+        "status" => SlashAction::OpenStatus,
+        "cost" | "usage" => SlashAction::OpenUsage,
+        other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
+    }
+}
+
+/// Content rows for the status detail overlay: facts already in client
+/// state, honestly absent when the wire does not carry them.
+pub fn status_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec![
+        format!("connection  {}", if state.connected { "live" } else { "waiting for snapshot" }),
+        format!(
+            "session     {}",
+            if state.has_active_session() {
+                format!("{} ({})", state.session_id, state.session_label(&state.session_id))
+            } else {
+                "none".to_string()
+            }
+        ),
+        format!("model       {}", if state.model.is_empty() { "-" } else { &state.model }),
+        format!("status      {}", state.status),
+        format!("provider    {}", state.provider_status),
+    ];
+    match state.usage_tokens {
+        Some(tokens) => rows.push(format!("tokens      {tokens}")),
+        None => rows.push("tokens      - (wire carries no usage)".to_string()),
+    }
+    if let Some(usage) = state.usage.as_ref() {
+        if let Some(cost) = usage.cost {
+            rows.push(format!("cost        {cost}"));
+        }
+    }
+    rows.push(format!("malformed   {} skipped lines", state.malformed_lines));
+    rows
+}
+
+
+// ---------------------------------------------------------------------------
+// Usage panel — the session-scoped wire usage surface
+// ---------------------------------------------------------------------------
+//
+// Honesty discipline mirrors the TypeScript usage-visual surface: absent is
+// not zero. Numbers the provider never reported print n/a or the unmeasured
+// wording, never a fabricated zero.
+
+/// A count as a measurement, or None — negative and non-finite wire values
+/// are not measurements either (mirrors TS usageReportedNumber).
+fn reported(value: Option<f64>) -> Option<f64> {
+    value.filter(|number| number.is_finite() && *number >= 0.0)
+}
+
+fn thousands(value: f64) -> String {
+    // en-US style grouping for integer-valued counts, mirroring the TS
+    // toLocaleString rendering; costs and fractional values stay bare.
+    if value.fract() == 0.0 && value < 1e15 {
+        let digits = format!("{}", value as u64);
+        let mut out = String::new();
+        for (index, ch) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    } else {
+        // round to 1e-6 like TS usageCostText
+        format!("{}", (value * 1e6).round() / 1e6)
+    }
+}
+
+/// Cost text for one value: integer costs print bare, fractional rounded
+/// to 1e-6 — mirrors TS usageCostText.
+fn cost_text(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as u64)
+    } else {
+        format!("{}", (value * 1e6).round() / 1e6)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Flat usage detail — the snapshot usage object without the records surface
+// ---------------------------------------------------------------------------
+//
+// The session-scoped panel is the primary usage surface, but it is built
+// from per-run records. When the wire carries only the snapshot usage
+// object — no usagePanel yet — the flat detail still shows what was
+// measured. Same honesty discipline: absent prints n/a or the unmeasured
+// wording, never a fabricated zero.
+
+/// Fixed-width label column mirroring status_lines alignment (17 cells).
+fn detail_row(label: &str, value: &str) -> String {
+    format!("{label:<17}{value}")
+}
+
+/// Content rows for the flat usage detail over the snapshot usage object.
+/// "no usage data" leads when the wire never carried a usage object.
+pub fn usage_lines(state: &ClientState) -> Vec<String> {
+    let Some(usage) = state.usage.as_ref() else {
+        return vec![
+            "no usage data".to_string(),
+            String::new(),
+            "The wire carried no usage object yet — provider-reported".to_string(),
+            "figures appear after a conversation run.".to_string(),
+        ];
+    };
+    let mut rows = vec![
+        detail_row("context messages", &usage.context_messages.to_string()),
+        detail_row("run tokens", &usage.run_token_count.to_string()),
+        detail_row(
+            "total tokens",
+            &usage
+                .total_tokens
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "n/a".to_string()),
+        ),
+        detail_row(
+            "prompt tokens",
+            &usage
+                .prompt_tokens
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "n/a".to_string()),
+        ),
+        detail_row(
+            "completion tokens",
+            &usage
+                .completion_tokens
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "n/a".to_string()),
+        ),
+    ];
+    // The cost row is always present so an absent measurement is visible as
+    // a measurement gap, not a missing line that reads as zero.
+    rows.push(detail_row(
+        "cost",
+        &usage
+            .cost
+            .map(|value| {
+                if value.is_finite() && value >= 0.0 {
+                    cost_text(value)
+                } else {
+                    "n/a".to_string()
+                }
+            })
+            .unwrap_or_else(|| "unmeasured · no producer reported a cost".to_string()),
+    ));
+    rows
+}
+
+/// Short clock from an ISO-ish wire timestamp: HH:MM when the shape is
+// recognizable, the raw string trimmed otherwise — never fabricated.
+fn short_clock(at: &str) -> String {
+    // ISO 8601: ...T HH:MM:SS...
+    if let Some(time) = at.split('T').nth(1) {
+        if time.len() >= 5 {
+            return time[..5].to_string();
+        }
+    }
+    if at.len() <= 5 { at.to_string() } else { at[..5].to_string() }
+}
+
+/// Panel rows, mirroring the TS usage surface semantics in list form:
+/// header, totals honesty, then one row per record newest last.
+pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["TOKEN ACTIVITY".to_string(), String::new()];
+    let Some(panel) = state.usage_panel.as_ref() else {
+        rows.push("No usage records yet.".to_string());
+        rows.push("Provider-reported usage appears after a conversation run.".to_string());
+        return rows;
+    };
+    if panel.record_count == 0 || panel.records.is_empty() {
+        rows.push("No usage records yet.".to_string());
+        rows.push("Provider-reported usage appears after a conversation run.".to_string());
+        return rows;
+    }
+    // Totals aggregate measured records only; a gap is not a zero.
+    let measured: Vec<f64> = panel
+        .records
+        .iter()
+        .filter_map(|record| reported(record.total_tokens))
+        .collect();
+    if measured.is_empty() {
+        rows.push(format!("tokens unmeasured · no record reported a total · {} records", panel.records.len()));
+    } else {
+        let sum: f64 = measured.iter().sum();
+        rows.push(format!(
+            "{} reported tokens · {}/{} records",
+            thousands(sum),
+            measured.len(),
+            panel.records.len()
+        ));
+    }
+    let costs: Vec<f64> = panel
+        .records
+        .iter()
+        .filter_map(|record| reported(record.cost))
+        .collect();
+    if costs.is_empty() {
+        rows.push("cost unmeasured · no producer reported a cost".to_string());
+    } else {
+        let sum: f64 = costs.iter().sum();
+        rows.push(format!("cost {} · {}/{} records", cost_text(sum), costs.len(), panel.records.len()));
+    }
+    rows.push(String::new());
+    rows.push("time   model                input    output   total    cost".to_string());
+    rows.push("─────  ───────────────────  ───────  ───────  ───────  ──────────".to_string());
+    for record in &panel.records {
+        let input = reported(record.input_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
+        let output = reported(record.output_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
+        let total = reported(record.total_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
+        let cost = reported(record.cost).map(cost_text).unwrap_or_else(|| "n/a".to_string());
+        let model = record.model.clone().unwrap_or_else(|| "-".to_string());
+        rows.push(format!(
+            "{:<5}  {:<19.19}  {:>7}  {:>7}  {:>7}  {}",
+            short_clock(&record.at),
+            model,
+            input,
+            output,
+            total,
+            cost
+        ));
+    }
+    rows
+}

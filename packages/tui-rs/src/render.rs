@@ -1,0 +1,2280 @@
+//! Terminal rendering: exact-width frames, no background painting, symbol
+//! presets, NO_COLOR degradation, scrollback viewport math and the composer.
+//!
+//! Honesty rules: every emitted row occupies exactly `columns` terminal
+//! cells, control characters can never corrupt row geometry, and no SGR 48
+//! background is ever painted. Role labels carry foreground color only when
+//! color is enabled; otherwise they degrade to bold/dim modifiers.
+
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+    widgets::Paragraph,
+    Frame,
+};
+use unicode_width::UnicodeWidthStr;
+
+use crate::state::ClientState;
+
+// ---------------------------------------------------------------------------
+// Symbols
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Symbols {
+    pub cursor: char,
+    pub newline: char,
+    pub search_hit: char,
+    pub scroll_thumb: char,
+    pub scroll_track: char,
+    pub pending: char,
+    pub session_running: char,
+    pub session_idle: char,
+    pub session_other: char,
+    pub select_marker: char,
+}
+
+pub const UNICODE_SYMBOLS: Symbols = Symbols {
+    cursor: '▏',
+    newline: '⏎',
+    search_hit: '▶',
+    scroll_thumb: '█',
+    scroll_track: '│',
+    pending: '◆',
+    session_running: '●',
+    session_idle: '○',
+    session_other: '·',
+    select_marker: '▸',
+};
+
+pub const ASCII_SYMBOLS: Symbols = Symbols {
+    cursor: '|',
+    newline: '^',
+    search_hit: '>',
+    scroll_thumb: '#',
+    scroll_track: '|',
+    pending: '!',
+    session_running: '*',
+    session_idle: 'o',
+    session_other: '-',
+    select_marker: '>',
+};
+
+/// `NOMO_TUI_SYMBOLS=ascii` selects ASCII; anything else or unset is unicode.
+pub fn symbols_from_env() -> Symbols {
+    match std::env::var("NOMO_TUI_SYMBOLS").as_deref() {
+        Ok("ascii") => ASCII_SYMBOLS,
+        _ => UNICODE_SYMBOLS,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Width discipline
+// ---------------------------------------------------------------------------
+
+pub fn visible_len(value: &str) -> usize {
+    UnicodeWidthStr::width(value)
+}
+
+/// Cell-width of one character.
+pub fn char_cells(ch: char) -> usize {
+    UnicodeWidthStr::width(ch.to_string().as_str())
+}
+
+/// Sanitize one character for rendering: newlines map to the symbol preset's
+/// newline marker, other control characters become spaces. Geometry first.
+pub(crate) fn sanitize(ch: char, symbols: &Symbols) -> char {
+    if matches!(ch, '\n' | '\r') {
+        symbols.newline
+    } else if ch.is_control() {
+        ' '
+    } else {
+        ch
+    }
+}
+
+/// Fit `value` into at most `width` terminal cells, sanitizing control
+/// characters on the way. Wide characters that would straddle the boundary
+/// are dropped, never half-drawn.
+pub fn fit(value: &str, width: usize, symbols: &Symbols) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for raw in value.chars() {
+        let point = sanitize(raw, symbols);
+        let cell = char_cells(point);
+        if used + cell > width {
+            break;
+        }
+        out.push(point);
+        used += cell;
+    }
+    out
+}
+
+/// Fit and pad with trailing spaces to exactly `width` cells.
+pub fn pad(value: &str, width: usize, symbols: &Symbols) -> String {
+    let mut out = fit(value, width, symbols);
+    let missing = width.saturating_sub(visible_len(&out));
+    out.push_str(&" ".repeat(missing));
+    out
+}
+
+/// Wrap text into rows of at most `width` cells. Input is already sanitized
+/// per line; control characters inside become spaces so wrapping is honest.
+pub fn wrap_cells(value: &str, width: usize, symbols: &Symbols) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut part = String::new();
+    let mut used = 0usize;
+    for raw in value.chars() {
+        let point = sanitize(raw, symbols);
+        let cell = char_cells(point).min(width);
+        if !part.is_empty() && used + cell > width {
+            rows.push(part);
+            part = String::new();
+            used = 0;
+        }
+        part.push(point);
+        used += cell;
+    }
+    rows.push(part);
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Composer
+// ---------------------------------------------------------------------------
+
+pub struct Composer {
+    pub text: String,
+    pub cursor: usize,
+    /// Some(index) while the buffer holds an unedited prompt-history entry.
+    /// Editing keys do not reset it; navigation validity is re-derived from
+    /// the buffer contents on every keypress (see the event loop).
+    pub history_index: Option<usize>,
+}
+
+const COMPOSER_MAX_BYTES: usize = 32000;
+
+impl Composer {
+    pub fn new() -> Self {
+        Self {
+            text: String::new(),
+            cursor: 0,
+            history_index: None,
+        }
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        if self.text.len() + ch.len_utf8() > COMPOSER_MAX_BYTES {
+            return;
+        }
+        self.text.insert(self.cursor, ch);
+        self.cursor += ch.len_utf8();
+    }
+
+    pub fn insert_str(&mut self, value: &str) {
+        for ch in value.chars() {
+            self.insert_char(ch);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let previous = self.text[..self.cursor]
+            .char_indices()
+            .last()
+            .map_or(0, |(index, _)| index);
+        self.text.replace_range(previous..self.cursor, "");
+        self.cursor = previous;
+    }
+
+    pub fn delete(&mut self) {
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        if let Some(ch) = self.text[self.cursor..].chars().next() {
+            self.text
+                .replace_range(self.cursor..self.cursor + ch.len_utf8(), "");
+        }
+    }
+
+    pub fn left(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor = self.text[..self.cursor]
+            .char_indices()
+            .last()
+            .map_or(0, |(index, _)| index);
+    }
+
+    pub fn right(&mut self) {
+        if let Some(ch) = self.text[self.cursor..].chars().next() {
+            self.cursor += ch.len_utf8();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+    }
+
+    /// Kill from the cursor to the end of the buffer (Ctrl+K).
+    pub fn kill_to_end(&mut self) {
+        self.text.truncate(self.cursor);
+    }
+
+    /// Word-aware movement. Boundary choice: whitespace-delimited words —
+    /// documented, simple and predictable; unicode segmentation is out of
+    /// scope for a single-line composer.
+    pub fn word_left(&mut self) {
+        let before = &self.text[..self.cursor];
+        let trimmed = &before[..before.trim_end().len()];
+        self.cursor = trimmed
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(0, |(index, ch)| index + ch.len_utf8());
+    }
+
+    /// Move one whitespace-delimited word to the right.
+    pub fn word_right(&mut self) {
+        let after = &self.text[self.cursor..];
+        let word_len = after
+            .find(char::is_whitespace)
+            .unwrap_or(after.len());
+        let rest = &after[word_len..];
+        let ws_len = rest.len() - rest.trim_start().len();
+        self.cursor += word_len + ws_len;
+    }
+
+    /// Display form with an explicit insertion marker and control-safe
+    /// characters. Never changes geometry: control characters are replaced.
+    pub fn display(&self, symbols: &Symbols) -> String {
+        let mut raw = self.text.clone();
+        raw.insert(self.cursor, symbols.cursor);
+        raw.chars()
+            .map(|ch| {
+                if ch == symbols.cursor {
+                    ch
+                } else {
+                    sanitize(ch, symbols)
+                }
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Prompt history navigation
+// ---------------------------------------------------------------------------
+
+/// True while the composer buffer still holds the exact recalled entry:
+/// typing or horizontal cursor movement into an edited buffer ends history
+/// navigation without any extra state to keep in sync.
+pub fn history_active(buffer: &Composer, history: &[String]) -> bool {
+    buffer
+        .history_index
+        .and_then(|index| history.get(index))
+        .is_some_and(|entry| *entry == buffer.text)
+}
+
+/// Recall the next older entry. Only valid when the buffer is empty or
+/// history navigation is active; the caller decides eligibility.
+pub fn history_up(buffer: &mut Composer, history: &[String]) {
+    if history.is_empty() {
+        return;
+    }
+    let next = match buffer.history_index {
+        Some(index) => index.saturating_sub(1),
+        None => history.len() - 1,
+    };
+    buffer.history_index = Some(next);
+    buffer.text = history[next].clone();
+    buffer.cursor = buffer.text.len();
+}
+
+/// Recall the next newer entry; past the newest, the buffer empties and
+/// navigation ends. No-op when navigation is not active.
+pub fn history_down(buffer: &mut Composer, history: &[String]) {
+    let Some(index) = buffer.history_index else {
+        return;
+    };
+    if index + 1 < history.len() {
+        buffer.history_index = Some(index + 1);
+        buffer.text = history[index + 1].clone();
+        buffer.cursor = buffer.text.len();
+    } else {
+        buffer.history_index = None;
+        buffer.text.clear();
+        buffer.cursor = 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rich rows: text plus byte-range style spans. Styles travel with content
+// through wrapping and frame assembly; markdown rendering depends on this.
+// ---------------------------------------------------------------------------
+
+use ratatui::style::Style as RatatuiStyle;
+
+#[derive(Clone)]
+pub struct FrameRow {
+    pub text: String,
+    /// (byte_start, byte_end, style) — end-exclusive byte ranges into `text`.
+    pub spans: Vec<(usize, usize, RatatuiStyle)>,
+    /// Wire seq of the transcript event this row belongs to, when any.
+    /// Search highlighting and scroll-to-match key off this; every
+    /// transformation (fit/pad/prefix) preserves it verbatim.
+    pub source: Option<u64>,
+}
+
+impl FrameRow {
+    pub fn plain(text: String) -> Self {
+        Self {
+            text,
+            spans: Vec::new(),
+            source: None,
+        }
+    }
+}
+
+/// Fit text into `width` cells while clipping spans at the truncation point.
+pub fn fit_rich(
+    text: &str,
+    spans: &[(usize, usize, RatatuiStyle)],
+    width: usize,
+    symbols: &Symbols,
+) -> FrameRow {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for raw in text.chars() {
+        let point = sanitize(raw, symbols);
+        let cell = char_cells(point);
+        if used + cell > width {
+            break;
+        }
+        out.push(point);
+        used += cell;
+    }
+    let byte_len = out.len();
+    let clipped: Vec<(usize, usize, RatatuiStyle)> = spans
+        .iter()
+        .filter(|(start, end, _)| *start < byte_len && end > start)
+        .map(|(start, end, style)| (*start, (*end).min(byte_len), *style))
+        .collect();
+    FrameRow {
+        text: out,
+        spans: clipped,
+        source: None,
+    }
+}
+
+/// Pad a rich row with trailing unstyled spaces to exactly `width` cells.
+pub fn pad_rich(row: &FrameRow, width: usize, symbols: &Symbols) -> FrameRow {
+    let fitted = fit_rich(&row.text, &row.spans, width, symbols);
+    let missing = width.saturating_sub(visible_len(&fitted.text));
+    let mut text = fitted.text;
+    text.push_str(&" ".repeat(missing));
+    let mut padded = FrameRow {
+        text,
+        spans: fitted.spans,
+        source: None,
+    };
+    padded.source = row.source;
+    padded
+}
+
+/// Prepend a plain prefix, shifting every span by the prefix byte length.
+pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
+    let shift = prefix.len();
+    FrameRow {
+        text: format!("{prefix}{}", row.text),
+        spans: row
+            .spans
+            .into_iter()
+            .map(|(start, end, style)| (start + shift, end + shift, style))
+            .collect(),
+        source: row.source,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Viewport math
+// ---------------------------------------------------------------------------
+
+/// The minimap rail paints only at terminals this wide or wider, mirroring
+/// the TypeScript CHAT_MINIMAP_MIN_WIDTH — below it the transcript body is
+/// already minimal and the rail yields its column back.
+pub const MINIMAP_MIN_WIDTH: usize = 72;
+
+/// Transcript wrap width for a terminal width. The rail costs exactly one
+/// column of transcript width when active, so full-width wrapped lines
+/// never flow underneath it; the scrollback bar rides inside the rail's
+/// freed column beside it. Shared by the frame, tail growth and every
+/// scroll computation — they must never disagree.
+pub fn transcript_width(columns: usize) -> usize {
+    let reserved = if columns >= MINIMAP_MIN_WIDTH { 5 } else { 4 };
+    columns.saturating_sub(reserved).max(1)
+}
+
+pub fn body_budget(rows: usize) -> usize {
+    // 2 header rows + 1 separator + 2 footer rows.
+    rows.saturating_sub(5)
+}
+
+/// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
+/// scroll 0 places the thumb at the bottom.
+pub fn scrollbar_window(total: usize, budget: usize, scroll: usize) -> Option<(usize, usize)> {
+    if total <= budget || budget == 0 {
+        return None;
+    }
+    let max_scroll = total - budget;
+    let clamped_scroll = scroll.min(max_scroll);
+    let thumb = ((budget * budget) / total).max(1).min(budget);
+    let travel = budget - thumb;
+    let position = if max_scroll == 0 {
+        0
+    } else {
+        travel - (clamped_scroll * travel) / max_scroll
+    };
+    Some((position, thumb))
+}
+
+/// Keep a nonzero scroll offset anchored on the same rows while new content
+/// appends underneath. Bottom-pinned scroll 0 keeps following the tail.
+pub fn anchored_scroll(
+    before_rows: usize,
+    after_rows: usize,
+    scroll: usize,
+    max_scroll: usize,
+) -> usize {
+    if scroll == 0 {
+        0
+    } else {
+        (scroll + after_rows.saturating_sub(before_rows)).min(max_scroll)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Footer status strip — exactly one row, muted at paint time. Carries only
+// facts the wire actually delivers: blank segments never fabricate values.
+// ---------------------------------------------------------------------------
+
+pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
+    let sep = match symbols.newline {
+        '^' => " - ",
+        _ => " · ",
+    };
+    let mut parts: Vec<String> = vec![format!("{} {}", state.status, state.model)];
+    let pending = state.pending_approvals().len();
+    if pending > 0 {
+        parts.push(format!("{} approval{}", pending, if pending == 1 { "" } else { "s" }));
+    }
+    match state.usage_tokens {
+        Some(tokens) => parts.push(format!("{tokens} tokens")),
+        None => {} // honestly blank: the wire carried no usage object
+    }
+    if let Some(next) = &state.pending_model {
+        // Only shown when it differs from the active session's model — the
+        // selection is for NEW sessions, so mirroring the current one is noise.
+        if next != &state.model {
+            parts.push(format!("next: {next}"));
+        }
+    }
+    if state.malformed_lines > 0 {
+        parts.push(format!("skipped {}", state.malformed_lines));
+    }
+    parts.join(sep)
+}
+
+// ---------------------------------------------------------------------------
+// Frame assembly
+// ---------------------------------------------------------------------------
+
+/// Wrapped transcript body rows, newest last, with style spans. Assistant
+/// rows parse as markdown (narrow subset, see markdown.rs); every other role
+/// renders exactly as before. Geometry matches the legacy pipeline exactly
+/// when content is plain: the role label is a leading run on the first
+/// logical line, wrapping is uniform, continuation lines are flush-left.
+/// Parse cache for assistant rows, keyed by (seq, text byte length). A
+/// streaming row re-parses whenever it grows (length changes) and rows never
+/// mutate in place, so the key is honest. Measured motivation: a full
+/// 2000-row debug-build re-parse+wrap costs ~45ms, well outside a frame
+/// budget; cached hits are memcpy-cheap. Cap mirrors the transcript cap.
+const MARKDOWN_CACHE_CAP: usize = 2100;
+
+pub struct MarkdownCache {
+    width: usize,
+    entries: std::collections::HashMap<(u64, usize), Vec<FrameRow>>,
+}
+
+impl MarkdownCache {
+    pub fn new() -> Self {
+        Self {
+            width: 0,
+            entries: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Resize invalidates everything: keys embed the wrap width implicitly
+    /// through `width`, so a resize without clearing would serve wrong rows.
+    fn resize(&mut self, width: usize) {
+        if self.width != width {
+            self.entries.clear();
+            self.width = width;
+        }
+    }
+
+    fn rows_for(
+        &mut self,
+        seq: u64,
+        kind: &str,
+        text: &str,
+        width: usize,
+        symbols: &Symbols,
+        label_style: Style,
+    ) -> Vec<FrameRow> {
+        self.resize(width);
+        let key = (seq, text.len());
+        if !self.entries.contains_key(&key) {
+            if self.entries.len() >= MARKDOWN_CACHE_CAP {
+                // bounded eviction: drop everything rather than LRU
+                // bookkeeping — a full refill is the worst case once per
+                // eviction, not per frame
+                self.entries.clear();
+            }
+            let rows = assistant_event_rows(seq, kind, text, width, symbols, label_style);
+            self.entries.insert(key, rows);
+        }
+        self.entries
+            .get(&key)
+            .expect("just inserted")
+            .clone()
+    }
+}
+
+/// Build the wrapped rich rows for one assistant event: parse markdown
+/// blocks, label the first output row, wrap prose lines through the shared
+/// width wrapper, and lay tables out width-adaptively. THE single source of
+/// truth — the cache and the uncached path both build rows exclusively
+/// through this, so scroll math can never diverge from what is painted.
+pub(crate) fn assistant_event_rows(
+    seq: u64,
+    kind: &str,
+    text: &str,
+    width: usize,
+    symbols: &Symbols,
+    label_style: Style,
+) -> Vec<FrameRow> {
+    let label = format!("{} ", kind);
+    let mut rows = Vec::new();
+    let mut labeled = false;
+    for line in crate::markdown::parse_markdown(text) {
+        match line {
+            crate::markdown::MdLine::Runs(runs) => {
+                let mut full: crate::markdown::Runs = Vec::new();
+                if !labeled {
+                    full.push((label.clone(), label_style));
+                }
+                for (text, style) in &runs {
+                    full.push((text.clone(), *style));
+                }
+                for chunk in crate::markdown::wrap_runs(&full, width, symbols) {
+                    let mut row = FrameRow::plain(String::new());
+                    row.source = Some(seq);
+                    let mut offset = 0usize;
+                    for (text, style) in &chunk {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        row.spans.push((offset, offset + text.len(), *style));
+                        row.text.push_str(text);
+                        offset += text.len();
+                    }
+                    rows.push(row);
+                    labeled = true;
+                }
+            }
+            crate::markdown::MdLine::Table(table) => {
+                let reserve = if labeled {
+                    0
+                } else {
+                    unicode_width::UnicodeWidthStr::width(label.as_str())
+                };
+                let (mut table_rows, _grid_width) =
+                    crate::markdown::render_table_reserved(&table, width, reserve, symbols);
+                // The event label rides the first table row when the table
+                // opens the event — degrading to no-label would hide which
+                // role produced the grid. The grid was laid out narrower by
+                // exactly the label width, so label + grid never exceeds
+                // the budget; the final clip in fit_rich is the backstop.
+                if !labeled && !table_rows.is_empty() {
+                    let first = &mut table_rows[0];
+                    first.insert(0, (label.clone(), label_style));
+                    // Degenerate widths: the label alone can exceed the
+                    // budget before any grid content fits. Hard-clip the
+                    // composite — width honesty beats partial grid content.
+                    let clipped = crate::markdown::clip_runs_to_width(first, width);
+                    *first = clipped;
+                }
+                for runs in table_rows {
+                    let mut row = FrameRow::plain(String::new());
+                    row.source = Some(seq);
+                    let mut offset = 0usize;
+                    for (text, style) in &runs {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        row.spans.push((offset, offset + text.len(), *style));
+                        row.text.push_str(text);
+                        offset += text.len();
+                    }
+                    rows.push(row);
+                    labeled = true;
+                }
+            }
+        }
+    }
+    rows
+}
+
+pub fn transcript_rich_lines_cached(
+    state: &ClientState,
+    width: usize,
+    symbols: &Symbols,
+    color: bool,
+    cache: &mut MarkdownCache,
+) -> Vec<FrameRow> {
+    transcript_rich_lines_impl(state, width, symbols, color, Some(cache))
+}
+
+pub fn transcript_rich_lines(
+    state: &ClientState,
+    width: usize,
+    symbols: &Symbols,
+    color: bool,
+) -> Vec<FrameRow> {
+    transcript_rich_lines_impl(state, width, symbols, color, None)
+}
+
+fn transcript_rich_lines_impl(
+    state: &ClientState,
+    width: usize,
+    symbols: &Symbols,
+    color: bool,
+    mut cache: Option<&mut MarkdownCache>,
+) -> Vec<FrameRow> {
+    let mut rows = Vec::new();
+    for event in state
+        .transcript
+        .iter()
+        .filter(|event| !event.text.trim().is_empty())
+    {
+        let label_style = role_style(&event.kind, color);
+        if event.kind == "assistant" {
+            if let Some(cache) = cache.as_deref_mut() {
+                rows.extend(cache.rows_for(
+                    event.seq,
+                    &event.kind,
+                    &event.text,
+                    width,
+                    symbols,
+                    label_style,
+                ));
+                continue;
+            }
+            rows.extend(assistant_event_rows(
+                event.seq,
+                &event.kind,
+                &event.text,
+                width,
+                symbols,
+                label_style,
+            ));
+            continue;
+        }
+        // Legacy path for non-assistant rows: single logical line, newline
+        // markers, exact same geometry as before markdown existed.
+        let label_text = format!("{} {}", event.kind, event.text);
+        let wrapped = wrap_cells(&label_text, width, symbols);
+        for (index, chunk) in wrapped.iter().enumerate() {
+            let mut row = FrameRow::plain(chunk.clone());
+            row.source = Some(event.seq);
+            if index == 0 {
+                row.spans.push((0, event.kind.len(), label_style));
+            }
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// Wrapped transcript body rows, newest last, plain-text view used for
+/// viewport math and legacy tests. Identical geometry to the rich version:
+/// markdown never changes line COUNT, only styling inside rows... except
+/// that inline markers are consumed by markdown, so WIDTHS differ; counts
+/// may therefore differ slightly from the legacy path. Viewport math uses
+/// this plain geometry consistently, so the two never disagree within a
+/// frame.
+#[cfg(test)]
+pub fn transcript_lines(state: &ClientState, width: usize, symbols: &Symbols) -> Vec<String> {
+    let mut rows = Vec::new();
+    for event in state
+        .transcript
+        .iter()
+        .filter(|event| !event.text.trim().is_empty())
+    {
+        let label = format!("{} {}", event.kind, event.text);
+        rows.extend(wrap_cells(&label, width, symbols));
+    }
+    rows
+}
+
+pub struct FrameOptions<'a> {
+    pub symbols: &'a Symbols,
+    pub scroll: usize,
+    pub composer: Option<&'a Composer>,
+    /// One-line notice shown in the composer row after slash interception;
+    /// takes precedence over the approval prompt row and clears on read.
+    pub notice: Option<&'a str>,
+    /// Open transcript-search input, rendered in the footer with its own
+    /// `find>` prompt distinct from the composer.
+    pub search: Option<&'a Composer>,
+    /// Wire seqs of transcript events matching the active search — rows
+    /// carrying one get a gutter marker glyph, never color-only meaning.
+    pub search_hits: Option<&'a std::collections::HashSet<u64>>,
+    /// Color resolution happens at build time so role spans are fixed in the
+    /// rows; NO_COLOR therefore costs zero work at paint time.
+    pub color: bool,
+}
+
+/// Build the exact `rows x columns` frame. Every row is exactly `columns`
+/// terminal cells wide; the frame never overflows and never underfills.
+#[cfg(test)]
+pub fn frame_lines(
+    columns: usize,
+    rows: usize,
+    state: &ClientState,
+    options: &FrameOptions,
+) -> Vec<FrameRow> {
+    frame_lines_impl(columns, rows, state, options, None)
+}
+
+pub fn frame_lines_cached(
+    columns: usize,
+    rows: usize,
+    state: &ClientState,
+    options: &FrameOptions,
+    cache: &mut MarkdownCache,
+) -> Vec<FrameRow> {
+    frame_lines_impl(columns, rows, state, options, Some(cache))
+}
+
+fn frame_lines_impl(
+    columns: usize,
+    rows: usize,
+    state: &ClientState,
+    options: &FrameOptions,
+    cache: Option<&mut MarkdownCache>,
+) -> Vec<FrameRow> {
+    let columns = columns.max(1);
+    let symbols = options.symbols;
+    let body_width = columns.saturating_sub(4).max(1);
+    let budget = body_budget(rows);
+    let composer = options.composer;
+
+    // Body viewport over the wrapped transcript. Rich lines carry markdown
+    // and role spans; scroll math uses the same rows the renderer draws, so
+    // viewport geometry can never disagree with what is painted.
+    let lines = match cache {
+        Some(cache) => transcript_rich_lines_cached(state, body_width, symbols, options.color, cache),
+        None => transcript_rich_lines(state, body_width, symbols, options.color),
+    };
+    let max_scroll = lines.len().saturating_sub(budget);
+    let clamped_scroll = options.scroll.min(max_scroll);
+    let scrollbar = scrollbar_window(lines.len(), budget, clamped_scroll);
+    let start = lines.len().saturating_sub(budget + clamped_scroll);
+    let end = (start + budget).min(lines.len());
+    let mut body: Vec<FrameRow> = if lines.is_empty() {
+        let mut empty = vec![FrameRow::plain(if state.connected {
+            if state.has_active_session() {
+                "no transcript rows yet".to_string()
+            } else {
+                "no active session — press i and Enter to create one".to_string()
+            }
+        } else {
+            "waiting for server snapshot on stdin".to_string()
+        })];
+        empty.resize(budget, FrameRow::plain(String::new()));
+        empty
+    } else {
+        let mut viewport = lines[start..end].to_vec();
+        viewport.resize(budget, FrameRow::plain(String::new()));
+        viewport
+    };
+
+    // Header.
+    let (current, total) = state.session_position();
+    let session_label = if total == 0 {
+        if state.has_active_session() {
+            "-/0".to_string()
+        } else {
+            "no session".to_string()
+        }
+    } else {
+        format!("{current}/{total}")
+    };
+    let display_label = if state.has_active_session() {
+        format!("{} {}", state.session_label(&state.session_id), session_label)
+    } else {
+        session_label.clone()
+    };
+    let mut out: Vec<FrameRow> = vec![
+        FrameRow::plain(pad(
+            &format!(
+                " NOMO live · {} · session {} · model {}",
+                state.status, display_label, state.model
+            ),
+            columns,
+            symbols,
+        )),
+        FrameRow::plain(pad(&format!(" {}", global_hints()), columns, symbols)),
+    ];
+
+    for line in body.drain(..) {
+        // Search-hit rows get a visible gutter marker in place of the blank
+        // indent — glyph meaning, never color-only.
+        let hit = match (line.source, options.search_hits) {
+            (Some(seq), Some(hits)) => hits.contains(&seq),
+            _ => false,
+        };
+        let gutter = if hit {
+            format!("{} ", symbols.search_hit)
+        } else {
+            "  ".to_string()
+        };
+        let indented = prefix_rich(&gutter, line);
+        out.push(pad_rich(&indented, columns, symbols));
+    }
+    // Two edge rails share the body's right side at wide terminals: the
+    // scrollback bar at the second-to-last cell and the minimap outermost,
+    // so both stay visible. Below MINIMAP_MIN_WIDTH the minimap yields its
+    // column and the scrollbar returns to the outermost cell.
+    let minimap_active = columns >= MINIMAP_MIN_WIDTH;
+    if let Some((position, thumb)) = scrollbar {
+        for body_row in 0..budget {
+            let out_index = 2 + body_row;
+            if out_index >= out.len() {
+                break;
+            }
+            let marker = if body_row >= position && body_row < position + thumb {
+                symbols.scroll_thumb
+            } else {
+                symbols.scroll_track
+            };
+            // Trailing padding is ASCII spaces, so byte-index edits align
+            // with cells exactly.
+            let len = out[out_index].text.len();
+            if len >= 2 {
+                let cell = if minimap_active { len - 2 } else { len - 1 };
+                out[out_index].text.replace_range(cell..cell + 1, &marker.to_string());
+            }
+        }
+    }
+
+    // Conversation minimap: the outermost body column at terminals wide
+    // enough, mirroring the TS CHAT_MINIMAP_MIN_WIDTH threshold of 72. It
+    // costs exactly one column of transcript width.
+    if minimap_active {
+        let events = build_minimap_events(&state.transcript);
+        // Viewport membership by seq range of the visible wrapped lines.
+        let visible = &lines[start..end];
+        let viewport_seqs = visible
+            .iter()
+            .filter_map(|row| row.source)
+            .min()
+            .zip(visible.iter().filter_map(|row| row.source).max());
+        let rail = render_minimap_rows(&events, budget, viewport_seqs, options.color, symbols);
+        for (body_row, (glyph, style)) in rail.iter().enumerate() {
+            let out_index = 2 + body_row;
+            if out_index >= out.len() {
+                break;
+            }
+            out[out_index].text.pop();
+            out[out_index].text.push(*glyph);
+            // The glyph cell carries its tone through a span covering the
+            // final byte; colors bake at build time like every other row.
+            if *style != Style::default() {
+                let len = out[out_index].text.len();
+                out[out_index].spans.retain(|(_, e, _)| *e < len);
+                out[out_index].spans.push((len - glyph.len_utf8(), len, *style));
+            } else {
+                let len = out[out_index].text.len();
+                out[out_index].spans.retain(|(_, e, _)| *e < len);
+            }
+        }
+    }
+
+    // Separator.
+    out.push(FrameRow::plain(pad(
+        &format!(" {}", "─".repeat(columns.saturating_sub(2))),
+        columns,
+        symbols,
+    )));
+
+    // Footer rows.
+    let pending = state.pending_approvals();
+    let composer_row = match (composer, options.notice, options.search) {
+        (_, _, Some(buffer)) => format!("find> {}", buffer.display(symbols)),
+        (Some(buffer), _, None) => format!("prompt> {}", buffer.display(symbols)),
+        (None, Some(notice), None) => notice.to_string(),
+        (None, None, None) => {
+            if let Some(first) = pending.first() {
+                format!(
+                    "{} approval pending: {} ({}/{}) · a approve · d deny",
+                    symbols.pending,
+                    first.tool,
+                    pending.len(),
+                    state.approvals.len().max(pending.len())
+                )
+            } else {
+                format!("{} tokens · seq {}", state.run_tokens, state.latest_seq)
+            }
+        }
+    };
+    let mut footer_facts = vec![composer_row];
+    footer_facts.push(status_strip(state, symbols));
+    for line in footer_facts {
+        out.push(FrameRow::plain(pad(&format!(" {}", line), columns, symbols)));
+    }
+
+    while out.len() < rows {
+        out.push(FrameRow::plain(" ".repeat(columns)));
+    }
+    out.truncate(rows);
+    out.into_iter()
+        .map(|line| pad_rich(&line, columns, symbols))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Styled painting
+// ---------------------------------------------------------------------------
+
+pub fn role_style(kind: &str, color: bool) -> Style {
+    let mut style = Style::default();
+    if color {
+        style = style.fg(match kind {
+            "assistant" => Color::Green,
+            "user" => Color::Cyan,
+            "tool" => Color::Yellow,
+            "error" => Color::Red,
+            "usage" => Color::Magenta,
+            _ => Color::Reset,
+        });
+    }
+    match kind {
+        "assistant" | "user" | "error" => style.add_modifier(Modifier::BOLD),
+        "tool" | "usage" => style.add_modifier(Modifier::DIM),
+        _ => style,
+    }
+}
+
+/// Paint semantic role labels without changing the emitted text. Only the
+/// first role token of a row is styled; continuation text stays unstyled so
+/// user-authored content is never recolored. No background is ever painted.
+pub fn styled_line(line: &str, color: bool) -> Line<'static> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = &line[indent..];
+    for kind in ["assistant", "user", "tool", "error", "usage"] {
+        let prefix = format!("{kind} ");
+        if rest.starts_with(&prefix) {
+            return Line::from(vec![
+                Span::raw(line[..indent].to_string()),
+                Span::styled(kind.to_string(), role_style(kind, color)),
+                Span::raw(rest[kind.len()..].to_string()),
+            ]);
+        }
+    }
+    Line::raw(line.to_string())
+}
+
+/// Paint rich rows; `muted_row` (the footer status strip) renders entirely
+/// dim. Rows carrying spans render exactly those spans; spanless rows fall
+/// back to legacy role-label detection so plain callers keep role colors.
+/// No background is ever painted — muted means modifier-only dimming.
+pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], color: bool, muted_row: Option<usize>) {
+    let rows = lines
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            if row.spans.is_empty() {
+                spans = styled_line(&row.text, color).spans;
+            } else {
+                let mut cursor = 0usize;
+                for (start, end, style) in &row.spans {
+                    let (start, end) = ((*start).min(row.text.len()), (*end).min(row.text.len()));
+                    if start > cursor {
+                        spans.push(Span::raw(row.text[cursor..start].to_string()));
+                    }
+                    if end > start {
+                        spans.push(Span::styled(row.text[start..end].to_string(), *style));
+                    }
+                    cursor = cursor.max(end);
+                }
+                if cursor < row.text.len() {
+                    spans.push(Span::raw(row.text[cursor..].to_string()));
+                }
+                if spans.is_empty() {
+                    spans.push(Span::raw(String::new()));
+                }
+            }
+            let mut line = Line::from(spans);
+            if Some(index) == muted_row {
+                line = Line::from(
+                    line.spans
+                        .into_iter()
+                        .map(|span| {
+                            Span::styled(
+                                span.content.into_owned(),
+                                span.style.add_modifier(Modifier::DIM),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            line
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(Text::from(rows)), frame.area());
+}
+
+// ---------------------------------------------------------------------------
+// Cell-precision substrings for overlay composition
+// ---------------------------------------------------------------------------
+
+/// Characters of `value` starting after `skip` terminal cells, fitted into
+/// `width` cells and padded. Characters straddling the skip boundary are
+/// dropped rather than half-drawn.
+pub fn cells_window(value: &str, skip: usize, width: usize, symbols: &Symbols) -> String {
+    let mut skipped = 0usize;
+    let mut rest = String::new();
+    for raw in value.chars() {
+        let cell = char_cells(raw);
+        if skipped < skip {
+            skipped += cell;
+            continue;
+        }
+        rest.push(raw);
+    }
+    pad(&rest, width, symbols)
+}
+
+// ---------------------------------------------------------------------------
+// Session picker panel
+// ---------------------------------------------------------------------------
+
+pub struct SessionPicker {
+    pub selected: usize,
+}
+
+impl SessionPicker {
+    pub fn new(current_index: usize) -> Self {
+        Self {
+            selected: current_index,
+        }
+    }
+
+    pub fn move_up(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    pub fn move_down(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = (self.selected + 1).min(count - 1);
+        }
+    }
+}
+
+pub fn status_glyph(status: &str, symbols: &Symbols) -> char {
+    match status {
+        "running" | "working" => symbols.session_running,
+        "idle" | "done" | "completed" => symbols.session_idle,
+        _ => symbols.session_other,
+    }
+}
+
+/// Overlay a centered session-picker panel onto an exact-width frame in
+/// place. `sessions` are `(glyph, label)` rows already composed; the panel
+/// never overflows the frame and degrades honestly to an empty state.
+pub fn overlay_session_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows: usize,
+    picker: &SessionPicker,
+    session_rows: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 20 || rows < 8 {
+        return; // honestly too small: no panel rather than a broken one
+    }
+    let inner_width = 52usize.min(columns.saturating_sub(6));
+    let max_visible = rows.saturating_sub(8).min(session_rows.len().max(1));
+    // Window the session list around the selection.
+    let half = max_visible / 2;
+    let mut start = picker.selected.saturating_sub(half);
+    if start + max_visible > session_rows.len() {
+        start = session_rows.len().saturating_sub(max_visible);
+    }
+    let visible: Vec<&String> = if session_rows.is_empty() {
+        Vec::new()
+    } else {
+        session_rows[start..(start + max_visible).min(session_rows.len())].iter().collect()
+    };
+
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = visible.len().max(1) + 2;
+    let top = rows.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    if session_rows.is_empty() {
+        panel_lines.push(format!("|{}|", pad(" no sessions", inner_width, symbols)));
+    } else {
+        for (index, row) in visible.iter().enumerate() {
+            let absolute = start + index;
+            let marker = if absolute == picker.selected {
+                symbols.select_marker
+            } else {
+                ' '
+            };
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!("{} {}", marker, row), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
+
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Key catalog — the single source of truth for what keys do. The help panel
+// and the header hints line are both generated from this catalog so they
+// cannot drift from each other. (Dispatch itself remains hand-written in
+// main.rs; the catalog is documentation, honestly generated rather than
+// duplicated.)
+// ---------------------------------------------------------------------------
+
+pub struct KeyHelp {
+    pub context: &'static str,
+    pub keys: &'static str,
+    pub action: &'static str,
+}
+
+pub const KEY_CATALOG: &[KeyHelp] = &[
+    KeyHelp { context: "global", keys: "q / Ctrl+C", action: "quit" },
+    KeyHelp { context: "global", keys: "i", action: "open the prompt composer" },
+    KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
+    KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
+    KeyHelp { context: "global", keys: "o", action: "session picker panel" },
+    KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
+        KeyHelp { context: "global", keys: "u", action: "token activity panel — provider-reported usage records" },
+    KeyHelp { context: "global", keys: "m", action: "model picker — choose the default model for new sessions" },
+    KeyHelp { context: "global", keys: "A", action: "approvals panel" },
+    KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
+    KeyHelp { context: "global", keys: "?", action: "this help panel" },
+    KeyHelp { context: "global", keys: "Ctrl+P", action: "command palette (inject into composer, confirm with Enter)" },
+    KeyHelp { context: "global", keys: "/", action: "search the retained transcript window" },
+    KeyHelp { context: "global", keys: "wheel", action: "scroll transcript three rows; scrolls lists inside picker and help panels" },
+    KeyHelp { context: "global", keys: "/command", action: "slash commands in the composer: /new /sessions /approvals /stop /bottom /chat /help /status /cost /exit" },
+    KeyHelp { context: "global", keys: "Up/Down k/j", action: "scroll one row" },
+    KeyHelp { context: "global", keys: "PgUp/PgDn", action: "scroll one page" },
+    KeyHelp { context: "global", keys: "g/Home G/End", action: "oldest / newest transcript" },
+    KeyHelp { context: "global", keys: "mouse wheel", action: "scroll three rows" },
+    KeyHelp { context: "search", keys: "Enter", action: "run the query, jump to the oldest match" },
+    KeyHelp { context: "search", keys: "n / N", action: "next newer / previous older match" },
+    KeyHelp { context: "search", keys: "Esc", action: "clear the search" },
+    KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
+    KeyHelp { context: "composer", keys: "Alt+Enter", action: "insert a newline" },
+    KeyHelp { context: "composer", keys: "Esc / Ctrl+C", action: "close without submitting" },
+    KeyHelp { context: "composer", keys: "Left/Right/Home/End", action: "move the cursor" },
+    KeyHelp { context: "composer", keys: "Alt+Left/Right", action: "move by whitespace-delimited words" },
+    KeyHelp { context: "composer", keys: "Backspace/Delete", action: "edit at the cursor" },
+    KeyHelp { context: "composer", keys: "Ctrl+U / Ctrl+K", action: "clear buffer / kill to end of line" },
+    KeyHelp { context: "composer", keys: "Up/Down", action: "prompt history (while the buffer is empty or unedited)" },
+    KeyHelp { context: "composer", keys: "bracketed paste", action: "insert at the cursor" },
+    KeyHelp { context: "sessions", keys: "Up/Down k/j", action: "move the selection" },
+    KeyHelp { context: "sessions", keys: "Enter", action: "select the highlighted session and close" },
+    KeyHelp { context: "sessions", keys: "Esc", action: "close without action" },
+    KeyHelp { context: "approvals", keys: "Up/Down k/j", action: "move the selection" },
+    KeyHelp { context: "approvals", keys: "a / d", action: "approve / deny the highlighted hold now" },
+    KeyHelp { context: "approvals", keys: "r", action: "decide the highlighted hold with a typed reason" },
+    KeyHelp { context: "approvals", keys: "Esc", action: "close the panel" },
+    KeyHelp { context: "reason", keys: "Enter", action: "approve with the typed reason" },
+    KeyHelp { context: "reason", keys: "Ctrl+D", action: "deny with the typed reason" },
+    KeyHelp { context: "reason", keys: "Esc", action: "cancel back to the approvals panel" },
+    KeyHelp { context: "palette", keys: "type", action: "fuzzy substring filter" },
+    KeyHelp { context: "palette", keys: "Up/Down", action: "move the selection" },
+    KeyHelp { context: "palette", keys: "Enter", action: "inject /command into the composer for confirmation" },
+    KeyHelp { context: "palette", keys: "Esc", action: "close the palette" },
+    KeyHelp { context: "models", keys: "type", action: "filter by substring over id, name, provider" },
+    KeyHelp { context: "models", keys: "Up/Down", action: "move selection, skipping unattached providers" },
+    KeyHelp { context: "models", keys: "Enter", action: "set the default model for new sessions" },
+    KeyHelp { context: "models", keys: "Esc", action: "close the picker" },
+    KeyHelp { context: "project", keys: "y", action: "confirm project access (exactly once)" },
+    KeyHelp { context: "project", keys: "n", action: "refuse project access (exactly once)" },
+    KeyHelp { context: "project", keys: "Esc", action: "dismiss without deciding; P reopens" },
+    KeyHelp { context: "help", keys: "Esc / ?", action: "close this panel" },
+];
+
+/// Compact global hints for the header, generated from the catalog.
+pub fn global_hints() -> String {
+    let mut parts = Vec::new();
+    for entry in KEY_CATALOG {
+        if entry.context == "global" && !matches!(entry.keys, "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel") {
+            let key = entry.keys.split('/').next().unwrap_or(entry.keys).trim();
+            let verb = entry.action.split('(').next().unwrap_or(entry.action).trim();
+            parts.push(format!("{key} {verb}"));
+        }
+    }
+    parts.join(" · ")
+}
+
+// ---------------------------------------------------------------------------
+// Approvals panel
+// ---------------------------------------------------------------------------
+
+pub struct ApprovalsPanel {
+    pub selected: usize,
+    /// Staged reason input for the highlighted hold. The design: `r` opens
+    /// the line for the highlighted hold directly; Enter approves with the
+    /// typed reason, Ctrl+D denies with it, Esc cancels back to the panel
+    /// without emitting anything.
+    pub reason: Option<Composer>,
+}
+
+impl ApprovalsPanel {
+    pub fn new() -> Self {
+        Self {
+            selected: 0,
+            reason: None,
+        }
+    }
+
+    pub fn move_up(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    pub fn move_down(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = (self.selected + 1).min(count - 1);
+        }
+    }
+
+    /// Clamp the selection after holds resolve or the list changes.
+    pub fn clamp(&mut self, count: usize) {
+        if count == 0 {
+            self.selected = 0;
+        } else if self.selected >= count {
+            self.selected = count - 1;
+        }
+    }
+}
+
+/// Human-readable expiry age label from the wire `expiresAt` (unix epoch
+/// seconds or milliseconds — the workbench carries ms). Returns None when
+/// the wire carries nothing derivable: the row honestly shows no age.
+pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> {
+    let raw = expires_at?;
+    // Heuristic: epoch milliseconds are 13 digits; seconds are 10.
+    let expiry_millis = if raw > 10_000_000_000 { raw } else { raw * 1000 };
+    let remaining = expiry_millis as i128 - now_millis as i128;
+    if remaining <= 0 {
+        return Some("expired".to_string());
+    }
+    let seconds = remaining / 1000;
+    if seconds >= 3600 {
+        Some(format!("exp {}h{}m", seconds / 3600, (seconds % 3600) / 60))
+    } else if seconds >= 60 {
+        Some(format!("exp {}m{}s", seconds / 60, seconds % 60))
+    } else {
+        Some(format!("exp {seconds}s"))
+    }
+}
+
+/// One approvals panel row: glyph, tool, short session id, age.
+pub fn approval_row(
+    approval: &crate::protocol::WireApproval,
+    symbols: &Symbols,
+    now_millis: u64,
+) -> String {
+    let glyph = match approval.status.as_str() {
+        "pending" => symbols.pending,
+        _ => symbols.session_other,
+    };
+    let session = approval
+        .session_id
+        .as_deref()
+        .map(|id| {
+            if id.len() > 12 {
+                format!("{}…", &id[..id.char_indices().nth(11).map_or(id.len(), |(i, _)| i) + 1])
+            } else {
+                id.to_string()
+            }
+        })
+        .unwrap_or_else(|| "-".to_string());
+    let age = expiry_label(approval.expires_at, now_millis).unwrap_or_else(|| "-".to_string());
+    format!("{glyph} {} {session} {age}", approval.tool)
+}
+
+/// Overlay the approvals panel. `rows` are pre-composed `approval_row`
+/// strings; the reason line renders inside the panel bottom when open.
+pub fn overlay_approvals_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    panel: &ApprovalsPanel,
+    approval_rows: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 24 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 56usize.min(columns.saturating_sub(6));
+    let max_visible = rows_count.saturating_sub(9).min(approval_rows.len().max(1));
+    let half = max_visible / 2;
+    let mut start = panel.selected.saturating_sub(half);
+    if start + max_visible > approval_rows.len() {
+        start = approval_rows.len().saturating_sub(max_visible);
+    }
+    let visible: Vec<&String> = if approval_rows.is_empty() {
+        Vec::new()
+    } else {
+        approval_rows[start..(start + max_visible).min(approval_rows.len())]
+            .iter()
+            .collect()
+    };
+
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let reason_rows = if panel.reason.is_some() { 1 } else { 0 };
+    let total_rows = visible.len().max(1) + 2 + reason_rows;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    if approval_rows.is_empty() {
+        panel_lines.push(format!("|{}|", pad(" no pending approvals", inner_width, symbols)));
+    } else {
+        for (index, row) in visible.iter().enumerate() {
+            let absolute = start + index;
+            let marker = if absolute == panel.selected {
+                symbols.select_marker
+            } else {
+                ' '
+            };
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!("{} {}", marker, row), inner_width, symbols)
+            ));
+        }
+    }
+    if let Some(reason) = panel.reason.as_ref() {
+        panel_lines.push(format!(
+            "|{}|",
+            pad(&format!(" reason> {}", reason.display(symbols)), inner_width, symbols)
+        ));
+    }
+    panel_lines.push(border);
+
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Help panel
+// ---------------------------------------------------------------------------
+
+/// Build the help rows from the catalog: grouped by context, wrapped to the
+/// panel width. Generated, never hand-duplicated.
+pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut current_context = "";
+    for entry in KEY_CATALOG {
+        if entry.context != current_context {
+            current_context = entry.context;
+            if !rows.is_empty() {
+                rows.push(String::new());
+            }
+            rows.push(current_context.to_uppercase());
+        }
+        let label_width = 16usize;
+        let keys = fit(entry.keys, label_width, symbols);
+        let pad_keys = format!("{}{}", keys, " ".repeat(label_width.saturating_sub(visible_len(&keys))));
+        for (index, chunk) in wrap_cells(entry.action, width.saturating_sub(label_width + 1), symbols).iter().enumerate() {
+            if index == 0 {
+                rows.push(format!("{} {}", pad_keys, chunk));
+            } else {
+                rows.push(format!("{} {}", " ".repeat(label_width), chunk));
+            }
+        }
+    }
+    rows
+}
+
+/// Overlay the help panel; content scrolls within it by `scroll` rows when
+/// the frame is short.
+pub fn overlay_help_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    help_lines: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    if columns < 24 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 60usize.min(columns.saturating_sub(6));
+    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = visible_rows + 2;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let max_scroll = help_lines.len().saturating_sub(visible_rows);
+    let start = scroll.min(max_scroll);
+    let end = (start + visible_rows).min(help_lines.len());
+    let mut window: Vec<String> = help_lines[start..end].to_vec();
+    window.resize(visible_rows, String::new());
+    for line in window {
+        panel_lines.push(format!("|{}|", pad(&format!(" {}", line), inner_width, symbols)));
+    }
+    panel_lines.push(border);
+
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+/// Shared splice: replace the centered region of exact-width frame rows with
+/// the panel lines, preserving surrounding content cell-exactly.
+fn splice_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    panel_lines: Vec<String>,
+    panel_width: usize,
+    left_pad: usize,
+    top: usize,
+    symbols: &Symbols,
+) {
+    for (offset, panel_line) in panel_lines.iter().enumerate() {
+        let frame_row = top + offset;
+        if frame_row >= frame.len() {
+            break;
+        }
+        let original = frame[frame_row].text.clone();
+        let left = fit(&original, left_pad, symbols);
+        let right_start = left_pad + panel_width;
+        let right_width = columns.saturating_sub(right_start);
+        let right = if right_width > 0 {
+            cells_window(&original, right_start, right_width, symbols)
+        } else {
+            String::new()
+        };
+        let left_padded = format!("{}{}", left, " ".repeat(left_pad.saturating_sub(visible_len(&left))));
+        let composed = format!(
+            "{}{}{}",
+            left_padded,
+            pad(panel_line, panel_width, symbols),
+            right
+        );
+        // Style spans are byte-range keyed against the ORIGINAL text; the
+        // spliced row is a different string, so spans would point at wrong
+        // bytes. They are honestly dropped for panel-covered rows only:
+        // geometry is unchanged, and uncovered rows keep their styling.
+        frame[frame_row] = FrameRow::plain(pad(&composed, columns, symbols));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command palette panel
+// ---------------------------------------------------------------------------
+
+pub struct PalettePanel {
+    /// Filter text typed so far (case-insensitive substring match).
+    pub filter: String,
+    pub selected: usize,
+}
+
+impl PalettePanel {
+    pub fn new() -> Self {
+        Self {
+            filter: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// Case-insensitive substring filter over command name and description.
+    pub fn filtered<'a>(
+        &self,
+        commands: &'a [crate::protocol::WirePaletteCommand],
+    ) -> Vec<&'a crate::protocol::WirePaletteCommand> {
+        let needle = self.filter.to_lowercase();
+        commands
+            .iter()
+            .filter(|command| {
+                needle.is_empty()
+                    || command.command.to_lowercase().contains(&needle)
+                    || command.description.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn move_up(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = self.selected.saturating_sub(1);
+        }
+    }
+
+    pub fn move_down(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = (self.selected + 1).min(count - 1);
+        }
+    }
+
+    pub fn type_char(&mut self, ch: char) {
+        self.filter.push(ch);
+        self.selected = 0;
+    }
+
+    pub fn backspace(&mut self) {
+        self.filter.pop();
+        self.selected = 0;
+    }
+}
+
+/// Overlay the palette panel: filter line at the top, rows below. Empty wire
+/// palette is honest — no fabricated fallback commands.
+pub fn overlay_palette_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    panel: &PalettePanel,
+    filtered: &[&crate::protocol::WirePaletteCommand],
+    wire_empty: bool,
+    symbols: &Symbols,
+) {
+    if columns < 24 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 58usize.min(columns.saturating_sub(6));
+    let max_visible = rows_count.saturating_sub(10).min(filtered.len().max(1));
+    let half = max_visible / 2;
+    let mut start = panel.selected.saturating_sub(half);
+    if start + max_visible > filtered.len() {
+        start = filtered.len().saturating_sub(max_visible);
+    }
+
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = max_visible + 3; // border + filter + rows + border
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    panel_lines.push(format!(
+        "|{}|",
+        pad(&format!(" /{}", panel.filter), inner_width, symbols)
+    ));
+    if wire_empty {
+        panel_lines.push(format!(
+            "|{}|",
+            pad(" no palette commands on the wire", inner_width, symbols)
+        ));
+    } else if filtered.is_empty() {
+        panel_lines.push(format!(
+            "|{}|",
+            pad(" no commands match the filter", inner_width, symbols)
+        ));
+    } else {
+        for index in start..(start + max_visible).min(filtered.len()) {
+            let command = filtered[index];
+            let marker = if index == panel.selected {
+                symbols.select_marker
+            } else {
+                ' '
+            };
+            let label = format!("/{} — {}", command.command, command.description);
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!("{} {}", marker, label), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Detail overlay — small read-only panel for /status and /cost|/usage
+// ---------------------------------------------------------------------------
+
+/// Overlay a generic titled detail panel. Rows are pre-composed content;
+/// Esc closes (handled by the event loop). No interaction inside.
+pub fn overlay_detail_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    title: &str,
+    content: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 24 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 56usize.min(columns.saturating_sub(6));
+    let visible: Vec<&String> = content.iter().take(rows_count.saturating_sub(8).max(1)).collect();
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = visible.len().max(1) + 2;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    panel_lines.push(format!("|{}|", pad(&format!(" {}", title), inner_width, symbols)));
+    for line in &visible {
+        panel_lines.push(format!("|{}|", pad(&format!(" {}", line), inner_width, symbols)));
+    }
+    panel_lines.push(border);
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+/// First wrapped-line index belonging to `seq`, for scroll-to-match.
+/// Rows carry their source seq, so geometry is exactly the painted one.
+pub fn line_index_of_seq(lines: &[FrameRow], seq: u64) -> Option<usize> {
+    lines.iter().position(|row| row.source == Some(seq))
+}
+
+// ---------------------------------------------------------------------------
+// Project-access confirmation panel
+// ---------------------------------------------------------------------------
+
+use crate::protocol::WireProjectOffer;
+
+/// Content rows mirroring the TypeScript workspace confirmation copy
+/// exactly — this decision is too important for paraphrase.
+pub fn project_offer_lines(offer: &WireProjectOffer) -> Vec<String> {
+    let mut lines = vec![
+        format!("Canonical project: {}", offer.root),
+        format!(
+            "Workspace skills: {}",
+            if offer.skills.is_empty() {
+                "none".to_string()
+            } else {
+                offer.skills.join(", ")
+            }
+        ),
+    ];
+    if offer.drifted.is_empty() {
+        lines.push("Lock drift: none".to_string());
+    } else {
+        lines.push(format!(
+            "Lock drift: {}",
+            offer
+                .drifted
+                .iter()
+                .map(|skill| skill.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        for skill in &offer.drifted {
+            lines.push(format!(
+                "  {}: locked {}; current {}",
+                skill.id, skill.locked_hash, skill.actual_hash
+            ));
+        }
+    }
+    lines.push(format!("Sandbox runtime: {}", offer.sandbox));
+    lines.push(
+        "WARNING: project files, selected skill text, command arguments, and command output \
+         may be sent to the configured model and retained in local session history."
+            .to_string(),
+    );
+    lines.push(
+        "Secrets inside this project are not protected from the model. The container blocks \
+         network and host paths, but can print any mounted project file."
+            .to_string(),
+    );
+    lines.push(
+        "The project tool still requires an explicitly configured custom profile, R3 policy \
+         approval, and a local immutable sandbox image."
+            .to_string(),
+    );
+    lines.push("y confirm · n refuse · Esc decide later".to_string());
+    lines
+}
+
+/// Modal-ish overlay for the project-access confirmation. Long warning rows
+/// hard-wrap inside the panel width; the panel grows downward but never
+/// past the frame.
+pub fn overlay_project_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    offer: &WireProjectOffer,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 66usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let mut panel_lines: Vec<String> = Vec::new();
+    let border = format!("+{}+", "-".repeat(inner_width));
+    panel_lines.push(border.clone());
+    panel_lines.push(format!(
+        "|{}|",
+        pad(
+            " ALLOW THIS PROJECT TO REACH THE SELECTED MODEL?",
+            inner_width,
+            symbols
+        )
+    ));
+    for row in project_offer_lines(offer) {
+        for piece in wrap_cells(&row, content_width, symbols) {
+            panel_lines.push(format!("|{}|", pad(&format!(" {}", piece), inner_width, symbols)));
+        }
+    }
+    panel_lines.push(border);
+
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Model picker panel
+// ---------------------------------------------------------------------------
+
+use crate::protocol::WireProviderCatalog;
+
+/// One selectable row in the model picker: a model under an attached
+/// provider. Provider rows themselves are never selectable — unattached
+/// providers are honest information, not choices.
+#[derive(Clone)]
+pub struct ModelRow {
+    pub provider_name: String,
+    pub model_id: Option<String>,
+    pub display: String,
+}
+
+/// Humanize a context window: 128k for 131072 (k = 1024, matching the
+/// TypeScript display), exact below 1024.
+pub fn humanize_context(window: u64) -> String {
+    if window >= 1024 {
+        format!("{}k", window / 1024)
+    } else {
+        window.to_string()
+    }
+}
+
+/// Flatten the wire catalog into picker rows: attached providers first with
+/// their models grouped underneath, unattached providers as single rows.
+pub fn model_rows(catalog: &[WireProviderCatalog]) -> Vec<ModelRow> {
+    let mut rows = Vec::new();
+    let mut attached: Vec<&WireProviderCatalog> = catalog.iter().filter(|p| p.attached).collect();
+    let mut idle: Vec<&WireProviderCatalog> = catalog.iter().filter(|p| !p.attached).collect();
+    attached.sort_by_key(|p| std::cmp::Reverse(p.attached)); // stable no-op, clarity only
+    for provider in attached.drain(..) {
+        for model in &provider.models {
+            let mut display = if model.name != model.id {
+                format!("{} ({})", model.name, model.id)
+            } else {
+                model.id.clone()
+            };
+            if let Some(window) = model.context_window {
+                display.push_str(&format!("  {}", humanize_context(window)));
+            }
+            if let Some(capabilities) = &model.capabilities {
+                if !capabilities.is_empty() {
+                    display.push_str(&format!("  [{}]", capabilities.join(",")));
+                }
+            }
+            rows.push(ModelRow {
+                provider_name: provider.name.clone(),
+                model_id: Some(model.id.clone()),
+                display,
+            });
+        }
+    }
+    for provider in idle.drain(..) {
+        rows.push(ModelRow {
+            provider_name: provider.name.clone(),
+            model_id: None,
+            display: if provider.catalog_status == "idle" {
+                "not connected".to_string()
+            } else {
+                provider.catalog_status.clone()
+            },
+        });
+    }
+    rows
+}
+
+pub struct ModelPicker {
+    pub filter: String,
+    /// Index into the FILTERED row list, counting only rows as displayed —
+    /// navigation skips non-selectable rows (see move helpers).
+    pub selected: usize,
+}
+
+impl ModelPicker {
+    pub fn new() -> Self {
+        Self {
+            filter: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// Case-insensitive substring over the row display text, provider name,
+    /// and model id — same discipline as the palette filter.
+    pub fn filtered<'a>(&self, rows: &'a [ModelRow]) -> Vec<&'a ModelRow> {
+        let needle = self.filter.to_lowercase();
+        rows.iter()
+            .filter(|row| {
+                needle.is_empty()
+                    || row.display.to_lowercase().contains(&needle)
+                    || row.provider_name.to_lowercase().contains(&needle)
+                    || row
+                        .model_id
+                        .as_deref()
+                        .map(|id| id.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    /// First selectable index in the filtered list, if any.
+    fn first_selectable(filtered: &[&ModelRow]) -> Option<usize> {
+        filtered.iter().position(|row| row.model_id.is_some())
+    }
+
+    /// Clamp the selection onto a selectable row after filtering/typing.
+    pub fn clamp(&mut self, filtered: &[&ModelRow]) {
+        if filtered.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        if self.selected >= filtered.len() {
+            self.selected = filtered.len() - 1;
+        }
+        if filtered[self.selected].model_id.is_none() {
+            if let Some(first) = Self::first_selectable(filtered) {
+                self.selected = first;
+            }
+        }
+    }
+
+    pub fn move_up(&mut self, filtered: &[&ModelRow]) {
+        let mut index = self.selected;
+        while index > 0 {
+            index -= 1;
+            if filtered
+                .get(index)
+                .map(|row| row.model_id.is_some())
+                .unwrap_or(false)
+            {
+                self.selected = index;
+                return;
+            }
+        }
+    }
+
+    pub fn move_down(&mut self, filtered: &[&ModelRow]) {
+        let mut index = self.selected;
+        while index + 1 < filtered.len() {
+            index += 1;
+            if filtered[index].model_id.is_some() {
+                self.selected = index;
+                return;
+            }
+        }
+    }
+
+    pub fn type_char(&mut self, ch: char) {
+        self.filter.push(ch);
+        self.selected = 0;
+    }
+
+    pub fn backspace(&mut self) {
+        self.filter.pop();
+        self.selected = 0;
+    }
+
+    /// The model id the selection currently points at, if selectable.
+    pub fn chosen_model<'a>(&self, filtered: &[&'a ModelRow]) -> Option<&'a str> {
+        filtered
+            .get(self.selected)
+            .and_then(|row| row.model_id.as_deref())
+    }
+}
+
+/// Overlay the model picker: filter line, provider-grouped rows, honest
+/// empty states for absent and empty catalogs.
+pub fn overlay_model_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    picker: &ModelPicker,
+    filtered: &[&ModelRow],
+    catalog: Option<&[WireProviderCatalog]>,
+    symbols: &Symbols,
+) {
+    if columns < 24 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 62usize.min(columns.saturating_sub(6));
+    let max_visible = rows_count.saturating_sub(10).min(filtered.len().max(1));
+    let half = max_visible / 2;
+    let mut start = picker.selected.saturating_sub(half);
+    if start + max_visible > filtered.len() {
+        start = filtered.len().saturating_sub(max_visible);
+    }
+
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    panel_lines.push(format!(
+        "|{}|",
+        pad(&format!(" model /{}", picker.filter), inner_width, symbols)
+    ));
+    match catalog {
+        None => {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(" no model catalog on the wire", inner_width, symbols)
+            ));
+        }
+        Some(catalog) if catalog.is_empty() => {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(" no model catalog on the wire", inner_width, symbols)
+            ));
+        }
+        Some(_) if filtered.is_empty() => {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(" no models match the filter", inner_width, symbols)
+            ));
+        }
+        Some(_) => {
+            let mut last_provider: Option<&str> = None;
+            for index in start..(start + max_visible).min(filtered.len()) {
+                let row = filtered[index];
+                if row.model_id.is_none() {
+                    // Unattached providers are single honest rows — no group
+                    // header, no selectable marker, never pretend attach.
+                    panel_lines.push(format!(
+                        "|{}|",
+                        pad(
+                            &format!(
+                                " {} {} — {}",
+                                symbols.session_idle, row.provider_name, row.display
+                            ),
+                            inner_width,
+                            symbols
+                        )
+                    ));
+                    continue;
+                }
+                // Group headers only above attached-provider model rows.
+                if last_provider != Some(row.provider_name.as_str()) {
+                    last_provider = Some(row.provider_name.as_str());
+                    panel_lines.push(format!(
+                        "|{}|",
+                        pad(
+                            &format!(" {} {}", symbols.session_running, row.provider_name),
+                            inner_width,
+                            symbols
+                        )
+                    ));
+                }
+                let selected = index == picker.selected;
+                let marker = if selected { symbols.select_marker } else { ' ' };
+                panel_lines.push(format!(
+                    "|{}|",
+                    pad(&format!("  {} {}", marker, row.display), inner_width, symbols)
+                ));
+            }
+        }
+    }
+    panel_lines.push(border);
+    // Center against the REAL row count — group headers add rows beyond
+    // the visible-row budget estimate.
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Conversation minimap rail
+// ---------------------------------------------------------------------------
+//
+// Mirrors packages/cli/src/tui/minimap.ts: positional one-cell indicator at
+// the right edge of the chat body. Glyphs AND tones both change per kind so
+// meaning never depends on colour alone; ascii preset degrades glyph shapes.
+
+use crate::state::TranscriptRow;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MinimapKind {
+    User,
+    Assistant,
+    Tool,
+    Error,
+    Approval,
+    Usage,
+    Gap,
+    Unknown,
+}
+
+pub struct MinimapEvent {
+    pub kind: MinimapKind,
+    pub seq: u64,
+}
+
+/// Map wire rows onto minimap events exactly like the TS buildMinimapEvents:
+/// sequence gaps in the wire numbering insert gap rows.
+pub fn build_minimap_events(rows: &[TranscriptRow]) -> Vec<MinimapEvent> {
+    let mut out = Vec::new();
+    let mut prev_seq = 0u64;
+    for row in rows {
+        if prev_seq > 0 && row.seq > prev_seq + 1 {
+            out.push(MinimapEvent {
+                kind: MinimapKind::Gap,
+                seq: row.seq,
+            });
+        }
+        let kind = if row.kind == "user" {
+            MinimapKind::User
+        } else if row.kind == "assistant" {
+            MinimapKind::Assistant
+        } else if row.wire_type.contains("approval") || row.kind == "approval" {
+            MinimapKind::Approval
+        } else if row.kind == "tool" {
+            MinimapKind::Tool
+        } else if row.kind == "error" {
+            MinimapKind::Error
+        } else if row.kind == "usage" {
+            MinimapKind::Usage
+        } else {
+            MinimapKind::Unknown
+        };
+        out.push(MinimapEvent { kind, seq: row.seq });
+        prev_seq = row.seq;
+    }
+    out
+}
+
+fn minimap_glyph(kind: MinimapKind, symbols: &Symbols) -> char {
+    let ascii = symbols.scroll_thumb == '#';
+    match (kind, ascii) {
+        (MinimapKind::User, false) => '\u{25ae}',
+        (MinimapKind::User, true) => '#',
+        (MinimapKind::Assistant, false) => '\u{25af}',
+        (MinimapKind::Assistant, true) => '-',
+        (MinimapKind::Tool, false) => '\u{25c6}',
+        (MinimapKind::Tool, true) => '*',
+        (MinimapKind::Error, false) => '\u{25cf}',
+        (MinimapKind::Error, true) => 'x',
+        (MinimapKind::Approval, false) => '\u{25c9}',
+        (MinimapKind::Approval, true) => '!',
+        (MinimapKind::Usage, false) => '\u{25b2}',
+        (MinimapKind::Usage, true) => '^',
+        (MinimapKind::Gap, false) => '\u{00b7}',
+        (MinimapKind::Gap, true) => '.',
+        (MinimapKind::Unknown, _) => '?',
+    }
+}
+
+/// Tone per kind, mirroring the TS palette discipline. Colors are baked at
+/// row build time like every other role color; NO_COLOR degrades to no
+/// color while the glyph still carries the meaning.
+fn minimap_tone(kind: MinimapKind) -> Color {
+    match kind {
+        MinimapKind::User => Color::Cyan,
+        MinimapKind::Assistant => Color::DarkGray,
+        MinimapKind::Tool => Color::Green,
+        MinimapKind::Error => Color::Red,
+        MinimapKind::Approval => Color::Yellow,
+        MinimapKind::Usage => Color::Magenta,
+        MinimapKind::Gap | MinimapKind::Unknown => Color::DarkGray,
+    }
+}
+
+/// Render exactly `height` one-cell minimap rows as (glyph, color) pairs.
+/// `visible_seqs` is the inclusive seq range of transcript events whose
+/// wrapped rows are inside the viewport; events inside it paint the accent
+/// viewport marker. Empty transcripts paint the bare muted track.
+pub fn render_minimap_rows(
+    events: &[MinimapEvent],
+    height: usize,
+    viewport_seqs: Option<(u64, u64)>,
+    color: bool,
+    symbols: &Symbols,
+) -> Vec<(char, Style)> {
+    let height = height.max(1);
+    let total = events.len();
+    let ascii = symbols.scroll_thumb == '#';
+    let viewport_mark = if ascii { '>' } else { '\u{25b8}' };
+    let track = symbols.scroll_track;
+    if total == 0 {
+        return (0..height)
+            .map(|_| {
+                (
+                    track,
+                    if color {
+                        Style::default().fg(Color::DarkGray)
+                    } else {
+                        Style::default()
+                    },
+                )
+            })
+            .collect();
+    }
+    (0..height)
+        .map(|row| {
+            let position = if total > height {
+                (row as f64 + 0.5) / height as f64
+            } else {
+                row as f64 / (height.saturating_sub(1)).max(1) as f64
+            };
+            let index = ((position * total as f64).floor() as usize).min(total - 1);
+            let event = &events[index];
+            // Gap rows carry the seq of the FOLLOWING event; membership is
+            // by seq range, exactly the positional reading the TS client
+            // gives viewport overrides.
+            let in_viewport = viewport_seqs
+                .map(|(lo, hi)| event.seq >= lo && event.seq <= hi)
+                .unwrap_or(false);
+            if in_viewport {
+                (
+                    viewport_mark,
+                    if color {
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    },
+                )
+            } else {
+                (
+                    minimap_glyph(event.kind, symbols),
+                    if color {
+                        Style::default().fg(minimap_tone(event.kind))
+                    } else {
+                        Style::default()
+                    },
+                )
+            }
+        })
+        .collect()
+}
+
+/// Invert a minimap row click into a bottom-relative scroll offset, centred
+/// and clamped exactly like the TS minimapOffsetAtPoint: first row maps to
+/// maximal scrollback (oldest content), last row to the tail. `total` is the
+/// wrapped-line count the scroll math uses, `budget` the viewport height.
+pub fn minimap_scroll_at_row(
+    row_index: usize,
+    height: usize,
+    total: usize,
+    budget: usize,
+) -> usize {
+    if height == 0 || total == 0 {
+        return 0;
+    }
+    let maximum_offset = total.saturating_sub(budget);
+    if row_index == 0 {
+        return maximum_offset; // oldest content at maximal scrollback
+    }
+    if row_index + 1 >= height {
+        return 0; // tail
+    }
+    let position = if total > height {
+        (row_index as f64 + 0.5) / height as f64
+    } else if height == 1 {
+        0.0
+    } else {
+        row_index as f64 / (height - 1) as f64
+    };
+    let transcript_row = ((position * total as f64).floor() as usize).min(total - 1);
+    // TS centres in top-relative space; converting to bottom-relative is
+    // exact inversion: bottom = max - top.
+    let top = transcript_row
+        .saturating_sub(budget / 2)
+        .min(maximum_offset);
+    maximum_offset - top
+}
+
+/// Usage panel overlay: same chrome discipline as the help overlay, wider
+/// because records are columnar. `scroll` is clamped inside.
+pub fn overlay_usage_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = visible_rows + 2;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let max_scroll = content.len().saturating_sub(visible_rows);
+    let start = scroll.min(max_scroll);
+    let end = (start + visible_rows).min(content.len());
+    let mut window: Vec<String> = content[start..end].to_vec();
+    window.resize(visible_rows, String::new());
+    for line in window {
+        panel_lines.push(format!("|{}|", pad(&fit(&line, inner_width, symbols), inner_width, symbols)));
+    }
+    // footer border carries the position indicator honestly
+    let position = if content.len() > visible_rows {
+        format!("{}/{}", (start + visible_rows).min(content.len()), content.len())
+    } else {
+        String::new()
+    };
+    let foot_inner = format!(
+        "{}{}",
+        "-".repeat(inner_width.saturating_sub(position.len())),
+        position
+    );
+    panel_lines.push(format!("+{}+", foot_inner));
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}

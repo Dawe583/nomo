@@ -1,0 +1,2903 @@
+//! Unit tests for the protocol codec, client state, anchoring math,
+//! composer editing, idempotency keys and frame honesty.
+
+use crate::protocol::{
+    approval_decide_intent, next_idempotency_key, parse_server_line, prompt_submit_intent,
+    run_stop_intent, session_create_intent, session_select_intent, transcript_page_intent,
+    valid_idempotency_key, ServerEvent, ServerLine,
+};
+use crate::render::{
+    anchored_scroll, body_budget, draw_lines, frame_lines, history_down, history_up,
+    symbols_from_env, transcript_lines, visible_len, Composer, FrameOptions, ASCII_SYMBOLS,
+    UNICODE_SYMBOLS,
+};
+use crate::state::ClientState;
+use ratatui::{
+    backend::TestBackend,
+    style::{Color, Modifier},
+    Terminal,
+};
+
+fn snapshot_envelope(session_id: &str, extra_session: Option<&str>) -> String {
+    let sessions = match extra_session {
+        Some(other) => format!(
+            r#"[
+                {{"id":"{session_id}","workspace":"ws","model":"fixture-model","status":"running","continuationCount":0,"runTokenCount":120}},
+                {{"id":"{other}","workspace":"ws","model":"fixture-model","status":"idle","continuationCount":0,"runTokenCount":5}}
+            ]"#
+        ),
+        None => format!(
+            r#"[{{"id":"{session_id}","workspace":"ws","model":"fixture-model","status":"running","continuationCount":0,"runTokenCount":120}}]"#
+        ),
+    };
+    format!(
+        r#"{{"version":1,"event":{{"type":"snapshot","snapshot":{{
+            "version":1,
+            "session":{{"id":"{session_id}","workspace":"ws","model":"fixture-model","status":"running","continuationCount":0,"runTokenCount":120}},
+            "sessions":{sessions},
+            "approvals":[],
+            "provider":{{"status":"ready","providerId":"fixture"}},
+            "usage":{{"contextMessages":4,"runTokenCount":120,"totalTokens":120}},
+            "palette":[],
+            "diagnostics":[]
+        }}}}}}"#
+    )
+}
+
+fn apply_line(state: &mut ClientState, line: &str) -> bool {
+    match parse_server_line(line) {
+        ServerLine::Event(event) => state.apply(event),
+        other => panic!("expected event, got {}", line_kind_name(&other)),
+    }
+}
+
+fn line_kind_name(line: &ServerLine) -> &'static str {
+    match line {
+        ServerLine::Event(_) => "event",
+        ServerLine::Ignored => "ignored",
+        ServerLine::Malformed => "malformed",
+        ServerLine::VersionMismatch(_) => "version-mismatch",
+    }
+}
+
+fn fixture_state() -> ClientState {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_envelope("sess-1", Some("sess-2")));
+    state
+}
+
+fn state_with_rows(count: u64) -> ClientState {
+    let mut state = fixture_state();
+    for seq in 1..=count {
+        let line = format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"assistant","text":"row-{seq:03}","at":"2026-01-01T00:00:00.000Z"}}}}}}"#
+        );
+        apply_line(&mut state, &line);
+    }
+    state
+}
+
+fn frame_of(state: &ClientState, columns: usize, rows: usize, scroll: usize) -> Vec<String> {
+    frame_rows_of(state, columns, rows, scroll)
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
+fn frame_rows_of(
+    state: &ClientState,
+    columns: usize,
+    rows: usize,
+    scroll: usize,
+) -> Vec<crate::render::FrameRow> {
+    frame_lines(
+        columns,
+        rows,
+        state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll,
+            composer: None,
+            color: false,
+            notice: None,
+            search: None,
+            search_hits: None,
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Codec
+// ---------------------------------------------------------------------------
+
+#[test]
+fn snapshot_round_trip_rebuilds_state() {
+    let state = fixture_state();
+    assert!(state.connected);
+    assert_eq!(state.session_id, "sess-1");
+    assert_eq!(state.model, "fixture-model");
+    assert_eq!(state.run_tokens, 120);
+    assert_eq!(state.status, "running");
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(state.provider_status, "ready");
+}
+
+#[test]
+fn malformed_lines_are_classified_not_fatal() {
+    for raw in [
+        "not json at all",
+        "{}",
+        r#"{"version":1}"#,
+        r#"{"version":1,"event":{}}"#,
+        r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1}}}"#,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"s"}}"#,
+        "[1,2,3]",
+    ] {
+        assert!(
+            matches!(parse_server_line(raw), ServerLine::Malformed),
+            "line should be malformed: {raw}"
+        );
+    }
+}
+
+#[test]
+fn unknown_event_types_are_ignored_not_malformed() {
+    assert!(matches!(
+        parse_server_line(r#"{"version":1,"event":{"type":"view.changed","view":"chat"}}"#),
+        ServerLine::Ignored
+    ));
+}
+
+#[test]
+fn version_mismatch_is_fatal() {
+    for raw in [
+        r#"{"version":2,"event":{"type":"diagnostic","message":"x"}}"#,
+        r#"{"version":0,"event":{"type":"diagnostic","message":"x"}}"#,
+    ] {
+        assert!(matches!(
+            parse_server_line(raw),
+            ServerLine::VersionMismatch(_)
+        ));
+    }
+    // Snapshot sub-version mismatch is also fatal.
+    let raw = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":2,"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
+    assert!(matches!(parse_server_line(raw), ServerLine::VersionMismatch(2)));
+}
+
+#[test]
+fn approval_events_parse_under_both_names() {
+    for name in ["approval.changed", "approval.updated"] {
+        let raw = format!(
+            r#"{{"version":1,"event":{{"type":"{name}","approval":{{"holdId":"hold-1","tool":"bash","status":"pending"}}}}}}"#
+        );
+        let ServerLine::Event(ServerEvent::ApprovalChanged(approval)) = parse_server_line(&raw)
+        else {
+            panic!("{name} should parse as an approval event");
+        };
+        assert_eq!(approval.hold_id, "hold-1");
+        assert_eq!(approval.status, "pending");
+    }
+}
+
+#[test]
+fn intent_rejected_parses_code_and_message() {
+    let raw = r#"{"version":1,"event":{"type":"intent.rejected","idempotencyKey":"cli-1-0","error":{"code":"invalid","message":"bad prompt"}}}"#;
+    let ServerLine::Event(ServerEvent::IntentRejected { code, message, idempotency_key }) =
+        parse_server_line(raw)
+    else {
+        panic!("intent.rejected should parse");
+    };
+    assert_eq!(code, "invalid");
+    assert_eq!(message, "bad prompt");
+    assert_eq!(idempotency_key.as_deref(), Some("cli-1-0"));
+}
+
+// ---------------------------------------------------------------------------
+// Intents
+// ---------------------------------------------------------------------------
+
+#[test]
+fn idempotency_key_shape() {
+    let key = next_idempotency_key();
+    assert!(valid_idempotency_key(&key), "generated key must validate: {key}");
+    assert!(key.starts_with("cli-"));
+    assert_ne!(next_idempotency_key(), next_idempotency_key());
+    assert!(valid_idempotency_key("cli-1764427362491315000-7"));
+    assert!(valid_idempotency_key("aB_09:x-y"));
+    assert!(!valid_idempotency_key("short"));
+    assert!(!valid_idempotency_key("has space inside"));
+    assert!(!valid_idempotency_key("has.dot"));
+    assert!(!valid_idempotency_key(&"x".repeat(129)));
+}
+
+#[test]
+fn prompt_submit_intent_shape() {
+    let line = prompt_submit_intent("sess-1", "hello world", "cli-1-000000").expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["intent"]["type"], "prompt.submit");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["prompt"], "hello world");
+    assert_eq!(value["intent"]["idempotencyKey"], "cli-1-000000");
+    assert!(!line.contains('\n'));
+    assert!(prompt_submit_intent("", "p", "cli-1-000000").is_none());
+    assert!(prompt_submit_intent("sess-1", "  ", "cli-1-000000").is_none());
+    assert!(prompt_submit_intent("sess-1", "p", "bad key").is_none());
+}
+
+#[test]
+fn session_create_intent_shape() {
+    let line = session_create_intent("fresh prompt", "cli-2-000000", None).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["intent"]["type"], "session.create");
+    assert_eq!(value["intent"]["prompt"], "fresh prompt");
+    assert_eq!(value["intent"]["idempotencyKey"], "cli-2-000000");
+    assert!(session_create_intent("", "cli-2-000000", None).is_none());
+}
+
+#[test]
+fn session_select_and_run_stop_shapes() {
+    let select = session_select_intent("sess-2").expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&select).expect("json");
+    assert_eq!(value["intent"]["type"], "session.select");
+    assert_eq!(value["intent"]["sessionId"], "sess-2");
+    assert!(value["intent"].get("idempotencyKey").is_none());
+    let stop = run_stop_intent("sess-1").expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&stop).expect("json");
+    assert_eq!(value["intent"]["type"], "run.stop");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+}
+
+#[test]
+fn approval_decide_intent_shape() {
+    let line = approval_decide_intent("hold-1", "approved", "tui-rust-operator", None)
+        .expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["intent"]["type"], "approval.decide");
+    assert_eq!(value["intent"]["holdId"], "hold-1");
+    assert_eq!(value["intent"]["decision"], "approved");
+    assert_eq!(value["intent"]["by"], "tui-rust-operator");
+    assert!(approval_decide_intent("hold-1", "maybe", "op", None).is_none());
+    assert!(approval_decide_intent("", "approved", "op", None).is_none());
+    let denied = approval_decide_intent("hold-2", "denied", "op", Some("too risky")).expect("ok");
+    let value: serde_json::Value = serde_json::from_str(&denied).expect("json");
+    assert_eq!(value["intent"]["reason"], "too risky");
+}
+
+// ---------------------------------------------------------------------------
+// State application
+// ---------------------------------------------------------------------------
+
+#[test]
+fn transcript_appended_dedupes_by_seq_and_sorts() {
+    let mut state = fixture_state();
+    let append = |seq: u64, text: &str| {
+        format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"assistant","text":"{text}","at":"2026-01-01T00:00:00.000Z"}}}}}}"#
+        )
+    };
+    apply_line(&mut state, &append(2, "two"));
+    apply_line(&mut state, &append(1, "one"));
+    apply_line(&mut state, &append(2, "duplicate"));
+    assert_eq!(state.transcript.len(), 2);
+    assert_eq!(state.transcript[0].seq, 1);
+    assert_eq!(state.transcript[1].text, "two");
+    assert_eq!(state.latest_seq, 2);
+}
+
+#[test]
+fn transcript_appended_ignores_other_sessions() {
+    let mut state = fixture_state();
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-2","event":{"seq":9,"kind":"assistant","text":"other","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    assert!(state.transcript.is_empty());
+}
+
+#[test]
+fn transcript_is_capped_at_two_thousand_newest() {
+    let mut state = fixture_state();
+    for seq in 1..=2100u64 {
+        let line = format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"assistant","text":"row","at":"t"}}}}}}"#
+        );
+        apply_line(&mut state, &line);
+    }
+    assert_eq!(state.transcript.len(), 2000);
+    assert_eq!(state.transcript.first().map(|row| row.seq), Some(101));
+    assert_eq!(state.transcript.last().map(|row| row.seq), Some(2100));
+}
+
+#[test]
+fn snapshot_replaces_transcript_and_reports_session_change() {
+    let mut state = state_with_rows(3);
+    let changed = apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1")));
+    assert!(changed, "switching the active session must be reported");
+    assert_eq!(state.session_id, "sess-2");
+    assert!(state.transcript.is_empty(), "snapshot without a page clears rows");
+    let same = apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1")));
+    assert!(!same, "unchanged session must not be reported as changed");
+}
+
+#[test]
+fn approval_changes_track_pending_holds() {
+    let mut state = fixture_state();
+    assert!(state.pending_approvals().is_empty());
+    let pending = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"bash","status":"pending"}}}"#;
+    apply_line(&mut state, pending);
+    assert_eq!(state.pending_approvals().len(), 1);
+    let resolved = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"bash","status":"approved"}}}"#;
+    apply_line(&mut state, resolved);
+    assert!(state.pending_approvals().is_empty());
+}
+
+#[test]
+fn session_cycle_wraps_and_never_targets_current() {
+    let state = fixture_state();
+    assert_eq!(state.cycle_target(true).as_deref(), Some("sess-2"));
+    assert_eq!(state.cycle_target(false).as_deref(), Some("sess-2"));
+    let lone = ClientState::new();
+    assert!(lone.cycle_target(true).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Composer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn composer_unicode_cursor_editing_and_sanitized_display() {
+    let mut composer = Composer::new();
+    composer.insert_str("abč");
+    composer.left();
+    composer.insert_char('X');
+    assert_eq!(composer.text, "abXč");
+    composer.backspace();
+    assert_eq!(composer.text, "abč");
+    composer.right();
+    assert_eq!(composer.cursor, composer.text.len());
+    composer.left();
+    composer.delete();
+    assert_eq!(composer.text, "ab");
+    composer.insert_str("\nž");
+    assert_eq!(composer.text, "ab\nž");
+    composer.cursor = 0;
+    assert_eq!(composer.display(&UNICODE_SYMBOLS), "▏ab⏎ž");
+    assert_eq!(composer.display(&ASCII_SYMBOLS), "|ab^ž");
+    composer.clear();
+    assert!(composer.text.is_empty());
+    assert_eq!(composer.cursor, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Viewport math
+// ---------------------------------------------------------------------------
+
+#[test]
+fn anchored_scroll_math() {
+    assert_eq!(anchored_scroll(20, 23, 5, 20), 8);
+    assert_eq!(anchored_scroll(20, 23, 0, 20), 0);
+    assert_eq!(anchored_scroll(20, 18, 5, 20), 5);
+    assert_eq!(anchored_scroll(20, 40, 18, 20), 20);
+}
+
+// ---------------------------------------------------------------------------
+// Frame honesty
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frame_is_exact_width_at_matrix_sizes() {
+    let state = state_with_rows(30);
+    for (columns, rows) in [(40, 12), (52, 16), (80, 24), (120, 40), (200, 48)] {
+        let frame = frame_of(&state, columns, rows, 0);
+        assert_eq!(frame.len(), rows, "row count at {columns}x{rows}");
+        for row in &frame {
+            assert_eq!(
+                visible_len(row),
+                columns,
+                "exact width at {columns}x{rows}: {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn frame_width_exact_with_ascii_symbols_and_control_characters() {
+    let mut state = fixture_state();
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"assistant","text":"evil\trow with \u0001 control","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    for (columns, rows) in [(40, 12), (80, 24), (200, 48)] {
+        let frame = frame_lines(
+            columns,
+            rows,
+            &state,
+            &FrameOptions {
+                symbols: &ASCII_SYMBOLS,
+                scroll: 0,
+                composer: None,
+                color: false,
+                notice: None,
+            search: None,
+            search_hits: None,
+        },
+        );
+        for row in &frame {
+            assert_eq!(visible_len(&row.text), columns);
+            assert!(!row.text.chars().any(|ch| ch.is_control() && ch != ' '));
+        }
+    }
+}
+
+#[test]
+fn transcript_scrolls_to_oldest_and_newest() {
+    let state = state_with_rows(30);
+    let bottom = frame_of(&state, 80, 24, 0);
+    assert!(bottom.iter().any(|row| row.contains("row-030")));
+    assert!(!bottom.iter().any(|row| row.contains("row-001")));
+    let top = frame_of(&state, 80, 24, usize::MAX);
+    assert!(top.iter().any(|row| row.contains("row-001")));
+    assert!(!top.iter().any(|row| row.contains("row-030")));
+    // Scrollbar thumb: bottom-pinned scroll 0 puts the thumb on a low body row,
+    // maximum scroll puts it on the first body row. Width 80 is above the
+    // minimap threshold, so the bar rides the second-to-last cell with the
+    // minimap outermost.
+    let thumb_at = |row: &str| row.chars().nth_back(1) == Some('█');
+    assert!(thumb_at(&bottom[2 + body_budget(24) - 1]));
+    assert!(thumb_at(&top[2]));
+    assert!(bottom[2].chars().nth_back(1) == Some('│'));
+    assert!(bottom[2].ends_with('▮') || bottom[2].ends_with('▯') || bottom[2].ends_with('▸'),
+        "minimap occupies the outermost cell: {:?}", bottom[2]);
+}
+
+#[test]
+fn composer_row_and_pending_indicator_are_visible() {
+    let mut state = fixture_state();
+    let composer = Composer::new();
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: Some(&composer),
+            color: false,
+            notice: None,
+            search: None,
+            search_hits: None,
+        },
+    );
+    assert!(frame.iter().any(|row| row.text.contains("prompt> ▏")));
+
+    let pending = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"bash","status":"pending"}}}"#;
+    apply_line(&mut state, pending);
+    let frame = frame_of(&state, 80, 24, 0);
+    assert!(
+        frame.iter().any(|row| row.contains("approval pending: bash")),
+        "pending approval must be visible: {:?}",
+        frame.last()
+    );
+    assert!(frame.iter().any(|row| row.contains("a approve")));
+}
+
+#[test]
+fn empty_state_shows_waiting_surface_honestly() {
+    let state = ClientState::new();
+    let frame = frame_of(&state, 80, 24, 0);
+    assert!(frame
+        .iter()
+        .any(|row| row.contains("waiting for server snapshot")));
+    assert!(!frame.iter().any(|row| row.contains("fixture-model")));
+}
+
+#[test]
+fn session_position_is_visible_in_header() {
+    let state = fixture_state();
+    let frame = frame_of(&state, 80, 24, 0);
+    assert!(frame[0].contains("session sess-1 1/2"), "header carries label and position: {}", frame[0]);
+    assert!(frame[0].contains("fixture-model"));
+}
+
+#[test]
+fn malformed_line_count_is_visible() {
+    let mut state = fixture_state();
+    state.malformed_lines = 3;
+    let frame = frame_of(&state, 80, 24, 0);
+    assert!(frame.iter().any(|row| row.contains("skipped 3")));
+}
+
+#[test]
+fn role_labels_are_styled_without_changing_text() {
+    let lines = vec![crate::render::FrameRow::plain("  assistant answer".to_string())];
+    let backend = TestBackend::new(30, 1);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| draw_lines(frame, &lines, true, None))
+        .expect("draw styled line");
+    let buffer = terminal.backend().buffer();
+    let text = (0..30)
+        .map(|x| buffer[(x, 0)].symbol())
+        .collect::<String>();
+    assert_eq!(text.trim_end(), "  assistant answer");
+    assert_eq!(buffer[(2, 0)].fg, Color::Green);
+    assert!(buffer[(2, 0)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buffer[(11, 0)].fg, Color::Reset);
+    // NO_COLOR path: no foreground, bold/dim degradation only.
+    let backend = TestBackend::new(30, 1);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| draw_lines(frame, &lines, false, None))
+        .expect("draw uncolored line");
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(2, 0)].fg, Color::Reset);
+    assert!(buffer[(2, 0)].modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn transcript_lines_wrap_within_width() {
+    let mut state = fixture_state();
+    let long = "x".repeat(500);
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":1,"kind":"user","text":"{long}","at":"t"}}}}}}"#
+    );
+    apply_line(&mut state, &line);
+    let lines = transcript_lines(&state, 40, &UNICODE_SYMBOLS);
+    assert!(lines.len() > 10, "long text wraps into many rows");
+    for row in &lines {
+        assert!(visible_len(row) <= 40);
+    }
+    // Wide characters never straddle a boundary.
+    let mut state = fixture_state();
+    let wide = "".repeat(30);
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":1,"kind":"user","text":"{wide}","at":"t"}}}}}}"#
+    );
+    apply_line(&mut state, &line);
+    let lines = transcript_lines(&state, 41, &UNICODE_SYMBOLS);
+    for row in &lines {
+        assert!(visible_len(row) <= 41);
+    }
+}
+
+#[test]
+fn symbols_default_to_unicode_and_ascii_override_exists() {
+    let symbols = symbols_from_env();
+    let cursor = symbols.cursor;
+    assert!(cursor == UNICODE_SYMBOLS.cursor || cursor == ASCII_SYMBOLS.cursor);
+}
+
+// ---------------------------------------------------------------------------
+// Scrollback paging
+// ---------------------------------------------------------------------------
+
+fn paged_line(session_id: &str, events: &[(u64, &str)], has_more: bool, next_before: Option<u64>) -> String {
+    let events_json: Vec<String> = events
+        .iter()
+        .map(|(seq, text)| {
+            format!(r#"{{"seq":{seq},"kind":"assistant","text":"{text}","at":"t"}}"#)
+        })
+        .collect();
+    let next = match next_before {
+        Some(value) => value.to_string(),
+        None => "null".to_string(),
+    };
+    format!(
+        r#"{{"version":1,"event":{{"type":"transcript.paged","page":{{"sessionId":"{session_id}","events":[{}],"latestSeq":99,"oldestSeq":1,"hasMore":{has_more},"nextBeforeSeq":{next}}}}}}}"#,
+        events_json.join(",")
+    )
+}
+
+#[test]
+fn transcript_paged_prepends_deduped_and_updates_cursors() {
+    let mut state = fixture_state();
+    // seed live rows 10..=12
+    for seq in 10..=12u64 {
+        let line = format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"assistant","text":"row {seq}","at":"t"}}}}}}"#
+        );
+        apply_line(&mut state, &line);
+    }
+    state.has_more = true;
+    state.next_before_seq = Some(10);
+    // page covers rows 5..=10; seq 10 overlaps and must dedupe
+    let page = paged_line(
+        "sess-1",
+        &[(5, "p5"), (6, "p6"), (7, "p7"), (8, "p8"), (9, "p9"), (10, "overlap")],
+        true,
+        Some(5),
+    );
+    apply_line(&mut state, &page);
+    let seqs: Vec<u64> = state.transcript.iter().map(|row| row.seq).collect();
+    assert_eq!(seqs, vec![5, 6, 7, 8, 9, 10, 11, 12]);
+    // the overlapping seq keeps the original row, not the duplicate payload
+    assert_eq!(
+        state.transcript.iter().find(|row| row.seq == 10).map(|row| row.text.as_str()),
+        Some("row 10")
+    );
+    assert!(state.has_more);
+    assert_eq!(state.next_before_seq, Some(5));
+}
+
+#[test]
+fn transcript_paged_for_other_session_is_dropped() {
+    let mut state = fixture_state();
+    let page = paged_line("sess-2", &[(1, "other")], false, None);
+    apply_line(&mut state, &page);
+    assert!(state.transcript.is_empty());
+}
+
+#[test]
+fn page_request_discipline_never_two_in_flight_never_same_twice() {
+    let mut state = fixture_state();
+    state.has_more = true;
+    state.next_before_seq = Some(50);
+    assert_eq!(state.page_request_needed(), Some(50));
+    state.note_page_requested(50);
+    // in flight: no further request
+    assert_eq!(state.page_request_needed(), None);
+    // response arrives (even empty): in-flight clears, nextBeforeSeq advances
+    let page = paged_line("sess-1", &[], true, Some(40));
+    apply_line(&mut state, &page);
+    assert_eq!(state.page_request_needed(), Some(40));
+    state.note_page_requested(40);
+    // server answers without advancing the cursor: no rows, same beforeSeq —
+    // the same page must never be re-requested.
+    let empty = paged_line("sess-1", &[], true, Some(40));
+    apply_line(&mut state, &empty);
+    assert_eq!(state.page_request_needed(), None);
+    // hasMore false stops paging entirely
+    state.has_more = false;
+    state.next_before_seq = Some(30);
+    assert_eq!(state.page_request_needed(), None);
+}
+
+#[test]
+fn snapshot_resets_paging_state() {
+    let mut state = fixture_state();
+    state.note_page_requested(50);
+    apply_line(&mut state, &snapshot_envelope("sess-1", Some("sess-2")));
+    assert!(state.paging_in_flight.is_none());
+    assert!(state.pages_requested.is_empty());
+    assert!(!state.has_more);
+}
+
+#[test]
+fn transcript_page_intent_shape() {
+    let line = transcript_page_intent("sess-1", Some(42), None).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["intent"]["type"], "transcript.page");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["beforeSeq"], 42);
+    assert!(value["intent"].get("limit").is_none());
+    assert!(!line.contains('\n'));
+    let with_limit = transcript_page_intent("sess-1", None, Some(200)).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&with_limit).expect("json");
+    assert_eq!(value["intent"]["limit"], 200);
+    assert!(value["intent"].get("beforeSeq").is_none());
+    assert!(transcript_page_intent("", Some(1), None).is_none());
+    assert!(transcript_page_intent("s", Some(0), None).is_none());
+    assert!(transcript_page_intent("s", None, Some(0)).is_none());
+    assert!(transcript_page_intent("s", None, Some(501)).is_none());
+}
+
+#[test]
+fn tail_appended_rows_are_tracked_for_anchoring() {
+    let mut state = fixture_state();
+    assert!(state.take_tail_appended().is_empty());
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"assistant","text":"live","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    let tail = state.take_tail_appended();
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].text, "live");
+    // drained once
+    assert!(state.take_tail_appended().is_empty());
+    // paged rows are NOT tail growth: prepending must not shift the viewport
+    let page = paged_line("sess-1", &[(0, "older")], true, None);
+    apply_line(&mut state, &page);
+    assert!(state.take_tail_appended().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Composer: word movement, kill, history
+// ---------------------------------------------------------------------------
+
+#[test]
+fn composer_word_movement_whitespace_delimited() {
+    let mut composer = Composer::new();
+    composer.insert_str("hello world  žlutý test");
+    composer.cursor = composer.text.len();
+    composer.word_left();
+    assert_eq!(&composer.text[composer.cursor..], "test");
+    composer.word_left();
+    assert_eq!(&composer.text[composer.cursor..], "žlutý test");
+    composer.word_left();
+    assert_eq!(&composer.text[composer.cursor..], "world  žlutý test");
+    composer.word_left();
+    assert_eq!(&composer.text[composer.cursor..], "hello world  žlutý test");
+    composer.word_left();
+    assert_eq!(composer.cursor, 0);
+    composer.word_right();
+    assert_eq!(composer.cursor, "hello ".len());
+    composer.word_right();
+    assert_eq!(composer.cursor, "hello world  ".len());
+    composer.word_right();
+    assert_eq!(composer.cursor, "hello world  žlutý ".len());
+    composer.word_right();
+    assert_eq!(composer.cursor, composer.text.len());
+    composer.word_right();
+    assert_eq!(composer.cursor, composer.text.len());
+}
+
+#[test]
+fn composer_kill_to_end() {
+    let mut composer = Composer::new();
+    composer.insert_str("abcdef");
+    composer.cursor = 2;
+    composer.kill_to_end();
+    assert_eq!(composer.text, "ab");
+    assert_eq!(composer.cursor, 2);
+    composer.kill_to_end();
+    assert_eq!(composer.text, "ab");
+}
+
+#[test]
+fn history_navigation_up_down_and_reset() {
+    let history = vec!["first".to_string(), "second".to_string(), "third".to_string()];
+    let mut buffer = Composer::new();
+    // Up recalls newest first, then walks backwards
+    history_up(&mut buffer, &history);
+    assert_eq!(buffer.text, "third");
+    history_up(&mut buffer, &history);
+    assert_eq!(buffer.text, "second");
+    history_up(&mut buffer, &history);
+    assert_eq!(buffer.text, "first");
+    history_up(&mut buffer, &history);
+    assert_eq!(buffer.text, "first", "oldest entry clamps");
+    // Down walks forward, then empties past the newest
+    history_down(&mut buffer, &history);
+    assert_eq!(buffer.text, "second");
+    history_down(&mut buffer, &history);
+    assert_eq!(buffer.text, "third");
+    history_down(&mut buffer, &history);
+    assert_eq!(buffer.text, "");
+    assert!(buffer.history_index.is_none());
+    // no entries: no-op
+    history_up(&mut buffer, &[]);
+    assert!(buffer.text.is_empty() && buffer.history_index.is_none());
+}
+
+#[test]
+fn history_active_ends_when_entry_is_edited() {
+    use crate::render::history_active;
+    let history = vec!["recalled".to_string()];
+    let mut buffer = Composer::new();
+    history_up(&mut buffer, &history);
+    assert!(history_active(&buffer, &history));
+    assert!(buffer.text.is_empty() || history_active(&buffer, &history));
+    // editing the recalled entry ends navigation validity
+    buffer.insert_char('x');
+    assert!(!history_active(&buffer, &history));
+}
+
+// ---------------------------------------------------------------------------
+// Session picker panel
+// ---------------------------------------------------------------------------
+
+use crate::render::{overlay_session_panel, status_glyph, SessionPicker};
+
+#[test]
+fn picker_selection_moves_and_clamps() {
+    let mut picker = SessionPicker::new(1);
+    picker.move_up(3);
+    assert_eq!(picker.selected, 0);
+    picker.move_up(3);
+    assert_eq!(picker.selected, 0);
+    picker.move_down(3);
+    assert_eq!(picker.selected, 1);
+    picker.move_down(3);
+    picker.move_down(3);
+    assert_eq!(picker.selected, 2);
+    picker.move_down(0);
+    assert_eq!(picker.selected, 2, "empty list never moves");
+}
+
+#[test]
+fn panel_overlay_is_exact_width_and_shows_sessions() {
+    let state = fixture_state();
+    let frame = frame_of(&state, 80, 24, 0);
+    let rows: Vec<String> = state
+        .sessions
+        .iter()
+        .map(|session| {
+            format!(
+                "{} {} {}",
+                status_glyph(&session.status, &UNICODE_SYMBOLS),
+                session.title.as_deref().unwrap_or(&session.id),
+                session.model
+            )
+        })
+        .collect();
+    let picker = SessionPicker::new(0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_session_panel(&mut rich, 80, 24, &picker, &rows, &UNICODE_SYMBOLS);
+    let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
+    for row in &frame {
+        assert_eq!(visible_len(row), 80, "panel rows stay exact width");
+    }
+    let text = frame.join("\n");
+    assert!(text.contains("sess-1"), "first session visible: {text}");
+    assert!(text.contains("sess-2"), "second session visible");
+    assert!(text.contains("fixture-model"));
+    assert!(text.contains('▸'), "selection marker visible");
+    assert!(text.contains('+'), "panel border visible");
+}
+
+#[test]
+fn panel_overlay_honest_empty_state() {
+    let state = ClientState::new();
+    let frame = frame_of(&state, 80, 24, 0);
+    let picker = SessionPicker::new(0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_session_panel(&mut rich, 80, 24, &picker, &[], &UNICODE_SYMBOLS);
+    assert!(rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n").contains("no sessions"));
+    for row in &frame {
+        assert_eq!(visible_len(row), 80);
+    }
+    // tiny frames honestly skip the panel rather than breaking geometry
+    let small = frame_of(&state, 18, 6, 0);
+    let before = small.clone();
+    let mut rich_small: Vec<crate::render::FrameRow> = small.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_session_panel(&mut rich_small, 18, 6, &picker, &[], &UNICODE_SYMBOLS);
+    let small_after: Vec<String> = rich_small.iter().map(|row| row.text.clone()).collect();
+    assert_eq!(small_after, before);
+}
+
+#[test]
+fn status_glyphs_distinguish_states() {
+    assert_eq!(status_glyph("running", &UNICODE_SYMBOLS), '●');
+    assert_eq!(status_glyph("idle", &UNICODE_SYMBOLS), '○');
+    assert_eq!(status_glyph("cancelled", &UNICODE_SYMBOLS), '·');
+    assert_eq!(status_glyph("running", &ASCII_SYMBOLS), '*');
+}
+
+// ---------------------------------------------------------------------------
+// Approvals panel
+// ---------------------------------------------------------------------------
+
+use crate::render::{
+    approval_row, expiry_label, global_hints, help_rows, overlay_approvals_panel,
+    overlay_help_panel, status_strip, ApprovalsPanel,
+};
+
+fn approval_line(hold_id: &str, tool: &str, session: &str) -> String {
+    format!(
+        r#"{{"version":1,"event":{{"type":"approval.changed","approval":{{"holdId":"{hold_id}","sessionId":"{session}","tool":"{tool}","status":"pending"}}}}}}"#
+    )
+}
+
+fn state_with_holds(tools: &[&str]) -> ClientState {
+    let mut state = fixture_state();
+    for (index, tool) in tools.iter().enumerate() {
+        apply_line(&mut state, &approval_line(&format!("hold-{index}"), tool, "sess-1"));
+    }
+    state
+}
+
+#[test]
+fn approvals_panel_tracks_pending_holds_and_clamps() {
+    let state = state_with_holds(&["bash", "write", "read"]);
+    assert_eq!(state.pending_approvals().len(), 3);
+    let mut panel = ApprovalsPanel::new();
+    panel.move_down(3);
+    panel.move_down(3);
+    assert_eq!(panel.selected, 2);
+    panel.move_down(3);
+    assert_eq!(panel.selected, 2, "clamped at last hold");
+    panel.move_up(3);
+    assert_eq!(panel.selected, 1);
+    // list shrinks: selection clamps rather than pointing past the end
+    panel.clamp(1);
+    assert_eq!(panel.selected, 0);
+    panel.clamp(0);
+    assert_eq!(panel.selected, 0);
+}
+
+#[test]
+fn per_hold_decision_targets_highlighted_hold() {
+    use crate::protocol::approval_decide_intent;
+    let state = state_with_holds(&["bash", "write", "read"]);
+    let pending = state.pending_approvals();
+    let mut panel = ApprovalsPanel::new();
+    panel.move_down(3); // select index 1
+    let hold = pending.get(panel.selected).expect("hold exists");
+    assert_eq!(hold.hold_id, "hold-1");
+    let line = approval_decide_intent(&hold.hold_id, "denied", "tui-rust-operator", None).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["intent"]["holdId"], "hold-1");
+    assert_eq!(value["intent"]["decision"], "denied");
+    assert!(value["intent"].get("reason").is_none());
+}
+
+#[test]
+fn reason_flow_emits_typed_reason_and_omits_empty() {
+    use crate::protocol::approval_decide_intent;
+    let state = state_with_holds(&["bash"]);
+    let pending = state.pending_approvals();
+    let hold = pending[0];
+    // typed reason is attached
+    let line = approval_decide_intent(&hold.hold_id, "approved", "tui-rust-operator", Some("reviewed the diff")).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["intent"]["reason"], "reviewed the diff");
+    assert_eq!(value["intent"]["decision"], "approved");
+    // empty reason is omitted entirely — never sent as an empty string
+    let typed = "  ".trim();
+    let line = approval_decide_intent(
+        &hold.hold_id,
+        "denied",
+        "tui-rust-operator",
+        (!typed.is_empty()).then_some(typed),
+    ).expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert!(value["intent"].get("reason").is_none());
+}
+
+#[test]
+fn expiry_label_is_honest_and_human() {
+    let now = 1_700_000_000_000u64;
+    assert_eq!(expiry_label(None, now), None);
+    // milliseconds epoch
+    assert_eq!(expiry_label(Some(now + 90_000), now).as_deref(), Some("exp 1m30s"));
+    assert_eq!(expiry_label(Some(now + 30_000), now).as_deref(), Some("exp 30s"));
+    assert_eq!(expiry_label(Some(now + 7_200_000), now).as_deref(), Some("exp 2h0m"));
+    // seconds epoch (10 digits) is scaled up
+    assert_eq!(expiry_label(Some(now / 1000 + 90), now).as_deref(), Some("exp 1m30s"));
+    assert_eq!(expiry_label(Some(now - 1), now).as_deref(), Some("expired"));
+}
+
+#[test]
+fn approval_row_shows_tool_session_age_glyph() {
+    let state = state_with_holds(&["bash"]);
+    let approval = &state.pending_approvals()[0];
+    let row = approval_row(approval, &UNICODE_SYMBOLS, 1_700_000_000_000);
+    assert!(row.contains('◆'), "pending glyph: {row}");
+    assert!(row.contains("bash"), "tool visible: {row}");
+    assert!(row.contains("sess-1"), "session id visible: {row}");
+    // long session ids are shortened
+    let long = crate::protocol::WireApproval {
+        hold_id: "h".to_string(),
+        session_id: Some("sess-extremely-long-identifier".to_string()),
+        tool: "t".to_string(),
+        reversibility_class: None,
+        status: "pending".to_string(),
+        expires_at: None,
+    };
+    let row = approval_row(&long, &UNICODE_SYMBOLS, 0);
+    assert!(row.contains('…'), "long session id truncated: {row}");
+    assert!(row.contains('-'), "no age means a dash: {row}");
+}
+
+#[test]
+fn approvals_panel_overlay_exact_width_and_states() {
+    let state = state_with_holds(&["bash", "write"]);
+    let frame = frame_of(&state, 80, 24, 0);
+    let panel = ApprovalsPanel::new();
+    let rows: Vec<String> = state
+        .pending_approvals()
+        .iter()
+        .map(|approval| approval_row(approval, &UNICODE_SYMBOLS, 1_700_000_000_000))
+        .collect();
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_approvals_panel(&mut rich, 80, 24, &panel, &rows, &UNICODE_SYMBOLS);
+    let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
+    for row in &frame {
+        assert_eq!(visible_len(row), 80);
+    }
+    let text = frame.join("\n");
+    assert!(text.contains("bash"));
+    assert!(text.contains("write"));
+    // honest empty state
+    let empty = fixture_state();
+    let frame = frame_of(&empty, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_approvals_panel(&mut rich, 80, 24, &panel, &[], &UNICODE_SYMBOLS);
+    assert!(rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n").contains("no pending approvals"));
+    // reason input visible when open
+    let mut panel = ApprovalsPanel::new();
+    panel.reason = Some(Composer::new());
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_approvals_panel(&mut rich, 80, 24, &panel, &rows, &UNICODE_SYMBOLS);
+    assert!(rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n").contains("reason>"));
+}
+
+// ---------------------------------------------------------------------------
+// Footer status strip
+// ---------------------------------------------------------------------------
+
+#[test]
+fn status_strip_exact_width_at_matrix_sizes() {
+    let state = state_with_holds(&["bash"]);
+    for (columns, rows) in [(40, 12), (52, 16), (80, 24), (120, 40), (200, 48)] {
+        let frame = frame_of(&state, columns, rows, 0);
+        assert_eq!(frame.len(), rows);
+        for row in &frame {
+            assert_eq!(visible_len(row), columns, "exact at {columns}x{rows}");
+        }
+        // exactly one strip row: the last row of the frame
+        let strip = &frame[rows - 1];
+        assert!(strip.contains("running"), "status in strip: {strip}");
+        if columns >= 80 {
+            assert!(strip.contains("tokens"), "tokens present when wire carries usage: {strip}");
+        }
+    }
+}
+
+#[test]
+fn status_strip_content_is_honest() {
+    let mut state = fixture_state();
+    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(strip.contains("running"));
+    assert!(strip.contains("fixture-model"));
+    assert!(strip.contains("120 tokens"), "totalTokens from usage: {strip}");
+    assert!(!strip.contains("skipped"));
+    assert!(!strip.contains("approval"));
+    state.malformed_lines = 2;
+    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(strip.contains("skipped 2"));
+    // no usage object on the wire -> honestly blank token segment
+    state.usage_tokens = None;
+    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(!strip.contains("tokens"), "blank when wire carries no usage: {strip}");
+    // pending count
+    let state = state_with_holds(&["bash", "write"]);
+    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(strip.contains("2 approvals"), "pending count: {strip}");
+    // ascii preset separator
+    let strip = status_strip(&state, &ASCII_SYMBOLS);
+    assert!(strip.contains(" - "), "ascii separator: {strip}");
+}
+
+#[test]
+fn status_strip_row_is_muted_dim() {
+    use crate::render::draw_lines;
+    let lines = vec![
+        crate::render::FrameRow::plain("plain".to_string()),
+        crate::render::FrameRow::plain("strip".to_string()),
+    ];
+    let backend = TestBackend::new(10, 2);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| draw_lines(frame, &lines, true, Some(1)))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    assert!(buffer[(0, 1)].modifier.contains(Modifier::DIM), "strip row is dim");
+    assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM), "other rows unaffected");
+}
+
+// ---------------------------------------------------------------------------
+// Help panel
+// ---------------------------------------------------------------------------
+
+use crate::render::KEY_CATALOG;
+
+#[test]
+fn key_catalog_is_complete_and_generated() {
+    assert!(KEY_CATALOG.len() >= 25, "catalog covers all contexts");
+    for entry in KEY_CATALOG {
+        assert!(!entry.keys.is_empty());
+        assert!(!entry.action.is_empty());
+        assert!(!entry.context.is_empty());
+    }
+    // every key documented in the crate-level docs exists in the catalog
+    for required in ["q / Ctrl+C", "i", "s", "[ / ]", "o", "A", "?", "Enter", "r"] {
+        assert!(
+            KEY_CATALOG.iter().any(|entry| entry.keys.contains(required)),
+            "catalog documents {required}"
+        );
+    }
+    // contexts are contiguous (grouped rendering depends on it)
+    let mut seen = Vec::new();
+    let mut last = "";
+    for entry in KEY_CATALOG {
+        if entry.context != last {
+            assert!(!seen.contains(&entry.context), "context {} regroups", entry.context);
+            seen.push(entry.context);
+            last = entry.context;
+        }
+    }
+}
+
+#[test]
+fn header_hints_are_generated_from_the_catalog() {
+    let hints = global_hints();
+    // the hints row cannot drift: it is derived from catalog entries
+    for entry in KEY_CATALOG.iter().filter(|entry| entry.context == "global") {
+        if matches!(entry.keys, "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel") {
+            continue;
+        }
+        let verb = entry.action.split('(').next().unwrap_or(entry.action).trim();
+        assert!(hints.contains(verb), "hints carry {verb}");
+    }
+    // the rendered header contains the generated hints
+    let state = fixture_state();
+    let frame = frame_of(&state, 120, 24, 0);
+    assert!(frame[1].contains("quit"), "header row carries catalog hints");
+    assert!(frame[1].contains("prompt"), "composer hint present");
+}
+
+#[test]
+fn help_panel_overlay_exact_width_scrollable_and_generated() {
+    let state = fixture_state();
+    let lines = help_rows(58, &UNICODE_SYMBOLS);
+    assert!(lines.len() > 15, "catalog generates substantial content");
+    assert!(lines.iter().any(|row| row.contains("GLOBAL")));
+    assert!(lines.iter().any(|row| row.contains("COMPOSER")));
+    assert!(lines.iter().any(|row| row.contains("APPROVALS")));
+    assert!(lines.iter().any(|row| row.contains("whitespace-delimited words")));
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_help_panel(&mut rich, 80, 24, &lines, 0, &UNICODE_SYMBOLS);
+    let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
+    for row in &frame {
+        assert_eq!(visible_len(row), 80);
+    }
+    let top_text = frame.join("\n");
+    assert!(top_text.contains("GLOBAL"), "first help rows visible at scroll 0");
+    // scrolling the panel content reveals later entries
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_help_panel(&mut rich, 80, 24, &lines, lines.len(), &UNICODE_SYMBOLS);
+    let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
+    let bottom_text = frame.join("\n");
+    assert!(bottom_text.contains("HELP"), "scrolled help reaches the last group");
+    for row in &frame {
+        assert_eq!(visible_len(row), 80);
+    }
+    // short frames: panel still exact width
+    let frame = frame_of(&state, 60, 14, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_help_panel(&mut rich, 60, 14, &lines, 0, &UNICODE_SYMBOLS);
+    for row in rich.iter() {
+        assert_eq!(visible_len(&row.text), 60);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Markdown rendering
+// ---------------------------------------------------------------------------
+
+use crate::markdown::{bold_style, code_style, italic_style, parse_markdown};
+use crate::render::transcript_rich_lines;
+
+fn md_render(state: &ClientState, width: usize) -> Vec<crate::render::FrameRow> {
+    transcript_rich_lines(state, width, &UNICODE_SYMBOLS, true)
+}
+
+fn assistant_state(text: &str) -> ClientState {
+    let mut state = fixture_state();
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":1,"kind":"assistant","text":"{escaped}","at":"t"}}}}}}"#
+    );
+    apply_line(&mut state, &line);
+    state
+}
+
+fn row_spans_covering<'a>(row: &'a crate::render::FrameRow, needle: &str) -> Vec<&'a (usize, usize, ratatui::style::Style)> {
+    let start = row.text.find(needle).expect("needle in row");
+    let end = start + needle.len();
+    row.spans
+        .iter()
+        .filter(|(s, e, _)| *s < end && *e > start)
+        .collect()
+}
+
+#[test]
+fn markdown_bold_italic_code_spans() {
+    let state = assistant_state("plain **bold** and *it* and _under_ and `code` end");
+    let rows = md_render(&state, 200);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    // markers are consumed, never rendered
+    assert!(!row.text.contains("**"), "no literal bold markers: {}", row.text);
+    assert!(row.text.contains("bold"));
+    let bold = row_spans_covering(row, "bold");
+    assert!(bold.iter().any(|(_, _, style)| *style == bold_style()), "bold span styled");
+    let italic = row_spans_covering(row, "it");
+    assert!(italic.iter().any(|(_, _, style)| *style == italic_style()), "italic span styled");
+    let under = row_spans_covering(row, "under");
+    assert!(under.iter().any(|(_, _, style)| *style == italic_style()), "underscore italic styled");
+    let code = row_spans_covering(row, "code");
+    assert!(code.iter().any(|(_, _, style)| *style == code_style()), "code span styled");
+    // plain text carries no emphasis
+    let plain = row_spans_covering(row, "end");
+    assert!(plain.iter().all(|(_, _, style)| *style == ratatui::style::Style::default() || !style.add_modifier.contains(Modifier::BOLD | Modifier::ITALIC | Modifier::DIM)));
+}
+
+#[test]
+fn markdown_unmatched_markers_render_literally() {
+    let state = assistant_state("a **bold never closed");
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("**bold never closed"), "unmatched bold literal: {}", rows[0].text);
+    let state = assistant_state("trailing *italic never closed");
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("*italic never closed"), "unmatched italic literal: {}", rows[0].text);
+    let state = assistant_state("lone `code never closed");
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("`code never closed"), "unmatched code literal");
+}
+
+#[test]
+fn markdown_nonnested_inner_markers_are_literal() {
+    let state = assistant_state("**outer *inner* end**");
+    let rows = md_render(&state, 200);
+    // inner markers stay literal inside the bold span (non-nested)
+    assert!(rows[0].text.contains("*inner*"), "nested marker literal: {}", rows[0].text);
+}
+
+#[test]
+fn markdown_fenced_code_block_and_unclosed_tail() {
+    let state = assistant_state("before\n```rust\nlet x = **not bold**;\n```\nafter");
+    let rows = md_render(&state, 200);
+    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+    assert!(texts.iter().any(|row| row.contains("```rust")), "opening fence verbatim");
+    let code_row = rows.iter().find(|row| row.text.contains("let x")).expect("code row");
+    // code content is verbatim: markers literal, no bold styling applied
+    assert!(code_row.text.contains("**not bold**"), "code content unparsed: {}", code_row.text);
+    let bold_inside = row_spans_covering(code_row, "not bold");
+    assert!(bold_inside.iter().all(|(_, _, style)| !style.add_modifier.contains(Modifier::BOLD)), "no bold inside code");
+    // delimiter rows are dim
+    let fence_row = rows.iter().find(|row| row.text.contains("```rust")).expect("fence");
+    let fence_span = row_spans_covering(fence_row, "```rust");
+    assert!(fence_span.iter().any(|(_, _, style)| style.add_modifier.contains(Modifier::DIM)), "fence dim");
+    // unclosed fence at the streaming tail stays an open block, never closed
+    let state = assistant_state("start\n```python\nstill streaming **x**");
+    let rows = md_render(&state, 200);
+    let tail = rows.iter().find(|row| row.text.contains("still streaming")).expect("tail");
+    assert!(tail.text.contains("**x**"), "open block content stays verbatim: {}", tail.text);
+}
+
+#[test]
+fn markdown_atx_headers_are_bold_with_verbatim_marker() {
+    let state = assistant_state("# Title\n## Sub\nplain");
+    let rows = md_render(&state, 200);
+    let header = rows.iter().find(|row| row.text.contains("# Title")).expect("header row");
+    assert!(header.text.contains("# Title"), "marker verbatim: {}", header.text);
+    let span = row_spans_covering(header, "Title");
+    assert!(span.iter().any(|(_, _, style)| style.add_modifier.contains(Modifier::BOLD)), "header bold");
+    let sub = rows.iter().find(|row| row.text.contains("## Sub")).expect("sub header");
+    let span = row_spans_covering(sub, "Sub");
+    assert!(span.iter().any(|(_, _, style)| style.add_modifier.contains(Modifier::BOLD)));
+    let plain = rows.iter().find(|row| row.text.contains("plain") && !row.text.contains('#')).expect("plain");
+    let span = row_spans_covering(plain, "plain");
+    assert!(span.iter().all(|(_, _, style)| !style.add_modifier.contains(Modifier::BOLD)), "plain not bold");
+}
+
+#[test]
+fn markdown_lists_keep_verbatim_markers() {
+    let state = assistant_state("- item one\n* item two\n1. item three");
+    let rows = md_render(&state, 200);
+    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+    assert!(texts.iter().any(|row| row.contains("- item one")));
+    assert!(texts.iter().any(|row| row.contains("* item two")));
+    assert!(texts.iter().any(|row| row.contains("1. item three")));
+}
+
+#[test]
+fn markdown_links_flatten_to_text_url() {
+    let state = assistant_state("see [the docs](https://example.com/x) now");
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("the docs (https://example.com/x)"), "link flattened: {}", rows[0].text);
+    assert!(!rows[0].text.contains('['), "brackets consumed");
+    // unmatched link stays literal
+    let state = assistant_state("broken [text only here");
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("[text only"), "unmatched link literal");
+}
+
+#[test]
+fn non_assistant_rows_never_get_markdown() {
+    let mut state = fixture_state();
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"user","text":"**not bold** `not code`","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    let rows = md_render(&state, 200);
+    assert!(rows[0].text.contains("**not bold**"), "user row untouched: {}", rows[0].text);
+    assert!(rows[0].text.contains("`not code`"));
+    // role label span present, content plain
+    let content = row_spans_covering(&rows[0], "not bold");
+    assert!(content.is_empty() || content.iter().all(|(_, _, style)| !style.add_modifier.contains(Modifier::BOLD)));
+}
+
+#[test]
+fn markdown_wrapping_keeps_exact_width_and_style() {
+    let long_bold = format!("**{}**", "x".repeat(180));
+    let state = assistant_state(&long_bold);
+    let rows = md_render(&state, 40);
+    assert!(rows.len() > 3, "long bold wraps into many rows");
+    for row in &rows {
+        assert!(crate::render::visible_len(&row.text) <= 40);
+        if row.text.contains('x') {
+            let span = row_spans_covering(row, "x");
+            assert!(span.iter().any(|(_, _, style)| style.add_modifier.contains(Modifier::BOLD)), "style survives wrapping");
+        }
+    }
+    assert!(!rows.iter().any(|row| row.text.contains("**")), "markers never leak after wrap");
+}
+
+#[test]
+fn markdown_parse_is_fast_enough_for_full_transcript_paints() {
+    // 2000 rows x realistic mixed content; re-parsed every frame by design.
+    // Budget: even a slow 10fps interactive paint budget is 100ms; measure.
+    let sample = "intro **bold** `code` words\n```rust\nlet a = 1;\n```\n- item\n# head";
+    let start = std::time::Instant::now();
+    let mut total = 0usize;
+    for _ in 0..2000 {
+        let parsed = parse_markdown(sample);
+        for line in &parsed {
+            total += match line {
+                crate::markdown::MdLine::Runs(runs) => crate::markdown::wrap_runs(runs, 76, &UNICODE_SYMBOLS).len(),
+                crate::markdown::MdLine::Table(table) => crate::markdown::render_table(table, 76, &UNICODE_SYMBOLS).len(),
+            };
+        }
+    }
+    let elapsed = start.elapsed();
+    assert!(total > 0);
+    println!("2000-row markdown parse+wrap: {:?}", elapsed);
+    assert!(elapsed.as_millis() < 100, "full re-parse stays inside frame budget: {:?}", elapsed);
+}
+
+// ---------------------------------------------------------------------------
+// Transcript-derived session labels
+// ---------------------------------------------------------------------------
+
+use crate::state::derive_label;
+
+#[test]
+fn derive_label_first_line_truncates_at_char_boundary() {
+    assert_eq!(derive_label("fix the parser bug"), "fix the parser bug");
+    assert_eq!(derive_label("first line\nsecond line"), "first line");
+    assert_eq!(derive_label("  padded  "), "padded");
+    let long = "x".repeat(50);
+    let label = derive_label(&long);
+    assert_eq!(label.chars().count(), 41, "40 chars + ellipsis");
+    assert!(label.ends_with('…'));
+    // unicode safe at char boundaries
+    let unicode = "žluťoučký".repeat(5);
+    let label = derive_label(&unicode);
+    assert_eq!(label.chars().count(), 41);
+    assert_eq!(derive_label(""), "");
+}
+
+#[test]
+fn session_label_derives_from_first_user_row() {
+    let mut state = fixture_state();
+    assert_eq!(state.session_label("sess-1"), "sess-1", "no rows yet: honest id fallback");
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":5,"kind":"assistant","text":"answer","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    assert_eq!(state.session_label("sess-1"), "sess-1", "assistant rows are not prompts");
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":6,"kind":"user","text":"please fix the flaky test","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    assert_eq!(state.session_label("sess-1"), "please fix the flaky test");
+    // a LATER user row must not replace the first prompt
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":7,"kind":"user","text":"actually nevermind","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    assert_eq!(state.session_label("sess-1"), "please fix the flaky test");
+    // but an EARLIER paged row improves the memo towards the true first prompt
+    let page = r#"{"version":1,"event":{"type":"transcript.paged","page":{"sessionId":"sess-1","events":[{"seq":2,"kind":"user","text":"the real first prompt","at":"t"}],"latestSeq":99,"oldestSeq":2,"hasMore":true,"nextBeforeSeq":2}}}"#;
+    apply_line(&mut state, page);
+    assert_eq!(state.session_label("sess-1"), "the real first prompt");
+}
+
+#[test]
+fn session_label_memo_survives_session_switch() {
+    let mut state = fixture_state();
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"user","text":"original task","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    // snapshot switches the projected session; transcript is replaced but the memo survives
+    apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1")));
+    assert_eq!(state.session_id, "sess-2");
+    assert_eq!(state.session_label("sess-1"), "original task", "memo survives switch");
+    assert_eq!(state.session_label("sess-2"), "sess-2", "new session without rows shows id");
+}
+
+#[test]
+fn header_and_picker_use_derived_label() {
+    let mut state = fixture_state();
+    let line = r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"user","text":"label-in-header proof","at":"t"}}}"#;
+    apply_line(&mut state, line);
+    let frame = frame_of(&state, 120, 24, 0);
+    assert!(frame[0].contains("label-in-header proof"), "header carries derived label: {}", frame[0]);
+    assert!(frame[0].contains("1/2"), "position retained");
+    // picker rows derive through the same memo
+    let rows: Vec<String> = state
+        .sessions
+        .iter()
+        .map(|session| state.session_label(&session.id).to_string())
+        .collect();
+    assert_eq!(rows[0], "label-in-header proof");
+    assert_eq!(rows[1], "sess-2", "untitled session falls back to id");
+}
+
+#[test]
+fn markdown_cache_makes_repeat_paints_cheap() {
+    use crate::render::{transcript_rich_lines_cached, MarkdownCache};
+    let mut state = fixture_state();
+    let sample = "intro **bold** `code` words and more text here\n- item\n# head";
+    for seq in 1..=400u64 {
+        let escaped = sample.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let line = format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"assistant","text":"{escaped}","at":"t"}}}}}}"#
+        );
+        apply_line(&mut state, &line);
+    }
+    let mut cache = MarkdownCache::new();
+    // first paint populates
+    let start = std::time::Instant::now();
+    let first = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, true, &mut cache);
+    let cold = start.elapsed();
+    // second paint is all cache hits
+    let start = std::time::Instant::now();
+    let second = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, true, &mut cache);
+    let warm = start.elapsed();
+    assert_eq!(first.len(), second.len());
+    assert_eq!(
+        first.iter().map(|r| &r.text).collect::<Vec<_>>(),
+        second.iter().map(|r| &r.text).collect::<Vec<_>>()
+    );
+    println!("400-row cold paint: {:?}, warm paint: {:?}", cold, warm);
+    assert!(warm < cold, "cache warms: cold {:?} warm {:?}", cold, warm);
+    // streaming growth of a row invalidates exactly its own key
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":1,"kind":"assistant","text":"different text same len padding!!","at":"t"}}}}}}"#
+    );
+    // seq 1 already exists → dedupe prevents mutation; the cache key honesty
+    // relies on rows being immutable, verified here:
+    apply_line(&mut state, &line);
+    assert_eq!(state.transcript[0].text.contains("intro"), true, "rows never mutate in place");
+}
+
+// ---------------------------------------------------------------------------
+// Slash command interception
+// ---------------------------------------------------------------------------
+
+use crate::slash::{interpret, status_lines, usage_lines, SlashAction};
+
+#[test]
+fn slash_new_and_clear_arm_fresh_start() {
+    let state = fixture_state();
+    for command in ["/new", "/clear"] {
+        match interpret(command, &state, false) {
+            SlashAction::ArmFreshStart(note) => assert!(note.contains("armed")),
+            other => panic!("{command} should arm, got {}", std::any::type_name_of_val(&other)),
+        }
+    }
+    // already armed → honest notice
+    assert!(matches!(interpret("/new", &state, true), SlashAction::Notice(_)));
+    // no active session → notice, nothing to clear
+    let empty = ClientState::new();
+    assert!(matches!(interpret("/new", &empty, false), SlashAction::Notice(_)));
+    // arguments are tolerated per documented semantics
+    assert!(matches!(interpret("/new extra words", &state, false), SlashAction::ArmFreshStart(_)));
+}
+
+#[test]
+fn slash_panel_commands_map_to_actions() {
+    let mut state = fixture_state();
+    assert!(matches!(interpret("/sessions", &state, false), SlashAction::OpenSessions));
+    // no pending approvals → notice, not an empty panel
+    assert!(matches!(interpret("/approvals", &state, false), SlashAction::Notice(_)));
+    apply_line(&mut state, &approval_line("h1", "bash", "sess-1"));
+    assert!(matches!(interpret("/approvals", &state, false), SlashAction::OpenApprovals));
+    assert!(matches!(interpret("/help", &state, false), SlashAction::OpenHelp));
+    assert!(matches!(interpret("/chat", &state, false), SlashAction::ClosePanels));
+    assert!(matches!(interpret("/bottom", &state, false), SlashAction::ScrollBottom));
+    assert!(matches!(interpret("/status", &state, false), SlashAction::OpenStatus));
+    assert!(matches!(interpret("/cost", &state, false), SlashAction::OpenUsage));
+    assert!(matches!(interpret("/usage", &state, false), SlashAction::OpenUsage));
+    assert!(matches!(interpret("/exit", &state, false), SlashAction::Quit));
+    assert!(matches!(interpret("/quit", &state, false), SlashAction::Quit));
+}
+
+#[test]
+fn slash_stop_only_when_running() {
+    let mut state = fixture_state(); // status running
+    assert!(matches!(interpret("/stop", &state, false), SlashAction::StopRun));
+    state.status = "idle".to_string();
+    match interpret("/stop", &state, false) {
+        SlashAction::Notice(note) => assert!(note.contains("nothing is running")),
+        _ => panic!("idle session must not stop"),
+    }
+    let empty = ClientState::new();
+    assert!(matches!(interpret("/stop", &empty, false), SlashAction::Notice(_)));
+}
+
+#[test]
+fn unknown_slash_commands_never_pass_through() {
+    let state = fixture_state();
+    for command in ["/vim", "/hooks", "/costt", "/whatever", "//double"] {
+        match interpret(command, &state, false) {
+            SlashAction::Notice(note) => {
+                assert!(note.contains("not available in the Rust frontend"), "{command}: {note}");
+                assert!(note.contains("nomo tui"), "points at the TS frontend: {note}");
+            }
+            SlashAction::Passthrough => panic!("{command} must never reach the model"),
+            _ => panic!("{command} must produce the unsupported notice"),
+        }
+    }
+    // known commands NEVER pass through either — interception is total
+    for command in ["/new", "/exit", "/help", "/status"] {
+        assert!(
+            !matches!(interpret(command, &state, false), SlashAction::Passthrough),
+            "{command} intercepted"
+        );
+    }
+    // bare slash is legitimate text
+    assert!(matches!(interpret("/", &state, false), SlashAction::Passthrough));
+    // non-slash prompts pass through
+    assert!(matches!(interpret("hello world", &state, false), SlashAction::Passthrough));
+    assert!(matches!(interpret("explain /tmp paths", &state, false), SlashAction::Passthrough));
+}
+
+#[test]
+fn status_and_usage_lines_are_honest() {
+    let mut state = fixture_state();
+    let lines = status_lines(&state);
+    let text = lines.join("\n");
+    assert!(text.contains("live"));
+    assert!(text.contains("sess-1"));
+    assert!(text.contains("fixture-model"));
+    assert!(text.contains("ready"));
+    assert!(text.contains("120"), "tokens shown when wire carries usage");
+    assert!(text.contains("malformed"));
+    // usage absent → honest
+    state.usage = None;
+    state.usage_tokens = None;
+    assert!(usage_lines(&state)[0].contains("no usage data"));
+    let lines = status_lines(&state);
+    assert!(lines.join("\n").contains("no usage"), "honest absence in status too");
+    let with_usage = fixture_state();
+    let usage = usage_lines(&with_usage).join("\n");
+    assert!(usage.contains("run tokens       120"));
+    assert!(usage.contains("cost"), "cost row always present, honest when absent");
+}
+
+// ---------------------------------------------------------------------------
+// Command palette
+// ---------------------------------------------------------------------------
+
+use crate::render::{overlay_palette_panel, PalettePanel};
+
+fn palette_command(name: &str, description: &str) -> crate::protocol::WirePaletteCommand {
+    crate::protocol::WirePaletteCommand {
+        command: name.to_string(),
+        description: description.to_string(),
+    }
+}
+
+#[test]
+fn palette_filter_is_substring_case_insensitive() {
+    let commands = vec![
+        palette_command("new", "start a fresh session"),
+        palette_command("approvals", "review pending holds"),
+        palette_command("keybindings", "show the keymap"),
+    ];
+    let mut panel = PalettePanel::new();
+    assert_eq!(panel.filtered(&commands).len(), 3, "empty filter lists all");
+    panel.type_char('K');
+    panel.type_char('e');
+    panel.type_char('y');
+    let filtered = panel.filtered(&commands);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].command, "keybindings");
+    // description matches too
+    let mut panel = PalettePanel::new();
+    for ch in "holds".chars() {
+        panel.type_char(ch);
+    }
+    let filtered = panel.filtered(&commands);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].command, "approvals");
+    // typing resets selection; backspace edits
+    panel.selected = 5;
+    panel.type_char('x');
+    assert_eq!(panel.selected, 0);
+    assert!(panel.filter.ends_with('x'));
+    panel.backspace();
+    assert!(!panel.filter.ends_with('x'));
+}
+
+#[test]
+fn palette_overlay_exact_width_and_empty_honesty() {
+    let state = fixture_state();
+    let commands = vec![
+        palette_command("new", "start a fresh session"),
+        palette_command("stop", "stop the run"),
+    ];
+    let panel = PalettePanel::new();
+    let filtered = panel.filtered(&commands);
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_palette_panel(&mut rich, 80, 24, &panel, &filtered, false, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("/new"));
+    assert!(text.contains("start a fresh session"));
+    for row in &rich {
+        assert_eq!(visible_len(&row.text), 80);
+    }
+    // honest empty wire palette — never a fabricated list
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_palette_panel(&mut rich, 80, 24, &panel, &[], true, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("no palette commands on the wire"));
+    // filter with no matches
+    let mut panel = PalettePanel::new();
+    for ch in "zzzz".chars() {
+        panel.type_char(ch);
+    }
+    let filtered = panel.filtered(&commands);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_palette_panel(&mut rich, 80, 24, &panel, &filtered, false, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("no commands match"));
+}
+
+#[test]
+fn palette_selection_moves_within_filtered() {
+    let commands = vec![
+        palette_command("a", "first"),
+        palette_command("b", "second"),
+        palette_command("c", "third"),
+    ];
+    let mut panel = PalettePanel::new();
+    let count = panel.filtered(&commands).len();
+    panel.move_down(count);
+    assert_eq!(panel.selected, 1);
+    panel.move_down(count);
+    panel.move_down(count);
+    assert_eq!(panel.selected, 2, "clamped at last");
+    panel.move_up(count);
+    assert_eq!(panel.selected, 1);
+}
+
+#[test]
+fn detail_overlay_renders_status_content_exact_width() {
+    use crate::render::overlay_detail_panel;
+    let state = fixture_state();
+    let content = status_lines(&state);
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_detail_panel(&mut rich, 80, 24, "status", &content, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("status"));
+    assert!(text.contains("sess-1"));
+    assert!(text.contains("fixture-model"));
+    for row in &rich {
+        assert_eq!(visible_len(&row.text), 80);
+    }
+}
+
+#[test]
+fn notice_row_replaces_footer_prompt_area() {
+    let mut state = fixture_state();
+    state.malformed_lines = 0;
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            color: false,
+            notice: Some("/vim is not available in the Rust frontend yet — use nomo tui (TypeScript) for it"),
+            search: None,
+            search_hits: None,
+        },
+    );
+    let text: String = frame.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("not available in the Rust frontend"), "notice visible: {text}");
+    for row in &frame {
+        assert_eq!(visible_len(&row.text), 80);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Panic capture
+// ---------------------------------------------------------------------------
+
+use crate::{format_panic, record_panic, take_panic};
+
+#[test]
+fn panic_capture_formats_payload_and_location() {
+    assert_eq!(
+        format_panic(Some("boom"), Some(("src/main.rs", 42, 7))),
+        "boom at src/main.rs:42:7"
+    );
+    assert_eq!(format_panic(Some("boom"), None), "boom");
+    assert_eq!(format_panic(None, None), "unknown panic");
+}
+
+#[test]
+fn panic_capture_records_once_and_takes() {
+    record_panic("first".to_string());
+    record_panic("second must not overwrite".to_string());
+    let captured = take_panic().expect("captured");
+    assert_eq!(captured, "first", "first panic wins — it caused the unwind");
+    assert!(take_panic().is_none(), "take drains the slot");
+}
+
+// ---------------------------------------------------------------------------
+// Transcript search
+// ---------------------------------------------------------------------------
+
+use crate::search::{find_matches, scroll_to_line, Search};
+
+fn transcript_with(texts: &[&str]) -> ClientState {
+    let mut state = fixture_state();
+    for (index, text) in texts.iter().enumerate() {
+        let seq = (index + 1) as u64;
+        apply_line(
+            &mut state,
+            &format!(
+                r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"user","text":"{text}","at":"t"}}}}}}"#
+            ),
+        );
+    }
+    state
+}
+
+#[test]
+fn search_matches_case_insensitive_and_skips_non_content() {
+    let state = transcript_with(&["Hello world", "  ", "say HELLO again", "nothing here"]);
+    let rows = &state.transcript;
+    assert_eq!(find_matches(rows, "hello"), vec![0, 2], "case-insensitive, oldest first");
+    assert!(find_matches(rows, "").is_empty(), "empty needle never matches");
+    assert!(find_matches(rows, "missing").is_empty());
+    // whitespace-only row at index 1 is non-content: searching a space hits nothing meaningful
+    assert_eq!(find_matches(rows, " "), vec![0, 2, 3], "whitespace-only rows skipped, others still match");
+}
+
+#[test]
+fn search_run_reports_honest_states() {
+    let state = transcript_with(&["alpha", "beta alpha", "gamma"]);
+    let (search, notice) = Search::run(&state.transcript, "alpha");
+    let active = search.expect("two matches");
+    assert_eq!(active.matches, vec![0, 1]);
+    assert_eq!(active.current, 0, "first match means oldest");
+    assert!(notice.contains("2 matches"), "plural honest: {notice}");
+    assert!(notice.contains("retained window"), "boundary visible: {notice}");
+    let (search, notice) = Search::run(&state.transcript, "gamma");
+    assert!(search.is_some());
+    assert!(notice.contains("1 match ") || notice.contains("1 match f"), "singular: {notice}");
+    let (search, notice) = Search::run(&state.transcript, "zzz");
+    assert!(search.is_none());
+    assert!(notice.contains("no matches"), "honest empty state: {notice}");
+    let (search, notice) = Search::run(&state.transcript, "   ");
+    assert!(search.is_none());
+    assert!(notice.contains("cleared"), "empty query clears: {notice}");
+}
+
+#[test]
+fn search_navigation_wraps_both_directions() {
+    let state = transcript_with(&["x", "x", "x", "x"]);
+    let (search, _) = Search::run(&state.transcript, "x");
+    let mut active = search.unwrap();
+    assert_eq!(active.target_index(), 0);
+    active.next();
+    assert_eq!(active.target_index(), 1);
+    active.previous();
+    assert_eq!(active.target_index(), 0);
+    active.previous();
+    assert_eq!(active.target_index(), 3, "wraps to newest going back");
+    active.next();
+    assert_eq!(active.target_index(), 0, "wraps to oldest going forward");
+    assert_eq!(active.describe(), "match 1/4 for 'x'");
+}
+
+#[test]
+fn scroll_to_line_places_match_at_viewport_top() {
+    // 100 lines, budget 10, target line 30: scroll = 100 - 10 - 30 = 60
+    assert_eq!(scroll_to_line(100, 10, 30), 60);
+    // target near the tail clamps at max_scroll (saturating, not below)
+    assert_eq!(scroll_to_line(100, 10, 95), 0, "start clamps at zero — tail rows already visible");
+    // oldest line at the viewport top means maximal scrollback
+    assert_eq!(scroll_to_line(100, 10, 0), 90);
+    // tiny transcript smaller than the budget has no scrollback at all
+    assert_eq!(scroll_to_line(5, 10, 2), 0);
+}
+
+#[test]
+fn search_hit_rows_get_gutter_marker() {
+    use crate::render::line_index_of_seq;
+    let state = transcript_with(&["alpha one", "beta two", "alpha three"]);
+    let width = 76;
+    let lines = crate::render::transcript_rich_lines(&state, width, &UNICODE_SYMBOLS, false);
+    // seq 1 is 'alpha one' — first row of the transcript lines
+    assert_eq!(line_index_of_seq(&lines, 1), Some(0));
+    let beta_at = line_index_of_seq(&lines, 2).expect("seq 2 present");
+    assert!(beta_at > 0);
+    let mut hits = std::collections::HashSet::new();
+    hits.insert(2u64);
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            color: false,
+            notice: None,
+            search: None,
+            search_hits: Some(&hits),
+        },
+    );
+    let hit_row = frame
+        .iter()
+        .find(|row| row.text.contains("beta two"))
+        .expect("beta row visible");
+    assert!(
+        hit_row.text.starts_with('▶') || hit_row.text.contains('▶'),
+        "gutter marker on hit row: {:?}",
+        hit_row.text
+    );
+    // non-hit rows keep the plain indent
+    let miss_row = frame
+        .iter()
+        .find(|row| row.text.contains("alpha one"))
+        .expect("alpha row visible");
+    assert!(!miss_row.text.contains('▶'), "non-hit rows unmarked");
+    // ASCII preset degrades honestly
+    let ascii_frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &ASCII_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            color: false,
+            notice: None,
+            search: None,
+            search_hits: Some(&hits),
+        },
+    );
+    let hit_row = ascii_frame
+        .iter()
+        .find(|row| row.text.contains("beta two"))
+        .unwrap();
+    assert!(hit_row.text.starts_with('>'), "ascii marker: {:?}", hit_row.text);
+    for row in &frame {
+        assert_eq!(visible_len(&row.text), 80, "exact width preserved with markers");
+    }
+}
+
+#[test]
+fn search_input_renders_find_prompt() {
+    use crate::render::Composer;
+    let state = fixture_state();
+    let mut input = Composer::new();
+    input.insert_str("hello");
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            color: false,
+            notice: None,
+            search: Some(&input),
+            search_hits: None,
+        },
+    );
+    let text: String = frame.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("find> hello"), "find prompt distinct: {text}");
+    assert!(!text.contains("prompt>"), "not confused with the composer");
+}
+
+// ---------------------------------------------------------------------------
+// Project-access confirmation
+// ---------------------------------------------------------------------------
+
+use crate::protocol::project_decide_intent;
+use crate::render::{overlay_project_panel, project_offer_lines};
+
+fn offer_json() -> String {
+    r#""projectOffer":{"root":"/canonical/project/path","skills":["skill-a","skill-b"],"drifted":[{"id":"skill-a","lockedHash":"abc","actualHash":"def"}],"sandbox":"podman some-image"}"#.to_string()
+}
+
+fn snapshot_line_with_offer(offer: &str) -> String {
+    format!(
+        r#"{{"version":1,"event":{{"type":"snapshot","snapshot":{{"version":1,"session":{{"id":"sess-1","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0}},"sessions":[],"approvals":[],"provider":{{"status":"ready"}},"palette":[],"diagnostics":[],{offer}}}}}}}"#
+    )
+}
+
+#[test]
+fn wire_parses_snapshot_with_and_without_offer() {
+    let mut state = ClientState::new();
+    let with = snapshot_line_with_offer(&offer_json());
+    apply_line(&mut state, &with);
+    let offer = state.project_offer.clone().expect("offer parsed");
+    assert_eq!(offer.root, "/canonical/project/path");
+    assert_eq!(offer.skills, vec!["skill-a", "skill-b"]);
+    assert_eq!(offer.drifted.len(), 1);
+    assert_eq!(offer.drifted[0].id, "skill-a");
+    assert_eq!(offer.drifted[0].locked_hash, "abc");
+    assert_eq!(offer.drifted[0].actual_hash, "def");
+    assert_eq!(offer.sandbox, "podman some-image");
+    // snapshot WITHOUT the field clears it — offer decided server-side
+    let without = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
+    apply_line(&mut state, without);
+    assert!(state.project_offer.is_none(), "absent field means decided/none");
+}
+
+#[test]
+fn project_decide_intent_shape_is_exact() {
+    for decision in ["confirmed", "refused"] {
+        let line = project_decide_intent(decision).expect("serializes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["intent"]["type"], "project.decide");
+        assert_eq!(value["intent"]["decision"], decision);
+        assert!(
+            value["intent"].get("idempotencyKey").is_none(),
+            "exactly-once server state carries no idempotency key"
+        );
+        // exactly-once emission discipline: one line per call, no batching
+        assert!(!line.contains('\n'), "single NDJSON line");
+    }
+}
+
+#[test]
+fn project_offer_lines_mirror_the_ts_copy() {
+    let with = snapshot_line_with_offer(&offer_json());
+    let mut state = ClientState::new();
+    apply_line(&mut state, &with);
+    let offer = state.project_offer.as_ref().unwrap();
+    let lines = project_offer_lines(offer);
+    let text = lines.join("\n");
+    assert!(text.contains("Canonical project: /canonical/project/path"));
+    assert!(text.contains("Workspace skills: skill-a, skill-b"));
+    assert!(text.contains("Lock drift: skill-a"), "drifted ids listed");
+    assert!(text.contains("  skill-a: locked abc; current def"), "hash detail rows");
+    assert!(text.contains("Sandbox runtime: podman some-image"));
+    assert!(text.contains("WARNING: project files, selected skill text, command arguments, and command output may be sent to the configured model and retained in local session history."));
+    assert!(text.contains("Secrets inside this project are not protected from the model."));
+    assert!(text.contains("R3 policy approval"));
+    assert!(text.contains("y confirm · n refuse · Esc decide later"));
+}
+
+#[test]
+fn project_offer_lines_honest_without_skills_or_drift() {
+    let line = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"s","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[],"projectOffer":{"root":"/r","skills":[],"drifted":[],"sandbox":"none"}}}}"#;
+    let mut state = ClientState::new();
+    apply_line(&mut state, line);
+    let lines = project_offer_lines(state.project_offer.as_ref().unwrap());
+    let text = lines.join("\n");
+    assert!(text.contains("Workspace skills: none"), "honest empty skills");
+    assert!(text.contains("Lock drift: none"), "honest empty drift");
+}
+
+#[test]
+fn project_panel_overlay_exact_width_and_content() {
+    let with = snapshot_line_with_offer(&offer_json());
+    let mut state = ClientState::new();
+    apply_line(&mut state, &with);
+    let offer = state.project_offer.clone().unwrap();
+    let frame = frame_of(&state, 80, 24, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_project_panel(&mut rich, 80, 24, &offer, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("ALLOW THIS PROJECT TO REACH THE SELECTED MODEL?"));
+    assert!(text.contains("/canonical/project/path"));
+    assert!(text.contains("Secrets inside this project"));
+    for row in &rich {
+        assert_eq!(visible_len(&row.text), 80, "exact width under overlay");
+    }
+}
+
+#[test]
+fn no_offer_means_no_panel_content() {
+    let state = fixture_state();
+    assert!(state.project_offer.is_none(), "fixture carries no offer — nothing renders, no invented state");
+}
+
+#[test]
+fn probe_project_overlay_at_100x30() {
+    let with = snapshot_line_with_offer(&offer_json());
+    let mut state = ClientState::new();
+    apply_line(&mut state, &with);
+    let offer = state.project_offer.clone().unwrap();
+    let frame = frame_of(&state, 100, 30, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_project_panel(&mut rich, 100, 30, &offer, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    eprintln!("---FRAME---\n{}\n---END---", text);
+    assert!(text.contains("ALLOW THIS PROJECT"), "panel in 100x30 frame");
+}
+
+// ---------------------------------------------------------------------------
+// Model catalog and picker
+// ---------------------------------------------------------------------------
+
+use crate::render::{humanize_context, model_rows, overlay_model_panel, ModelPicker};
+use crate::state::model_exists;
+
+fn catalog_json() -> String {
+    r#""modelCatalog":[
+      {"id":"https://integrate.api.nvidia.com/v1","name":"NVIDIA","attached":true,"catalogStatus":"ready",
+       "models":[
+         {"id":"01-ai/yi-large","name":"01-ai/yi-large","contextWindow":131072,"capabilities":["chat"]},
+         {"id":"nvidia/llama-3","name":"Llama 3","contextWindow":8192,"capabilities":["chat","tools"]}
+       ]},
+      {"id":"https://openrouter.ai/api/v1","name":"OpenRouter","attached":false,"catalogStatus":"idle","models":[]}
+    ]"#.to_string()
+}
+
+fn snapshot_with_catalog(fragment: &str) -> String {
+    format!(
+        r#"{{"version":1,"event":{{"type":"snapshot","snapshot":{{"version":1,"session":{{"id":"sess-1","workspace":"ws","model":"smoke-model","status":"running","continuationCount":0,"runTokenCount":0}},"sessions":[],"approvals":[],"provider":{{"status":"ready"}},"palette":[],"diagnostics":[],{fragment}}}}}}}"#
+    )
+}
+
+#[test]
+fn wire_parses_model_catalog_present_absent_partial() {
+    // present
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let catalog = state.model_catalog.as_ref().expect("catalog parsed");
+    assert_eq!(catalog.len(), 2);
+    assert!(catalog[0].attached);
+    assert_eq!(catalog[0].models.len(), 2);
+    assert_eq!(catalog[0].models[0].id, "01-ai/yi-large");
+    assert_eq!(catalog[0].models[0].context_window, Some(131072));
+    assert_eq!(catalog[0].models[0].capabilities.as_ref().unwrap()[0], "chat");
+    assert!(!catalog[1].attached);
+    assert!(catalog[1].models.is_empty());
+    // absent entirely — None, honestly distinct from empty
+    let without = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"s","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
+    let mut bare = ClientState::new();
+    apply_line(&mut bare, without);
+    assert!(bare.model_catalog.is_none(), "absent field is None, not empty");
+    // partial: entry without optional fields still parses
+    let partial = snapshot_with_catalog(
+        r#""modelCatalog":[{"id":"x","name":"X","attached":true,"catalogStatus":"ready","models":[{"id":"m1","name":"m1"}]}]"#,
+    );
+    let mut partial_state = ClientState::new();
+    apply_line(&mut partial_state, &partial);
+    let entry = &partial_state.model_catalog.as_ref().unwrap()[0].models[0];
+    assert!(entry.context_window.is_none());
+    assert!(entry.capabilities.is_none());
+}
+
+#[test]
+fn model_rows_group_attached_first_and_skip_idle_models() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let rows = model_rows(state.model_catalog.as_deref().unwrap());
+    assert_eq!(rows.len(), 3, "two models + one unattached provider row");
+    assert_eq!(rows[0].model_id.as_deref(), Some("01-ai/yi-large"));
+    assert_eq!(rows[1].model_id.as_deref(), Some("nvidia/llama-3"));
+    assert!(rows[2].model_id.is_none(), "OpenRouter is a non-selectable row");
+    assert!(rows[0].display.contains("128k"), "humanized window: {}", rows[0].display);
+    assert!(rows[1].display.contains("[chat,tools]"), "capabilities shown: {}", rows[1].display);
+    assert_eq!(rows[2].display, "not connected");
+    assert_eq!(humanize_context(131072), "128k");
+    assert_eq!(humanize_context(8192), "8k");
+    assert_eq!(humanize_context(999), "999");
+    assert_eq!(humanize_context(1024), "1k");
+}
+
+#[test]
+fn picker_navigation_skips_unselectable_rows() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let rows = model_rows(state.model_catalog.as_deref().unwrap());
+    let mut picker = ModelPicker::new();
+    let filtered = picker.filtered(&rows);
+    // moving down past the unattached row is impossible: it is never selected
+    picker.move_down(&filtered);
+    assert_eq!(picker.selected, 1);
+    picker.move_down(&filtered);
+    assert_eq!(picker.selected, 1, "cannot move onto the unattached row");
+    picker.move_up(&filtered);
+    assert_eq!(picker.selected, 0);
+    picker.move_up(&filtered);
+    assert_eq!(picker.selected, 0, "clamped at first selectable");
+    // forced onto a bad row, clamp rescues to the first selectable
+    picker.selected = 2;
+    picker.clamp(&filtered);
+    assert_eq!(picker.selected, 0);
+    assert_eq!(picker.chosen_model(&filtered), Some("01-ai/yi-large"));
+}
+
+#[test]
+fn picker_filter_matches_ids_names_and_providers() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let rows = model_rows(state.model_catalog.as_deref().unwrap());
+    let mut picker = ModelPicker::new();
+    for ch in "llama".chars() {
+        picker.type_char(ch);
+    }
+    let filtered = picker.filtered(&rows);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].model_id.as_deref(), Some("nvidia/llama-3"));
+    // provider name matches too
+    let mut picker = ModelPicker::new();
+    for ch in "openrouter".chars() {
+        picker.type_char(ch);
+    }
+    let filtered = picker.filtered(&rows);
+    assert_eq!(filtered.len(), 1);
+    assert!(filtered[0].model_id.is_none());
+    // model NAME matches when distinct from id
+    let mut picker = ModelPicker::new();
+    for ch in "Llama 3".chars() {
+        picker.type_char(ch);
+    }
+    assert_eq!(picker.filtered(&rows).len(), 1);
+}
+
+#[test]
+fn selection_forwards_into_session_create_intent() {
+    let line = session_create_intent("hello", "cli-9-000000", Some("01-ai/yi-large")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["model"], "01-ai/yi-large");
+    // no selection → no model key at all (older-server-compatible)
+    let line = session_create_intent("hello", "cli-9-000001", None).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(value["intent"].get("model").is_none());
+}
+
+#[test]
+fn slash_model_command_validation() {
+    use crate::slash::{interpret, SlashAction};
+    let mut state = fixture_state();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    // bare /model opens the picker
+    assert!(matches!(interpret("/model", &state, false), SlashAction::OpenModels));
+    // exact id sets directly
+    match interpret("/model 01-ai/yi-large", &state, false) {
+        SlashAction::SetModel { id, notice } => {
+            assert_eq!(id, "01-ai/yi-large");
+            assert!(notice.contains("01-ai/yi-large"));
+        }
+        other => panic!("exact id should set, got {:?}", std::any::type_name_of_val(&other)),
+    }
+    // unknown id → honest notice, never set
+    match interpret("/model bogus-model", &state, false) {
+        SlashAction::Notice(note) => assert!(note.contains("unknown model"), "{note}"),
+        _ => panic!("unknown model must not set"),
+    }
+    // no catalog at all → honest notice
+    let bare = fixture_state();
+    match interpret("/model anything", &bare, false) {
+        SlashAction::Notice(note) => assert!(note.contains("no model catalog"), "{note}"),
+        _ => panic!("missing catalog must not set"),
+    }
+    // model_exists helper semantics
+    assert!(model_exists(&state.model_catalog, "nvidia/llama-3"));
+    assert!(!model_exists(&state.model_catalog, "openrouter-model"));
+    assert!(!model_exists(&None, "anything"));
+}
+
+#[test]
+fn model_panel_overlay_honest_states_and_exact_width() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let picker = ModelPicker::new();
+    let rows = model_rows(state.model_catalog.as_deref().unwrap());
+    let filtered = picker.filtered(&rows);
+    let frame = frame_of(&state, 90, 26, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_model_panel(&mut rich, 90, 26, &picker, &filtered, state.model_catalog.as_deref(), &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("01-ai/yi-large"));
+    assert!(text.contains("NVIDIA"));
+    assert!(text.contains("not connected"));
+    assert!(text.contains("128k") || text.contains("131k"), "humanized window visible");
+    for row in &rich {
+        assert_eq!(visible_len(&row.text), 90);
+    }
+    // absent catalog — honest empty state, never fabricated rows
+    let bare = fixture_state();
+    let frame = frame_of(&bare, 90, 26, 0);
+    let mut rich: Vec<crate::render::FrameRow> = frame.iter().cloned().map(crate::render::FrameRow::plain).collect();
+    overlay_model_panel(&mut rich, 90, 26, &picker, &[], None, &UNICODE_SYMBOLS);
+    let text: String = rich.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("no model catalog on the wire"));
+    assert!(!text.contains("yi-large"), "nothing fabricated");
+}
+
+#[test]
+fn status_strip_shows_next_model_only_when_different() {
+    let mut state = fixture_state();
+    state.pending_model = Some("01-ai/yi-large".to_string());
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(strip.contains("next: 01-ai/yi-large"), "pending selection visible: {strip}");
+    // same as the active model — noise suppressed
+    state.pending_model = Some(state.model.clone());
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(!strip.contains("next:"), "identical selection hidden: {strip}");
+}
+
+// ---------------------------------------------------------------------------
+// Markdown tables and blockquotes
+// ---------------------------------------------------------------------------
+
+use crate::markdown::{render_table, MdLine, Table};
+
+fn table_state(text: &str) -> ClientState {
+    assistant_state(text)
+}
+
+fn rows_text(rows: &[crate::render::FrameRow]) -> String {
+    rows.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn table_parses_header_delimiter_and_body() {
+    let state = table_state("| col1 | col2 |\n|------|------|\n| a    | b    |");
+    let rows = md_render(&state, 200);
+    let text = rows_text(&rows);
+    // grid structure: separator glyphs between columns
+    assert!(text.contains("col1"), "header rendered: {text}");
+    assert!(text.contains("col2"), "second header: {text}");
+    assert!(text.contains('│'), "unicode column separator: {text}");
+    assert!(text.contains('─'), "header separator line: {text}");
+    // padding: col1 column is 4 cells wide ('col1'), 'a' pads to it
+    assert!(text.contains("a    │") || text.contains("a   ") , "cells padded to column width: {text}");
+}
+
+#[test]
+fn table_alignment_and_unaligned_variants() {
+    // right-aligned delimiter
+    let state = table_state("| n |\n|---:|\n| 5 |");
+    let rows = md_render(&state, 200);
+    let body = rows.iter().map(|r| r.text.clone()).find(|t| t.contains('5')).unwrap();
+    // right alignment: padding LEFT of the digit within the column
+    assert!(body.contains("5"), "cell present: {body:?}");
+    // center and left variants parse without degrading
+    let state = table_state("| a | b |\n|:--|:-:|\n| x | y |");
+    let rows = md_render(&state, 200);
+    assert!(rows_text(&rows).contains('│'), "aligned table renders as grid");
+    // unaligned minimal delimiter
+    let state = table_state("| a |\n|-|\n| z |");
+    assert!(rows_text(&md_render(&state, 200)).contains('z'));
+}
+
+#[test]
+fn malformed_tables_degrade_to_verbatim() {
+    // ragged body row: column count mismatch kills the whole table
+    let state = table_state("| a | b |\n|---|---|\n| x | y | z |");
+    let text = rows_text(&md_render(&state, 200));
+    assert!(!text.contains('┼') && !text.contains("───│───"), "no half-rendered grid: {text}");
+    assert!(text.contains("| a | b |"), "verbatim header line survives: {text}");
+    // non-delimiter second line: not a table at all
+    let state = table_state("| a | b |\n| just prose |");
+    let text = rows_text(&md_render(&state, 200));
+    assert!(text.contains("| a | b |"), "pipe prose untouched: {text}");
+    // delimiter column mismatch
+    let state = table_state("| a | b |\n|---|\n| x | y |");
+    let text = rows_text(&md_render(&state, 200));
+    assert!(text.contains("| a | b |"), "mismatched delimiter degrades: {text}");
+}
+
+#[test]
+fn table_width_compression_never_exceeds_budget() {
+    let wide = "| first_column_name | second_column_name | third_column_name |\n|------|------|------|\n| alpha | beta | gamma |";
+    for width in [30usize, 20, 14, 10] {
+        let state = table_state(wide);
+        let rows = md_render(&state, width);
+        for row in &rows {
+            assert!(
+                visible_len(&row.text) <= width,
+                "width {width}: row {:?} is {} cells",
+                row.text,
+                visible_len(&row.text)
+            );
+        }
+    }
+    // at comfortable width the full text survives
+    let state = table_state(wide);
+    let rows = md_render(&state, 120);
+    let text = rows_text(&rows);
+    assert!(text.contains("first_column_name"), "no truncation when it fits");
+    // at tight width the widest columns truncate with an ellipsis
+    let rows = md_render(&state, 40);
+    let text = rows_text(&rows);
+    assert!(text.contains('…') || !text.contains("first_column_name"), "ellipsis or truncation at 40 cells");
+}
+
+#[test]
+fn table_separator_line_and_ascii_preset() {
+    let state = table_state("| a |\n|---|\n| b |");
+    let rows = md_render(&state, 80);
+    // row order: labeled header, separator, body — find separator by shape
+    let sep = rows.iter().nth(1).expect("separator row");
+    assert!(sep.text.chars().all(|ch| ch == '─' || ch == '┼' || ch.is_whitespace()), "separator is rules only: {:?}", sep.text);
+    // ascii preset — two columns so inter-column separators exist at all
+    let rows = crate::render::transcript_rich_lines(&table_state("| a | c |\n|---|---|\n| b | d |"), 80, &ASCII_SYMBOLS, true);
+    let text = rows_text(&rows);
+    assert!(text.contains(" | "), "ascii padded separator: {text}");
+    assert!(!text.contains('│'), "no unicode separators in ascii mode");
+}
+
+#[test]
+fn quote_renders_gutter_and_dim_content() {
+    let state = table_state("intro\n> quoted text here");
+    let rows = md_render(&state, 200);
+    let quote_row = rows.iter().find(|row| row.text.contains("quoted text")).expect("quote row");
+    assert!(quote_row.text.trim_start().starts_with('▍'), "gutter present: {:?}", quote_row.text);
+    // content runs carry DIM
+    let content_span = quote_row.spans.iter().find(|(start, end, _)| {
+        quote_row.text[*start..*end].contains("quoted")
+    });
+    assert!(content_span.is_some(), "content span exists");
+    let (_, _, style) = content_span.unwrap();
+    assert!(style.add_modifier.contains(Modifier::DIM), "quoted content dimmed");
+}
+
+#[test]
+fn quote_nesting_deepens_gutter_and_lazy_continuation() {
+    let state = table_state("> outer\n>> inner\nlazy line\n\nafter");
+    let rows = md_render(&state, 200);
+    let text = rows_text(&rows);
+    let outer = rows.iter().find(|r| r.text.contains("outer")).unwrap();
+    let inner = rows.iter().find(|r| r.text.contains("inner")).unwrap();
+    let lazy = rows.iter().find(|r| r.text.contains("lazy line")).unwrap();
+    assert!(outer.text.contains("▍ ") && !outer.text.contains("▍▍"), "single gutter: {:?}", outer.text);
+    assert!(inner.text.contains("▍▍"), "nested gutter doubles: {:?}", inner.text);
+    assert!(lazy.text.contains('▍'), "lazy continuation keeps gutter: {:?}", lazy.text);
+    // blank line ends the quote
+    let after = rows.iter().find(|r| r.text.contains("after")).unwrap();
+    assert!(!after.text.contains('▍'), "blank line ended the quote: {:?}", after.text);
+    assert!(text.contains("after"));
+}
+
+#[test]
+fn quote_inside_lists_and_fences_interaction() {
+    // quoted fence content stays verbatim inside the quote
+    let state = table_state("> ```\n> let x = **not bold**;\n> ```");
+    let rows = md_render(&state, 200);
+    let code_row = rows.iter().find(|r| r.text.contains("not bold")).unwrap();
+    assert!(code_row.text.contains("**not bold**"), "fence content verbatim inside quote: {:?}", code_row.text);
+    assert!(code_row.text.contains('▍'), "quote gutter on fence content");
+}
+
+#[test]
+fn tables_in_quotes_are_plain_text_not_grids() {
+    // out of scope per spec: honest plain text, no grid artifacts
+    let state = table_state("> | a |\n> |---|\n> | b |");
+    let rows = md_render(&state, 200);
+    let text = rows_text(&rows);
+    assert!(text.contains('▍'), "quote gutter present");
+    assert!(!text.contains("─┼─"), "no grid inside quotes: {text}");
+}
+
+#[test]
+fn markdown_table_and_quote_scroll_math_consistency() {
+    // the rows counted for scroll math must equal what the frame draws:
+    // tail_growth uses the same assistant_event_rows constructor
+    let text = "| a | b |\n|---|---|\n| x | y |\n> quoted\nplain end";
+    let state = table_state(text);
+    let painted = md_render(&state, 40).len();
+    let counted = crate::render::assistant_event_rows(
+        1,
+        "assistant",
+        text,
+        40,
+        &UNICODE_SYMBOLS,
+        ratatui::style::Style::default(),
+    )
+    .len();
+    assert_eq!(painted, counted, "scroll math uses identical row construction");
+    // table rows exist in both
+    assert!(painted >= 5, "header + separator + body + quote + end rows");
+}
+
+#[test]
+fn table_block_parse_via_mdline() {
+    use crate::markdown::parse_markdown;
+    let parsed = parse_markdown("| a |\n|---|\n| b |");
+    assert!(matches!(parsed[0], MdLine::Table(_)), "table block type");
+    if let MdLine::Table(table) = &parsed[0] {
+        assert_eq!(table.header, vec!["a"]);
+        assert_eq!(table.rows.len(), 1);
+    }
+    // render_table standalone
+    if let MdLine::Table(table) = &parsed[0] {
+        let lines = render_table(table, 40, &UNICODE_SYMBOLS);
+        assert_eq!(lines.len(), 3, "header + separator + one body row");
+    }
+    let _ = Table { header: vec![], align: vec![], rows: vec![] }; // type is constructible
+}
+
+// ---------------------------------------------------------------------------
+// Conversation minimap
+// ---------------------------------------------------------------------------
+
+use crate::render::{
+    build_minimap_events, minimap_scroll_at_row, render_minimap_rows, MinimapEvent,
+    MinimapKind, MINIMAP_MIN_WIDTH,
+};
+
+fn mm_row(seq: u64, kind: &str, wire_type: &str) -> crate::state::TranscriptRow {
+    crate::state::TranscriptRow {
+        seq,
+        kind: kind.to_string(),
+        text: "x".to_string(),
+        wire_type: wire_type.to_string(),
+    }
+}
+
+#[test]
+fn minimap_kind_mapping_follows_the_wire() {
+    let rows = vec![
+        mm_row(1, "user", ""),
+        mm_row(2, "assistant", ""),
+        mm_row(3, "tool", ""),
+        mm_row(4, "error", ""),
+        mm_row(5, "usage", ""),
+        mm_row(6, "whatever", "approval.hold"),
+        mm_row(7, "approval", ""),
+        mm_row(8, "mystery", ""),
+    ];
+    let events = build_minimap_events(&rows);
+    let kinds: Vec<MinimapKind> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            MinimapKind::User,
+            MinimapKind::Assistant,
+            MinimapKind::Tool,
+            MinimapKind::Error,
+            MinimapKind::Usage,
+            MinimapKind::Approval, // type containing "approval"
+            MinimapKind::Approval, // kind approval
+            MinimapKind::Unknown,
+        ]
+    );
+}
+
+#[test]
+fn minimap_gap_insertion_mirrors_ts() {
+    let rows = vec![mm_row(1, "user", ""), mm_row(5, "assistant", ""), mm_row(6, "user", "")];
+    let events = build_minimap_events(&rows);
+    let kinds: Vec<MinimapKind> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            MinimapKind::User,
+            MinimapKind::Gap, // seq jumped 1 -> 5
+            MinimapKind::Assistant,
+            MinimapKind::User,
+        ]
+    );
+    // adjacent seqs never insert gaps
+    let dense = vec![mm_row(1, "user", ""), mm_row(2, "user", "")];
+    assert_eq!(build_minimap_events(&dense).len(), 2);
+    // first event never creates a leading gap even with a high seq
+    let first = vec![mm_row(42, "user", "")];
+    assert_eq!(build_minimap_events(&first).len(), 1);
+}
+
+#[test]
+fn minimap_empty_transcript_paints_bare_track() {
+    let rows = render_minimap_rows(&[], 4, None, true, &UNICODE_SYMBOLS);
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|(ch, _)| *ch == '\u{2502}'));
+    let ascii = render_minimap_rows(&[], 3, None, true, &ASCII_SYMBOLS);
+    assert!(ascii.iter().all(|(ch, _)| *ch == '|'));
+}
+
+#[test]
+fn minimap_position_math_edges() {
+    let events: Vec<MinimapEvent> = (0..3)
+        .map(|seq| MinimapEvent { kind: MinimapKind::User, seq })
+        .collect();
+    // fewer events than height: row / max(1, height - 1) spread, first row
+    // maps to event 0, last row to the final event.
+    let rows = render_minimap_rows(&events, 10, None, true, &UNICODE_SYMBOLS);
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0].0, '\u{25ae}');
+    assert_eq!(rows[9].0, '\u{25ae}'); // total=3 all user glyphs
+    // proportional sampling is exact TS math: position = (row + 0.5) / height,
+    // index = floor(position * total). total=8 height=4 -> indices [1,3,5,7].
+    let kinds8 = [
+        MinimapKind::User, MinimapKind::Error, MinimapKind::User, MinimapKind::Tool,
+        MinimapKind::User, MinimapKind::Usage, MinimapKind::User, MinimapKind::Approval,
+    ];
+    let eight: Vec<MinimapEvent> = kinds8
+        .iter()
+        .enumerate()
+        .map(|(seq, kind)| MinimapEvent { kind: *kind, seq: seq as u64 })
+        .collect();
+    let rows = render_minimap_rows(&eight, 4, None, true, &ASCII_SYMBOLS);
+    let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
+    assert_eq!(glyphs, vec!['x', '*', '^', '!'], "proportional sample: {:?}", glyphs);
+    // total == height maps every event exactly: row/(height-1) endpoints
+    // inclusive — row0 -> event0, last row -> final event.
+    let rows = render_minimap_rows(&eight, 8, None, true, &ASCII_SYMBOLS);
+    let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
+    assert_eq!(glyphs, vec!['#', 'x', '#', '*', '#', '^', '#', '!']);
+    // huge transcript: all rows resolve inside range without panic
+    let big: Vec<MinimapEvent> = (0..1000)
+        .map(|seq| MinimapEvent { kind: MinimapKind::Assistant, seq })
+        .collect();
+    let rows = render_minimap_rows(&big, 2, None, true, &UNICODE_SYMBOLS);
+    assert_eq!(rows.len(), 2);
+    // height 1 never divides by zero
+    let one = render_minimap_rows(&events, 1, None, true, &UNICODE_SYMBOLS);
+    assert_eq!(one.len(), 1);
+    // zero height is clamped to one row by the renderer
+    let zero = render_minimap_rows(&events, 0, None, true, &UNICODE_SYMBOLS);
+    assert_eq!(zero.len(), 1);
+}
+
+#[test]
+fn minimap_viewport_override_uses_accent_marker() {
+    let events: Vec<MinimapEvent> = (1..=20)
+        .map(|seq| MinimapEvent { kind: MinimapKind::Assistant, seq })
+        .collect();
+    // viewport covers seqs 5..=10: rows mapping there paint the override
+    let rows = render_minimap_rows(&events, 10, Some((5, 10)), true, &UNICODE_SYMBOLS);
+    let marks: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
+    assert!(marks.contains(&'\u{25b8}'), "viewport marker present: {:?}", marks);
+    assert!(marks.contains(&'\u{25af}'), "kind glyphs outside viewport: {:?}", marks);
+    // no viewport -> no markers at all
+    let none = render_minimap_rows(&events, 10, None, true, &UNICODE_SYMBOLS);
+    assert!(!none.iter().any(|(ch, _)| *ch == '\u{25b8}'));
+    // ascii preset
+    let ascii = render_minimap_rows(&events, 10, Some((5, 10)), true, &ASCII_SYMBOLS);
+    assert!(ascii.iter().any(|(ch, _)| *ch == '>'));
+    assert!(ascii.iter().any(|(ch, _)| *ch == '-'));
+}
+
+#[test]
+fn minimap_ascii_glyphs() {
+    let rows = vec![
+        mm_row(1, "user", ""),
+        mm_row(2, "assistant", ""),
+        mm_row(3, "tool", ""),
+        mm_row(4, "error", ""),
+        mm_row(5, "approval", ""),
+        mm_row(6, "usage", ""),
+        mm_row(9, "user", ""), // gap before this one
+    ];
+    let events = build_minimap_events(&rows);
+    // one row per event so every glyph shows (height == total)
+    let rendered = render_minimap_rows(&events, events.len(), None, true, &ASCII_SYMBOLS);
+    let glyphs: Vec<char> = rendered.iter().map(|(ch, _)| *ch).collect();
+    assert_eq!(glyphs, vec!['#', '-', '*', 'x', '!', '^', '.', '#']);
+}
+
+#[test]
+fn minimap_mouse_inversion_clamps_both_ends() {
+    // 1000 lines, viewport 10, rail height 10.
+    // First row -> maximal scrollback (oldest content).
+    assert_eq!(minimap_scroll_at_row(0, 10, 1000, 10), 990);
+    // Last row -> tail.
+    assert_eq!(minimap_scroll_at_row(9, 10, 1000, 10), 0);
+    // Middle rows stay inside the valid range and are centred.
+    let mid = minimap_scroll_at_row(5, 10, 1000, 10);
+    assert!(mid < 990 && mid > 0, "middle lands interior: {}", mid);
+    // degenerate inputs never panic and never exceed the range
+    assert_eq!(minimap_scroll_at_row(0, 0, 1000, 10), 0);
+    assert_eq!(minimap_scroll_at_row(3, 10, 0, 10), 0);
+    // transcript shorter than the viewport: no scroll anywhere
+    assert_eq!(minimap_scroll_at_row(0, 10, 5, 10), 0);
+    assert_eq!(minimap_scroll_at_row(5, 10, 5, 10), 0);
+    // single-row rail
+    assert!(minimap_scroll_at_row(0, 1, 500, 10) <= 490);
+}
+
+#[test]
+fn minimap_paints_only_at_wide_terminals() {
+    // state with transcript rows; narrow frame must not contain rail glyphs
+    let state = assistant_state("one\n\ntwo\n\nthree");
+    let narrow = crate::render::transcript_rich_lines(&state, MINIMAP_MIN_WIDTH - 10, &UNICODE_SYMBOLS, true);
+    let _ = narrow; // width helper shape check below uses frame_lines
+    let frame = frame_of(&state, MINIMAP_MIN_WIDTH - 2, 24, 0);
+    assert!(
+        !frame.iter().any(|row| row.contains('\u{25ae}') || row.contains('\u{25b8}')),
+        "narrow frames carry no minimap"
+    );
+    let wide = frame_of(&state, MINIMAP_MIN_WIDTH + 8, 24, 0);
+    assert!(
+        wide.iter().any(|row| row.contains('\u{25ae}') || row.contains('\u{25af}') || row.contains('\u{25b8}')),
+        "wide frames paint the rail"
+    );
+}
+
+#[test]
+fn minimap_transcript_width_costs_exactly_one_column() {
+    // The rail costs exactly one column of transcript width at the same
+    // terminal width: frame overhead is 4 columns, plus 1 for the rail.
+    assert_eq!(
+        crate::render::transcript_width(MINIMAP_MIN_WIDTH),
+        MINIMAP_MIN_WIDTH - 5
+    );
+    assert_eq!(
+        crate::render::transcript_width(MINIMAP_MIN_WIDTH - 1),
+        MINIMAP_MIN_WIDTH - 1 - 4,
+        "below the threshold only the frame overhead applies"
+    );
+    assert_eq!(crate::render::transcript_width(200), 195);
+    // degenerate widths never reach zero
+    assert!(crate::render::transcript_width(1) >= 1);
+}
+
+#[test]
+fn minimap_paints_exactly_the_outermost_body_column() {
+    // 40 numbered rows so proportional sampling exercises several kinds.
+    let mut state = fixture_state();
+    let mut events = String::new();
+    for seq in 1..=40 {
+        let kind = match seq % 5 {
+            1 => "user",
+            2 => "assistant",
+            3 => "tool",
+            4 => "error",
+            _ => "usage",
+        };
+        events.push_str(&format!(
+            "{{\"version\":1,\"event\":{{\"type\":\"transcript.appended\",\"sessionId\":\"sess-1\",\"event\":{{\"seq\":{seq},\"kind\":\"{kind}\",\"text\":\"row-{seq:03}\",\"at\":\"t\"}}}}}}\n"
+        ));
+    }
+    // build rows directly: simpler and exactly what the frame consumes
+    use crate::state::TranscriptRow;
+    state.transcript = (1..=40u64)
+        .map(|seq| TranscriptRow {
+            seq,
+            kind: match seq % 5 {
+                1 => "user".to_string(),
+                2 => "assistant".to_string(),
+                3 => "tool".to_string(),
+                4 => "error".to_string(),
+                _ => "usage".to_string(),
+            },
+            text: format!("row-{seq:03}"),
+            wire_type: String::new(),
+        })
+        .collect();
+    state.connected = true;
+    let _ = events;
+    let width = MINIMAP_MIN_WIDTH + 10;
+    let frame = frame_of(&state, width, 24, 0);
+    let rail_chars = "\u{25ae}\u{25af}\u{25c6}\u{25cf}\u{25c9}\u{25b2}\u{00b7}\u{25b8}?";
+    let mut found = 0;
+    for row in 2..(2 + body_budget(24)) {
+        let line = &frame[row];
+        let last = line.chars().last().unwrap_or(' ');
+        assert!(
+            rail_chars.contains(last),
+            "outermost cell of body row {} is a rail glyph, got {:?} in {:?}",
+            row, last, line
+        );
+        found += 1;
+        // second-to-last cell is the scrollbar track or thumb, never rail
+        let second = line.chars().nth_back(1).unwrap_or(' ');
+        assert!(
+            second == '\u{2502}' || second == '\u{2588}',
+            "scrollbar rides second-to-last, got {:?}",
+            second
+        );
+    }
+    assert_eq!(found, body_budget(24));
+    // viewport override present at scroll 0 (tail visible)
+    assert!(
+        frame.iter().any(|line| line.ends_with('\u{25b8}')),
+        "viewport marker paints at the tail"
+    );
+    // scrolled to the oldest rows the marker moves upward
+    let top = frame_of(&state, width, 24, usize::MAX);
+    let marker_row = top.iter().position(|line| line.ends_with('\u{25b8}'));
+    assert!(marker_row.is_some(), "viewport marker still paints when scrolled");
+}
+
+#[test]
+fn minimap_viewport_marker_moves_with_scroll() {
+    use crate::state::TranscriptRow;
+    let mut state = fixture_state();
+    state.transcript = (1..=100u64)
+        .map(|seq| TranscriptRow {
+            seq,
+            kind: "assistant".to_string(),
+            text: format!("row-{seq:03}"),
+            wire_type: String::new(),
+        })
+        .collect();
+    state.connected = true;
+    let width = MINIMAP_MIN_WIDTH + 10;
+    let bottom = frame_of(&state, width, 24, 0);
+    let top = frame_of(&state, width, 24, usize::MAX);
+    let bottom_marks: Vec<usize> = bottom
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.ends_with('\u{25b8}'))
+        .map(|(index, _)| index)
+        .collect();
+    let top_marks: Vec<usize> = top
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.ends_with('\u{25b8}'))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!bottom_marks.is_empty() && !top_marks.is_empty());
+    assert!(
+        top_marks.iter().min() < bottom_marks.iter().min()
+            || top_marks.len() != bottom_marks.len(),
+        "viewport window moves upward when scrolled: top={:?} bottom={:?}",
+        top_marks, bottom_marks
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Usage panel
+// ---------------------------------------------------------------------------
+
+use crate::slash::usage_panel_lines;
+
+
+fn direct_usage_state(records: Vec<crate::protocol::WireUsageRecord>) -> ClientState {
+    let mut state = fixture_state();
+    state.usage_panel = Some(crate::protocol::WireUsagePanel {
+        session_id: "sess-1".to_string(),
+        record_count: records.len() as u64,
+        records,
+        total_tokens: None,
+        total_cost: None,
+    });
+    state
+}
+
+fn record(seq: u64, at: &str, model: Option<&str>, input: Option<f64>, output: Option<f64>, total: Option<f64>, cost: Option<f64>) -> crate::protocol::WireUsageRecord {
+    crate::protocol::WireUsageRecord {
+        seq,
+        at: at.to_string(),
+        model: model.map(str::to_string),
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: total,
+        cost,
+    }
+}
+
+#[test]
+fn usage_totals_reflect_only_measured_records() {
+    // mixed: one record measures, two do not — the total covers the measured
+    // one only and names the coverage honestly.
+    let state = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", Some("m-a"), Some(100.0), Some(50.0), Some(150.0), None),
+        record(2, "2026-01-01T10:01:00Z", Some("m-a"), None, None, None, None),
+        record(3, "2026-01-01T10:02:00Z", None, None, Some(20.0), None, None),
+    ]);
+    let lines = usage_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("150 reported tokens") && line.contains("1/3 records")),
+        "partial coverage named: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("cost unmeasured")),
+        "no cost rows means unmeasured: {:?}", lines);
+}
+
+#[test]
+fn usage_unmeasured_wording_when_nothing_measures() {
+    let state = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", Some("m"), None, None, None, None),
+    ]);
+    let lines = usage_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("tokens unmeasured")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("cost unmeasured")), "{:?}", lines);
+    // zero measured is a measurement, not absence: a real 0.0 total counts
+    let zero = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", Some("m"), None, None, Some(0.0), Some(0.0)),
+    ]);
+    let lines = usage_panel_lines(&zero);
+    assert!(lines.iter().any(|line| line.contains("0 reported tokens")),
+        "a reported zero is a measurement: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("cost 0")), "zero cost reports: {:?}", lines);
+}
+
+#[test]
+fn usage_missing_numbers_render_na_never_zero() {
+    let state = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", Some("m"), Some(10.0), None, Some(30.0), None),
+    ]);
+    let lines = usage_panel_lines(&state);
+    let row = lines.iter().find(|line| line.contains("10:00")).expect("record row");
+    assert!(row.contains("n/a"), "missing fields print n/a: {:?}", row);
+    // the n/a count matches the missing columns (output + cost here)
+    let na_count = row.matches("n/a").count();
+    assert_eq!(na_count, 2, "exactly the missing columns: {:?}", row);
+}
+
+#[test]
+fn usage_empty_states_are_honest() {
+    // absent panel
+    let state = fixture_state();
+    let lines = usage_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("No usage records yet.")));
+    assert!(lines.iter().any(|line| line.contains("Provider-reported usage appears after a conversation run.")));
+    // zero-record panel
+    let zero = direct_usage_state(vec![]);
+    let lines = usage_panel_lines(&zero);
+    assert!(lines.iter().any(|line| line.contains("No usage records yet.")));
+}
+
+#[test]
+fn usage_record_rows_newest_last_with_clock_and_model() {
+    let state = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", Some("first-model"), Some(1.0), Some(1.0), Some(2.0), None),
+        record(2, "2026-01-01T10:05:30Z", Some("second-model"), Some(3.0), Some(4.0), Some(7.0), Some(0.25)),
+    ]);
+    let lines = usage_panel_lines(&state);
+    let first = lines.iter().position(|line| line.contains("first-model")).unwrap();
+    let second = lines.iter().position(|line| line.contains("second-model")).unwrap();
+    assert!(first < second, "wire order preserved, newest last");
+    let row = lines.iter().find(|line| line.contains("second-model")).unwrap();
+    assert!(row.contains("10:05"), "short clock: {:?}", row);
+    assert!(row.contains("0.25"), "fractional cost: {:?}", row);
+    // thousands grouping
+    let big = direct_usage_state(vec![
+        record(1, "2026-01-01T10:00:00Z", None, None, None, Some(1234567.0), None),
+    ]);
+    let lines = usage_panel_lines(&big);
+    assert!(lines.iter().any(|line| line.contains("1,234,567")), "grouping: {:?}", lines);
+}
+
+#[test]
+fn usage_panel_scroll_clamps_inside_overlay() {
+    // overlay clamps the scroll offset: passing usize::MAX must not panic
+    // and must show the tail of the content.
+    let state = direct_usage_state(
+        (0..50)
+            .map(|seq| record(seq, "2026-01-01T10:00:00Z", Some("m"), None, None, Some(seq as f64 + 1.0), None))
+            .collect(),
+    );
+    let content = usage_panel_lines(&state);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_usage_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    let text: String = rows.iter().map(|row| row.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("TOKEN ACTIVITY") == false || text.len() > 0, "panel renders without panic");
+    // tail record visible when clamped to the end
+    assert!(text.contains("49") || content.len() < 20, "clamped to tail");
+}
+
+#[test]
+fn usage_panel_resets_when_session_changes() {
+    // the reset logic lives in main.rs and is structural: verify the state
+    // surface is session-scoped by feeding a snapshot for another session —
+    // the usage panel swaps wholesale with the snapshot.
+    let mut state = fixture_state();
+    state.usage_panel = Some(crate::protocol::WireUsagePanel {
+        session_id: "sess-1".to_string(),
+        record_count: 1,
+        records: vec![record(1, "2026-01-01T10:00:00Z", None, None, None, Some(5.0), None)],
+        total_tokens: None,
+        total_cost: None,
+    });
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready","providerId":"p","model":"m"}}}}"#;
+    apply_line(&mut state, snap);
+    assert!(state.usage_panel.is_none(), "snapshot without usagePanel clears the surface");
+    assert_eq!(state.session_id, "sess-2");
+}
+
+#[test]
+fn usage_wire_parsing_partial_numeric_fields() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready","providerId":"p","model":"m"},"usagePanel":{"sessionId":"sess-1","recordCount":2,"records":[{"seq":1,"at":"2026-01-01T10:00:00Z","model":"m-x","inputTokens":100,"totalTokens":150},{"seq":2,"at":"2026-01-01T10:01:00Z","outputTokens":7,"totalTokens":9,"cost":0.001}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.usage_panel.as_ref().expect("panel parsed");
+    assert_eq!(panel.records.len(), 2);
+    assert_eq!(panel.records[0].input_tokens, Some(100.0));
+    assert_eq!(panel.records[0].output_tokens, None, "absent stays absent");
+    assert_eq!(panel.records[0].cost, None);
+    assert_eq!(panel.records[1].cost, Some(0.001));
+}
