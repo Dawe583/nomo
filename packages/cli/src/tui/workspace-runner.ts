@@ -1328,7 +1328,7 @@ export async function runWorkspaceTui(
     ] as const)
       if (active)
         throw Error(
-          `${name} is not supported by the experimental Rust frontend yet`,
+          `${name} is not supported by the experimental Rust frontend yet; use --frontend ts for this flag.`,
         );
     if (!interactive) {
       console.error(
