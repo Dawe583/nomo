@@ -200,7 +200,7 @@ try:
                     check("diff preview carries before truth", True)
         # recoverable marking: no undoes in the seed, so write rows are recoverable
         check("recoverable marking present", "recoverable" in text, tui.dump()[-1200:])
-        check("read-only footer honest", "read-only panel" in text, tui.dump()[-1200:])
+        check("interactive footer honest", "u undo preview" in text, tui.dump()[-1200:])
         check("no host paths leak", "/Users/" not in text and "/tmp/" not in text, tui.dump()[-600:])
 
         # scroll keys inside the panel must not corrupt the frame

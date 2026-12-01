@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Throwaway r23b PTY verification: settings writes over the wire in the
+"""r25 PTY verification: export over the wire in the
 production Rust client chain.
 
 pty.fork() gives the chain a controlling terminal - subprocess start_new_session
@@ -7,12 +7,7 @@ does not, and the Rust client's /dev/tty setup fails in a forked child without
 one. The production frontend wire is exercised end to end: fixture workbench,
 loopback provider, rust frontend, nomo-tui binary, real terminal emulation.
 
-Checks: the settings panel opens with the r21 fixture truth, the j/k selection
-cursor rides the maxTurns row, e opens a composer-style edit prompt pre-filled
-with the row's current value, a valid patch republishes the panel with the
-changed value and changed:true marking, an out-of-range patch rejects naming
-the registry bounds with NO state mutation, /settings key value writes
-directly, Esc cancels mutate nothing, q rc 0, restore sequence.
+Checks: no frame overflow; client booted and painted; the seeded writes appear over the wire before export; the ledger export notice carries a path; the ledger export file exists with entries; the export file is 0600; the ledger export file exists; the chat export notice carries a path; the chat export file parses; the documents panel opens; the document export notice carries a path; the document export file exists; q exits the client; exit code 0; q rc 0, restore sequence.
 """
 import fcntl
 import os

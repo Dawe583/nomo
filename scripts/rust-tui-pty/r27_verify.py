@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Throwaway r23b PTY verification: settings writes over the wire in the
+"""r27 PTY verification: rewind/recovery over the wire in the
 production Rust client chain.
 
 pty.fork() gives the chain a controlling terminal - subprocess start_new_session
@@ -7,12 +7,7 @@ does not, and the Rust client's /dev/tty setup fails in a forked child without
 one. The production frontend wire is exercised end to end: fixture workbench,
 loopback provider, rust frontend, nomo-tui binary, real terminal emulation.
 
-Checks: the settings panel opens with the r21 fixture truth, the j/k selection
-cursor rides the maxTurns row, e opens a composer-style edit prompt pre-filled
-with the row's current value, a valid patch republishes the panel with the
-changed value and changed:true marking, an out-of-range patch rejects naming
-the registry bounds with NO state mutation, /settings key value writes
-directly, Esc cancels mutate nothing, q rc 0, restore sequence.
+Checks: no frame overflow; client booted and painted; the seeded writes appear in the documents panel; the selected row carries the full operation id; the probe sees the seeded operations; the recovery preview overlay opens with the plan; the recovery outcome surface renders; the workspace probe reflects the reversal; the read-only recovery status surface opens; q exits the client; exit code 0; q rc 0, restore sequence.
 """
 import fcntl
 import json

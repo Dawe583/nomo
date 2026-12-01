@@ -173,7 +173,7 @@ try:
     check("selections section visible", "selections" in text, tui.dump()[-1200:])
     check("Reviewer model selection visible", "Reviewer model" in text, tui.dump()[-1200:])
     check("unset selection honest wording", "(unset" in text, tui.dump()[-1200:])
-    check("read-only footer honest", "read-only panel" in text, tui.dump()[-1200:])
+    check("interactive footer honest", "e edit value" in text, tui.dump()[-1200:])
     tui.assert_frame_fits()
 
     tui.send("\x1b")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Throwaway r23b PTY verification: settings writes over the wire in the
+"""r28 PTY verification: conversation surfaces over the wire in the
 production Rust client chain.
 
 pty.fork() gives the chain a controlling terminal - subprocess start_new_session
@@ -7,12 +7,7 @@ does not, and the Rust client's /dev/tty setup fails in a forked child without
 one. The production frontend wire is exercised end to end: fixture workbench,
 loopback provider, rust frontend, nomo-tui binary, real terminal emulation.
 
-Checks: the settings panel opens with the r21 fixture truth, the j/k selection
-cursor rides the maxTurns row, e opens a composer-style edit prompt pre-filled
-with the row's current value, a valid patch republishes the panel with the
-changed value and changed:true marking, an out-of-range patch rejects naming
-the registry bounds with NO state mutation, /settings key value writes
-directly, Esc cancels mutate nothing, q rc 0, restore sequence.
+Checks: no frame overflow; client booted and painted; the queued prompt dispatches when the run stops; the follow-up answer streams after dispatch; the branch notice mirrors TS verbatim; the child session appears in the probe truth; the branch documents snapshot rides the probe truth; q exits the client; exit code 0; q rc 0, restore sequence.
 """
 import fcntl
 import json
