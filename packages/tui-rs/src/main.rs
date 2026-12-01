@@ -77,6 +77,12 @@
 //!   /settings     settings overlay, or /settings key value to write a
 //!                 setting directly — the server validates against the
 //!                 registry ranges, never a clamp
+//!   /rename T     rename the active session (free text verbatim)
+//!   /archive      archive the active session — no confirmation, the TS
+//!                 semantics exactly; the picker opens at acceptance
+//!   /compact      compact the active session's context: confirmation with
+//!                 the drift-checked tail seq, y applies, anything else
+//!                 cancels
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -137,13 +143,14 @@ use std::time::Duration;
 use protocol::{
     approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
     prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
-    transcript_page_intent, undo_intent, undo_preview_intent, settings_patch_intent, ServerLine,
+    transcript_page_intent, undo_intent, undo_preview_intent, settings_patch_intent,
+    session_patch_intent, session_compact_intent, ServerLine,
 };
 use render::{
     anchored_scroll, approval_row, body_budget, draw_lines,
     help_rows, history_active, history_down, history_up, overlay_approvals_panel,
     overlay_detail_panel, overlay_help_panel, overlay_palette_panel, overlay_session_panel,
-    overlay_settings_edit, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    overlay_compact_panel, overlay_compact_result, overlay_settings_edit, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
     FrameOptions, line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel,
     SessionPicker, UndoConfirmation,
 };
@@ -242,6 +249,23 @@ impl Drop for TerminalGuard {
             );
         }
     }
+}
+
+/// The compact confirmation's lifecycle: which session, the tail seq the
+/// operator last saw, whether the intent is already away.
+struct CompactState {
+    session_id: String,
+    confirmed_tail_seq: u64,
+    label: String,
+    in_flight: bool,
+}
+
+/// What a pending session.patch was for — the acceptance notice differs
+/// honestly: a rename echoes the title, an archive opens the picker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionPatchKind {
+    Rename,
+    Archive,
 }
 
 /// Emit one settings patch intent: one key, the raw value converted to
@@ -462,6 +486,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // preview is an honest notice, not a dead-end overlay. Captures every
     // key while open.
     let mut undo_overlay: Option<UndoConfirmation> = None;
+    // The compact flow: the confirmation captures the tail seq the operator
+    // last saw at open time (the honest drift anchor — events that arrive
+    // later are ones they never reviewed). `in_flight` latches at confirm
+    // until the outcome event or rejection closes it.
+    let mut compact_overlay: Option<CompactState> = None;
+    let mut compact_result_overlay: Option<crate::protocol::WireCompactResult> = None;
+    // In-flight session.patch keys: the acceptance/rejection correlates the
+    // rename/archive notices through them.
+    let mut session_patches_pending: std::collections::HashMap<String, SessionPatchKind> =
+        std::collections::HashMap::new();
     // The operation id a workspace.undo-preview intent is in flight for.
     // Client-side single-flight: one preview at a time, because the
     // preview-result event carries no correlation key.
@@ -533,6 +567,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice — all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::CompactResult(result) => {
+                            // The outcome closes the confirmation and opens
+                            // the result surface — counts the operator reads
+                            // once, then dismisses.
+                            compact_overlay = None;
+                            compact_result_overlay = Some(result.clone());
+                        }
                         protocol::ServerEvent::UndoPreviewResult(result) => {
                             undo_preview_pending = None;
                             let operation_known = app
@@ -588,6 +629,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .to_string(),
                                 );
                             }
+                            if let Some(kind) = session_patches_pending.remove(key.as_str()) {
+                                match kind {
+                                    SessionPatchKind::Rename => {
+                                        notice = Some(
+                                            "session renamed — the label echoes on republish"
+                                                .to_string(),
+                                        );
+                                    }
+                                    SessionPatchKind::Archive => {
+                                        // TS parity: the archive flow ends
+                                        // in the session picker — the same
+                                        // semantic as the TS view switch,
+                                        // honestly mirrored, no friction.
+                                        picker = Some(SessionPicker::new(0));
+                                        notice = Some("session archived".to_string());
+                                    }
+                                }
+                            }
                         }
                         protocol::ServerEvent::IntentRejected {
                             idempotency_key,
@@ -613,6 +672,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // The validation message is the server
                                     // truth — bounds and key names included.
                                     notice = Some(format!("settings patch refused: {message}"));
+                                }
+                                if let Some(kind) = session_patches_pending.remove(key) {
+                                    let what = match kind {
+                                        SessionPatchKind::Rename => "rename",
+                                        SessionPatchKind::Archive => "archive",
+                                    };
+                                    notice = Some(format!("{what} refused: {message}"));
+                                }
+                                if compact_overlay
+                                    .as_ref()
+                                    .map(|overlay| overlay.in_flight)
+                                    .unwrap_or(false)
+                                {
+                                    // Drift or refusal — the confirmation
+                                    // closes; the operator must re-check.
+                                    compact_overlay = None;
+                                    notice = Some(format!("compact refused: {message}"));
                                 }
                             }
                         }
@@ -657,7 +733,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || search_input.is_some()
                 || composer.is_some()
                 || undo_overlay.is_some()
-                || settings_edit.is_some();
+                || settings_edit.is_some()
+                || compact_overlay.is_some()
+                || compact_result_overlay.is_some();
             if !project_panel_open && !anything_open && !project_dismissed.contains(&offer.root) {
                 project_panel_open = true;
                 redraw = true;
@@ -898,6 +976,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            if let Some(state) = compact_overlay.as_ref() {
+                overlay_compact_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &state.label,
+                    &symbols,
+                );
+            }
+            if let Some(result) = compact_result_overlay.as_ref() {
+                overlay_compact_result(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    result,
+                    &symbols,
+                );
+            }
             // The undo confirmation paints last: it is a mutation decision,
             // and nothing may cover it while it is open.
             if let Some(overlay) = undo_overlay.as_ref() {
@@ -1053,6 +1149,67 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // The compaction result overlay: read-only, Esc or q closes.
+                if compact_result_overlay.is_some() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            compact_result_overlay = None;
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                // The compact confirmation: y sends the drift-checked
+                // intent exactly once, anything else cancels — the TS
+                // semantics mirrored.
+                if compact_overlay.is_some() {
+                    enum CompactKey {
+                        Confirm,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = {
+                        let overlay = compact_overlay.as_ref().expect("checked");
+                        match key.code {
+                            KeyCode::Char('y') if !overlay.in_flight => CompactKey::Confirm,
+                            _ if overlay.in_flight => CompactKey::Ignored,
+                            _ => CompactKey::Cancel,
+                        }
+                    };
+                    match action {
+                        CompactKey::Confirm => {
+                            let state = compact_overlay.as_mut().expect("checked");
+                            let key_out = next_idempotency_key();
+                            match session_compact_intent(
+                                &state.session_id,
+                                state.confirmed_tail_seq,
+                                &key_out,
+                            ) {
+                                Some(line) => {
+                                    protocol_out.write_all(line.as_bytes())?;
+                                    protocol_out.write_all(b"\n")?;
+                                    protocol_out.flush()?;
+                                    state.in_flight = true;
+                                }
+                                None => {
+                                    compact_overlay = None;
+                                    notice = Some(
+                                        "the compact intent would not validate — nothing sent"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        CompactKey::Cancel => {
+                            compact_overlay = None;
+                            notice = Some("compact cancelled — nothing changed".to_string());
+                        }
+                        CompactKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 // The undo confirmation captures every key while open — it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
@@ -1975,6 +2132,106 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     Err(error) => return Err(error),
                                                 }
                                             }
+                                        }
+                                    }
+                                    SlashAction::RenameSession { title } => {
+                                        // The active session is the only
+                                        // honest target — TS parity. The
+                                        // title is free text verbatim.
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to rename".to_string(),
+                                            );
+                                        } else {
+                                            let mut patch = serde_json::Map::new();
+                                            patch.insert(
+                                                "title".to_string(),
+                                                serde_json::Value::String(title.clone()),
+                                            );
+                                            let key_out = next_idempotency_key();
+                                            match session_patch_intent(
+                                                &app.session_id.clone(),
+                                                &patch,
+                                                &key_out,
+                                            ) {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                    session_patches_pending
+                                                        .insert(key_out, SessionPatchKind::Rename);
+                                                    notice = Some(format!(
+                                                        "renaming to \"{title}\"…"
+                                                    ));
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the rename intent would not validate — nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::ArchiveSession => {
+                                        // TS parity: no confirmation — the
+                                        // archive applies directly and the
+                                        // flow ends in the session picker
+                                        // (opened at acceptance).
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to archive".to_string(),
+                                            );
+                                        } else {
+                                            let mut patch = serde_json::Map::new();
+                                            patch.insert(
+                                                "archived".to_string(),
+                                                serde_json::Value::Bool(true),
+                                            );
+                                            let key_out = next_idempotency_key();
+                                            match session_patch_intent(
+                                                &app.session_id.clone(),
+                                                &patch,
+                                                &key_out,
+                                            ) {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                    session_patches_pending
+                                                        .insert(key_out, SessionPatchKind::Archive);
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the archive intent would not validate — nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::CompactSession => {
+                                        // The tail seq the operator last
+                                        // saw is the honest drift anchor:
+                                        // events that arrive after this
+                                        // point are ones they never read.
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to compact".to_string(),
+                                            );
+                                        } else if compact_overlay.is_some() {
+                                            notice = Some(
+                                                "a compact confirmation is already open".to_string(),
+                                            );
+                                        } else {
+                                            compact_overlay = Some(CompactState {
+                                                session_id: app.session_id.clone(),
+                                                confirmed_tail_seq: app.latest_seq,
+                                                label: app
+                                                    .session_label(&app.session_id)
+                                                    .to_string(),
+                                                in_flight: false,
+                                            });
                                         }
                                     }
                                 }

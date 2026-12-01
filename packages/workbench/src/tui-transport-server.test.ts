@@ -2045,3 +2045,409 @@ test("a workbench without settings mutation access rejects honestly", async (t) 
     `the absence is honest: ${outcome.message}`,
   );
 });
+
+// --- r23c session metadata over the wire --------------------------------------
+// Rename/pin/archive/tags ride one intent; project rebinding rejects at the
+// authority boundary even though sessionPatch itself would accept it. The
+// title wire contract is R31: carry when differing from the create-time
+// derivation, elide when matching.
+
+test("session.patch rename is accepted and the republished snapshot carries the new title", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("rename seed");
+  });
+  const session = await fixture.app.start("rename me please", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // The create-time derived title ("rename me please") never crosses: R31
+  // elides titles that match the first-prompt derivation.
+  const initial = eventsOf(peer.envelopes, "snapshot").at(-1);
+  const initialRow = initial?.event.type === "snapshot"
+    ? initial.event.snapshot.sessions.find((row) => row.id === session.id)
+    : undefined;
+  assert.equal(initialRow?.title, undefined, "a derived title stays absent");
+
+  peer.intent({
+    type: "session.patch",
+    sessionId: session.id,
+    patch: { title: "the operator chose this" },
+    idempotencyKey: "session-patch-001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "session-patch-001",
+      ),
+    "the rename acceptance",
+  );
+  assert.equal(
+    fixture.app.allViews().find((view) => view.id === session.id)?.title,
+    "the operator chose this",
+    "the truth really renamed",
+  );
+
+  // R30 ordering: the effect crosses before the acceptance — as either a
+  // full snapshot or the granular session.updated the incremental publisher
+  // prefers; both carry the same wireSession shape.
+  const acceptedIndex = peer.envelopes.findIndex(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === "session-patch-001",
+  );
+  const carriesTitle = (envelope: (typeof peer.envelopes)[number]): boolean => {
+    if (envelope.event.type === "snapshot")
+      return envelope.event.snapshot.sessions.some(
+        (row) => row.id === session.id && row.title === "the operator chose this",
+      );
+    if (envelope.event.type === "session.updated")
+      return (
+        envelope.event.session.id === session.id &&
+        envelope.event.session.title === "the operator chose this"
+      );
+    return false;
+  };
+  const carrierIndex = peer.envelopes.findIndex(carriesTitle);
+  assert.ok(carrierIndex >= 0, "the renamed title crosses the wire");
+  assert.ok(
+    carrierIndex < acceptedIndex,
+    `the effect (${carrierIndex}) precedes the acceptance (${acceptedIndex})`,
+  );
+});
+
+test("session.patch rejects project rebinding at the authority boundary", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  const session = await fixture.app.start("project probe", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  peer.intent({
+    type: "session.patch",
+    sessionId: session.id,
+    patch: { project: "/elsewhere" },
+    idempotencyKey: "session-patch-002",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "session-patch-002",
+      ),
+    "the project rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected").find(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === "session-patch-002",
+  );
+  const message =
+    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "";
+  assert.match(
+    message,
+    /authority decision, not wire metadata/,
+    `the rejection names the boundary: ${message}`,
+  );
+  // Even though sessionPatch would have accepted it, the state never moved.
+  assert.equal(
+    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).project,
+    undefined,
+    "the project never rebound",
+  );
+});
+
+test("unknown patch keys reject atomically; unknown sessions reject honestly", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  const session = await fixture.app.start("atomic probe", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // Mixed valid + unknown: nothing applies.
+  peer.intent({
+    type: "session.patch",
+    sessionId: session.id,
+    patch: { pinned: true, nope: true },
+    idempotencyKey: "session-patch-003",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "session-patch-003",
+      ),
+    "the atomicity rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected").find(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === "session-patch-003",
+  );
+  assert.match(
+    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /Unknown session patch keys: nope/,
+  );
+  assert.equal(
+    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).pinned,
+    undefined,
+    "the valid half never applied",
+  );
+
+  // Unknown session: sessionPatch throws, the wire rejects.
+  peer.intent({
+    type: "session.patch",
+    sessionId: "sess-does-not-exist",
+    patch: { title: "ghost" },
+    idempotencyKey: "session-patch-004",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "session-patch-004",
+      ),
+    "the unknown-session rejection",
+  );
+});
+
+test("archive, pin and tags apply and ride the republished summary", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  const session = await fixture.app.start("archive probe", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  peer.intent({
+    type: "session.patch",
+    sessionId: session.id,
+    patch: { archived: true, pinned: true, tags: ["review", "q4"] },
+    idempotencyKey: "session-patch-005",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "session-patch-005",
+      ),
+    "the archive acceptance",
+  );
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.sessions.some(
+            (row) =>
+              row.id === session.id &&
+              row.archived === true &&
+              row.pinned === true &&
+              Array.isArray(row.tags) &&
+              row.tags.includes("review"),
+          ),
+      ),
+    "the republished flags",
+  );
+});
+
+// --- r24 compaction over the wire --------------------------------------------
+
+const sessionWithTurns = async (
+  t: Parameters<typeof isolatedWorkbench>[0],
+  turns: number,
+) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("turn body");
+  });
+  const session = await fixture.app.start("compact seed", "fixture");
+  await fixture.app.settled();
+  for (let index = 0; index < turns; index += 1) {
+    fixture.app.send(session.id, `turn ${index}`);
+    await fixture.app.settled();
+  }
+  return { fixture, session };
+};
+
+test("compact with the correct tail seq is accepted with a bounded result event", async (t) => {
+  const { fixture, session } = await sessionWithTurns(t, 3);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq,
+    idempotencyKey: "session-compact-1",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "session-compact-1",
+      ),
+    "the compact acceptance",
+  );
+  const result = eventsOf(peer.envelopes, "session.compact-result").at(-1);
+  assert.ok(result, "a result event rides the wire");
+  if (result?.event.type === "session.compact-result") {
+    assert.equal(result.event.result.sessionId, session.id);
+    assert.equal(typeof result.event.result.omittedMessageCount, "number");
+    assert.equal(typeof result.event.result.retainedCount, "number");
+    assert.ok(
+      result.event.result.retainedMessageIds.length <= 50,
+      "the identity list stays bounded",
+    );
+    assert.equal(result.event.result.retainedTruncated, false, "a small session never truncates");
+    assert.ok(result.event.result.summary.length <= 2000);
+    assert.ok(result.event.result.createdAt.length > 0);
+  }
+  // R30 ordering: the compaction snapshot effect precedes the acceptance.
+  const acceptedIndex = peer.envelopes.findIndex(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === "session-compact-1",
+  );
+  const resultIndex = peer.envelopes.findIndex(
+    (envelope) => envelope.event.type === "session.compact-result",
+  );
+  assert.ok(resultIndex >= 0 && resultIndex < acceptedIndex, "the result precedes the acceptance");
+});
+
+test("a drifted tail seq rejects with the TS wording and compacts nothing", async (t) => {
+  const { fixture, session } = await sessionWithTurns(t, 2);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const before = fixture.app.allViews().find((view) => view.id === session.id)!.events.length;
+  // The client captured this seq one event ago — the conversation moved on.
+  const staleSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq - 1;
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: staleSeq,
+    idempotencyKey: "session-compact-2",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "session-compact-2",
+      ),
+    "the drift rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected").find(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === "session-compact-2",
+  );
+  assert.match(
+    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /The conversation changed\. Request \/compact again\./,
+  );
+  assert.equal(
+    fixture.app.allViews().find((view) => view.id === session.id)!.events.length,
+    before,
+    "nothing compacted",
+  );
+});
+
+test("a retried compaction key never compacts twice", async (t) => {
+  const { fixture, session } = await sessionWithTurns(t, 3);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  const compactionOf = () =>
+    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).compaction;
+
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq,
+    idempotencyKey: "session-compact-3",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "session-compact-3",
+      ),
+    "the first acceptance",
+  );
+  const firstCompaction = compactionOf();
+  const firstCreatedAt = (firstCompaction as Record<string, unknown> | undefined)?.createdAt;
+
+  // The retry: same key, same outcome, no second compaction. Compaction is
+  // NOT naturally idempotent — without the cache this would compact again.
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq,
+    idempotencyKey: "session-compact-3",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").filter(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "session-compact-3",
+      ).length === 2,
+    "the retried acceptance",
+  );
+  const secondCompaction = compactionOf() as Record<string, unknown> | undefined;
+  assert.equal(
+    secondCompaction?.createdAt,
+    firstCreatedAt,
+    "the retry never compacted twice — the compaction record is the first one",
+  );
+});
+
+test("compaction of an unknown session rejects honestly", async (t) => {
+  const { fixture } = await sessionWithTurns(t, 1);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  peer.intent({
+    type: "session.compact",
+    sessionId: "sess-ghost",
+    confirmedTailSeq: 0,
+    idempotencyKey: "session-compact-4",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "session-compact-4",
+      ),
+    "the ghost rejection",
+  );
+});

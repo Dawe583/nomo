@@ -51,6 +51,15 @@ pub enum SlashAction {
     /// panel (TS parity). `raw` is the unconverted value text; numeric
     /// rows parse at send time.
     PatchSettings { key: String, raw: String },
+    /// /rename TITLE — renames the active session. The title is free text
+    /// (everything after the command), matching the TS arg semantics.
+    RenameSession { title: String },
+    /// /archive — archives the active session without confirmation, then
+    /// opens the session picker (mirroring the TS view switch honestly).
+    ArchiveSession,
+    /// /compact — opens the compaction confirmation overlay for the active
+    /// session, capturing the tail seq the operator last saw.
+    CompactSession,
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -108,6 +117,20 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 ))
             }
         }
+        "rename" => {
+            // The TS surface takes everything after the command as the
+            // title verbatim — never whitespace-split.
+            let title = text.strip_prefix("/rename").unwrap_or("").trim();
+            if title.is_empty() {
+                SlashAction::Notice("/rename needs a title".to_string())
+            } else {
+                SlashAction::RenameSession {
+                    title: title.to_string(),
+                }
+            }
+        }
+        "archive" => SlashAction::ArchiveSession,
+        "compact" => SlashAction::CompactSession,
         "sessions" => SlashAction::OpenSessions,
         "approvals" => {
             if state.pending_approvals().is_empty() {

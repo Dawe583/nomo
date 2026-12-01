@@ -107,6 +107,8 @@ pub struct ClientState {
     /// this memo is the only place their text persists. Sessions without
     /// any loaded user rows honestly show their id.
     session_labels: HashMap<String, (u64, String)>,
+    // Wire-carried session titles (R31): present means operator-chosen.
+    session_titles: HashMap<String, String>,
 }
 
 /// First line of the prompt, truncated to at most 40 characters at a char
@@ -241,6 +243,7 @@ impl ClientState {
                 self.next_before_seq = page.next_before_seq;
             }
             ServerEvent::SessionUpdated(session) => {
+                self.note_wire_title(&session.id.clone(), session.title.as_deref());
                 if session.id == self.session_id {
                     self.model = session.model.clone();
                     self.status = session.status.clone();
@@ -288,6 +291,10 @@ impl ClientState {
                 // preview answer is transient — the documents surface is
                 // the durable truth and it republishes on its own channel.
             }
+            ServerEvent::CompactResult(_) => {
+                // The compact outcome is UI state owned by the event loop —
+                // the confirmation overlay there consumes the counts.
+            }
             ServerEvent::Diagnostic(message) => {
                 self.server_diagnostics.push(message);
                 if self.server_diagnostics.len() > 20 {
@@ -309,6 +316,19 @@ impl ClientState {
     fn apply_snapshot(&mut self, snapshot: &WireSnapshot) {
         self.connected = true;
         self.sessions = snapshot.sessions.clone();
+        // R31 titles ride the sessions list: absence erases the override
+        // because elided means derived — the derivation already shows.
+        let titled: Vec<(String, Option<String>)> = snapshot
+            .sessions
+            .iter()
+            .map(|session| (session.id.clone(), session.title.clone()))
+            .collect();
+        self.session_titles.retain(|id, _| {
+            !titled.iter().any(|(session_id, _)| session_id == id)
+        });
+        for (session_id, title) in titled {
+            self.note_wire_title(&session_id, title.as_deref());
+        }
         self.approvals = snapshot.approvals.clone();
         self.provider_status = snapshot.provider.status.clone();
         self.project_offer = snapshot.project_offer.clone();
@@ -397,13 +417,32 @@ impl ClientState {
         }
     }
 
-    /// Display label for a session: the derived first-prompt label when the
-    /// client has ever loaded one, otherwise the honest bare id.
+    /// Display label for a session: the wire title when the server carried
+    /// one (R31 — present means operator-chosen), then the derived
+    /// first-prompt label, otherwise the honest bare id.
     pub fn session_label<'a>(&'a self, session_id: &'a str) -> &'a str {
+        if let Some(title) = self.session_titles.get(session_id) {
+            return title.as_str();
+        }
         self.session_labels
             .get(session_id)
             .map(|(_, label)| label.as_str())
             .unwrap_or(session_id)
+    }
+
+    /// Record the wire-title state for one session row. `None` erases the
+    /// override: R31 absence means the title matches the derivation or is
+    /// underivable, never that the session lost a chosen title — except on
+    /// the exact no-op rename edge, which invisibility renders honestly.
+    fn note_wire_title(&mut self, session_id: &str, title: Option<&str>) {
+        match title {
+            Some(title) => {
+                self.session_titles.insert(session_id.to_string(), title.to_string());
+            }
+            None => {
+                self.session_titles.remove(session_id);
+            }
+        }
     }
 
     /// Sessions in snapshot order, position of the projected session 1-based.

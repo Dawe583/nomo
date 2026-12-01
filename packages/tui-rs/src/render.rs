@@ -1839,6 +1839,132 @@ pub fn overlay_settings_edit(
 }
 
 // ---------------------------------------------------------------------------
+// Compact confirmation overlay
+// ---------------------------------------------------------------------------
+//
+// The TS copy is the contract — verbatim: token savings unknown, no
+// provider summarization promised, transcript/documents/ledger unchanged.
+
+/// Content rows for the compact confirmation overlay. Pure for testing.
+pub fn compact_confirm_lines(label: &str) -> Vec<String> {
+    vec![
+        format!("COMPACT CONTEXT {label}?"),
+        String::new(),
+        "This changes the context sent to the model on the next turn.".to_string(),
+        "The Workbench chooses which messages to retain and summarizes older context.".to_string(),
+        "The complete transcript, documents and signed ledger remain unchanged.".to_string(),
+        "Token savings are unknown. No provider summarization is promised.".to_string(),
+        String::new(),
+        "y compact · any other key cancels".to_string(),
+    ]
+}
+
+/// The compact confirmation overlay: same chrome as the undo confirmation.
+pub fn overlay_compact_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    label: &str,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in compact_confirm_lines(label) {
+        if row.is_empty() {
+            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
+        } else {
+            for piece in wrap_cells(&row, content_width, symbols) {
+                panel_lines.push(format!(
+                    "|{}|",
+                    pad(&format!(" {}", piece), inner_width, symbols)
+                ));
+            }
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+/// Content rows for the compaction result overlay: the TS detail panel's
+/// shape — counts, bounded retained ids, summary. Pure for testing.
+pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<String> {
+    let mut rows = vec![
+        "CONTEXT COMPACTION RESULT".to_string(),
+        format!("Omitted messages: {}", result.omitted_message_count),
+        format!("Created: {}", result.created_at),
+        format!(
+            "Retained message IDs ({}{}):",
+            result.retained_count,
+            if result.retained_truncated {
+                format!(" — first {} shown", result.retained_message_ids.len())
+            } else {
+                String::new()
+            }
+        ),
+    ];
+    rows.extend(result.retained_message_ids.iter().cloned());
+    rows.push(String::new());
+    rows.push("Summary:".to_string());
+    if result.summary.is_empty() {
+        rows.push("No messages needed compaction.".to_string());
+    } else {
+        rows.push(result.summary.clone());
+        if result.summary_truncated {
+            rows.push("... summary truncated at the wire bound — the verbatim record stays server-side".to_string());
+        }
+    }
+    rows.push(String::new());
+    rows.push("Transcript and ledger preserved.".to_string());
+    rows.push(String::new());
+    rows.push("Esc close".to_string());
+    rows
+}
+
+/// The compaction result overlay: a scrollable-enough one-shot surface.
+pub fn overlay_compact_result(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    result: &crate::protocol::WireCompactResult,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in compact_result_lines(result) {
+        if row.is_empty() {
+            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
+        } else {
+            for piece in wrap_cells(&row, content_width, symbols) {
+                panel_lines.push(format!(
+                    "|{}|",
+                    pad(&format!(" {}", piece), inner_width, symbols)
+                ));
+            }
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
 // Undo confirmation overlay
 // ---------------------------------------------------------------------------
 //

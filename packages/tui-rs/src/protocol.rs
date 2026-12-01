@@ -22,7 +22,16 @@ pub struct WireSession {
     pub id: String,
     pub workspace: String,
     pub model: String,
+    /// Operator-chosen title — present only when it differs from the
+    /// create-time derivation (R31). Absent means derive-or-underivable,
+    /// never untitled.
     pub title: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
     pub status: String,
     pub provider: Option<String>,
     pub continuation_count: u64,
@@ -329,6 +338,21 @@ pub struct WireSnapshot {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WireCompactResult {
+    pub session_id: String,
+    pub omitted_message_count: u64,
+    pub created_at: String,
+    #[serde(default)]
+    pub retained_message_ids: Vec<String>,
+    pub retained_count: u64,
+    pub retained_truncated: bool,
+    pub summary: String,
+    pub summary_truncated: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WireUndoPreviewResult {
     pub operation_id: String,
     pub path: String,
@@ -377,6 +401,8 @@ pub enum ServerEvent {
     Diagnostic(String),
     /// The server's undo-preview answer: opens the confirmation overlay.
     UndoPreviewResult(WireUndoPreviewResult),
+    /// The compaction outcome: the confirmation closes with the counts.
+    CompactResult(WireCompactResult),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -491,6 +517,14 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::Diagnostic(message.to_string()))
+        }
+        "session.compact-result" => {
+            let Ok(result) = serde_json::from_value::<WireCompactResult>(
+                event["result"].clone(),
+            ) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::CompactResult(result))
         }
         "workspace.undo-preview-result" => {
             let Ok(result) = serde_json::from_value::<WireUndoPreviewResult>(
@@ -744,6 +778,59 @@ pub fn settings_patch_intent(
     Some(envelope(serde_json::json!({
         "type": "settings.patch",
         "patch": patch,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+/// session.patch — session metadata mutation: title, pinned, archived or
+/// tags. `project` never crosses: rebinding is an authority decision, not
+/// wire metadata. Naturally convergent, so the key dedupes retries only.
+pub fn session_patch_intent(
+    session_id: &str,
+    patch: &serde_json::Map<String, serde_json::Value>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || session_id.len() > 160
+        || patch.is_empty()
+        || patch.len() > 8
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    if patch
+        .keys()
+        .any(|key| key.trim().is_empty() || key.len() > 80)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "session.patch",
+        "sessionId": session_id,
+        "patch": patch,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+/// session.compact — context compaction drift-checked by tail seq. The seq
+/// is the newest transcript row the client has SEEN, not the server's
+/// truth: drift means events arrived the operator never reviewed. The
+/// server compares against the live tail and rejects with the TS wording.
+pub fn session_compact_intent(
+    session_id: &str,
+    confirmed_tail_seq: u64,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || session_id.len() > 160
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "session.compact",
+        "sessionId": session_id,
+        "confirmedTailSeq": confirmed_tail_seq,
         "idempotencyKey": idempotency_key,
     })))
 }

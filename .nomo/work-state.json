@@ -8435,6 +8435,109 @@
     "PTY discoveries: the settings panel captures keys while open, so /settings direct writes require closing it first (same discipline as /undo, documented in driver); the cursor row carries the panel border before the cursor glyph; footer guidance rows sit below the scroll fold at 120x40 and require paging to verify."
    ],
    "updatedAt": "2026-12-01T23:59:00Z"
+  },
+  {
+   "id": "r26-wire-security-fixes",
+   "title": "Wire security fixes: inbound byte cap, idempotency payload binding",
+   "status": "pending",
+   "dependsOn": [
+    "r23b-settings-writes-over-wire"
+   ],
+   "owner": "main-session",
+   "evidence": [],
+   "notes": "Security review 2026-12-01: F1 inbound unbounded accumulation (HIGH), F2 key-only completion records accept mutations never executed (MEDIUM), F3 compact eviction false drift, F4 encode-side validation thinner than types, F5 hardening note. Brief /tmp/r26-security-brief.md."
+  },
+  {
+   "id": "r23c-session-metadata-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Session metadata mutations (rename/pin/archive/tags) over the wire plus the R31 title contract: carry operator-chosen titles, elide derived ones.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r23c-brief.md",
+    "/tmp/r23c-title-addendum.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r23cd_verify.py"
+   ],
+   "actions": [
+    "session.patch intent + server routing: title/pinned/archived/tags accepted, unknown keys atomic rejection",
+    "project rebinding rejected at the wire with authority-boundary wording even though sessionPatch accepts it (permissionMode discipline)",
+    "R31 title contract in tuiSessionSummary: carry when differing from first-user-prompt derivation trim().slice(0,80), elide when matching, carry unconditionally when underivable (trimmed event window)",
+    "wire title + archived/pinned/tags optional fields with validation",
+    "client session_titles override map: wire title wins over derivation, elision erases the override honestly",
+    "/rename free-text verbatim, /archive without confirmation with picker-at-acceptance mirroring the TS view switch"
+   ],
+   "acceptance": [
+    "tsc exit 0",
+    "node --test green",
+    "cargo test green",
+    "PTY r23cd green incl. renamed title visible in picker",
+    "graph-check exit 0"
+   ],
+   "dependsOn": [
+    "r23b-settings-writes-over-wire"
+   ],
+   "evidence": [
+    "tsc exit 0 (verified directly, not through pipe); node --test 38/38 pass 0 fail (4 new r23c tests + 4 r24 tests); cargo test 185/185, 0 warnings (8 new tests); PTY r23cd_verify.py 20/20 both copies incl. q rc 0, alternate screen restore.",
+    "Divergence fixed not followed: the brief guessed sessionPatch keys as {title, archived}; the audited truth is title/project/pinned/archived/tags, and per the parent scope correction the wire carries title/pinned/archived/tags with project rejected explicitly.",
+    "R31 edge documented: when the first user row falls out of the retained event window the derivation is impossible, so the title carries unconditionally \u2014 absence would render an operator-chosen title invisible and wrong. The no-op rename edge (renaming to exactly the derived title) renders as invisibility, which R31 declares the honest rendering.",
+    "R30 ordering verified with a carrier semantic fix: the effect crosses before acceptance as either snapshot or granular session.updated \u2014 the first test draft only accepted full snapshots, but the incremental publisher prefers granular events; the test now matches the wire's real semantics."
+   ],
+   "updatedAt": "2026-12-01T23:59:30Z"
+  },
+  {
+   "id": "r24-compact-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Context compaction over the wire: drift-checked by confirmed tail seq, dedupe cache because compaction is NOT idempotent, bounded result event.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r24-brief.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r23cd_verify.py"
+   ],
+   "actions": [
+    "session.compact intent {sessionId, confirmedTailSeq, idempotencyKey} with wire validation",
+    "server drift gate comparing live tail seq with TS wording 'The conversation changed. Request /compact again.'",
+    "compactCompleted cache: retried keys accept without compacting twice (verified by createdAt identity in test)",
+    "bounded compact-result event: omitted count, retainedCount, retained ids capped at 50 with truncation flag, summary capped at 2000 chars with truncation flag",
+    "client confirmation overlay with TS copy verbatim, y sends once, drift anchor documented as the seq the operator last SAW",
+    "result overlay mirroring the TS detail panel shape"
+   ],
+   "acceptance": [
+    "tsc exit 0",
+    "node --test green",
+    "cargo test green",
+    "PTY compact confirmation/result/cancel paths",
+    "graph-check exit 0"
+   ],
+   "dependsOn": [
+    "r23c-session-metadata-over-wire"
+   ],
+   "evidence": [
+    "Same gate run as r23c (one integration): tsc exit 0; node --test 38/38; cargo test 185/185, 0 warnings; PTY r23cd 20/20 both copies.",
+    "Drift semantics documented honestly: confirmedTailSeq is the newest transcript row the CLIENT last saw, not server truth \u2014 drift means events arrived the operator never reviewed. This is exactly what the client can know; the server compares against the live tail.",
+    "The compact dedupe mirrors session.create rather than undo: compaction is not convergent, so the completed-key cache is a correctness dependency, not a fast path \u2014 tested via createdAt identity after a retry."
+   ],
+   "updatedAt": "2026-12-01T23:59:30Z"
   }
  ]
 }

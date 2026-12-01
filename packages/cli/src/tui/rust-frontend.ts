@@ -57,6 +57,9 @@ const RUST_PALETTE = [
   ["documents", "Workspace documents and operations"],
   ["settings", "Harness settings"],
   ["undo", "Undo a workspace operation"],
+  ["rename", "Rename the active session"],
+  ["archive", "Archive the active session"],
+  ["compact", "Compact conversation context"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

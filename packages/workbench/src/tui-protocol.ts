@@ -39,7 +39,14 @@ export type TuiSessionSummary = {
   readonly id: string;
   readonly workspace: string;
   readonly model: string;
+  /** Operator-chosen session metadata — present only when it differs from
+   * the create-time derivation (R31): a title equal to the derived first
+   * prompt stays absent and the client derives it as today. Absent never
+   * means untitled; it means derived-or-underivable. */
   readonly title?: string;
+  readonly archived?: boolean;
+  readonly pinned?: boolean;
+  readonly tags?: readonly string[];
   readonly status: SessionView["status"];
   readonly state?: SessionView["state"];
   readonly provider?: string;
@@ -376,6 +383,10 @@ export type TuiServerEvent =
   | {
       readonly type: "workspace.undo-preview-result";
       readonly result: TuiUndoPreviewResult;
+    }
+  | {
+      readonly type: "session.compact-result";
+      readonly result: TuiCompactResult;
     };
 
 export type TuiProtocolMessage = {
@@ -434,6 +445,18 @@ export type TuiIntent =
       readonly idempotencyKey: string;
     }
   | {
+      readonly type: "session.patch";
+      readonly sessionId: string;
+      readonly patch: Record<string, unknown>;
+      readonly idempotencyKey: string;
+    }
+  | {
+      readonly type: "session.compact";
+      readonly sessionId: string;
+      readonly confirmedTailSeq: number;
+      readonly idempotencyKey: string;
+    }
+  | {
       readonly type: "settings.patch";
       readonly patch: Record<string, unknown>;
       readonly idempotencyKey: string;
@@ -455,6 +478,25 @@ export type TuiUndoPreviewResult = {
   readonly diff: readonly string[];
   readonly diffTruncated?: boolean;
   readonly previewDigest: string;
+};
+
+/** The compaction outcome the operator reads: counts and bounded identity
+ * lists, mirroring the TS detail panel. `retainedMessageIds` caps at 50 —
+ * the operator's question is how much context moved, not a complete
+ * enumeration; the full picture never leaves the transcript channel.
+ * `summary` is the compaction's own text, bounded to 2000 characters with
+ * `summaryTruncated` — the verbatim truth lives in the session compaction
+ * record server-side, and the operator either reads a faithful summary or
+ * is told it was truncated, never silently cut. */
+export type TuiCompactResult = {
+  readonly sessionId: string;
+  readonly omittedMessageCount: number;
+  readonly createdAt: string;
+  readonly retainedMessageIds: readonly string[];
+  readonly retainedCount: number;
+  readonly retainedTruncated: boolean;
+  readonly summary: string;
+  readonly summaryTruncated: boolean;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -621,6 +663,37 @@ export function parseTuiIntent(
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
+  if (value.type === "session.patch") {
+    const sessionId = text(value.sessionId, "sessionId", 160);
+    if (!isRecord(value.patch)) invalid("patch must be an object");
+    const patch = value.patch;
+    const keys = Object.keys(patch);
+    if (keys.length < 1 || keys.length > 8)
+      invalid("patch must hold between 1 and 8 keys");
+    if (keys.some((key) => key.length < 1 || key.length > 80))
+      invalid("patch keys are bounded strings");
+    return {
+      type: "session.patch",
+      sessionId,
+      patch,
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "session.compact") {
+    const sessionId = text(value.sessionId, "sessionId", 160);
+    if (
+      typeof value.confirmedTailSeq !== "number" ||
+      !Number.isInteger(value.confirmedTailSeq) ||
+      value.confirmedTailSeq < 0
+    )
+      invalid("confirmedTailSeq must be a non-negative integer");
+    return {
+      type: "session.compact",
+      sessionId,
+      confirmedTailSeq: value.confirmedTailSeq,
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
   if (value.type === "view.select") {
     const view = TUI_VIEWS.find((candidate) => candidate === value.view);
     if (!view) invalid("view is not a protocol view");
@@ -662,6 +735,20 @@ function wireSession(value: unknown, field: string): void {
   wireText(session.id, `${field}.id`, 160);
   wireText(session.workspace, `${field}.workspace`, 240);
   wireText(session.model, `${field}.model`, 240);
+  if (session.title !== undefined)
+    wireText(session.title, `${field}.title`, 160);
+  for (const flag of ["archived", "pinned"] as const)
+    if (session[flag] !== undefined && typeof session[flag] !== "boolean")
+      invalidProtocolMessage(`${field}.${flag} must be a boolean`);
+  if (session.tags !== undefined) {
+    const tags = wireArray(session.tags, `${field}.tags`);
+    if (tags.length > 20)
+      invalidProtocolMessage(`${field}.tags holds at most 20 entries`);
+    tags.forEach((tag, index) => {
+      if (typeof tag !== "string" || (tag as string).length > 40)
+        invalidProtocolMessage(`${field}.tags.${index} must be a string of at most 40 characters`);
+    });
+  }
   wireText(session.status, `${field}.status`, 80);
   wireInteger(session.continuationCount, `${field}.continuationCount`);
   wireInteger(session.runTokenCount, `${field}.runTokenCount`);
@@ -1038,6 +1125,27 @@ function wireServerEvent(event: Record<string, unknown>): void {
       );
     return;
   }
+  if (type === "session.compact-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.sessionId, "event.result.sessionId", 160);
+    wireInteger(result.omittedMessageCount, "event.result.omittedMessageCount");
+    wireText(result.createdAt, "event.result.createdAt", 80);
+    const ids = wireArray(result.retainedMessageIds, "event.result.retainedMessageIds");
+    if (ids.length > 50)
+      invalidProtocolMessage("event.result.retainedMessageIds holds at most 50 entries");
+    ids.forEach((id, index) => {
+      if (typeof id !== "string")
+        invalidProtocolMessage(`event.result.retainedMessageIds.${index} must be a string`);
+    });
+    wireInteger(result.retainedCount, "event.result.retainedCount");
+    if (typeof result.retainedTruncated !== "boolean")
+      invalidProtocolMessage("event.result.retainedTruncated must be a boolean");
+    if (typeof result.summary !== "string" || (result.summary as string).length > 2000)
+      invalidProtocolMessage("event.result.summary must be a string of at most 2000 characters");
+    if (typeof result.summaryTruncated !== "boolean")
+      invalidProtocolMessage("event.result.summaryTruncated must be a boolean");
+    return;
+  }
   invalidProtocolMessage(`unknown event type ${type}`);
 }
 
@@ -1109,15 +1217,29 @@ export function parseTuiProtocolMessage(line: string): TuiProtocolMessage {
 }
 
 export function tuiSessionSummary(view: SessionView): TuiSessionSummary {
+  // R31: a title carries when it differs from the create-time derivation —
+  // the first user prompt trimmed to 80 characters, exactly the workbench's
+  // own `prompt.trim().slice(0, 80)`. A title equal to the derivation is
+  // prompt content placement and stays absent (the client derives it); a
+  // differing title is metadata someone chose, and no transcript row could
+  // ever carry it. The derivation reads the same session events the wire
+  // already projects — no second source. When the first user row fell out
+  // of the retained event window the derivation is impossible; the title
+  // then carries unconditionally, because absence would render an
+  // operator-chosen title invisible and wrong.
+  const firstUser = view.events.find((event) => event.kind === "user");
+  const derived =
+    firstUser === undefined ? undefined : firstUser.text.trim().slice(0, 80);
+  const carryTitle =
+    view.title !== undefined && (derived === undefined || view.title !== derived);
   return {
     id: view.id,
     workspace: view.workspace,
     model: view.model,
-    // `title` is deliberately absent even though the type still carries it:
-    // the workbench derives it from prompt text, and the protocol contract
-    // keeps prompt content out of static metadata — the transcript channel
-    // is the only wire surface that may carry it. Clients that need a label
-    // derive one from the transcript rows they already hold.
+    ...(carryTitle ? { title: view.title } : {}),
+    ...(view.archived === undefined ? {} : { archived: view.archived }),
+    ...(view.pinned === undefined ? {} : { pinned: view.pinned }),
+    ...(view.tags === undefined ? {} : { tags: [...view.tags] }),
     status: view.status,
     ...(view.state === undefined ? {} : { state: view.state }),
     ...(view.provider === undefined ? {} : { provider: view.provider }),

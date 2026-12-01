@@ -134,6 +134,19 @@ export type TuiTransportWorkbench = {
       }
     | undefined
   >;
+  /** Session metadata mutation (rename/pin/archive/tags). Sync, validates
+   * through sessionPatch — throws unknown session, returns the updated
+   * view. Absent on a workbench that cannot mutate sessions. */
+  patchSession?(id: string, body: Record<string, unknown>): unknown;
+  /** Context compaction. Sync (never async — the summary path is a
+   * separate call the wire does not expose); throws on unknown session or
+   * an active run. Returns the CompactionResult shape. */
+  compact?(id: string): {
+    readonly summary: string;
+    readonly retainedMessageIds: readonly string[];
+    readonly omittedMessageCount: number;
+    readonly createdAt: string;
+  };
   /** The undo preview the operator surfaces confirm against, exactly the
    * read the TypeScript surface runs before `/undo`. Async because it
    * verifies signed evidence; throws on evidence mismatch. Absent on a
@@ -1106,6 +1119,14 @@ export function createTuiTransportServer(
   const UNDO_CACHE_LIMIT = 64;
   const undoInflight = new Map<string, Promise<void>>();
   const undoCompleted = new Map<string, true>();
+  // session.compact dedupe: the retry discipline of session.create because
+  // compaction is NOT naturally idempotent — compact twice compacts
+  // differently. The execution is synchronous, so an in-flight join is only
+  // ever theoretical inside one drain; the case that matters is the retry
+  // after completion, which returns the recorded outcome rather than
+  // compacting again.
+  const compactCompleted = new Map<string, true>();
+  const COMPACT_CACHE_LIMIT = 64;
 
   /** Execute one undo intent exactly once under its idempotency key.
    *
@@ -1440,7 +1461,92 @@ export function createTuiTransportServer(
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
-      if (intent.type === "palette.execute")
+      if (intent.type === "session.patch") {
+      if (typeof app.patchSession !== "function")
+        throw new Error(
+          "this workbench cannot mutate session metadata — no mutation path exists to answer honestly",
+        );
+      // The wire never carries `project`: rebinding a session's project is
+      // an authority-relevant action (the binding gates filesystem access
+      // through projectAccess confirmation flows) and deserves its own
+      // boundary analysis — same discipline as permissionMode in settings.
+      // sessionPatch itself would accept it; the wire is not a path around
+      // that decision.
+      const keys = Object.keys(intent.patch);
+      if (keys.includes("project"))
+        throw new Error(
+          "project rebinding is an authority decision, not wire metadata — the wire carries title, pinned, archived and tags only",
+        );
+      const unknown = keys.filter(
+        (key) => !["title", "pinned", "archived", "tags"].includes(key),
+      );
+      if (unknown.length > 0)
+        throw new Error(
+          `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived and tags.`,
+        );
+      // A thrown patchSession (unknown session, invalid value shapes) is
+      // rejection, not a crash — the validation verdict is the answer.
+      app.patchSession(intent.sessionId, intent.patch);
+      // R30 ordering: publish before acceptance so the snapshot carrying
+      // the renamed/archived session precedes intent.accepted on the wire.
+      publish();
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "session.compact") {
+      if (typeof app.compact !== "function")
+        throw new Error(
+          "this workbench cannot compact sessions — no mutation path exists to answer honestly",
+        );
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      if (compactCompleted.get(intent.idempotencyKey) === true) {
+        // A retried key returns the recorded outcome: compaction is not
+        // idempotent, so executing again would silently compact twice. The
+        // operator gets acceptance either way — the first execution is the
+        // one that did the work.
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+      // The drift gate mirrors the TS apply path: the operator confirmed
+      // compaction of the conversation as they last saw it; events that
+      // arrived since are truth they never reviewed.
+      const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
+      const liveTailSeq = view.events.at(-1)?.seq ?? 0;
+      if (liveTailSeq !== intent.confirmedTailSeq)
+        throw new Error("The conversation changed. Request /compact again.");
+      const result = app.compact(intent.sessionId);
+      compactCompleted.set(intent.idempotencyKey, true);
+      while (compactCompleted.size > COMPACT_CACHE_LIMIT)
+        compactCompleted.delete(compactCompleted.keys().next().value!);
+      // The bounded result event: counts and bounded identity lists mirror
+      // the TS detail panel; the summary caps at 2000 characters with an
+      // honest truncation flag.
+      const RETAINED_WIRE_LIMIT = 50;
+      const SUMMARY_WIRE_LIMIT = 2000;
+      const retainedTruncated = result.retainedMessageIds.length > RETAINED_WIRE_LIMIT;
+      const summaryTruncated = result.summary.length > SUMMARY_WIRE_LIMIT;
+      // R30 ordering: the snapshot carrying the compaction (context counts,
+      // the context.compacted transcript row) precedes the result event and
+      // the acceptance.
+      publish();
+      emit({
+        type: "session.compact-result",
+        result: {
+          sessionId: intent.sessionId,
+          omittedMessageCount: result.omittedMessageCount,
+          createdAt: result.createdAt,
+          retainedMessageIds: result.retainedMessageIds.slice(0, RETAINED_WIRE_LIMIT),
+          retainedCount: result.retainedMessageIds.length,
+          retainedTruncated,
+          summary: result.summary.slice(0, SUMMARY_WIRE_LIMIT),
+          summaryTruncated,
+        },
+      });
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "palette.execute")
         throw new Error(
           "palette execution is UI-owned render context; the transport server does not execute palette commands",
         );

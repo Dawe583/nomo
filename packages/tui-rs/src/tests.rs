@@ -3758,3 +3758,182 @@ fn emit_settings_patch_numeric_conversion() {
     let value: serde_json::Value = serde_json::from_str(written.trim()).unwrap();
     assert_eq!(value["intent"]["patch"]["refinementModel"], "");
 }
+
+// ---------------------------------------------------------------------------
+// r23c session metadata + r24 compaction over the wire
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{session_compact_intent, session_patch_intent, WireCompactResult};
+use crate::render::{compact_confirm_lines, compact_result_lines};
+
+#[test]
+fn session_patch_intent_shape_and_guards() {
+    let mut patch = serde_json::Map::new();
+    patch.insert("title".to_string(), serde_json::Value::String("chosen".to_string()));
+    let line = session_patch_intent("sess-1", &patch, "patch-key-0001").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "session.patch");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["patch"]["title"], "chosen");
+    assert_eq!(value["intent"]["idempotencyKey"], "patch-key-0001");
+    // Empty patch is client error, not wire traffic.
+    assert!(session_patch_intent("sess-1", &serde_json::Map::new(), "patch-key-0001").is_none());
+    assert!(session_patch_intent("", &patch, "patch-key-0001").is_none());
+    assert!(session_patch_intent("sess-1", &patch, "short").is_none());
+}
+
+#[test]
+fn session_compact_intent_carries_tail_seq() {
+    let line = session_compact_intent("sess-1", 42, "compact-key-01").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "session.compact");
+    assert_eq!(value["intent"]["confirmedTailSeq"], 42);
+    assert_eq!(value["intent"]["idempotencyKey"], "compact-key-01");
+    assert!(session_compact_intent("sess-1", 42, "short").is_none());
+}
+
+#[test]
+fn wire_session_decodes_optional_metadata() {
+    let line = concat!(
+        r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":null,"#,
+        r#""sessions":[{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","#,
+        r#""title":"chosen name","archived":true,"pinned":false,"tags":["a"],"#,
+        r#""continuationCount":0,"runTokenCount":0}],"transcript":null,"approvals":[],"#,
+        r#""provider":{"status":"unknown"},"palette":[],"diagnostics":[]}}}"#
+    );
+    match crate::protocol::parse_server_line(line) {
+        ServerLine::Event(ServerEvent::Snapshot(snapshot)) => {
+            let row = &snapshot.sessions[0];
+            assert_eq!(row.title.as_deref(), Some("chosen name"));
+            assert_eq!(row.archived, Some(true));
+            assert_eq!(row.pinned, Some(false));
+            assert_eq!(row.tags.as_deref(), Some(&["a".to_string()][..]));
+        }
+        other => panic!("snapshot parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    // Absence stays absence — serde defaults never invent flags.
+    let bare = line.replace(
+        r#""title":"chosen name","archived":true,"pinned":false,"tags":["a"],"#,
+        "",
+    );
+    match crate::protocol::parse_server_line(&bare) {
+        ServerLine::Event(ServerEvent::Snapshot(snapshot)) => {
+            let row = &snapshot.sessions[0];
+            assert_eq!(row.title, None);
+            assert_eq!(row.archived, None);
+            assert_eq!(row.tags, None);
+        }
+        other => panic!("bare snapshot parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn wire_title_overrides_derived_label_in_state() {
+    let mut state = fixture_state();
+    // First a derived label from transcript rows.
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"user","text":"the original prompt text","at":"2026-01-01T00:00:00.000Z"}}}"#,
+    );
+    assert_eq!(state.session_label("sess-1"), "the original prompt text");
+    // A wire title rides the next snapshot: the label is the chosen title.
+    let snapshot = concat!(
+        r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":null,"#,
+        r#""sessions":[{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","#,
+        r#""title":"operator chose this","continuationCount":0,"runTokenCount":0}],"#,
+        r#""transcript":null,"approvals":[],"provider":{"status":"unknown"},"palette":[],"diagnostics":[]}}}"#
+    );
+    apply_line(&mut state, snapshot);
+    assert_eq!(
+        state.session_label("sess-1"),
+        "operator chose this",
+        "the wire title wins over the derivation"
+    );
+    // Elision erases the override: the next snapshot without a title falls
+    // back to derivation — the honest rendering of a no-op rename edge.
+    let bare = snapshot.replace(r#""title":"operator chose this","#, "");
+    apply_line(&mut state, &bare);
+    assert_eq!(state.session_label("sess-1"), "the original prompt text");
+}
+
+#[test]
+fn slash_rename_takes_free_text_verbatim() {
+    let state = fixture_state();
+    match crate::slash::interpret("/rename the operator's chosen title", &state, false) {
+        crate::slash::SlashAction::RenameSession { title } => {
+            assert_eq!(title, "the operator's chosen title", "free text verbatim, spaces kept");
+        }
+        other => panic!("rename parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/rename", &state, false) {
+        crate::slash::SlashAction::Notice(text) => assert!(text.contains("needs a title")),
+        other => panic!("bare rename is a notice, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/archive", &state, false) {
+        crate::slash::SlashAction::ArchiveSession => {}
+        other => panic!("archive parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/compact", &state, false) {
+        crate::slash::SlashAction::CompactSession => {}
+        other => panic!("compact parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn compact_confirm_lines_carry_the_ts_copy_verbatim() {
+    let rows = compact_confirm_lines("my session");
+    assert!(rows[0].contains("COMPACT CONTEXT my session?"));
+    assert!(rows.iter().any(|row| row == "Token savings are unknown. No provider summarization is promised."),
+        "the honest copy is verbatim: {rows:?}");
+    assert!(rows.iter().any(|row| row.contains("The complete transcript, documents and signed ledger remain unchanged")));
+    assert!(rows.iter().any(|row| row == "y compact · any other key cancels"));
+}
+
+#[test]
+fn compact_result_lines_bound_and_honest() {
+    let result = WireCompactResult {
+        session_id: "sess-1".to_string(),
+        omitted_message_count: 7,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        retained_message_ids: vec!["m1".to_string(), "m2".to_string()],
+        retained_count: 2,
+        retained_truncated: false,
+        summary: "a summary".to_string(),
+        summary_truncated: false,
+    };
+    let rows = compact_result_lines(&result);
+    assert!(rows.iter().any(|row| row == "Omitted messages: 7"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "Retained message IDs (2):"));
+    assert!(rows.iter().any(|row| row == "a summary"));
+    assert!(rows.iter().any(|row| row == "Transcript and ledger preserved."));
+    // An empty summary is the honest no-op wording, never a fabricated one.
+    let empty = WireCompactResult { summary: String::new(), omitted_message_count: 0, ..result };
+    let rows = compact_result_lines(&empty);
+    assert!(rows.iter().any(|row| row == "No messages needed compaction."), "{rows:?}");
+    // Truncation flags surface, never silent cutting.
+    let truncated = WireCompactResult {
+        summary: "x".repeat(2000),
+        summary_truncated: true,
+        retained_truncated: true,
+        ..empty
+    };
+    let rows = compact_result_lines(&truncated);
+    assert!(rows.iter().any(|row| row.contains("summary truncated at the wire bound")), "{rows:?}");
+    assert!(rows.iter().any(|row| row.contains("first 2 shown")), "{rows:?}");
+}
+
+#[test]
+fn compact_result_event_parses() {
+    let line = concat!(
+        r#"{"version":1,"event":{"type":"session.compact-result","result":{"sessionId":"sess-1","#,
+        r#""omittedMessageCount":3,"createdAt":"2026-01-01T00:00:00Z","retainedMessageIds":["m1"],"#,
+        r#""retainedCount":1,"retainedTruncated":false,"summary":"s","summaryTruncated":false}}}"#
+    );
+    match crate::protocol::parse_server_line(line) {
+        ServerLine::Event(ServerEvent::CompactResult(result)) => {
+            assert_eq!(result.omitted_message_count, 3);
+            assert_eq!(result.retained_count, 1);
+        }
+        other => panic!("compact result parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
