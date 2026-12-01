@@ -71,6 +71,18 @@ pub enum SlashAction {
     RewindOperations { operation_ids: Vec<String> },
     /// /recovery [JOB-ID] — the read-only status refresh surface.
     RecoveryStatus { job_id: Option<String> },
+    /// /queue — the queued-prompt inspection overlay.
+    ShowQueue,
+    /// /cancel — discards the queued prompt (TS parity exactly; the rust
+    /// client has no separate run-cancel binding on this command yet).
+    CancelQueue,
+    /// /resume [N|ID] — opens the picker bare, or selects by reversed-row
+    /// number / exact id mirroring TS.
+    ResumeSession { target: Option<String> },
+    /// /open N|ID — the no-bare-arg sibling of /resume (TS parity).
+    OpenSession { target: String },
+    /// /branch [SEQ] — deep-copy branch with documents snapshotted.
+    BranchSession { seq: Option<u64> },
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -162,6 +174,38 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "recovery" => {
             let job_id = text.split_whitespace().nth(1).map(|token| token.to_string());
             SlashAction::RecoveryStatus { job_id }
+        }
+        "queue" => {
+            match text.split_whitespace().nth(1) {
+                None => SlashAction::ShowQueue,
+                Some("resume") => {
+                    // TS /queue resume clears the recovery pause — the rust
+                    // client has no paused queue state, so the honest answer
+                    // is the inspection surface itself.
+                    SlashAction::ShowQueue
+                }
+                Some(_) => SlashAction::Notice("/queue — inspects the queued prompt".to_string()),
+            }
+        }
+        "cancel" => SlashAction::CancelQueue,
+        "resume" => SlashAction::ResumeSession {
+            target: text.split_whitespace().nth(1).map(|token| token.to_string()),
+        },
+        "open" => match text.split_whitespace().nth(1) {
+            None => SlashAction::Notice("/open conversation-number-or-ID".to_string()),
+            Some(token) => SlashAction::OpenSession {
+                target: token.to_string(),
+            },
+        },
+        "branch" => {
+            let arg = text.split_whitespace().nth(1);
+            match arg {
+                None => SlashAction::BranchSession { seq: None },
+                Some(token) => match token.parse::<u64>() {
+                    Ok(seq) if seq > 0 => SlashAction::BranchSession { seq: Some(seq) },
+                    _ => SlashAction::Notice("/branch SEQ — the seq must be a positive integer".to_string()),
+                },
+            }
         }
         "export" => {
             // /export with no argument defaults to ledger — the TS surface
