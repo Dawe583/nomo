@@ -516,3 +516,30 @@ it accepted. Each wave's transport test asserts the ordering against the
 emitted snapshot, not the mutated state. The workbench's own notification
 discipline is shared with every consumer and the wire surface does not
 reshape it.
+
+## R31 session title on the wire, 2026-12-01
+
+The rename wave surfaced a contract question. `tuiSessionSummary` omits
+`title` deliberately: titles are derived from prompt text at creation, and
+the protocol keeps prompt content out of static metadata. The derivation is
+create-time only — a title is never overwritten by later prompts — so an
+operator-set title through `/rename` is durable session metadata, not prompt
+content. The minimization argument is weaker than it looks: the transcript
+channel already carries the full prompt, so a derived title adds no new
+exposure.
+
+**Decision: carry the title whenever it differs from the create-time
+derivation, keep eliding it when it matches.** The derivation is computable
+server-side without any new state: the derived title is the first user
+prompt's text trimmed to 80 characters, and the transport reads the same
+session events the workbench holds. A title that differs from that
+derivation cannot be prompt content placement — it is metadata someone
+chose — so carrying it violates no minimization; a title that matches stays
+absent and the client derives from transcript rows as today. Branch titles
+(`parent title + " (branch)"`) differ from the first-prompt derivation and
+ride along, which is correct: they are chosen structure, not prompt text.
+The edge case — an operator renaming a session to exactly its derived
+title — is a true no-op rename and invisibility is the honest rendering of
+it. This needs no workbench change, no per-connection tracking, survives
+restarts, and works for renames made through any surface, because the
+distinction is computed from truth rather than remembered from intents.
