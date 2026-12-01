@@ -465,3 +465,32 @@ the signal. The change is one line of client signal setup plus a crate test
 that the handler is installed before the input thread starts; no wire or
 server surface is involved. Scheduled with the conversation-surface waves,
 since it is client-only and small.
+
+## R29 mutation wave roadmap, 2026-12-01
+
+Wave sequence fixed by dependency depth, each with its brief or analysis:
+
+1. **r23a undo-over-wire** (in flight): the first mutation. Preview/confirm
+   with server-side drift digest, exactly-once cache, operator `tui-operator`.
+2. **r23b settings writes**: validation-first rejection over silent clamping;
+   atomic multi-key patches; permissionMode refused. Brief: r23b.
+3. **r23c session metadata** (`/rename`, `/archive`): patchSession keys
+   validated atomically; the republish must carry renames or the operator
+   sees a silent no-op. Brief: r23c.
+4. **r24 compact**: drift key is the transcript tail sequence the client
+   last saw; the TS confirmation copy is the contract verbatim ("token
+   savings are unknown, no provider summarization is promised"). Brief: r24.
+5. **r25 export**: server-side export recommended over wiring the content —
+   the analysis in the export note: the verification gate lives server-side,
+   generated filenames with wx+0600 mirror TS exactly, no client-supplied
+   path ever. Host filesystem write authorization analysed there.
+6. **r26+ rewind and recovery**: the heaviest surface — operation-set
+   selection with dependency warnings, durable crash state, recovery jobs.
+   Not analyzed in detail yet; the undo wave's machinery is its prerequisite
+   and its operator flow deserves its own R-section when scheduled.
+7. **Conversation surfaces** (`/queue` resume, `/branch`, `/resume`,
+   `/open` deep links) plus the client-only SIGHUP ignore (R28): after the
+   mutations, since each borrows the intent machinery they establish.
+
+`/filter`, `/theme`, `/keybindings` stay client-local whenever scheduled;
+the TS-only administration surfaces stand as classified in R27.
