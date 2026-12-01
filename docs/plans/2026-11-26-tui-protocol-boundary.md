@@ -494,3 +494,21 @@ Wave sequence fixed by dependency depth, each with its brief or analysis:
 
 `/filter`, `/theme`, `/keybindings` stay client-local whenever scheduled;
 the TS-only administration surfaces stand as classified in R27.
+
+## R30 mutation propagation discipline, 2026-12-01
+
+A systematic fact every mutation wave must implement: the workbench's
+operator-mutation methods (`patchSession`, `patchHarnessSettings`,
+`patchHarnessTextSettings`, `compact`) persist but never call
+`notifyStateListeners` — verified against source. Run-driven mutations
+(prompts, stops, undo through the runtime path) emit through their own
+machinery, which is why the gap stayed invisible until mutations moved onto
+the wire. A wire intent handler that applies such a mutation must call
+`publish()` explicitly after applying — mirroring what executeUndo does —
+or the operator never sees the result in a quiet session: the honesty echo
+loop (the republished surface showing what the system actually resolved)
+depends on it. The workbench's own notification discipline is shared with
+every consumer and the wire surface does not reshape it; the explicit
+publish lives in the transport, one line per intent handler, asserted by
+each wave's transport test against the emitted snapshot rather than the
+mutated state.
