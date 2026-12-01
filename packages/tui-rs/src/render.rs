@@ -243,9 +243,7 @@ impl Composer {
     /// Move one whitespace-delimited word to the right.
     pub fn word_right(&mut self) {
         let after = &self.text[self.cursor..];
-        let word_len = after
-            .find(char::is_whitespace)
-            .unwrap_or(after.len());
+        let word_len = after.find(char::is_whitespace).unwrap_or(after.len());
         let rest = &after[word_len..];
         let ws_len = rest.len() - rest.trim_start().len();
         self.cursor += word_len + ws_len;
@@ -472,7 +470,11 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
     let mut parts: Vec<String> = vec![format!("{} {}", state.status, state.model)];
     let pending = state.pending_approvals().len();
     if pending > 0 {
-        parts.push(format!("{} approval{}", pending, if pending == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "{} approval{}",
+            pending,
+            if pending == 1 { "" } else { "s" }
+        ));
     }
     match state.usage_tokens {
         Some(tokens) => parts.push(format!("{tokens} tokens")),
@@ -550,10 +552,7 @@ impl MarkdownCache {
             let rows = assistant_event_rows(seq, kind, text, width, symbols, label_style);
             self.entries.insert(key, rows);
         }
-        self.entries
-            .get(&key)
-            .expect("just inserted")
-            .clone()
+        self.entries.get(&key).expect("just inserted").clone()
     }
 }
 
@@ -791,7 +790,9 @@ fn frame_lines_impl(
     // and role spans; scroll math uses the same rows the renderer draws, so
     // viewport geometry can never disagree with what is painted.
     let lines = match cache {
-        Some(cache) => transcript_rich_lines_cached(state, body_width, symbols, options.color, cache),
+        Some(cache) => {
+            transcript_rich_lines_cached(state, body_width, symbols, options.color, cache)
+        }
         None => transcript_rich_lines(state, body_width, symbols, options.color),
     };
     let max_scroll = lines.len().saturating_sub(budget);
@@ -829,7 +830,11 @@ fn frame_lines_impl(
         format!("{current}/{total}")
     };
     let display_label = if state.has_active_session() {
-        format!("{} {}", state.session_label(&state.session_id), session_label)
+        format!(
+            "{} {}",
+            state.session_label(&state.session_id),
+            session_label
+        )
     } else {
         session_label.clone()
     };
@@ -881,7 +886,9 @@ fn frame_lines_impl(
             let len = out[out_index].text.len();
             if len >= 2 {
                 let cell = if minimap_active { len - 2 } else { len - 1 };
-                out[out_index].text.replace_range(cell..cell + 1, &marker.to_string());
+                out[out_index]
+                    .text
+                    .replace_range(cell..cell + 1, &marker.to_string());
             }
         }
     }
@@ -911,7 +918,9 @@ fn frame_lines_impl(
             if *style != Style::default() {
                 let len = out[out_index].text.len();
                 out[out_index].spans.retain(|(_, e, _)| *e < len);
-                out[out_index].spans.push((len - glyph.len_utf8(), len, *style));
+                out[out_index]
+                    .spans
+                    .push((len - glyph.len_utf8(), len, *style));
             } else {
                 let len = out[out_index].text.len();
                 out[out_index].spans.retain(|(_, e, _)| *e < len);
@@ -949,7 +958,11 @@ fn frame_lines_impl(
     let mut footer_facts = vec![composer_row];
     footer_facts.push(status_strip(state, symbols));
     for line in footer_facts {
-        out.push(FrameRow::plain(pad(&format!(" {}", line), columns, symbols)));
+        out.push(FrameRow::plain(pad(
+            &format!(" {}", line),
+            columns,
+            symbols,
+        )));
     }
 
     while out.len() < rows {
@@ -1136,7 +1149,9 @@ pub fn overlay_session_panel(
     let visible: Vec<&String> = if session_rows.is_empty() {
         Vec::new()
     } else {
-        session_rows[start..(start + max_visible).min(session_rows.len())].iter().collect()
+        session_rows[start..(start + max_visible).min(session_rows.len())]
+            .iter()
+            .collect()
     };
 
     let panel_width = inner_width + 2;
@@ -1164,7 +1179,15 @@ pub fn overlay_session_panel(
     }
     panel_lines.push(border);
 
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1246,9 +1269,19 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
 pub fn global_hints() -> String {
     let mut parts = Vec::new();
     for entry in KEY_CATALOG {
-        if entry.context == "global" && !matches!(entry.keys, "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel") {
+        if entry.context == "global"
+            && !matches!(
+                entry.keys,
+                "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel"
+            )
+        {
             let key = entry.keys.split('/').next().unwrap_or(entry.keys).trim();
-            let verb = entry.action.split('(').next().unwrap_or(entry.action).trim();
+            let verb = entry
+                .action
+                .split('(')
+                .next()
+                .unwrap_or(entry.action)
+                .trim();
             parts.push(format!("{key} {verb}"));
         }
     }
@@ -1304,7 +1337,11 @@ impl ApprovalsPanel {
 pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> {
     let raw = expires_at?;
     // Heuristic: epoch milliseconds are 13 digits; seconds are 10.
-    let expiry_millis = if raw > 10_000_000_000 { raw } else { raw * 1000 };
+    let expiry_millis = if raw > 10_000_000_000 {
+        raw
+    } else {
+        raw * 1000
+    };
     let remaining = expiry_millis as i128 - now_millis as i128;
     if remaining <= 0 {
         return Some("expired".to_string());
@@ -1334,7 +1371,10 @@ pub fn approval_row(
         .as_deref()
         .map(|id| {
             if id.len() > 12 {
-                format!("{}…", &id[..id.char_indices().nth(11).map_or(id.len(), |(i, _)| i) + 1])
+                format!(
+                    "{}…",
+                    &id[..id.char_indices().nth(11).map_or(id.len(), |(i, _)| i) + 1]
+                )
             } else {
                 id.to_string()
             }
@@ -1381,7 +1421,10 @@ pub fn overlay_approvals_panel(
     let border = format!("+{}+", "-".repeat(inner_width));
     let mut panel_lines: Vec<String> = vec![border.clone()];
     if approval_rows.is_empty() {
-        panel_lines.push(format!("|{}|", pad(" no pending approvals", inner_width, symbols)));
+        panel_lines.push(format!(
+            "|{}|",
+            pad(" no pending approvals", inner_width, symbols)
+        ));
     } else {
         for (index, row) in visible.iter().enumerate() {
             let absolute = start + index;
@@ -1399,12 +1442,24 @@ pub fn overlay_approvals_panel(
     if let Some(reason) = panel.reason.as_ref() {
         panel_lines.push(format!(
             "|{}|",
-            pad(&format!(" reason> {}", reason.display(symbols)), inner_width, symbols)
+            pad(
+                &format!(" reason> {}", reason.display(symbols)),
+                inner_width,
+                symbols
+            )
         ));
     }
     panel_lines.push(border);
 
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1426,8 +1481,16 @@ pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
         }
         let label_width = 16usize;
         let keys = fit(entry.keys, label_width, symbols);
-        let pad_keys = format!("{}{}", keys, " ".repeat(label_width.saturating_sub(visible_len(&keys))));
-        for (index, chunk) in wrap_cells(entry.action, width.saturating_sub(label_width + 1), symbols).iter().enumerate() {
+        let pad_keys = format!(
+            "{}{}",
+            keys,
+            " ".repeat(label_width.saturating_sub(visible_len(&keys)))
+        );
+        for (index, chunk) in
+            wrap_cells(entry.action, width.saturating_sub(label_width + 1), symbols)
+                .iter()
+                .enumerate()
+        {
             if index == 0 {
                 rows.push(format!("{} {}", pad_keys, chunk));
             } else {
@@ -1466,11 +1529,22 @@ pub fn overlay_help_panel(
     let mut window: Vec<String> = help_lines[start..end].to_vec();
     window.resize(visible_rows, String::new());
     for line in window {
-        panel_lines.push(format!("|{}|", pad(&format!(" {}", line), inner_width, symbols)));
+        panel_lines.push(format!(
+            "|{}|",
+            pad(&format!(" {}", line), inner_width, symbols)
+        ));
     }
     panel_lines.push(border);
 
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 /// Shared splice: replace the centered region of exact-width frame rows with
@@ -1498,7 +1572,11 @@ fn splice_panel(
         } else {
             String::new()
         };
-        let left_padded = format!("{}{}", left, " ".repeat(left_pad.saturating_sub(visible_len(&left))));
+        let left_padded = format!(
+            "{}{}",
+            left,
+            " ".repeat(left_pad.saturating_sub(visible_len(&left)))
+        );
         let composed = format!(
             "{}{}{}",
             left_padded,
@@ -1629,7 +1707,15 @@ pub fn overlay_palette_panel(
         }
     }
     panel_lines.push(border);
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1650,7 +1736,10 @@ pub fn overlay_detail_panel(
         return;
     }
     let inner_width = 56usize.min(columns.saturating_sub(6));
-    let visible: Vec<&String> = content.iter().take(rows_count.saturating_sub(8).max(1)).collect();
+    let visible: Vec<&String> = content
+        .iter()
+        .take(rows_count.saturating_sub(8).max(1))
+        .collect();
     let panel_width = inner_width + 2;
     let left_pad = (columns - panel_width) / 2;
     let total_rows = visible.len().max(1) + 2;
@@ -1658,12 +1747,26 @@ pub fn overlay_detail_panel(
 
     let border = format!("+{}+", "-".repeat(inner_width));
     let mut panel_lines: Vec<String> = vec![border.clone()];
-    panel_lines.push(format!("|{}|", pad(&format!(" {}", title), inner_width, symbols)));
+    panel_lines.push(format!(
+        "|{}|",
+        pad(&format!(" {}", title), inner_width, symbols)
+    ));
     for line in &visible {
-        panel_lines.push(format!("|{}|", pad(&format!(" {}", line), inner_width, symbols)));
+        panel_lines.push(format!(
+            "|{}|",
+            pad(&format!(" {}", line), inner_width, symbols)
+        ));
     }
     panel_lines.push(border);
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 /// First wrapped-line index belonging to `seq`, for scroll-to-match.
@@ -1759,7 +1862,10 @@ pub fn overlay_project_panel(
     ));
     for row in project_offer_lines(offer) {
         for piece in wrap_cells(&row, content_width, symbols) {
-            panel_lines.push(format!("|{}|", pad(&format!(" {}", piece), inner_width, symbols)));
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!(" {}", piece), inner_width, symbols)
+            ));
         }
     }
     panel_lines.push(border);
@@ -1768,7 +1874,15 @@ pub fn overlay_project_panel(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1787,10 +1901,7 @@ pub fn settings_edit_lines(
     buffer: &Composer,
     symbols: &Symbols,
 ) -> Vec<String> {
-    let mut rows = vec![
-        format!("EDIT {}", label),
-        format!("setting {key}"),
-    ];
+    let mut rows = vec![format!("EDIT {}", label), format!("setting {key}")];
     if numeric {
         rows.push("numeric limit — the server validates against the registry bounds".to_string());
     } else {
@@ -1835,7 +1946,15 @@ pub fn overlay_settings_edit(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,7 +2010,15 @@ pub fn overlay_compact_panel(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 /// Content rows for the compaction result overlay: the TS detail panel's
@@ -1919,7 +2046,10 @@ pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<
     } else {
         rows.push(result.summary.clone());
         if result.summary_truncated {
-            rows.push("... summary truncated at the wire bound — the verbatim record stays server-side".to_string());
+            rows.push(
+                "... summary truncated at the wire bound — the verbatim record stays server-side"
+                    .to_string(),
+            );
         }
     }
     rows.push(String::new());
@@ -1961,7 +2091,15 @@ pub fn overlay_compact_result(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2003,7 +2141,9 @@ pub fn undo_overlay_lines(confirmation: &UndoConfirmation) -> Vec<String> {
         format!("operation {}", result.operation_id),
     ];
     if result.can_apply {
-        rows.push("recoverable — the drift check re-runs server-side before anything applies".to_string());
+        rows.push(
+            "recoverable — the drift check re-runs server-side before anything applies".to_string(),
+        );
     } else {
         rows.push(format!(
             "cannot apply: {}",
@@ -2074,7 +2214,15 @@ pub fn overlay_undo_panel(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2330,7 +2478,11 @@ pub fn overlay_model_panel(
                 let marker = if selected { symbols.select_marker } else { ' ' };
                 panel_lines.push(format!(
                     "|{}|",
-                    pad(&format!("  {} {}", marker, row.display), inner_width, symbols)
+                    pad(
+                        &format!("  {} {}", marker, row.display),
+                        inner_width,
+                        symbols
+                    )
                 ));
             }
         }
@@ -2340,7 +2492,15 @@ pub fn overlay_model_panel(
     // the visible-row budget estimate.
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2611,11 +2771,18 @@ pub fn overlay_usage_panel(
     let mut window: Vec<String> = content[start..end].to_vec();
     window.resize(visible_rows, String::new());
     for line in window {
-        panel_lines.push(format!("|{}|", pad(&fit(&line, inner_width, symbols), inner_width, symbols)));
+        panel_lines.push(format!(
+            "|{}|",
+            pad(&fit(&line, inner_width, symbols), inner_width, symbols)
+        ));
     }
     // footer border carries the position indicator honestly
     let position = if content.len() > visible_rows {
-        format!("{}/{}", (start + visible_rows).min(content.len()), content.len())
+        format!(
+            "{}/{}",
+            (start + visible_rows).min(content.len()),
+            content.len()
+        )
     } else {
         String::new()
     };
@@ -2625,7 +2792,15 @@ pub fn overlay_usage_panel(
         position
     );
     panel_lines.push(format!("+{}+", foot_inner));
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2739,7 +2914,10 @@ pub fn recovery_overlay_lines(
     }
     rows.push(String::new());
     if read_only {
-        rows.push("Read-only refresh. No automatic retry. Unknown outcomes require reconciliation.".to_string());
+        rows.push(
+            "Read-only refresh. No automatic retry. Unknown outcomes require reconciliation."
+                .to_string(),
+        );
         rows.push("Esc closes.".to_string());
     } else if in_flight {
         rows.push("applying — every key is captured until the outcome lands".to_string());
@@ -2815,5 +2993,91 @@ pub fn overlay_recovery_panel(
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Document save confirmation - unified diff of the edit
+// ---------------------------------------------------------------------------
+
+/// A minimal honest unified diff: LCS-free - common prefix and suffix lines
+/// are context, everything between them is -/+ pairs. Never invents minimal
+/// edit scripts; the operator reads what actually changes.
+pub fn unified_diff_lines(before: &str, after: &str, cap: usize) -> (Vec<String>, bool) {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let mut prefix = 0;
+    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old.len() - prefix
+        && suffix < new.len() - prefix
+        && old[old.len() - 1 - suffix] == new[new.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mut rows = Vec::new();
+    rows.push(format!("--- a/{path}", path = "document"));
+    rows.push("+++ b/document".to_string());
+    let context = 3usize;
+    let prefix_shown = prefix.min(context);
+    if prefix > prefix_shown {
+        rows.push(format!(
+            "  ... {} unchanged context lines",
+            prefix - prefix_shown
+        ));
+    }
+    for line in &old[prefix - prefix_shown..prefix] {
+        rows.push(format!(" {line}"));
+    }
+    let old_changed = &old[prefix..old.len() - suffix];
+    let new_changed = &new[prefix..new.len() - suffix];
+    for line in old_changed {
+        rows.push(format!("-{line}"));
+    }
+    for line in new_changed {
+        rows.push(format!("+{line}"));
+    }
+    for line in &old[old.len() - suffix..(old.len() - suffix + suffix.min(context)).min(old.len())]
+    {
+        rows.push(format!(" {line}"));
+    }
+    if suffix > context {
+        rows.push(format!(
+            "  ... {} unchanged trailing lines",
+            suffix - context
+        ));
+    }
+    let truncated = rows.len() > cap;
+    if truncated {
+        rows.truncate(cap);
+        rows.push("... diff preview truncated at the wire bound - full content stays in the workspace, never on the wire".to_string());
+    }
+    (rows, truncated)
+}
+
+/// Content rows for the save confirmation overlay.
+pub fn edit_confirmation_lines(path: &str, before: &str, after: &str) -> Vec<String> {
+    let mut rows = vec![format!("SAVE {path}?"), String::new()];
+    let (diff, truncated) = unified_diff_lines(before, after, 200);
+    rows.extend(diff);
+    if truncated {
+        rows.push(
+            "(the confirmation binds the full content regardless - the diff is display)"
+                .to_string(),
+        );
+    }
+    rows.push(String::new());
+    rows.push("y saves - the signed change and Undo are in the ledger".to_string());
+    rows.push("Esc cancels - the document stays unchanged".to_string());
+    rows
 }

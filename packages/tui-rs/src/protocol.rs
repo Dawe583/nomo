@@ -419,6 +419,7 @@ pub enum ServerEvent {
     RecoveryOutcome(WireRecoveryOutcome),
     RecoveryStatusResult(WireRecoveryStatus),
     Branched(WireBranchResult),
+    DocumentContent(WireDocumentContent),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -445,8 +446,7 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
     };
     match kind {
         "snapshot" => {
-            let Ok(snapshot) =
-                serde_json::from_value::<WireSnapshot>(event["snapshot"].clone())
+            let Ok(snapshot) = serde_json::from_value::<WireSnapshot>(event["snapshot"].clone())
             else {
                 return ServerLine::Malformed;
             };
@@ -459,8 +459,7 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             let Some(session_id) = event.get("sessionId").and_then(|v| v.as_str()) else {
                 return ServerLine::Malformed;
             };
-            let Ok(inner) =
-                serde_json::from_value::<WireTranscriptEvent>(event["event"].clone())
+            let Ok(inner) = serde_json::from_value::<WireTranscriptEvent>(event["event"].clone())
             else {
                 return ServerLine::Malformed;
             };
@@ -470,8 +469,7 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             })
         }
         "transcript.paged" => {
-            let Ok(page) =
-                serde_json::from_value::<WireTranscriptPage>(event["page"].clone())
+            let Ok(page) = serde_json::from_value::<WireTranscriptPage>(event["page"].clone())
             else {
                 return ServerLine::Malformed;
             };
@@ -488,16 +486,14 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
         // contract text names the same event "approval.updated". Accept both
         // so the client tracks whichever the transport server ships.
         "approval.changed" | "approval.updated" => {
-            let Ok(approval) =
-                serde_json::from_value::<WireApproval>(event["approval"].clone())
+            let Ok(approval) = serde_json::from_value::<WireApproval>(event["approval"].clone())
             else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::ApprovalChanged(approval))
         }
         "provider.changed" => {
-            let Ok(provider) =
-                serde_json::from_value::<WireProvider>(event["provider"].clone())
+            let Ok(provider) = serde_json::from_value::<WireProvider>(event["provider"].clone())
             else {
                 return ServerLine::Malformed;
             };
@@ -535,57 +531,58 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             ServerLine::Event(ServerEvent::Diagnostic(message.to_string()))
         }
         "session.export-result" => {
-            let Ok(result) = serde_json::from_value::<WireExportResult>(
-                event["result"].clone(),
-            ) else {
+            let Ok(result) = serde_json::from_value::<WireExportResult>(event["result"].clone())
+            else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::ExportResult(result))
         }
-            "session.branched" => {
-            let Ok(result) =
-                serde_json::from_value::<WireBranchResult>(event["result"].clone())
+        "workspace.document-content" => {
+            let Ok(result) = serde_json::from_value::<WireDocumentContent>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::DocumentContent(result))
+        }
+        "session.branched" => {
+            let Ok(result) = serde_json::from_value::<WireBranchResult>(event["result"].clone())
             else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::Branched(result))
         }
         "workspace.recovery-plan-result" => {
-            let Ok(result) =
-                serde_json::from_value::<WireRecoveryPlan>(event["result"].clone())
+            let Ok(result) = serde_json::from_value::<WireRecoveryPlan>(event["result"].clone())
             else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::RecoveryPlanResult(result))
         }
         "workspace.recovery-outcome" => {
-            let Ok(result) =
-                serde_json::from_value::<WireRecoveryOutcome>(event["result"].clone())
+            let Ok(result) = serde_json::from_value::<WireRecoveryOutcome>(event["result"].clone())
             else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::RecoveryOutcome(result))
         }
         "workspace.recovery-status-result" => {
-            let Ok(result) =
-                serde_json::from_value::<WireRecoveryStatus>(event["result"].clone())
+            let Ok(result) = serde_json::from_value::<WireRecoveryStatus>(event["result"].clone())
             else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::RecoveryStatusResult(result))
         }
-    "session.compact-result" => {
-            let Ok(result) = serde_json::from_value::<WireCompactResult>(
-                event["result"].clone(),
-            ) else {
+        "session.compact-result" => {
+            let Ok(result) = serde_json::from_value::<WireCompactResult>(event["result"].clone())
+            else {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::CompactResult(result))
         }
         "workspace.undo-preview-result" => {
-            let Ok(result) = serde_json::from_value::<WireUndoPreviewResult>(
-                event["result"].clone(),
-            ) else {
+            let Ok(result) =
+                serde_json::from_value::<WireUndoPreviewResult>(event["result"].clone())
+            else {
                 return ServerLine::Malformed;
             };
             // The digest is the confirmation's identity: a malformed digest
@@ -768,10 +765,7 @@ pub fn approval_decide_intent(
 /// is not keyed. `sessionId`/`operationId` validate against the wire's
 /// bounds exactly like the other intents.
 pub fn undo_preview_intent(session_id: &str, operation_id: &str) -> Option<String> {
-    if !valid_session_id(session_id)
-        || operation_id.trim().is_empty()
-        || operation_id.len() > 240
-    {
+    if !valid_session_id(session_id) || operation_id.trim().is_empty() || operation_id.len() > 240 {
         return None;
     }
     Some(envelope(serde_json::json!({
@@ -1008,7 +1002,10 @@ pub fn recovery_plan_intent(
     {
         return None;
     }
-    if operation_ids.iter().any(|id| id.trim().is_empty() || id.len() > 120) {
+    if operation_ids
+        .iter()
+        .any(|id| id.trim().is_empty() || id.len() > 120)
+    {
         return None;
     }
     Some(envelope(serde_json::json!({
@@ -1068,7 +1065,10 @@ pub fn session_branch_intent(
     seq: Option<u64>,
     idempotency_key: &str,
 ) -> Option<String> {
-    if session_id.trim().is_empty() || session_id.len() > 160 || !valid_idempotency_key(idempotency_key) {
+    if session_id.trim().is_empty()
+        || session_id.len() > 160
+        || !valid_idempotency_key(idempotency_key)
+    {
         return None;
     }
     let mut intent = serde_json::json!({
@@ -1092,4 +1092,53 @@ pub struct WireBranchResult {
     pub parent_id: String,
     pub child_id: String,
     pub seq: u64,
+}
+
+/// workspace.document-read - no key: a read mutates nothing.
+pub fn document_read_intent(session_id: &str, path: &str) -> Option<String> {
+    if session_id.trim().is_empty() || path.trim().is_empty() || path.len() > 240 {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.document-read",
+        "sessionId": session_id,
+        "path": path,
+    })))
+}
+
+/// workspace.document-edit - the expected revision is the optimistic
+/// concurrency token the server validates; expectedRevision null means the
+/// document is absent (creation semantics in the domain).
+pub fn document_edit_intent(
+    session_id: &str,
+    path: &str,
+    content: &str,
+    expected_revision: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || path.trim().is_empty()
+        || path.len() > 240
+        || content.len() > 256_000
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.document-edit",
+        "sessionId": session_id,
+        "path": path,
+        "content": content,
+        "expectedRevision": expected_revision,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDocumentContent {
+    pub path: String,
+    pub content: String,
+    pub revision: String,
 }

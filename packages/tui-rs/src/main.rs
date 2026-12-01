@@ -119,17 +119,17 @@
 
 mod markdown;
 mod protocol;
+mod render;
 mod search;
 mod slash;
-mod render;
 mod state;
 #[cfg(test)]
 mod tests;
 
 use crossterm::{
     event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
-        EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -142,17 +142,17 @@ use std::time::Duration;
 
 use protocol::{
     approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
-    prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
-    transcript_page_intent, undo_intent, undo_preview_intent, settings_patch_intent,
-    session_patch_intent, session_compact_intent, session_export_intent, ServerLine,
+    prompt_submit_intent, run_stop_intent, session_compact_intent, session_create_intent,
+    session_export_intent, session_patch_intent, session_select_intent, settings_patch_intent,
+    transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
-    anchored_scroll, approval_row, body_budget, draw_lines,
-    help_rows, history_active, history_down, history_up, overlay_approvals_panel,
-    overlay_detail_panel, overlay_help_panel, overlay_palette_panel, overlay_session_panel,
-    overlay_compact_panel, overlay_compact_result, overlay_settings_edit, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
-    FrameOptions, line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel,
-    SessionPicker, UndoConfirmation,
+    anchored_scroll, approval_row, body_budget, draw_lines, help_rows, history_active,
+    history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
+    overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
+    overlay_palette_panel, overlay_project_panel, overlay_session_panel, overlay_settings_edit,
+    overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    FrameOptions, PalettePanel, SessionPicker, UndoConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -227,7 +227,9 @@ fn install_panic_hook() {
             .downcast_ref::<&str>()
             .map(|text| (*text).to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned());
-        let location = info.location().map(|at| (at.file(), at.line(), at.column()));
+        let location = info
+            .location()
+            .map(|at| (at.file(), at.line(), at.column()));
         record_panic(format_panic(payload.as_deref(), location));
         // The default hook still runs: when the panic happens before the
         // alternate screen exists, stderr output is the only honest trace.
@@ -329,7 +331,9 @@ fn emit_settings_patch(
             pending.insert(key_out);
             Ok(None)
         }
-        None => Ok(Some("the patch intent would not validate — nothing sent".to_string())),
+        None => Ok(Some(
+            "the patch intent would not validate — nothing sent".to_string(),
+        )),
     }
 }
 
@@ -354,7 +358,9 @@ fn emit_export(
             *pending = Some(key_out);
             Ok(None)
         }
-        None => Ok(Some("the export intent would not validate — nothing sent".to_string())),
+        None => Ok(Some(
+            "the export intent would not validate — nothing sent".to_string(),
+        )),
     }
 }
 
@@ -460,8 +466,25 @@ fn transcript_len(
     render::transcript_rich_lines_cached(app, width, symbols, color, cache).len()
 }
 
+/// Install the SIGHUP-ignore disposition BEFORE the input thread starts
+/// (R28 decision): the client's lifecycle is its pipes, not its controlling
+/// terminal - stdin EOF is the death signal. Ignoring SIGHUP means the
+/// client survives a wrapper parent death long enough to read EOF, restore
+/// the terminal and print the server-closed line, rather than dying
+/// silently mid-frame.
+pub fn install_sighup_ignore() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     install_panic_hook();
+    // The signal disposition installs before the input thread starts - the
+    // ordering is the contract the crate test asserts through this comment
+    // and the call sequence below.
+    install_sighup_ignore();
     // Protocol input thread: stdin is NDJSON, never keystrokes. Crossterm is
     // built with use-dev-tty so terminal input and raw mode both target
     // /dev/tty independently of the pipes.
@@ -550,6 +573,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Branch flow: the key in flight, so the branched event can trigger the
     // auto-switch mirroring TS's useSession(child).
     let mut branch_pending: Option<String> = None;
+    // Document editing surface: the composer doubles as the editor once the
+    // content arrives (TS uses an external editor subprocess; the composer
+    // mirror is the honest in-TUI equivalent - it is already multi-line).
+    // Tuple: (path, original content, revision). The composer editing the
+    // document is separate from prompt composition and captures keys first.
+    let mut editing: Option<(String, String, String)> = None;
+    // A document read in flight for the editor: (path) - the content event
+    // arrives without correlation metadata, so one read at a time.
+    let mut document_read_pending: Option<String> = None;
+    // Save confirmation: unified-diff review before the apply, TS parity.
+    let mut edit_confirmation: Option<(String, String, String, String)> = None;
+    // Edit apply key in flight.
+    let mut edit_pending: Option<String> = None;
     let mut compact_result_overlay: Option<crate::protocol::WireCompactResult> = None;
     // In-flight session.patch keys: the acceptance/rejection correlates the
     // rename/archive notices through them.
@@ -633,6 +669,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice — all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::DocumentContent(result) => {
+                            if document_read_pending.as_deref() == Some(result.path.as_str()) {
+                                document_read_pending = None;
+                                // The editing surface opens with the REAL
+                                // content - the composer carries it verbatim.
+                                editing = Some((
+                                    result.path.clone(),
+                                    result.content.clone(),
+                                    result.revision.clone(),
+                                ));
+                                let mut buffer = Composer::new();
+                                buffer.text = result.content.clone();
+                                buffer.cursor = buffer.text.len();
+                                composer = Some(buffer);
+                                notice = Some(format!(
+                                    "editing {} - Enter adds a newline, Ctrl+S saves, Esc cancels",
+                                    result.path
+                                ));
+                            }
+                        }
                         protocol::ServerEvent::Branched(result) => {
                             if branch_pending.is_some() {
                                 branch_pending = None;
@@ -640,7 +696,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // automatically — the select intent fires as
                                 // soon as the child is known.
                                 if let Some(line) = session_select_intent(&result.child_id) {
-                                    let _ = protocol_out.write_all(line.as_bytes())
+                                    let _ = protocol_out
+                                        .write_all(line.as_bytes())
                                         .and_then(|_| protocol_out.write_all(b"\n"))
                                         .and_then(|_| protocol_out.flush());
                                 }
@@ -743,6 +800,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .to_string(),
                                 );
                             }
+                            if edit_pending.as_deref() == Some(key.as_str()) {
+                                edit_pending = None;
+                                // TS parity: the announcement copy verbatim -
+                                // the signed change is the ledger truth.
+                                notice = Some(
+                                    "Saved. The signed change and Undo are in the ledger."
+                                        .to_string(),
+                                );
+                            }
                             if let Some(job) = recovery_pending.remove(key.as_str()) {
                                 // The applied state echoes through the overlay
                                 // events themselves; acceptance needs no notice
@@ -758,10 +824,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 match export_last_result.take() {
                                     Some(result) => {
                                         let detail = match result.entries_count {
-                                            Some(count) => format!(
-                                                " · {} entries",
-                                                count
-                                            ),
+                                            Some(count) => format!(" · {} entries", count),
                                             None => String::new(),
                                         };
                                         notice = Some(format!(
@@ -829,7 +892,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     };
                                     notice = Some(format!("{what} refused: {message}"));
                                 }
-                                if branch_pending.as_deref() == Some(key) {
+                                if edit_pending.as_deref() == Some(key) {
+                                    edit_pending = None;
+                                    notice = Some(format!("edit refused: {message}"));
+                                } else if branch_pending.as_deref() == Some(key) {
                                     branch_pending = None;
                                     notice = Some(format!("branch refused: {message}"));
                                 } else if let Some(_job) = recovery_pending.remove(key) {
@@ -1181,6 +1247,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            if let Some(confirmation) = edit_confirmation.as_ref() {
+                let (path, original, edited, _revision) = confirmation;
+                let edit_rows = render::edit_confirmation_lines(path, original, edited);
+                render::overlay_recovery_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &edit_rows,
+                    &symbols,
+                );
+            }
             // Recovery and undo confirmations paint last: they are mutation
             // decisions, and nothing may cover them while open.
             if let Some(overlay) = recovery_overlay.as_ref() {
@@ -1250,8 +1327,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 {
                     let width = render::transcript_width(size.0 as usize);
-                    let total =
-                        transcript_len(&app, width, &symbols, color, &mut markdown_cache);
+                    let total = transcript_len(&app, width, &symbols, color, &mut markdown_cache);
                     let budget = render::body_budget(size.1 as usize);
                     let row_index = (mouse.row as usize).saturating_sub(2).min(budget - 1);
                     scroll = render::minimap_scroll_at_row(row_index, budget, total, budget)
@@ -1354,6 +1430,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 // The compaction result overlay: read-only, Esc or q closes.
+                if matches!(key.code, KeyCode::Enter) {}
                 if compact_result_overlay.is_some() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('q') => {
@@ -1414,53 +1491,101 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The recovery overlay captures every key while open: it is the
-        // operator's review of a signed mutation plan, and nothing else
-        // may act through it. Esc closes (never applies); y confirms only
-        // a fully-loaded plan in review mode.
-        if recovery_overlay.is_some() {
-            match key.code {
-                KeyCode::Esc => {
-                    recovery_overlay = None;
-                }
-                KeyCode::Char('y') => {
-                    let overlay = recovery_overlay.as_ref().expect("checked");
-                    if !overlay.read_only && !overlay.in_flight && overlay.outcome.is_none() {
-                        if let Some(digest) = overlay.plan_digest.clone() {
+                // The save confirmation captures keys while open: the operator is
+                // reviewing a diff of a signed mutation.
+                if edit_confirmation.is_some() {
+                    match key.code {
+                        KeyCode::Esc => {
+                            edit_confirmation = None;
+                            // The draft survives as editing state? No - TS closes
+                            // into nothing; mirroring honestly means the operator
+                            // re-edits from the document, never a hidden draft.
+                            editing = None;
+                        }
+                        KeyCode::Char('y') => {
+                            let confirm = edit_confirmation.take().expect("checked");
+                            let (path, _original, edited, revision) = confirm;
                             let key_out = next_idempotency_key();
-                            match crate::protocol::recovery_apply_intent(
-                                &overlay.session_id,
-                                &overlay.job_id,
-                                &digest,
+                            match crate::protocol::document_edit_intent(
+                                &app.session_id.clone(),
+                                &path,
+                                &edited,
+                                Some(&revision),
                                 &key_out,
                             ) {
                                 Some(line) => {
                                     protocol_out.write_all(line.as_bytes())?;
                                     protocol_out.write_all(b"\n")?;
                                     protocol_out.flush()?;
-                                    recovery_pending.insert(key_out, overlay.job_id.clone());
-                                    recovery_overlay.as_mut().expect("checked").in_flight = true;
+                                    edit_pending = Some(key_out);
+                                    editing = None;
+                                    notice =
+                                        Some("saving - the edit signs into the ledger".to_string());
                                 }
                                 None => {
                                     notice = Some(
-                                        "the recovery apply intent would not validate".to_string(),
+                                        "the edit intent would not validate - nothing sent"
+                                            .to_string(),
                                     );
                                 }
                             }
-                        } else {
-                            notice = Some(
-                                "the plan preview has not arrived yet".to_string(),
-                            );
                         }
+                        _ => {}
                     }
+                    redraw = true;
+                    continue;
                 }
-                _ => {}
-            }
-            redraw = true;
-            continue;
-        }
 
-        // The undo confirmation captures every key while open — it
+                // The recovery overlay captures every key while open: it is the
+                // operator's review of a signed mutation plan, and nothing else
+                // may act through it. Esc closes (never applies); y confirms only
+                // a fully-loaded plan in review mode.
+                if recovery_overlay.is_some() {
+                    match key.code {
+                        KeyCode::Esc => {
+                            recovery_overlay = None;
+                        }
+                        KeyCode::Char('y') => {
+                            let overlay = recovery_overlay.as_ref().expect("checked");
+                            if !overlay.read_only && !overlay.in_flight && overlay.outcome.is_none()
+                            {
+                                if let Some(digest) = overlay.plan_digest.clone() {
+                                    let key_out = next_idempotency_key();
+                                    match crate::protocol::recovery_apply_intent(
+                                        &overlay.session_id,
+                                        &overlay.job_id,
+                                        &digest,
+                                        &key_out,
+                                    ) {
+                                        Some(line) => {
+                                            protocol_out.write_all(line.as_bytes())?;
+                                            protocol_out.write_all(b"\n")?;
+                                            protocol_out.flush()?;
+                                            recovery_pending
+                                                .insert(key_out, overlay.job_id.clone());
+                                            recovery_overlay.as_mut().expect("checked").in_flight =
+                                                true;
+                                        }
+                                        None => {
+                                            notice = Some(
+                                                "the recovery apply intent would not validate"
+                                                    .to_string(),
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    notice =
+                                        Some("the plan preview has not arrived yet".to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+
+                // The undo confirmation captures every key while open — it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
                     // Keys decide an action first so no borrow of the
@@ -1503,7 +1628,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // no intent and an explanation, not a fake.
                                 None => {
                                     undo_overlay = None;
-                                recovery_overlay = None;
+                                    recovery_overlay = None;
                                     undo_accept_key = None;
                                     notice = Some(
                                         "undo intent would not validate — nothing sent".to_string(),
@@ -1513,7 +1638,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         UndoKey::Cancel => {
                             undo_overlay = None;
-            recovery_overlay = None;
+                            recovery_overlay = None;
                             undo_accept_key = None;
                             notice = Some("undo cancelled — nothing sent".to_string());
                         }
@@ -1558,257 +1683,326 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 // The usage panel captures every key while it is open: scrollable,
-        // keyboard-driven, Esc or the binding key closes. It is session
-        // scoped on the wire, so a session change closes and resets it.
-        // The ledger panel captures every key while it is open: scrollable,
-        // keyboard-driven, Esc or the binding key closes. Workspace-scoped:
-        // unlike the usage panel there is no session-change reset.
-        // The documents panel captures every key while it is open. It is
-        // session-scoped on the wire, so a session change closes and resets
-        // it — same semantics as the usage panel.
-        // The settings panel captures every key while it is open.
-        // Workbench-scoped: no session-change reset.
-        // The settings edit prompt captures every key while it is open: it
-        // is a Composer — the shared line editor, same mechanics as the
-        // prompt composer. Enter emits the patch and closes, Esc cancels.
-        if settings_edit.is_some() {
-            enum EditKey {
-                Apply,
-                Cancel,
-                Ignored,
-            }
-            let action = match key.code {
-                KeyCode::Enter => EditKey::Apply,
-                KeyCode::Esc => EditKey::Cancel,
-                KeyCode::Backspace => {
-                    settings_edit.as_mut().expect("checked").3.backspace();
-                    EditKey::Ignored
-                }
-                KeyCode::Delete => {
-                    settings_edit.as_mut().expect("checked").3.delete();
-                    EditKey::Ignored
-                }
-                KeyCode::Left => {
-                    settings_edit.as_mut().expect("checked").3.left();
-                    EditKey::Ignored
-                }
-                KeyCode::Right => {
-                    settings_edit.as_mut().expect("checked").3.right();
-                    EditKey::Ignored
-                }
-                KeyCode::Home => {
-                    settings_edit.as_mut().expect("checked").3.cursor = 0;
-                    EditKey::Ignored
-                }
-                KeyCode::End => {
-                    let buffer = &mut settings_edit.as_mut().expect("checked").3;
-                    buffer.cursor = buffer.text.len();
-                    EditKey::Ignored
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    settings_edit.as_mut().expect("checked").3.clear();
-                    EditKey::Ignored
-                }
-                KeyCode::Char(ch)
-                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
-                {
-                    settings_edit.as_mut().expect("checked").3.insert_char(ch);
-                    EditKey::Ignored
-                }
-                _ => EditKey::Ignored,
-            };
-            match action {
-                EditKey::Apply => {
-                    let (row_key, _label, numeric, buffer) =
-                        settings_edit.take().expect("checked");
-                    if numeric && buffer.text.trim().is_empty() {
-                        notice = Some("empty input is not a number — nothing sent".to_string());
-                    } else {
-                        match emit_settings_patch(
-                            &mut protocol_out,
-                            &mut settings_patches_pending,
-                            &row_key,
-                            numeric,
-                            buffer.text.trim(),
-                        ) {
-                            Ok(Some(problem)) => notice = Some(problem),
-                            Ok(None) => {
-                                notice = Some(format!("settings patch sent for {row_key}"))
-                            }
-                            Err(error) => return Err(error),
+                // keyboard-driven, Esc or the binding key closes. It is session
+                // scoped on the wire, so a session change closes and resets it.
+                // The ledger panel captures every key while it is open: scrollable,
+                // keyboard-driven, Esc or the binding key closes. Workspace-scoped:
+                // unlike the usage panel there is no session-change reset.
+                // The documents panel captures every key while it is open. It is
+                // session-scoped on the wire, so a session change closes and resets
+                // it — same semantics as the usage panel.
+                // The settings panel captures every key while it is open.
+                // Workbench-scoped: no session-change reset.
+                // The settings edit prompt captures every key while it is open: it
+                // is a Composer — the shared line editor, same mechanics as the
+                // prompt composer. Enter emits the patch and closes, Esc cancels.
+                if settings_edit.is_some() {
+                    enum EditKey {
+                        Apply,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = match key.code {
+                        KeyCode::Enter => EditKey::Apply,
+                        KeyCode::Esc => EditKey::Cancel,
+                        KeyCode::Backspace => {
+                            settings_edit.as_mut().expect("checked").3.backspace();
+                            EditKey::Ignored
                         }
+                        KeyCode::Delete => {
+                            settings_edit.as_mut().expect("checked").3.delete();
+                            EditKey::Ignored
+                        }
+                        KeyCode::Left => {
+                            settings_edit.as_mut().expect("checked").3.left();
+                            EditKey::Ignored
+                        }
+                        KeyCode::Right => {
+                            settings_edit.as_mut().expect("checked").3.right();
+                            EditKey::Ignored
+                        }
+                        KeyCode::Home => {
+                            settings_edit.as_mut().expect("checked").3.cursor = 0;
+                            EditKey::Ignored
+                        }
+                        KeyCode::End => {
+                            let buffer = &mut settings_edit.as_mut().expect("checked").3;
+                            buffer.cursor = buffer.text.len();
+                            EditKey::Ignored
+                        }
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            settings_edit.as_mut().expect("checked").3.clear();
+                            EditKey::Ignored
+                        }
+                        KeyCode::Char(ch)
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
+                        {
+                            settings_edit.as_mut().expect("checked").3.insert_char(ch);
+                            EditKey::Ignored
+                        }
+                        _ => EditKey::Ignored,
+                    };
+                    match action {
+                        EditKey::Apply => {
+                            let (row_key, _label, numeric, buffer) =
+                                settings_edit.take().expect("checked");
+                            if numeric && buffer.text.trim().is_empty() {
+                                notice =
+                                    Some("empty input is not a number — nothing sent".to_string());
+                            } else {
+                                match emit_settings_patch(
+                                    &mut protocol_out,
+                                    &mut settings_patches_pending,
+                                    &row_key,
+                                    numeric,
+                                    buffer.text.trim(),
+                                ) {
+                                    Ok(Some(problem)) => notice = Some(problem),
+                                    Ok(None) => {
+                                        notice = Some(format!("settings patch sent for {row_key}"))
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                            }
+                        }
+                        EditKey::Cancel => {
+                            settings_edit = None;
+                            notice = Some("edit cancelled — nothing sent".to_string());
+                        }
+                        EditKey::Ignored => {}
                     }
+                    redraw = true;
+                    continue;
                 }
-                EditKey::Cancel => {
-                    settings_edit = None;
-                    notice = Some("edit cancelled — nothing sent".to_string());
-                }
-                EditKey::Ignored => {}
-            }
-            redraw = true;
-            continue;
-        }
-        if settings_panel_scroll.is_some() {
-            // j/k move the unified row cursor with scroll-follow; Up/Down
-            // and PgUp/PgDn keep plain scrolling semantics. `e` opens the
-            // edit prompt pre-filled with the row's current value.
-            enum SettingsKey {
-                Close,
-                Scroll(isize),
-                Select(isize),
-                Edit,
-                Ignored,
-            }
-            let action = match key.code {
-                KeyCode::Esc | KeyCode::Char('S') => SettingsKey::Close,
-                KeyCode::Up => SettingsKey::Scroll(-1),
-                KeyCode::Down => SettingsKey::Scroll(1),
-                KeyCode::PageUp => SettingsKey::Scroll(-8),
-                KeyCode::PageDown => SettingsKey::Scroll(8),
-                KeyCode::Char('j') => SettingsKey::Select(1),
-                KeyCode::Char('k') => SettingsKey::Select(-1),
-                KeyCode::Char('e') => SettingsKey::Edit,
-                _ => SettingsKey::Ignored,
-            };
-            let row_count = slash::settings_row_infos(&app).len();
-            match action {
-                SettingsKey::Close => {
-                    settings_panel_scroll = None;
-                    settings_selected = None;
-                }
-                SettingsKey::Scroll(delta) => {
-                    let rows = slash::settings_panel_lines(&app).len();
-                    let at = settings_panel_scroll.as_mut().expect("checked");
-                    if delta < 0 {
-                        *at = at.saturating_sub((-delta) as usize);
-                    } else {
-                        *at = (*at + delta as usize).min(rows.saturating_sub(1));
+                if settings_panel_scroll.is_some() {
+                    // j/k move the unified row cursor with scroll-follow; Up/Down
+                    // and PgUp/PgDn keep plain scrolling semantics. `e` opens the
+                    // edit prompt pre-filled with the row's current value.
+                    enum SettingsKey {
+                        Close,
+                        Scroll(isize),
+                        Select(isize),
+                        Edit,
+                        Ignored,
                     }
-                }
-                SettingsKey::Select(delta) => {
-                    if row_count > 0 {
-                        let current = settings_selected.unwrap_or(0).min(row_count - 1);
-                        let next = if delta < 0 {
-                            current.saturating_sub((-delta) as usize)
-                        } else {
-                            (current + delta as usize).min(row_count - 1)
-                        };
-                        settings_selected = Some(next);
-                        let (_, row_lines) =
-                            slash::settings_panel_render(&app, settings_selected);
-                        if let Some(start) = row_lines.get(next) {
-                            let visible =
-                                (size.1 as usize).saturating_sub(8).max(1);
+                    let action = match key.code {
+                        KeyCode::Esc | KeyCode::Char('S') => SettingsKey::Close,
+                        KeyCode::Up => SettingsKey::Scroll(-1),
+                        KeyCode::Down => SettingsKey::Scroll(1),
+                        KeyCode::PageUp => SettingsKey::Scroll(-8),
+                        KeyCode::PageDown => SettingsKey::Scroll(8),
+                        KeyCode::Char('j') => SettingsKey::Select(1),
+                        KeyCode::Char('k') => SettingsKey::Select(-1),
+                        KeyCode::Char('e') => SettingsKey::Edit,
+                        _ => SettingsKey::Ignored,
+                    };
+                    let row_count = slash::settings_row_infos(&app).len();
+                    match action {
+                        SettingsKey::Close => {
+                            settings_panel_scroll = None;
+                            settings_selected = None;
+                        }
+                        SettingsKey::Scroll(delta) => {
+                            let rows = slash::settings_panel_lines(&app).len();
                             let at = settings_panel_scroll.as_mut().expect("checked");
-                            if *start < *at {
-                                *at = *start;
-                            } else if *start >= *at + visible {
-                                *at = start.saturating_sub(visible - 1);
+                            if delta < 0 {
+                                *at = at.saturating_sub((-delta) as usize);
+                            } else {
+                                *at = (*at + delta as usize).min(rows.saturating_sub(1));
                             }
                         }
-                    }
-                }
-                SettingsKey::Edit => {
-                    if row_count == 0 {
-                        notice = Some(
-                            "no settings rows to edit — the wire carries no settings".to_string(),
-                        );
-                    } else {
-                        let effective =
-                            settings_selected.unwrap_or(0).min(row_count - 1);
-                        let rows = slash::settings_row_infos(&app);
-                        if let Some(row) = rows.get(effective) {
-                            let mut buffer = Composer::new();
-                            // Pre-filled with the current value: the operator
-                            // edits what the harness resolved, never a blank.
-                            buffer.insert_str(&row.value);
-                            settings_edit = Some((
-                                row.key.clone(),
-                                row.label.clone(),
-                                row.numeric,
-                                buffer,
-                            ));
+                        SettingsKey::Select(delta) => {
+                            if row_count > 0 {
+                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
+                                let next = if delta < 0 {
+                                    current.saturating_sub((-delta) as usize)
+                                } else {
+                                    (current + delta as usize).min(row_count - 1)
+                                };
+                                settings_selected = Some(next);
+                                let (_, row_lines) =
+                                    slash::settings_panel_render(&app, settings_selected);
+                                if let Some(start) = row_lines.get(next) {
+                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                    let at = settings_panel_scroll.as_mut().expect("checked");
+                                    if *start < *at {
+                                        *at = *start;
+                                    } else if *start >= *at + visible {
+                                        *at = start.saturating_sub(visible - 1);
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-                SettingsKey::Ignored => {}
-            }
-            redraw = true;
-            continue;
-        }
-        if documents_panel_scroll.is_some() {
-            // j/k move the operation selection cursor (and the scroll
-            // follows so the cursor is never off-screen); Up/Down/PgUp/PgDn
-            // keep their plain scrolling semantics. `u` previews an undo of
-            // the selected operation — the first mutation the wire carries.
-            enum DocumentsKey {
-                Export,
-                Close,
-                Scroll(isize),
-                Select(isize),
-                Preview,
-                Ignored,
-            }
-            let action = match key.code {
-                KeyCode::Esc | KeyCode::Char('D') => DocumentsKey::Close,
-                KeyCode::Up => DocumentsKey::Scroll(-1),
-                KeyCode::Down => DocumentsKey::Scroll(1),
-                KeyCode::PageUp => DocumentsKey::Scroll(-8),
-                KeyCode::PageDown => DocumentsKey::Scroll(8),
-                KeyCode::Char('j') => DocumentsKey::Select(1),
-                KeyCode::Char('k') => DocumentsKey::Select(-1),
-                KeyCode::Char('u') => DocumentsKey::Preview,
-                KeyCode::Char('x') => DocumentsKey::Export,
-                _ => DocumentsKey::Ignored,
-            };
-            let operation_count = app
-                .documents_panel
-                .as_ref()
-                .map(|panel| panel.operations.len())
-                .unwrap_or(0);
-            match action {
-                DocumentsKey::Close => {
-                    documents_panel_scroll = None;
-                    // The selection survives a close: /export document and a
-                    // later reopening both read it — it is operator context,
-                    // not panel furniture.
-                }
-                DocumentsKey::Export => {
-                    // x exports the document behind the selected operation
-                    // row — the selection-based document export mirroring
-                    // the TS editTarget flow. The server writes host-side.
-                    if export_pending.is_some() {
-                        notice = Some("an export is already in flight".to_string());
-                    } else {
-                        let effective = if operation_count == 0 {
-                            None
-                        } else {
-                            Some(
-                                documents_selected
-                                    .unwrap_or(operation_count - 1)
-                                    .min(operation_count - 1),
-                            )
-                        };
-                        let path = effective.and_then(|selected| {
-                            app.documents_panel
-                                .as_ref()
-                                .and_then(|panel| panel.operations.get(selected))
-                                .map(|operation| operation.path.clone())
-                        });
-                        match path {
-                            None => {
+                        SettingsKey::Edit => {
+                            if row_count == 0 {
                                 notice = Some(
+                                    "no settings rows to edit — the wire carries no settings"
+                                        .to_string(),
+                                );
+                            } else {
+                                let effective = settings_selected.unwrap_or(0).min(row_count - 1);
+                                let rows = slash::settings_row_infos(&app);
+                                if let Some(row) = rows.get(effective) {
+                                    let mut buffer = Composer::new();
+                                    // Pre-filled with the current value: the operator
+                                    // edits what the harness resolved, never a blank.
+                                    buffer.insert_str(&row.value);
+                                    settings_edit = Some((
+                                        row.key.clone(),
+                                        row.label.clone(),
+                                        row.numeric,
+                                        buffer,
+                                    ));
+                                }
+                            }
+                        }
+                        SettingsKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if documents_panel_scroll.is_some() && !(editing.is_some() && composer.is_some()) {
+                    if matches!(key.code, KeyCode::Enter) {}
+                    // (While the composer IS the editing surface, keys route there -
+                    // the TS runner's editingInput takeover exactly.)
+                    // j/k move the operation selection cursor (and the scroll
+                    // follows so the cursor is never off-screen); Up/Down/PgUp/PgDn
+                    // keep their plain scrolling semantics. `u` previews an undo of
+                    // the selected operation — the first mutation the wire carries.
+                    enum DocumentsKey {
+                        Export,
+                        Edit,
+                        Close,
+                        Scroll(isize),
+                        Select(isize),
+                        Preview,
+                        Ignored,
+                    }
+                    let action = match key.code {
+                        KeyCode::Esc | KeyCode::Char('D') => DocumentsKey::Close,
+                        KeyCode::Up => DocumentsKey::Scroll(-1),
+                        KeyCode::Down => DocumentsKey::Scroll(1),
+                        KeyCode::PageUp => DocumentsKey::Scroll(-8),
+                        KeyCode::PageDown => DocumentsKey::Scroll(8),
+                        KeyCode::Char('j') => DocumentsKey::Select(1),
+                        KeyCode::Char('k') => DocumentsKey::Select(-1),
+                        KeyCode::Char('u') => DocumentsKey::Preview,
+                        KeyCode::Char('x') => DocumentsKey::Export,
+                        KeyCode::Char('e') => DocumentsKey::Edit,
+                        _ => DocumentsKey::Ignored,
+                    };
+                    let operation_count = app
+                        .documents_panel
+                        .as_ref()
+                        .map(|panel| panel.operations.len())
+                        .unwrap_or(0);
+                    match action {
+                        DocumentsKey::Close => {
+                            documents_panel_scroll = None;
+                            // The selection survives a close: /export document and a
+                            // later reopening both read it — it is operator context,
+                            // not panel furniture.
+                        }
+                        DocumentsKey::Edit => {
+                            if editing.is_some()
+                                || edit_confirmation.is_some()
+                                || document_read_pending.is_some()
+                            {
+                                notice = Some("an edit is already open".to_string());
+                            } else {
+                                let effective = if operation_count == 0 {
+                                    None
+                                } else {
+                                    Some(
+                                        documents_selected
+                                            .unwrap_or(operation_count - 1)
+                                            .min(operation_count - 1),
+                                    )
+                                };
+                                let path = effective.and_then(|selected| {
+                                    app.documents_panel
+                                        .as_ref()
+                                        .and_then(|panel| panel.operations.get(selected))
+                                        .map(|operation| operation.path.clone())
+                                });
+                                match path {
+                                    None => {
+                                        notice = Some(
+                                    "no document selected - the panel carries no operations"
+                                        .to_string(),
+                                );
+                                    }
+                                    Some(path) => {
+                                        match crate::protocol::document_read_intent(
+                                            &app.session_id.clone(),
+                                            &path,
+                                        ) {
+                                            Some(line) => {
+                                                if let Err(error) =
+                                                    protocol_out.write_all(line.as_bytes())
+                                                {
+                                                    return Err(error.into());
+                                                }
+                                                if let Err(error) = protocol_out.write_all(b"\n") {
+                                                    return Err(error.into());
+                                                }
+                                                if let Err(error) = protocol_out.flush() {
+                                                    return Err(error.into());
+                                                }
+                                                document_read_pending = Some(path.clone());
+                                                notice = Some(format!(
+                                            "reading {path} - the editor opens when content arrives"
+                                        ));
+                                            }
+                                            None => {
+                                                notice = Some(
+                                                    "the read intent would not validate"
+                                                        .to_string(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        DocumentsKey::Export => {
+                            // x exports the document behind the selected operation
+                            // row — the selection-based document export mirroring
+                            // the TS editTarget flow. The server writes host-side.
+                            if export_pending.is_some() {
+                                notice = Some("an export is already in flight".to_string());
+                            } else {
+                                let effective = if operation_count == 0 {
+                                    None
+                                } else {
+                                    Some(
+                                        documents_selected
+                                            .unwrap_or(operation_count - 1)
+                                            .min(operation_count - 1),
+                                    )
+                                };
+                                let path = effective.and_then(|selected| {
+                                    app.documents_panel
+                                        .as_ref()
+                                        .and_then(|panel| panel.operations.get(selected))
+                                        .map(|operation| operation.path.clone())
+                                });
+                                match path {
+                                    None => {
+                                        notice = Some(
                                     "no document selected — the panel carries no operations"
                                         .to_string(),
                                 );
-                            }
-                            Some(path) => {
-                                if app.session_id.is_empty() {
-                                    notice = Some(
-                                        "no active session to export".to_string(),
-                                    );
-                                } else {
-                                    match emit_export(
+                                    }
+                                    Some(path) => {
+                                        if app.session_id.is_empty() {
+                                            notice =
+                                                Some("no active session to export".to_string());
+                                        } else {
+                                            match emit_export(
                                         &mut protocol_out,
                                         &mut export_pending,
                                         "document",
@@ -1823,160 +2017,160 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                         Err(error) => return Err(error),
                                     }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                DocumentsKey::Scroll(delta) => {
-                    let rows = slash::documents_panel_lines(&app).len();
-                    let at = documents_panel_scroll.as_mut().expect("checked");
-                    if delta < 0 {
-                        *at = at.saturating_sub((-delta) as usize);
-                    } else {
-                        *at = (*at + delta as usize).min(rows.saturating_sub(1));
-                    }
-                }
-                DocumentsKey::Select(delta) => {
-                    if operation_count > 0 {
-                        // Default selection when none exists yet: the newest
-                        // operation — the row an operator most likely aims
-                        // an undo at. The order is the panel order (newest
-                        // last), so the newest is the highest index.
-                        let current =
-                            documents_selected.unwrap_or(operation_count - 1);
-                        let next = if delta < 0 {
-                            current.saturating_sub((-delta) as usize)
-                        } else {
-                            (current + delta as usize).min(operation_count - 1)
-                        };
-                        documents_selected = Some(next);
-                        // The scroll follows the cursor: the operation's
-                        // first content row must sit inside the visible
-                        // window. The overlay chrome is the usage-panel
-                        // shape, whose visible window is rows_count - 8.
-                        let (_, operation_lines) =
-                            slash::documents_panel_render(&app, documents_selected);
-                        if let Some(start) = operation_lines.get(next) {
-                            let visible =
-                                (size.1 as usize).saturating_sub(8).max(1);
+                        DocumentsKey::Scroll(delta) => {
+                            let rows = slash::documents_panel_lines(&app).len();
                             let at = documents_panel_scroll.as_mut().expect("checked");
-                            if *start < *at {
-                                *at = *start;
-                            } else if *start >= *at + visible {
-                                *at = start.saturating_sub(visible - 1);
-                            }
-                        }
-                    }
-                }
-                DocumentsKey::Preview => {
-                    let effective = if operation_count == 0 {
-                        None
-                    } else {
-                        Some(
-                            documents_selected
-                                .unwrap_or(operation_count - 1)
-                                .min(operation_count - 1),
-                        )
-                    };
-                    let operation = effective.and_then(|selected| {
-                        app.documents_panel
-                            .as_ref()
-                            .and_then(|panel| panel.operations.get(selected))
-                    });
-                    match operation {
-                        None => {
-                            notice = Some(
-                                "no operation selected — the panel carries no operations"
-                                    .to_string(),
-                            );
-                        }
-                        Some(operation) if undo_preview_pending.is_some() => {
-                            let _ = operation;
-                            notice = Some(
-                                "an undo preview is already in flight".to_string(),
-                            );
-                        }
-                        Some(operation) if operation.recoverable != "recoverable" => {
-                            // Never send an intent the evidence refuses:
-                            // the honest answer is the settled state itself.
-                            let recovery = operation.recoverable.clone();
-                            notice = Some(match recovery.as_str() {
-                                "kept" => "already settled — nothing to undo".to_string(),
-                                "already-undone" => {
-                                    "undo operations cannot themselves be undone".to_string()
-                                }
-                                _ => format!("not recoverable — nothing to undo ({recovery})"),
-                            });
-                        }
-                        Some(operation) => {
-                            let line = undo_preview_intent(&app.session_id, &operation.id);
-                            if line.is_some() {
-                                undo_preview_pending = Some(operation.id.clone());
-                                notice = Some(format!(
-                                    "undo preview requested for {}",
-                                    operation.path
-                                ));
+                            if delta < 0 {
+                                *at = at.saturating_sub((-delta) as usize);
                             } else {
-                                notice = Some(
-                                    "undo preview intent would not validate — nothing sent"
-                                        .to_string(),
-                                );
+                                *at = (*at + delta as usize).min(rows.saturating_sub(1));
                             }
-                            emit(&mut protocol_out, line)?;
                         }
+                        DocumentsKey::Select(delta) => {
+                            if operation_count > 0 {
+                                // Default selection when none exists yet: the newest
+                                // operation — the row an operator most likely aims
+                                // an undo at. The order is the panel order (newest
+                                // last), so the newest is the highest index.
+                                let current = documents_selected.unwrap_or(operation_count - 1);
+                                let next = if delta < 0 {
+                                    current.saturating_sub((-delta) as usize)
+                                } else {
+                                    (current + delta as usize).min(operation_count - 1)
+                                };
+                                documents_selected = Some(next);
+                                // The scroll follows the cursor: the operation's
+                                // first content row must sit inside the visible
+                                // window. The overlay chrome is the usage-panel
+                                // shape, whose visible window is rows_count - 8.
+                                let (_, operation_lines) =
+                                    slash::documents_panel_render(&app, documents_selected);
+                                if let Some(start) = operation_lines.get(next) {
+                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                    let at = documents_panel_scroll.as_mut().expect("checked");
+                                    if *start < *at {
+                                        *at = *start;
+                                    } else if *start >= *at + visible {
+                                        *at = start.saturating_sub(visible - 1);
+                                    }
+                                }
+                            }
+                        }
+                        DocumentsKey::Preview => {
+                            let effective = if operation_count == 0 {
+                                None
+                            } else {
+                                Some(
+                                    documents_selected
+                                        .unwrap_or(operation_count - 1)
+                                        .min(operation_count - 1),
+                                )
+                            };
+                            let operation = effective.and_then(|selected| {
+                                app.documents_panel
+                                    .as_ref()
+                                    .and_then(|panel| panel.operations.get(selected))
+                            });
+                            match operation {
+                                None => {
+                                    notice = Some(
+                                        "no operation selected — the panel carries no operations"
+                                            .to_string(),
+                                    );
+                                }
+                                Some(operation) if undo_preview_pending.is_some() => {
+                                    let _ = operation;
+                                    notice =
+                                        Some("an undo preview is already in flight".to_string());
+                                }
+                                Some(operation) if operation.recoverable != "recoverable" => {
+                                    // Never send an intent the evidence refuses:
+                                    // the honest answer is the settled state itself.
+                                    let recovery = operation.recoverable.clone();
+                                    notice = Some(match recovery.as_str() {
+                                        "kept" => "already settled — nothing to undo".to_string(),
+                                        "already-undone" => {
+                                            "undo operations cannot themselves be undone"
+                                                .to_string()
+                                        }
+                                        _ => format!(
+                                            "not recoverable — nothing to undo ({recovery})"
+                                        ),
+                                    });
+                                }
+                                Some(operation) => {
+                                    let line = undo_preview_intent(&app.session_id, &operation.id);
+                                    if line.is_some() {
+                                        undo_preview_pending = Some(operation.id.clone());
+                                        notice = Some(format!(
+                                            "undo preview requested for {}",
+                                            operation.path
+                                        ));
+                                    } else {
+                                        notice = Some(
+                                            "undo preview intent would not validate — nothing sent"
+                                                .to_string(),
+                                        );
+                                    }
+                                    emit(&mut protocol_out, line)?;
+                                }
+                            }
+                        }
+                        DocumentsKey::Ignored => {}
                     }
+                    redraw = true;
+                    continue;
                 }
-                DocumentsKey::Ignored => {}
-            }
-            redraw = true;
-            continue;
-        }
-        if let Some(at) = ledger_panel_scroll.as_mut() {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
-                KeyCode::Up => {
-                    *at = at.saturating_sub(1);
+                if let Some(at) = ledger_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
+                        KeyCode::Up => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            let rows = slash::ledger_panel_lines(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::ledger_panel_lines(&app).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
                 }
-                KeyCode::Down => {
-                    let rows = slash::ledger_panel_lines(&app).len();
-                    *at = (*at + 1).min(rows.saturating_sub(1));
+                if let Some(at) = usage_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('u') => usage_panel_scroll = None,
+                        KeyCode::Up => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            let rows = slash::usage_panel_lines(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::usage_panel_lines(&app).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
                 }
-                KeyCode::PageUp => {
-                    *at = at.saturating_sub(8);
-                }
-                KeyCode::PageDown => {
-                    let rows = slash::ledger_panel_lines(&app).len();
-                    *at = (*at + 8).min(rows.saturating_sub(1));
-                }
-                _ => {}
-            }
-            redraw = true;
-            continue;
-        }
-        if let Some(at) = usage_panel_scroll.as_mut() {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('u') => usage_panel_scroll = None,
-                KeyCode::Up => {
-                    *at = at.saturating_sub(1);
-                }
-                KeyCode::Down => {
-                    let rows = slash::usage_panel_lines(&app).len();
-                    *at = (*at + 1).min(rows.saturating_sub(1));
-                }
-                KeyCode::PageUp => {
-                    *at = at.saturating_sub(8);
-                }
-                KeyCode::PageDown => {
-                    let rows = slash::usage_panel_lines(&app).len();
-                    *at = (*at + 8).min(rows.saturating_sub(1));
-                }
-                _ => {}
-            }
-            redraw = true;
-            continue;
-        }
-        // The detail overlay captures every key while it is open.
+                // The detail overlay captures every key while it is open.
                 if detail_panel.is_some() {
                     if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         detail_panel = None;
@@ -1986,9 +2180,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The model picker captures every key while it is open.
                 if let Some(panel) = model_picker.as_mut() {
-                    let rows = render::model_rows(
-                        app.model_catalog.as_deref().unwrap_or(&[]),
-                    );
+                    let rows = render::model_rows(app.model_catalog.as_deref().unwrap_or(&[]));
                     // Selection always lands on a selectable row even when
                     // filtering pushed it onto a provider-only row.
                     panel.clamp(&panel.filtered(&rows));
@@ -2016,7 +2208,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             model_picker = None;
                         }
                         KeyCode::Char(ch)
-                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
                         {
                             panel.type_char(ch);
                         }
@@ -2051,7 +2246,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             palette_panel = None;
                         }
                         KeyCode::Char(ch)
-                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
                         {
                             panel.type_char(ch);
                         }
@@ -2091,12 +2289,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             KeyCode::Enter => {
                                 let typed = reason.text.clone();
                                 let _ = reason;
-                                decide_with_reason(&mut protocol_out, panel, &pending, "approved", &typed)?;
+                                decide_with_reason(
+                                    &mut protocol_out,
+                                    panel,
+                                    &pending,
+                                    "approved",
+                                    &typed,
+                                )?;
                             }
                             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                                 let typed = reason.text.clone();
                                 let _ = reason;
-                                decide_with_reason(&mut protocol_out, panel, &pending, "denied", &typed)?;
+                                decide_with_reason(
+                                    &mut protocol_out,
+                                    panel,
+                                    &pending,
+                                    "denied",
+                                    &typed,
+                                )?;
                             }
                             KeyCode::Backspace => reason.backspace(),
                             KeyCode::Delete => reason.delete(),
@@ -2104,8 +2314,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             KeyCode::Right => reason.right(),
                             KeyCode::Home => reason.cursor = 0,
                             KeyCode::End => reason.cursor = reason.text.len(),
-                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => reason.clear(),
-                            KeyCode::Char(ch) if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                reason.clear()
+                            }
+                            KeyCode::Char(ch)
+                                if matches!(
+                                    key.modifiers,
+                                    KeyModifiers::NONE | KeyModifiers::SHIFT
+                                ) =>
+                            {
                                 reason.insert_char(ch);
                             }
                             _ => {}
@@ -2117,8 +2334,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             KeyCode::Down | KeyCode::Char('j') => panel.move_down(count),
                             KeyCode::Char('a') | KeyCode::Char('d') => {
                                 if let Some(hold) = pending.get(panel.selected) {
-                                    let decision = if key.code == KeyCode::Char('a') { "approved" } else { "denied" };
-                                    let line = approval_decide_intent(&hold.hold_id, decision, APPROVAL_OPERATOR, None);
+                                    let decision = if key.code == KeyCode::Char('a') {
+                                        "approved"
+                                    } else {
+                                        "denied"
+                                    };
+                                    let line = approval_decide_intent(
+                                        &hold.hold_id,
+                                        decision,
+                                        APPROVAL_OPERATOR,
+                                        None,
+                                    );
                                     emit(&mut protocol_out, line)?;
                                 }
                             }
@@ -2162,7 +2388,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Enter => {
                             let query = buffer.text.trim().to_string();
                             search_input = None;
-                            let (state_out, notice_text) = search::Search::run(&app.transcript, &query);
+                            let (state_out, notice_text) =
+                                search::Search::run(&app.transcript, &query);
                             if let Some(active) = state_out {
                                 search_hits = active
                                     .matches
@@ -2172,8 +2399,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     .collect();
                                 let width = render::transcript_width(size.0 as usize);
                                 scroll = jump_to_match(
-                                    &app, &active, width, &symbols, color,
-                                    &mut markdown_cache, size.1 as usize,
+                                    &app,
+                                    &active,
+                                    width,
+                                    &symbols,
+                                    color,
+                                    &mut markdown_cache,
+                                    size.1 as usize,
                                 );
                                 search_state = Some(active);
                             } else {
@@ -2188,7 +2420,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Home => buffer.cursor = 0,
                         KeyCode::End => buffer.cursor = buffer.text.len(),
                         KeyCode::Char(ch)
-                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
                         {
                             buffer.insert_char(ch);
                         }
@@ -2198,13 +2433,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(buffer) = composer.as_mut() {
+                    if matches!(key.code, KeyCode::Enter) {}
                     let nav_active = history_active(buffer, &history);
                     match key.code {
-                        KeyCode::Esc => composer = None,
+                        KeyCode::Esc => {
+                            if editing.is_some() {
+                                editing = None;
+                                notice =
+                                    Some("edit cancelled - the document is unchanged".to_string());
+                            }
+                            composer = None;
+                        }
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            composer = None
+                            composer = None;
                         }
                         KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                            buffer.insert_char('\n');
+                        }
+                        KeyCode::Enter if editing.is_some() => {
+                            // While editing a document the composer is the
+                            // editor: Enter inserts a newline, never submits.
                             buffer.insert_char('\n');
                         }
                         KeyCode::Enter => {
@@ -2234,7 +2482,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                         .to_string(),
                                                 );
                                             } else {
-                                                let capped: String = prompt.chars().take(32000).collect();
+                                                let capped: String =
+                                                    prompt.chars().take(32000).collect();
                                                 if capped.len() < prompt.len() {
                                                     notice = Some(
                                                         "the prompt exceeds 32000 characters — only the cap was queued"
@@ -2258,10 +2507,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             // The armed fresh-start flag routes
                                             // this prompt to session.create even
                                             // while a session is active.
-                                            let line = if app.has_active_session() && !fresh_start_armed {
+                                            let line = if app.has_active_session()
+                                                && !fresh_start_armed
+                                            {
                                                 prompt_submit_intent(&app.session_id, &prompt, &key)
                                             } else {
-                                                session_create_intent(&prompt, &key, app.pending_model.as_deref())
+                                                session_create_intent(
+                                                    &prompt,
+                                                    &key,
+                                                    app.pending_model.as_deref(),
+                                                )
                                             };
                                             if line.is_some() {
                                                 fresh_start_armed = false;
@@ -2340,7 +2595,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         notice = Some(note);
                                     }
                                     SlashAction::OpenStatus => {
-                                        detail_panel = Some(("status".to_string(), slash::status_lines(&app)));
+                                        detail_panel =
+                                            Some(("status".to_string(), slash::status_lines(&app)));
                                         picker = None;
                                         approvals_panel = None;
                                         help_scroll = None;
@@ -2361,7 +2617,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             detail_panel = None;
                                             usage_panel_scroll = Some(0);
                                         } else {
-                                            detail_panel = Some(("usage".to_string(), slash::usage_lines(&app)));
+                                            detail_panel = Some((
+                                                "usage".to_string(),
+                                                slash::usage_lines(&app),
+                                            ));
                                             usage_panel_scroll = None;
                                         }
                                     }
@@ -2492,9 +2751,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // honest target — TS parity. The
                                         // title is free text verbatim.
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "no active session to rename".to_string(),
-                                            );
+                                            notice =
+                                                Some("no active session to rename".to_string());
                                         } else {
                                             let mut patch = serde_json::Map::new();
                                             patch.insert(
@@ -2513,9 +2771,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     protocol_out.flush()?;
                                                     session_patches_pending
                                                         .insert(key_out, SessionPatchKind::Rename);
-                                                    notice = Some(format!(
-                                                        "renaming to \"{title}\"…"
-                                                    ));
+                                                    notice =
+                                                        Some(format!("renaming to \"{title}\"…"));
                                                 }
                                                 None => {
                                                     notice = Some(
@@ -2532,9 +2789,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // flow ends in the session picker
                                         // (opened at acceptance).
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "no active session to archive".to_string(),
-                                            );
+                                            notice =
+                                                Some("no active session to archive".to_string());
                                         } else {
                                             let mut patch = serde_json::Map::new();
                                             patch.insert(
@@ -2569,12 +2825,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // events that arrive after this
                                         // point are ones they never read.
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "no active session to compact".to_string(),
-                                            );
+                                            notice =
+                                                Some("no active session to compact".to_string());
                                         } else if compact_overlay.is_some() {
                                             notice = Some(
-                                                "a compact confirmation is already open".to_string(),
+                                                "a compact confirmation is already open"
+                                                    .to_string(),
                                             );
                                         } else {
                                             compact_overlay = Some(CompactState {
@@ -2587,16 +2843,79 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             });
                                         }
                                     }
-                                    SlashAction::ExportDocument => {
-                                        // TS editTarget parity: the export
-                                        // reads the surviving documents-panel
-                                        // selection. No selection ever made
-                                        // is the honest refusal — mirroring
-                                        // TS's "Select a document first."
-                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                    SlashAction::FilterRows { text } => {
+                                        // TS semantics exactly: set or clear,
+                                        // selection resets to the top, the
+                                        // detail overlay closes.
+                                        match text {
+                                            Some(value) => {
+                                                app.filter = value.clone();
+                                                notice = Some(format!("filtering by {value}"));
+                                            }
+                                            None => {
+                                                app.filter.clear();
+                                                notice = Some("filter cleared".to_string());
+                                            }
+                                        }
+                                        documents_selected = None;
+                                        detail_panel = None;
+                                    }
+                                    SlashAction::Verify => {
+                                        // Verification is continuous server-
+                                        // side (r22 wire truth): the honest
+                                        // rust surface re-opens the ledger
+                                        // panel and reports the counts the
+                                        // wire already carries - never a
+                                        // fabricated fresh verification.
+                                        ledger_panel_scroll = Some(0);
+                                        documents_panel_scroll = None;
+                                        usage_panel_scroll = None;
+                                        let counts: Vec<String> = app
+                                            .ledger_chains
+                                            .as_ref()
+                                            .map(|chains| {
+                                                chains
+                                                    .iter()
+                                                    .map(|chain| {
+                                                        format!(
+                                                            "{}: {}/{} verified{}",
+                                                            chain.workspace,
+                                                            chain.verified,
+                                                            chain.entries,
+                                                            if chain.corrupt > 0 {
+                                                                format!(
+                                                                    " · {} CORRUPT",
+                                                                    chain.corrupt
+                                                                )
+                                                            } else {
+                                                                String::new()
+                                                            }
+                                                        )
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if counts.is_empty() {
                                             notice = Some(
-                                                "no active session to export".to_string(),
+                                                "no ledger chains on the wire yet - verification is continuous server-side"
+                                                    .to_string(),
                                             );
+                                        } else {
+                                            notice = Some(format!(
+                                                "Verified chains ride the wire - {} · third parties recheck exports with packages/verifier/verify-ledger.mjs",
+                                                counts.join(" · ")
+                                            ));
+                                        }
+                                    }
+                                    SlashAction::EditDocument => {
+                                        // TS editTarget parity: the edit
+                                        // reads the surviving documents-panel
+                                        // selection's path. No selection is
+                                        // the honest notice, never a guess.
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some("no active session".to_string());
+                                        } else if editing.is_some() || edit_confirmation.is_some() {
+                                            notice = Some("an edit is already open".to_string());
                                         } else {
                                             let count = app
                                                 .documents_panel
@@ -2606,7 +2925,79 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             let path = documents_selected.and_then(|selected| {
                                                 app.documents_panel
                                                     .as_ref()
-                                                    .and_then(|panel| panel.operations.get(selected.min(count.saturating_sub(1))))
+                                                    .and_then(|panel| {
+                                                        panel.operations.get(
+                                                            selected.min(count.saturating_sub(1)),
+                                                        )
+                                                    })
+                                                    .map(|operation| operation.path.clone())
+                                            });
+                                            match path {
+                                                None => {
+                                                    notice = Some(
+                                                        "select a document in the documents panel first"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Some(path) => {
+                                                    match crate::protocol::document_read_intent(
+                                                        &app.session_id.clone(),
+                                                        &path,
+                                                    ) {
+                                                        Some(line) => {
+                                                            if let Err(error) = protocol_out
+                                                                .write_all(line.as_bytes())
+                                                            {
+                                                                return Err(error.into());
+                                                            }
+                                                            if let Err(error) =
+                                                                protocol_out.write_all(b"\n")
+                                                            {
+                                                                return Err(error.into());
+                                                            }
+                                                            if let Err(error) = protocol_out.flush()
+                                                            {
+                                                                return Err(error.into());
+                                                            }
+                                                            document_read_pending =
+                                                                Some(path.clone());
+                                                            notice = Some(format!(
+                                                                "reading {path} - the editor opens when content arrives"
+                                                            ));
+                                                        }
+                                                        None => {
+                                                            notice = Some(
+                                                                "the read intent would not validate".to_string(),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::ExportDocument => {
+                                        // TS editTarget parity: the export
+                                        // reads the surviving documents-panel
+                                        // selection. No selection ever made
+                                        // is the honest refusal — mirroring
+                                        // TS's "Select a document first."
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice =
+                                                Some("no active session to export".to_string());
+                                        } else {
+                                            let count = app
+                                                .documents_panel
+                                                .as_ref()
+                                                .map(|panel| panel.operations.len())
+                                                .unwrap_or(0);
+                                            let path = documents_selected.and_then(|selected| {
+                                                app.documents_panel
+                                                    .as_ref()
+                                                    .and_then(|panel| {
+                                                        panel.operations.get(
+                                                            selected.min(count.saturating_sub(1)),
+                                                        )
+                                                    })
                                                     .map(|operation| operation.path.clone())
                                             });
                                             match path {
@@ -2638,15 +3029,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::RewindOperations { operation_ids } => {
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "no active session to rewind".to_string(),
-                                            );
-                                        } else if app.status == "running" || app.status == "queued" {
+                                            notice =
+                                                Some("no active session to rewind".to_string());
+                                        } else if app.status == "running" || app.status == "queued"
+                                        {
                                             // The workbench refuses recovery
                                             // while a run is live — the honest
                                             // client mirrors it before sending.
                                             notice = Some(
-                                                "wait for the agent to stop before recovery".to_string(),
+                                                "wait for the agent to stop before recovery"
+                                                    .to_string(),
                                             );
                                         } else {
                                             let job_id = format!("job-{}", next_idempotency_key());
@@ -2658,16 +3050,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 &key_out,
                                             ) {
                                                 Some(line) => {
-                                                    if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(line.as_bytes())
+                                                    {
                                                         return Err(error.into());
                                                     }
-                                                    if let Err(error) = protocol_out.write_all(b"\n") {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(b"\n")
+                                                    {
                                                         return Err(error.into());
                                                     }
                                                     if let Err(error) = protocol_out.flush() {
                                                         return Err(error.into());
                                                     }
-                                                    recovery_pending.insert(key_out, job_id.clone());
+                                                    recovery_pending
+                                                        .insert(key_out, job_id.clone());
                                                     recovery_overlay = Some(RecoveryState {
                                                         session_id: app.session_id.clone(),
                                                         job_id,
@@ -2689,7 +3086,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::RecoveryStatus { job_id } => {
-                                        let resolved = job_id.clone().or_else(|| recovery_notice_job.clone());
+                                        let resolved =
+                                            job_id.clone().or_else(|| recovery_notice_job.clone());
                                         match resolved {
                                             None => {
                                                 notice = Some(
@@ -2697,35 +3095,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 );
                                             }
                                             Some(job) => {
-                                                if app.session_id.is_empty() || !app.has_active_session() {
-                                                    notice = Some(
-                                                        "no active session".to_string(),
-                                                    );
+                                                if app.session_id.is_empty()
+                                                    || !app.has_active_session()
+                                                {
+                                                    notice = Some("no active session".to_string());
                                                 } else {
                                                     match crate::protocol::recovery_status_intent(
                                                         &app.session_id.clone(),
                                                         &job,
                                                     ) {
                                                         Some(line) => {
-                                                            if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                            if let Err(error) = protocol_out
+                                                                .write_all(line.as_bytes())
+                                                            {
                                                                 return Err(error.into());
                                                             }
-                                                            if let Err(error) = protocol_out.write_all(b"\n") {
+                                                            if let Err(error) =
+                                                                protocol_out.write_all(b"\n")
+                                                            {
                                                                 return Err(error.into());
                                                             }
-                                                            if let Err(error) = protocol_out.flush() {
+                                                            if let Err(error) = protocol_out.flush()
+                                                            {
                                                                 return Err(error.into());
                                                             }
-                                                            recovery_overlay = Some(RecoveryState {
-                                                                session_id: app.session_id.clone(),
-                                                                job_id: job,
-                                                                plan_digest: None,
-                                                                plan: None,
-                                                                outcome: None,
-                                                                status: None,
-                                                                in_flight: false,
-                                                                read_only: true,
-                                                            });
+                                                            recovery_overlay =
+                                                                Some(RecoveryState {
+                                                                    session_id: app
+                                                                        .session_id
+                                                                        .clone(),
+                                                                    job_id: job,
+                                                                    plan_digest: None,
+                                                                    plan: None,
+                                                                    outcome: None,
+                                                                    status: None,
+                                                                    in_flight: false,
+                                                                    read_only: true,
+                                                                });
                                                         }
                                                         None => {
                                                             notice = Some(
@@ -2794,7 +3200,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 let current = app
                                                     .sessions
                                                     .iter()
-                                                    .position(|session| session.id == app.session_id)
+                                                    .position(|session| {
+                                                        session.id == app.session_id
+                                                    })
                                                     .unwrap_or(0);
                                                 picker = Some(SessionPicker::new(current));
                                                 notice = Some(
@@ -2817,12 +3225,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                             .parse::<usize>()
                                                             .ok()
                                                             .and_then(|n| n.checked_sub(1))
-                                                            .and_then(|index| rows.get(index).copied())
+                                                            .and_then(|index| {
+                                                                rows.get(index).copied()
+                                                            })
                                                     });
                                                 match selected {
                                                     None => {
                                                         notice = Some(
-                                                            "/resume conversation-number-or-ID".to_string(),
+                                                            "/resume conversation-number-or-ID"
+                                                                .to_string(),
                                                         );
                                                     }
                                                     Some(session) => {
@@ -2869,10 +3280,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::BranchSession { seq } => {
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "select a conversation to branch".to_string(),
-                                            );
-                                        } else if matches!(app.status.as_str(), "running" | "queued") {
+                                            notice =
+                                                Some("select a conversation to branch".to_string());
+                                        } else if matches!(
+                                            app.status.as_str(),
+                                            "running" | "queued"
+                                        ) {
                                             // TS throws "Wait for cancellation
                                             // to finish" while running — the
                                             // workbench refuses with its own
@@ -2883,9 +3296,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     .to_string(),
                                             );
                                         } else if branch_pending.is_some() {
-                                            notice = Some(
-                                                "a branch is already in flight".to_string(),
-                                            );
+                                            notice =
+                                                Some("a branch is already in flight".to_string());
                                         } else {
                                             // TS parity: one key per branch
                                             // INTENT, minted here; retries
@@ -2899,10 +3311,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 &key,
                                             ) {
                                                 Some(line) => {
-                                                    if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(line.as_bytes())
+                                                    {
                                                         return Err(error.into());
                                                     }
-                                                    if let Err(error) = protocol_out.write_all(b"\n") {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(b"\n")
+                                                    {
                                                         return Err(error.into());
                                                     }
                                                     if let Err(error) = protocol_out.flush() {
@@ -2921,9 +3337,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::ExportSession { kind } => {
                                         if app.session_id.is_empty() || !app.has_active_session() {
-                                            notice = Some(
-                                                "no active session to export".to_string(),
-                                            );
+                                            notice =
+                                                Some("no active session to export".to_string());
                                         } else {
                                             match emit_export(
                                                 &mut protocol_out,
@@ -2975,6 +3390,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             buffer.kill_to_end();
                         }
+                        // Ctrl+S saves the edited document: unchanged
+                        // content is the honest no-op notice (TS parity),
+                        // otherwise the unified-diff confirmation opens.
+                        KeyCode::Char('s')
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                && editing.is_some() =>
+                        {
+                            let (path, original, revision) =
+                                editing.as_ref().expect("checked").clone();
+                            let edited = buffer.text.clone();
+                            if edited == original {
+                                notice = Some("Document unchanged.".to_string());
+                            } else {
+                                composer = None;
+                                edit_confirmation = Some((path, original, edited, revision));
+                            }
+                        }
                         // Ctrl+Q queues the draft while a run is active —
                         // the TS binding exactly, one queued prompt maximum.
                         KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -3008,13 +3440,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 };
                                 buffer.text = restored;
                                 buffer.cursor = buffer.text.len();
-                                notice = Some("Queued prompt restored to the composer.".to_string());
+                                notice =
+                                    Some("Queued prompt restored to the composer.".to_string());
                             } else {
                                 notice = Some("no queued prompt to restore".to_string());
                             }
                         }
                         KeyCode::Char(ch)
-                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
                         {
                             buffer.insert_char(ch);
                         }
@@ -3036,8 +3472,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(active) = search_state.as_mut() {
                             active.next();
                             scroll = jump_to_match(
-                                &app, active, width, &symbols, color,
-                                &mut markdown_cache, size.1 as usize,
+                                &app,
+                                active,
+                                width,
+                                &symbols,
+                                color,
+                                &mut markdown_cache,
+                                size.1 as usize,
                             );
                             notice = Some(active.describe());
                         }
@@ -3048,8 +3489,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(active) = search_state.as_mut() {
                             active.previous();
                             scroll = jump_to_match(
-                                &app, active, width, &symbols, color,
-                                &mut markdown_cache, size.1 as usize,
+                                &app,
+                                active,
+                                width,
+                                &symbols,
+                                color,
+                                &mut markdown_cache,
+                                size.1 as usize,
                             );
                             notice = Some(active.describe());
                         }
@@ -3074,7 +3520,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         picker = Some(SessionPicker::new(current));
                         approvals_panel = None;
                         help_scroll = None;
-                                        usage_panel_scroll = None;
+                        usage_panel_scroll = None;
                         palette_panel = None;
                         detail_panel = None;
                         project_panel_open = false;
@@ -3084,7 +3530,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = Some(ApprovalsPanel::new());
                         picker = None;
                         help_scroll = None;
-                                        usage_panel_scroll = None;
+                        usage_panel_scroll = None;
                         palette_panel = None;
                         detail_panel = None;
                         project_panel_open = false;
@@ -3095,7 +3541,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         picker = None;
                         approvals_panel = None;
                         help_scroll = None;
-                                        usage_panel_scroll = None;
+                        usage_panel_scroll = None;
                         palette_panel = None;
                         detail_panel = None;
                         project_panel_open = false;
@@ -3109,7 +3555,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             picker = None;
                             approvals_panel = None;
                             help_scroll = None;
-                                        usage_panel_scroll = None;
+                            usage_panel_scroll = None;
                             palette_panel = None;
                             detail_panel = None;
                             composer = None;
@@ -3191,7 +3637,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         settings_panel_scroll = Some(0);
                         redraw = true;
                     }
-                        KeyCode::Char('?') => {
+                    KeyCode::Char('?') => {
                         help_scroll = Some(0);
                         picker = None;
                         approvals_panel = None;
@@ -3205,7 +3651,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         picker = None;
                         approvals_panel = None;
                         help_scroll = None;
-                                        usage_panel_scroll = None;
+                        usage_panel_scroll = None;
                         detail_panel = None;
                         project_panel_open = false;
                         redraw = true;

@@ -13,12 +13,9 @@
 //! anchor precisely; head changes need no adjustment.
 
 use crate::protocol::{
-    WireDocumentsPanel,
-    WireSettingsPanel,
-    WireLedgerChain,
+    ServerEvent, WireApproval, WireDocumentsPanel, WireLedgerChain, WirePaletteCommand,
+    WireProjectOffer, WireProviderCatalog, WireSession, WireSettingsPanel, WireSnapshot, WireUsage,
     WireUsagePanel,
-    ServerEvent, WireApproval, WirePaletteCommand, WireProjectOffer, WireProviderCatalog,
-    WireSession, WireSnapshot, WireUsage,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -41,6 +38,9 @@ pub struct ClientState {
     pub session_id: String,
     pub model: String,
     pub status: String,
+    /// Client-local substring filter over panel rows - /filter arg sets,
+    /// bare /filter clears. Never sent over the wire.
+    pub filter: String,
     pub run_tokens: u64,
     /// Tokens exactly as the wire carries them: totalTokens preferred,
     /// runTokenCount otherwise. None when the snapshot carries no usage
@@ -220,18 +220,17 @@ impl ClientState {
                 if page.session_id != self.session_id {
                     return self.session_id != previous_session;
                 }
-                let existing: HashSet<u64> =
-                    self.transcript.iter().map(|row| row.seq).collect();
+                let existing: HashSet<u64> = self.transcript.iter().map(|row| row.seq).collect();
                 let mut fresh: Vec<TranscriptRow> = page
                     .events
                     .iter()
                     .filter(|event| !existing.contains(&event.seq))
                     .map(|event| TranscriptRow {
-                    seq: event.seq,
-                    kind: event.kind.clone(),
-                    text: event.text.clone(),
-                    wire_type: event.event_type.clone().unwrap_or_default(),
-                })
+                        seq: event.seq,
+                        kind: event.kind.clone(),
+                        text: event.text.clone(),
+                        wire_type: event.event_type.clone().unwrap_or_default(),
+                    })
                     .collect();
                 if !fresh.is_empty() {
                     fresh.extend(self.transcript.iter().cloned());
@@ -276,10 +275,9 @@ impl ClientState {
                 self.provider_status = provider.status;
             }
             ServerEvent::IntentAccepted(_) => {}
-            ServerEvent::IntentRejected {
-                code, message, ..
-            } => {
-                self.server_diagnostics.push(format!("intent rejected: {code}: {message}"));
+            ServerEvent::IntentRejected { code, message, .. } => {
+                self.server_diagnostics
+                    .push(format!("intent rejected: {code}: {message}"));
                 if self.server_diagnostics.len() > 20 {
                     let drop = self.server_diagnostics.len() - 20;
                     self.server_diagnostics.drain(..drop);
@@ -290,6 +288,9 @@ impl ClientState {
                 // client model deliberately carries no copy of it. The
                 // preview answer is transient — the documents surface is
                 // the durable truth and it republishes on its own channel.
+            }
+            ServerEvent::DocumentContent(_) => {
+                // Editor input for the event loop's editing surface.
             }
             ServerEvent::Branched(_) => {
                 // The branched event is correlation input for the event
@@ -338,9 +339,8 @@ impl ClientState {
             .iter()
             .map(|session| (session.id.clone(), session.title.clone()))
             .collect();
-        self.session_titles.retain(|id, _| {
-            !titled.iter().any(|(session_id, _)| session_id == id)
-        });
+        self.session_titles
+            .retain(|id, _| !titled.iter().any(|(session_id, _)| session_id == id));
         for (session_id, title) in titled {
             self.note_wire_title(&session_id, title.as_deref());
         }
@@ -382,9 +382,10 @@ impl ClientState {
                     .map(|session| session.run_token_count)
             })
             .unwrap_or(0);
-        self.usage_tokens = snapshot.usage.as_ref().map(|usage: &WireUsage| {
-            usage.total_tokens.unwrap_or(usage.run_token_count)
-        });
+        self.usage_tokens = snapshot
+            .usage
+            .as_ref()
+            .map(|usage: &WireUsage| usage.total_tokens.unwrap_or(usage.run_token_count));
         self.tail_appended = Vec::new();
         self.paging_in_flight = None;
         self.pages_requested = HashSet::new();
@@ -452,7 +453,8 @@ impl ClientState {
     fn note_wire_title(&mut self, session_id: &str, title: Option<&str>) {
         match title {
             Some(title) => {
-                self.session_titles.insert(session_id.to_string(), title.to_string());
+                self.session_titles
+                    .insert(session_id.to_string(), title.to_string());
             }
             None => {
                 self.session_titles.remove(session_id);
@@ -492,10 +494,7 @@ impl ClientState {
 
 /// True when `id` is a model of an ATTACHED provider in the catalog —
 /// unattached providers carry no models, so the check is honest either way.
-pub fn model_exists(
-    catalog: &Option<Vec<crate::protocol::WireProviderCatalog>>,
-    id: &str,
-) -> bool {
+pub fn model_exists(catalog: &Option<Vec<crate::protocol::WireProviderCatalog>>, id: &str) -> bool {
     catalog
         .as_ref()
         .map(|providers| {

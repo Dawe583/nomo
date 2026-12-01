@@ -10308,3 +10308,36 @@ dedupe — verified in source, so the transport deliberately adds no cache
 the SAME child proven in the node test. Auto-switch to the child on the
 branched event with the verbatim TS notice. Gates: tsc exit 0, node 53/53,
 cargo 198/198 zero warnings, PTY 15/15 PASS + regressions green.
+
+
+## 2026-12-01 r31 document editing + r32 client-local surfaces (omp session)
+
+r31: the last mutation surface. document-read/document-edit intents with the
+revision guard passed through verbatim ("Document revision conflict. Refresh
+before saving."); the composer doubles as the editor (TS uses an external
+editor subprocess — the in-TUI mirror is the composer since it is already
+multi-line). Enter inserts newlines while editing; Ctrl+S opens a client-side
+unified-diff confirmation; y applies through editDocument with
+"tui-operator" attribution. Payload-identity completion cache because a
+retried key would otherwise hit a certain revision conflict after the first
+application moved the revision forward. PTY debugging surfaced the
+keys-before-events poll race: the driver must wait for the composer's own
+prompt prefix, never panel content.
+
+r32 (client-only, zero server files): SIGHUP SIG_IGN before the input thread
+starts per the R28 decision (pipes are the lifecycle, not the controlling
+terminal); /filter client-local narrowing over documents+ledger rows (bare
+clears, TS semantics exactly); /verify opens the ledger panel and reports
+wire-carried chain counts plus the standalone recheck path — verification is
+continuous server-side, so a fresh-verification claim would be fabricated.
+
+Gates: tsc exit 0; node --test 55/55; cargo test 206/206; PTYs r31 13/13 +
+r32 15/15; regressions r27+r28 green; graph-check exit 0.
+
+## 2026-12-01 — omp integration node: r31+r32 verified, crate hardened, UNCOMMITTED
+
+The final migration waves (r31 document editing over the wire, r32 client-local surfaces: SIGHUP ignore, /filter, /verify) verified end-to-end by the omp session independent of the wave agent's self-report: cargo 206/206, transport 55/55, tsc exit 0 both packages, r31 PTY 13/13 PASS, r32 PTY 15/15 PASS. The user then withheld commit authorization (new instruction 6): the entire verified state waits uncommitted in the worktree.
+
+The integration node hardened the crate tail: the flaky markdown perf test was a false model (measured 2000-row uncached reparse while the client caches per (seq,len)); rewritten as an honest eviction-refill alarm with warmup, green 3 consecutive cold runs. The first full final_battery.sh sweep caught two real stale driver assertions: r20/r21 footers still expected "read-only panel" though r23a/r23b/r31 deliberately made those panels interactive; drivers repaired to assert the current honest footers. Copy-chain docstring debt across 6 drivers rewritten from real check() assertions. 36 added-line em/en dash violations repaired to hyphen per STANDARDS section 1. cargo fmt applied crate-wide. Final battery: 15/15 drivers PASS, BATTERY PASS.
+
+Handoff for the parallel pi agent written to /tmp/nomo-omp-pi-handoff.json: pi node pi-cli-rust-frontend-flag-documentation (workspace-runner.ts refusal messages must direct operators to --frontend ts), verifier included. Pi must not write the graph, tui-rs, workbench, or rust-frontend.ts.

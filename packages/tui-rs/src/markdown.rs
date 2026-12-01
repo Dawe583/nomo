@@ -17,8 +17,8 @@
 //! DIM). Modifiers are color-independent, so NO_COLOR needs no degradation
 //! path — italic stays italic. Nesting is explicitly out of scope.
 
-use ratatui::style::{Modifier, Style};
 use crate::render::{char_cells, sanitize, Symbols};
+use ratatui::style::{Modifier, Style};
 
 pub fn bold_style() -> Style {
     Style::default().add_modifier(Modifier::BOLD)
@@ -173,7 +173,10 @@ fn table_cells(line: &str) -> Option<Vec<String>> {
         .strip_suffix('|')
         .map(|rest| rest.to_string())
         .unwrap_or_else(|| trimmed.strip_prefix('|').unwrap_or(trimmed).to_string());
-    let cells: Vec<String> = body.split('|').map(|cell| cell.trim().to_string()).collect();
+    let cells: Vec<String> = body
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect();
     if cells.is_empty() {
         None
     } else {
@@ -237,7 +240,14 @@ fn parse_table(lines: &[&str], start: usize) -> Option<(Table, usize)> {
         rows.push(cells);
         consumed += 1;
     }
-    Some((Table { header, align, rows }, consumed))
+    Some((
+        Table {
+            header,
+            align,
+            rows,
+        },
+        consumed,
+    ))
 }
 
 /// True when the line can start a block-level construct — lazy quote
@@ -448,11 +458,24 @@ fn align_cell(text: &str, width: usize, align: u8, ellipsis: char) -> String {
     }
 }
 
-fn grid_row(cells: &[String], widths: &[usize], align: &[u8], separator: &str, ellipsis: char) -> String {
+fn grid_row(
+    cells: &[String],
+    widths: &[usize],
+    align: &[u8],
+    separator: &str,
+    ellipsis: char,
+) -> String {
     cells
         .iter()
         .enumerate()
-        .map(|(index, cell)| align_cell(cell, widths[index], align.get(index).copied().unwrap_or(0), ellipsis))
+        .map(|(index, cell)| {
+            align_cell(
+                cell,
+                widths[index],
+                align.get(index).copied().unwrap_or(0),
+                ellipsis,
+            )
+        })
         .collect::<Vec<_>>()
         .join(separator)
 }
@@ -472,7 +495,12 @@ pub fn render_table(table: &Table, width: usize, symbols: &Symbols) -> Vec<Runs>
 /// Returns the grid lines and the budget actually consumed by the grid
 /// itself — the frame needs it to hard-clip a label-prefixed first row at
 /// the original width.
-pub fn render_table_reserved(table: &Table, width: usize, reserve: usize, symbols: &Symbols) -> (Vec<Runs>, usize) {
+pub fn render_table_reserved(
+    table: &Table,
+    width: usize,
+    reserve: usize,
+    symbols: &Symbols,
+) -> (Vec<Runs>, usize) {
     let width = width.max(1).saturating_sub(reserve).max(1);
     let ascii = symbols.scroll_thumb == '#';
     let ellipsis = if ascii { '.' } else { '\u{2026}' };
@@ -480,7 +508,11 @@ pub fn render_table_reserved(table: &Table, width: usize, reserve: usize, symbol
     let junction_tight = if ascii { "|" } else { "\u{2502}" };
     let junction_pad = if ascii { " | " } else { " \u{2502} " };
     let cross_tight = if ascii { "+" } else { "\u{253c}" };
-    let cross_pad = if ascii { "-+-" } else { "\u{2500}\u{253c}\u{2500}" };
+    let cross_pad = if ascii {
+        "-+-"
+    } else {
+        "\u{2500}\u{253c}\u{2500}"
+    };
 
     let columns = table.header.len();
     // Natural column widths across header and body.
@@ -527,7 +559,13 @@ pub fn render_table_reserved(table: &Table, width: usize, reserve: usize, symbol
     let _ = columns;
 
     let mut lines: Vec<Runs> = Vec::new();
-    let header_row = grid_row(&table.header, &use_widths, &table.align, &separator, ellipsis);
+    let header_row = grid_row(
+        &table.header,
+        &use_widths,
+        &table.align,
+        &separator,
+        ellipsis,
+    );
     lines.push(vec![(clip_line(&header_row, width), Style::default())]);
     // Separator line: rule runs per column joined with the cross glyph.
     let separator_row = use_widths

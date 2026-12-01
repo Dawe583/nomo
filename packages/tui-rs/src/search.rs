@@ -17,9 +17,7 @@ pub fn find_matches(rows: &[TranscriptRow], query: &str) -> Vec<usize> {
     }
     rows.iter()
         .enumerate()
-        .filter(|(_, row)| {
-            !row.text.trim().is_empty() && row.text.to_lowercase().contains(&needle)
-        })
+        .filter(|(_, row)| !row.text.trim().is_empty() && row.text.to_lowercase().contains(&needle))
         .map(|(index, _)| index)
         .collect()
 }
@@ -44,10 +42,7 @@ impl Search {
         }
         let matches = find_matches(rows, query);
         if matches.is_empty() {
-            return (
-                None,
-                format!("no matches for '{query}' in retained window"),
-            );
+            return (None, format!("no matches for '{query}' in retained window"));
         }
         let count = matches.len();
         (

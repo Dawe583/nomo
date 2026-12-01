@@ -154,6 +154,15 @@ export type TuiTransportWorkbench = {
     input: { readonly jobId: string; readonly selection: unknown },
   ): Promise<unknown>;
   recoveryJobStatus?(id: string, jobId: string): Promise<unknown>;
+  editDocument?(
+    id: string,
+    input: {
+      readonly path: string;
+      readonly content: string;
+      readonly expectedRevision: string | null;
+    },
+    operator: "tui-operator",
+  ): Promise<unknown>;
   branch?(
     id: string,
     body: {
@@ -187,7 +196,11 @@ export type TuiTransportWorkbench = {
   document?(
     id: string,
     path: string,
-  ): { readonly content: string | null; readonly bytes: number };
+  ): {
+    readonly content: string | null;
+    readonly bytes: number;
+    readonly revision: string | null;
+  };
   /** Context compaction. Sync (never async — the summary path is a
    * separate call the wire does not expose); throws on unknown session or
    * an active run. Returns the CompactionResult shape. */
@@ -1235,6 +1248,15 @@ export function createTuiTransportServer(
     readonly jobId: string;
     readonly confirmedPlanDigest: string;
   }>();
+  // Document edit completion cache: payload identity bound, NO eviction -
+  // edits are operator-paced and a duplicate write would be a real mutation
+  // artifact. Retried keys re-accept with the stored outcome.
+  const editCompleted = new Map<string, {
+    readonly sessionId: string;
+    readonly path: string;
+    readonly content: string;
+    readonly expectedRevision: string | null;
+  }>();
   // session.export completion cache: payload identity bound (F2 discipline)
   // and NO eviction within the connection lifetime — a retried key must
   // never write a second file (wx means a duplicate artifact is real), and
@@ -1837,6 +1859,73 @@ export function createTuiTransportServer(
           detailJson,
         },
       });
+      return;
+    }
+    if (intent.type === "workspace.document-read") {
+      if (typeof app.document !== "function")
+        throw new Error("this workbench cannot read documents");
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      const doc = await app.document(intent.sessionId, intent.path);
+      const shaped = doc as { content: string | null; revision: string | null };
+      if (shaped.content === null || shaped.revision === null)
+        throw new Error(`unknown document ${intent.path}`);
+      emit({
+        type: "workspace.document-content",
+        result: {
+          path: intent.path,
+          content: shaped.content,
+          revision: shaped.revision,
+        },
+      });
+      return;
+    }
+    if (intent.type === "workspace.document-edit") {
+      if (typeof app.editDocument !== "function")
+        throw new Error("this workbench cannot edit documents");
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      // Payload identity binding (r26 F2): a reused key with a different
+      // edit is idempotency-key-reuse rejection.
+      const payload = {
+        sessionId: intent.sessionId,
+        path: intent.path,
+        content: intent.content,
+        expectedRevision: intent.expectedRevision,
+      };
+      const stored = editCompleted.get(intent.idempotencyKey);
+      if (
+        stored &&
+        (stored.sessionId !== payload.sessionId ||
+          stored.path !== payload.path ||
+          stored.content !== payload.content ||
+          stored.expectedRevision !== payload.expectedRevision)
+      )
+        throw new Error(
+          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different edit - a key names one mutation, never two`,
+        );
+      if (stored) {
+        // The honest retry answer: already applied. A fresh revision guard
+        // would conflict because the first application already moved the
+        // revision forward - the cache exists precisely for this.
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+      await app.editDocument(
+        intent.sessionId,
+        {
+          path: intent.path,
+          content: intent.content,
+          expectedRevision: intent.expectedRevision,
+        },
+        "tui-operator",
+      );
+      editCompleted.set(intent.idempotencyKey, payload);
+      // The edit rides the existing operation-log republish: the documents
+      // panel refresh is invalidation-driven already, and the acceptance
+      // follows the effect on the wire (R30 ordering).
+      publish();
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
       return;
     }
     if (intent.type === "session.branch") {

@@ -3475,3 +3475,185 @@ test("branch with an explicit seq; invalid seq and unknown sessions reject", asy
     "the unknown-session rejection",
   );
 });
+
+
+// --- r31 document editing over the wire --------------------------------------
+// The revision guard is server-side optimistic concurrency - the wire passes
+// it through untouched; payload-identity cache because a retried key after a
+// successful edit would hit a certain revision conflict otherwise.
+
+const readDocument = async (
+  peer: Harness,
+  sessionId: string,
+  path: string,
+) => {
+  const before = peer.envelopes.length;
+  peer.intent({ type: "workspace.document-read", sessionId, path } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "workspace.document-content",
+      ),
+    "the document content",
+  );
+  const envelope = peer.envelopes.slice(before).find(
+    (candidate) => candidate.event.type === "workspace.document-content",
+  );
+  return envelope!.event.type === "workspace.document-content"
+    ? envelope!.event.result
+    : undefined;
+};
+
+test("document-read returns full content and revision; missing documents reject", async (t) => {
+  const { fixture, session } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const read = await readDocument(peer, session.id, "undo-target.md");
+  assert.ok(read, "the read result rides");
+  assert.equal(read!.path, "undo-target.md");
+  assert.equal(read!.content, "version two\nshared line", "the FULL content, never a preview");
+  assert.equal(typeof read!.revision, "string");
+  // The revision matches the in-process truth exactly.
+  const truth = await fixture.app.document(session.id, "undo-target.md");
+  assert.equal(read!.revision, truth.revision, "the revision is the domain's own");
+
+  // Missing document: honest rejection, never empty content.
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.document-read",
+    sessionId: session.id,
+    path: "never-written.md",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "intent.rejected",
+      ),
+    "the missing-document rejection",
+  );
+});
+
+test("document-edit applies with the correct revision; stale revision rejects verbatim; retry accepts without re-applying", async (t) => {
+  const { fixture, session } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const read = await readDocument(peer, session.id, "undo-target.md");
+  assert.ok(read, "read rides");
+  const operationsBefore = fixture.app.workspace(session.id).operations.length;
+
+  // Edit with the correct revision.
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "version three\nshared line\nedited over the wire",
+    expectedRevision: read!.revision,
+    idempotencyKey: "edit-key-0000000001",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
+      ),
+    "the edit acceptance",
+  );
+  const truth = await fixture.app.document(session.id, "undo-target.md");
+  assert.equal(truth.content, "version three\nshared line\nedited over the wire",
+    "the edit applied through the real mutation path");
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    operationsBefore + 1,
+    "exactly one new operation",
+  );
+
+  // Retry the same key + payload: accepts, never re-applies (the revision
+  // guard alone would conflict - the cache is what makes retries honest).
+  const retryBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "version three\nshared line\nedited over the wire",
+    expectedRevision: read!.revision,
+    idempotencyKey: "edit-key-0000000001",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(retryBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
+      ),
+    "the retry acceptance",
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    operationsBefore + 1,
+    "the retry never double-applies",
+  );
+
+  // Stale revision with a FRESH key: the exact TS wording verbatim.
+  const staleBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "a conflicting write",
+    expectedRevision: read!.revision,
+    idempotencyKey: "edit-key-0000000002",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(staleBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000002",
+      ),
+    "the stale-revision rejection",
+  );
+  const stale = peer.envelopes.slice(staleBefore).find(
+    (candidate) =>
+      candidate.event.type === "intent.rejected" &&
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000002",
+  );
+  assert.equal(
+    (stale!.event as { error?: { message?: string } }).error?.message,
+    "Document revision conflict. Refresh before saving.",
+    "the revision guard wording is verbatim",
+  );
+
+  // Cross-payload key reuse: idempotency-key-reuse rejection.
+  const reuseBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "other.md",
+    content: "different content entirely",
+    expectedRevision: null,
+    idempotencyKey: "edit-key-0000000001",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(reuseBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
+      ),
+    "the reuse rejection",
+  );
+  const reuse = peer.envelopes.slice(reuseBefore).find(
+    (candidate) =>
+      candidate.event.type === "intent.rejected" &&
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
+  );
+  assert.match(
+    (reuse!.event as { error?: { message?: string } }).error?.message ?? "",
+    /idempotency key reuse/,
+    "the reuse rejection names the discipline",
+  );
+});

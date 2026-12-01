@@ -407,6 +407,10 @@ export type TuiServerEvent =
   | {
       readonly type: "session.branched";
       readonly result: TuiBranchResult;
+    }
+  | {
+      readonly type: "workspace.document-content";
+      readonly result: TuiDocumentContent;
     };
 
 export type TuiProtocolMessage = {
@@ -496,6 +500,19 @@ export type TuiIntent =
       readonly type: "workspace.recovery-status";
       readonly sessionId: string;
       readonly jobId: string;
+    }
+  | {
+      readonly type: "workspace.document-read";
+      readonly sessionId: string;
+      readonly path: string;
+    }
+  | {
+      readonly type: "workspace.document-edit";
+      readonly sessionId: string;
+      readonly path: string;
+      readonly content: string;
+      readonly expectedRevision: string | null;
+      readonly idempotencyKey: string;
     }
   | {
       readonly type: "session.branch";
@@ -612,6 +629,16 @@ export type TuiRecoveryStatus = {
  readonly outcomes?: readonly unknown[];
  readonly residuals?: readonly unknown[];
  readonly detailJson: string;
+};
+
+/** The document read: full content within the workspace's own byte bounds
+ * (256 kB per file server-side) - the honest shape is the document itself,
+ * never a client-side summary. Revision rides verbatim for the optimistic
+ * concurrency guard the edit path requires. */
+export type TuiDocumentContent = {
+ readonly path: string;
+ readonly content: string;
+ readonly revision: string;
 };
 
 /** The branch outcome: parent and child identities. The child session
@@ -862,6 +889,30 @@ export function parseTuiIntent(
     const sessionId = text(value.sessionId, "sessionId", 160),
       jobId = text(value.jobId, "jobId", 160);
     return { type: "workspace.recovery-status", sessionId, jobId };
+  }
+  if (value.type === "workspace.document-read") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      path = text(value.path, "path", 240);
+    return { type: "workspace.document-read", sessionId, path };
+  }
+  if (value.type === "workspace.document-edit") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      path = text(value.path, "path", 240),
+      key = idempotencyKey(value.idempotencyKey);
+    if (typeof value.content !== "string" || value.content.length > 256_000)
+      invalid("content must be a string within the workspace file bound");
+    if (value.expectedRevision !== null && typeof value.expectedRevision !== "string")
+      invalid("expectedRevision must be a string or null");
+    if (typeof value.expectedRevision === "string" && value.expectedRevision.length > 160)
+      invalid("expectedRevision exceeds 160 characters");
+    return {
+      type: "workspace.document-edit",
+      sessionId,
+      path,
+      content: value.content,
+      expectedRevision: value.expectedRevision as string | null,
+      idempotencyKey: key,
+    };
   }
   if (value.type === "session.branch") {
     const sessionId = text(value.sessionId, "sessionId", 160),
@@ -1415,6 +1466,16 @@ function wireServerEvent(event: Record<string, unknown>): void {
     if (result.shape !== "plan" && result.shape !== "result")
       invalidProtocolMessage("event.result.shape is not plan or result");
     wireText(result.detailJson, "event.result.detailJson", 262144);
+    return;
+  }
+  if (type === "workspace.document-content") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.path, "event.result.path", 240);
+    // Content rides within the workspace's own 256 kB file bound; the wire
+    // carries the document, never a truncation of it.
+    if (typeof result.content !== "string" || (result.content as string).length > 256_000)
+      invalidProtocolMessage("event.result.content must be a string within the workspace file bound");
+    wireText(result.revision, "event.result.revision", 160);
     return;
   }
   if (type === "session.branched") {

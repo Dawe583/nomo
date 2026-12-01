@@ -68,6 +68,10 @@ const RUST_PALETTE = [
   ["resume", "Resume a conversation by number or id"],
   ["open", "Open a conversation by number or id"],
   ["branch", "Branch the conversation at a transcript seq"],
+  ["edit", "Edit the selected document"],
+  ["filter", "Filter list rows (bare clears)"],
+  ["verify", "Open the ledger verification surface"],
+  ["document", "Inspect a document"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

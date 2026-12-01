@@ -83,6 +83,16 @@ pub enum SlashAction {
     OpenSession { target: String },
     /// /branch [SEQ] — deep-copy branch with documents snapshotted.
     BranchSession { seq: Option<u64> },
+    /// /edit - opens the selected document in the editing surface (the
+    /// documents-panel selection, mirroring TS editTarget).
+    EditDocument,
+    /// /filter [TEXT] - client-local substring filter over the documents
+    /// panel rows; bare /filter clears (TS semantics exactly).
+    FilterRows { text: Option<String> },
+    /// /verify - forced refresh + ledger panel; verification is continuous
+    /// server-side, so the honest rust surface re-opens the ledger panel
+    /// and reports the chain counts it already carries.
+    Verify,
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -172,7 +182,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             }
         }
         "recovery" => {
-            let job_id = text.split_whitespace().nth(1).map(|token| token.to_string());
+            let job_id = text
+                .split_whitespace()
+                .nth(1)
+                .map(|token| token.to_string());
             SlashAction::RecoveryStatus { job_id }
         }
         "queue" => {
@@ -189,7 +202,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "cancel" => SlashAction::CancelQueue,
         "resume" => SlashAction::ResumeSession {
-            target: text.split_whitespace().nth(1).map(|token| token.to_string()),
+            target: text
+                .split_whitespace()
+                .nth(1)
+                .map(|token| token.to_string()),
         },
         "open" => match text.split_whitespace().nth(1) {
             None => SlashAction::Notice("/open conversation-number-or-ID".to_string()),
@@ -203,10 +219,24 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 None => SlashAction::BranchSession { seq: None },
                 Some(token) => match token.parse::<u64>() {
                     Ok(seq) if seq > 0 => SlashAction::BranchSession { seq: Some(seq) },
-                    _ => SlashAction::Notice("/branch SEQ — the seq must be a positive integer".to_string()),
+                    _ => SlashAction::Notice(
+                        "/branch SEQ — the seq must be a positive integer".to_string(),
+                    ),
                 },
             }
         }
+        "edit" => SlashAction::EditDocument,
+        "filter" => {
+            let arg = text
+                .split_whitespace()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" ");
+            SlashAction::FilterRows {
+                text: if arg.is_empty() { None } else { Some(arg) },
+            }
+        }
+        "verify" => SlashAction::Verify,
         "export" => {
             // /export with no argument defaults to ledger — the TS surface
             // does exactly this (`arg || "ledger"`).
@@ -228,7 +258,8 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             }
         }
         "stop" => {
-            if state.has_active_session() && matches!(state.status.as_str(), "running" | "working") {
+            if state.has_active_session() && matches!(state.status.as_str(), "running" | "working")
+            {
                 SlashAction::StopRun
             } else if !state.has_active_session() {
                 SlashAction::Notice("no active session — nothing to stop".to_string())
@@ -275,16 +306,34 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
 /// state, honestly absent when the wire does not carry them.
 pub fn status_lines(state: &ClientState) -> Vec<String> {
     let mut rows = vec![
-        format!("connection  {}", if state.connected { "live" } else { "waiting for snapshot" }),
+        format!(
+            "connection  {}",
+            if state.connected {
+                "live"
+            } else {
+                "waiting for snapshot"
+            }
+        ),
         format!(
             "session     {}",
             if state.has_active_session() {
-                format!("{} ({})", state.session_id, state.session_label(&state.session_id))
+                format!(
+                    "{} ({})",
+                    state.session_id,
+                    state.session_label(&state.session_id)
+                )
             } else {
                 "none".to_string()
             }
         ),
-        format!("model       {}", if state.model.is_empty() { "-" } else { &state.model }),
+        format!(
+            "model       {}",
+            if state.model.is_empty() {
+                "-"
+            } else {
+                &state.model
+            }
+        ),
         format!("status      {}", state.status),
         format!("provider    {}", state.provider_status),
     ];
@@ -297,10 +346,12 @@ pub fn status_lines(state: &ClientState) -> Vec<String> {
             rows.push(format!("cost        {cost}"));
         }
     }
-    rows.push(format!("malformed   {} skipped lines", state.malformed_lines));
+    rows.push(format!(
+        "malformed   {} skipped lines",
+        state.malformed_lines
+    ));
     rows
 }
-
 
 // ---------------------------------------------------------------------------
 // Usage panel — the session-scoped wire usage surface
@@ -423,7 +474,11 @@ fn short_clock(at: &str) -> String {
             return time[..5].to_string();
         }
     }
-    if at.len() <= 5 { at.to_string() } else { at[..5].to_string() }
+    if at.len() <= 5 {
+        at.to_string()
+    } else {
+        at[..5].to_string()
+    }
 }
 
 /// Panel rows, mirroring the TS usage surface semantics in list form:
@@ -447,7 +502,10 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
         .filter_map(|record| reported(record.total_tokens))
         .collect();
     if measured.is_empty() {
-        rows.push(format!("tokens unmeasured · no record reported a total · {} records", panel.records.len()));
+        rows.push(format!(
+            "tokens unmeasured · no record reported a total · {} records",
+            panel.records.len()
+        ));
     } else {
         let sum: f64 = measured.iter().sum();
         rows.push(format!(
@@ -466,16 +524,29 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
         rows.push("cost unmeasured · no producer reported a cost".to_string());
     } else {
         let sum: f64 = costs.iter().sum();
-        rows.push(format!("cost {} · {}/{} records", cost_text(sum), costs.len(), panel.records.len()));
+        rows.push(format!(
+            "cost {} · {}/{} records",
+            cost_text(sum),
+            costs.len(),
+            panel.records.len()
+        ));
     }
     rows.push(String::new());
     rows.push("time   model                input    output   total    cost".to_string());
     rows.push("─────  ───────────────────  ───────  ───────  ───────  ──────────".to_string());
     for record in &panel.records {
-        let input = reported(record.input_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
-        let output = reported(record.output_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
-        let total = reported(record.total_tokens).map(thousands).unwrap_or_else(|| "n/a".to_string());
-        let cost = reported(record.cost).map(cost_text).unwrap_or_else(|| "n/a".to_string());
+        let input = reported(record.input_tokens)
+            .map(thousands)
+            .unwrap_or_else(|| "n/a".to_string());
+        let output = reported(record.output_tokens)
+            .map(thousands)
+            .unwrap_or_else(|| "n/a".to_string());
+        let total = reported(record.total_tokens)
+            .map(thousands)
+            .unwrap_or_else(|| "n/a".to_string());
+        let cost = reported(record.cost)
+            .map(cost_text)
+            .unwrap_or_else(|| "n/a".to_string());
         let model = record.model.clone().unwrap_or_else(|| "-".to_string());
         rows.push(format!(
             "{:<5}  {:<19.19}  {:>7}  {:>7}  {:>7}  {}",
@@ -498,16 +569,12 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
     let mut rows = vec!["LEDGER EVIDENCE".to_string(), String::new()];
     let Some(chains) = state.ledger_chains.as_ref() else {
         rows.push("No ledger verification on the wire.".to_string());
-        rows.push(
-            "Chains appear once the server verifies the workspace evidence.".to_string(),
-        );
+        rows.push("Chains appear once the server verifies the workspace evidence.".to_string());
         return rows;
     };
     if chains.is_empty() {
         rows.push("No ledger chains reported.".to_string());
-        rows.push(
-            "A workspace chain appears after its first signed record.".to_string(),
-        );
+        rows.push("A workspace chain appears after its first signed record.".to_string());
         return rows;
     }
     for chain in chains {
@@ -539,7 +606,20 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
         } else {
             rows.push("  seq    hash              status       reason".to_string());
             rows.push("  ─────  ────────────────  ───────────  ─────────────────".to_string());
+            let filter = state.filter.to_lowercase();
             for record in &chain.records {
+                if !filter.is_empty()
+                    && !format!(
+                        "{} {} {}",
+                        record.hash,
+                        record.status,
+                        record.reason.clone().unwrap_or_default()
+                    )
+                    .to_lowercase()
+                    .contains(&filter)
+                {
+                    continue;
+                }
                 let hash_short: String = record.hash.chars().take(14).collect();
                 let verdict = match record.status.as_str() {
                     "verified" => "verified",
@@ -579,9 +659,7 @@ pub fn documents_panel_render(
     let mut operation_lines: Vec<usize> = Vec::new();
     let Some(panel) = state.documents_panel.as_ref() else {
         rows.push("No documents surface on the wire.".to_string());
-        rows.push(
-            "The panel appears once the server projects the session workspace.".to_string(),
-        );
+        rows.push("The panel appears once the server projects the session workspace.".to_string());
         return (rows, operation_lines);
     };
     rows.push(format!("workspace {}", panel.workspace));
@@ -592,7 +670,15 @@ pub fn documents_panel_render(
     } else {
         rows.push("  path                                        bytes   digest".to_string());
         rows.push("  ──────────────────────────────────────────  ──────  ────────────".to_string());
+        let filter = state.filter.to_lowercase();
         for file in &panel.files {
+            if !filter.is_empty()
+                && !format!("{} {}", file.path, file.digest_short)
+                    .to_lowercase()
+                    .contains(&filter)
+            {
+                continue;
+            }
             rows.push(format!(
                 "  {:<42}  {:>6}  {}",
                 file.path, file.bytes, file.digest_short
@@ -605,7 +691,18 @@ pub fn documents_panel_render(
         rows.push("  no workspace operations recorded".to_string());
     } else {
         let mut previous_date = String::new();
+        let filter = state.filter.to_lowercase();
         for (index, operation) in panel.operations.iter().enumerate() {
+            if !filter.is_empty()
+                && !format!(
+                    "{} {} {}",
+                    operation.path, operation.kind, operation.digest_short
+                )
+                .to_lowercase()
+                .contains(&filter)
+            {
+                continue;
+            }
             let selected_row = selected == Some(index);
             let clock = short_clock(&operation.at);
             let date: String = operation.at.chars().take(10).collect();
@@ -643,7 +740,10 @@ pub fn documents_panel_render(
                 // The full operation id rides the selected row — /rewind ID
                 // needs it verbatim, and a shortened digest can never serve
                 // as the exact identity a signed mutation requires.
-                rows.push(format!("    id {} — /rewind {} plans a recovery review", operation.id, operation.id));
+                rows.push(format!(
+                    "    id {} — /rewind {} plans a recovery review",
+                    operation.id, operation.id
+                ));
             }
             match operation.diff.as_ref() {
                 Some(diff) => {
@@ -651,11 +751,11 @@ pub fn documents_panel_render(
                         rows.push(format!("    {line}"));
                     }
                     if operation.diff_truncated == Some(true)
-                        && !diff.iter().any(|line| line.contains("truncated at the wire bound"))
+                        && !diff
+                            .iter()
+                            .any(|line| line.contains("truncated at the wire bound"))
                     {
-                        rows.push(
-                            "    ... diff preview truncated at the wire bound".to_string(),
-                        );
+                        rows.push("    ... diff preview truncated at the wire bound".to_string());
                     }
                 }
                 None => {
@@ -730,9 +830,7 @@ pub fn settings_panel_render(
     let mut row_lines: Vec<usize> = Vec::new();
     let Some(panel) = state.settings_panel.as_ref() else {
         rows.push("No settings surface on the wire.".to_string());
-        rows.push(
-            "The panel appears when the server projects harness settings.".to_string(),
-        );
+        rows.push("The panel appears when the server projects harness settings.".to_string());
         return (rows, row_lines);
     };
     if panel.numeric.is_empty() && panel.text.is_empty() {
@@ -741,12 +839,8 @@ pub fn settings_panel_render(
         return (rows, row_lines);
     }
     rows.push("run limits".to_string());
-    rows.push(
-        "  label                          value     default   bounds".to_string(),
-    );
-    rows.push(
-        "  ─────────────────────────────  ────────  ────────  ─────────────".to_string(),
-    );
+    rows.push("  label                          value     default   bounds".to_string());
+    rows.push("  ─────────────────────────────  ────────  ────────  ─────────────".to_string());
     for (index, row) in panel.numeric.iter().enumerate() {
         let value = format_number(row.value);
         let default = format_number(row.default);
@@ -765,10 +859,7 @@ pub fn settings_panel_render(
             format_number(row.max),
             marking
         ));
-        rows.push(format!(
-            "      {} [{}]",
-            row.description, row.consumer
-        ));
+        rows.push(format!("      {} [{}]", row.description, row.consumer));
     }
     if !panel.text.is_empty() {
         rows.push(String::new());
@@ -784,19 +875,21 @@ pub fn settings_panel_render(
             row_lines.push(rows.len());
             rows.push(format!(
                 "{}{} {:<28} {}{}",
-                if selected == Some(unified) { "▸" } else { " " },
-                row.icon, row.label, display, marking
+                if selected == Some(unified) {
+                    "▸"
+                } else {
+                    " "
+                },
+                row.icon,
+                row.label,
+                display,
+                marking
             ));
-            rows.push(format!(
-                "      {} [{}]",
-                row.description, row.consumer
-            ));
+            rows.push(format!("      {} [{}]", row.description, row.consumer));
         }
     }
     rows.push(String::new());
-    rows.push(
-        "j/k select row · e edit value · /settings key value writes directly".to_string(),
-    );
+    rows.push("j/k select row · e edit value · /settings key value writes directly".to_string());
     (rows, row_lines)
 }
 
