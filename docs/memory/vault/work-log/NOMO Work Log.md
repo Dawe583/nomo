@@ -10219,3 +10219,19 @@ One integration, two waves.
 R30 ordering fixed in both: publish precedes acceptance; the effect may cross as granular `session.updated` rather than a full snapshot — the first ordering-test draft assumed snapshots only and was corrected to the wire's real incremental semantics.
 
 Verified: tsc exit 0 (verified directly, no pipe masking); node --test 38/38 pass; cargo test 185/185 pass, zero warnings; PTY r23cd_verify.py 20/20 PASS both copies — renamed title visible in status strip AND session picker after republish, archive picker parity, compact confirmation copy verbatim, result overlay counts, Esc cancel paths, q rc 0, alternate-screen restore; graph-check exit 0.
+
+### 2026-12-01 r26 wire security fixes (omp session)
+
+Independent security review of the mutation surface (2026-12-01), four fixes plus one documented exposure. The review verified as sound — left untouched: settings.patch validation, session.patch allowlist, digest gate, already-undone convergence ordering, no secrets on wire, output debt accounting, project.decide exactly-once.
+
+**F1 HIGH — inbound byte accumulation unbounded.** Output had the 8 MiB stream-debt cap since r22b; input accumulation grew until newline with nothing. `TUI_WIRE_INPUT_MAX_BYTES` = 1 MiB, checked before newline consumption so a giant single line and a newline-less stream hit the same bound; best-effort diagnostic + close mirroring closeForOverflow exactly. Cap justification is real: the largest legitimate intent is a 32000-char session.create prompt, two orders of magnitude below.
+
+**F2 MEDIUM — idempotency confusion.** undoCompleted/compactCompleted were key-only records: a reused key for a DIFFERENT payload accepted without executing — acceptance of a mutation that never happened. Both caches now store payload identity; match joins, mismatch rejects with "idempotency key reuse … a key names one mutation, never two". In-flight joins compare identity too. Test proof: reuse with a different operation rejects, the second file never mutated; the legitimate same-payload retry still accepts.
+
+**F3 LOW — compact eviction false drift.** Compaction moves the tail seq by design, so evicting a completed key converted legitimate retries into false drift rejections. Compact never evicts within the connection lifetime (volume operator-small, justified in comment); undo keeps eviction because already-undone convergence is workspace truth, not cache memory. Test proves a post-compaction retry with the original seq accepts rather than drift-rejecting.
+
+**F4 LOW — encode-side validation.** Transcript text capped at 1 MiB — generous by design since no hard provider bound exists; the cap protects the client from server defects, never truncates (a cut row is a lie about the transcript). Optional transcript/session fields validated to their type shapes; payload stays record-validated only because closed validation would reject future kinds, which is what envelope versioning exists to allow.
+
+**F5** documented in the transport header: unbounded concurrent intent execution + full-projection publish cost is accepted under the operator-child threat model; machinery becomes mandatory only if the wire crosses a trust boundary.
+
+Verified: tsc exit 0; node --test 43/43 pass (5 new security regression tests); cargo test 185/185 (client surface untouched); PTY regressions r23a, r23b, r23cd all PASS — the input cap never trips legitimate flows; graph-check exit 0.

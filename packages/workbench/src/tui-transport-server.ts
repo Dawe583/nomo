@@ -26,6 +26,15 @@ import {
   type TuiSnapshot,
 } from "./tui-protocol.ts";
 
+/** Threat-model note (F5, security review 2026-12-01): concurrent intent
+ * execution is unbounded and each publish re-projects the full snapshot —
+ * a client flooding intents costs CPU and memory in proportion. This is a
+ * known self-inflicted exposure accepted under the current threat model:
+ * the client is the operator's own child process on the same machine, the
+ * same operator who could run the workbench directly. The finding is
+ * documented rather than mechanized; if the wire ever crosses a trust
+ * boundary (remote clients, shared hosts), intent concurrency limits and
+ * publish coalescing become mandatory machinery, not notes. */
 /** The narrow read/write shape the transport needs, spelled out as methods
  * rather than `NodeJS.ReadableStream`/`WritableStream` because those interface
  * types do not declare the event emitter surface the framing depends on.
@@ -276,6 +285,14 @@ const bounded = (error: unknown): string =>
  * streaming invariant requires either a full snapshot or every granular
  * event. Exported so tests can pump to the cap without magic numbers. */
 export const TUI_WIRE_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+/** Inbound pending-input cap (F1, security review 2026-12-01): output had
+ * the stream-debt cap since r22b but input accumulation was unbounded — a
+ * newline-less stream or one giant line grew memory until the host died.
+ * 1 MiB is generous: the largest legitimate intent is a session.create
+ * prompt at TUI_DEFAULT_PROMPT_MAX_CHARACTERS (32000) plus envelope, and
+ * even a batch of mutation intents never approaches this. Anything beyond
+ * is a peer that is not speaking the protocol. */
+export const TUI_WIRE_INPUT_MAX_BYTES = 1024 * 1024;
 
 export function createTuiTransportServer(
   app: TuiTransportWorkbench,
@@ -1118,15 +1135,51 @@ export function createTuiTransportServer(
   // the audit that forces this design.
   const UNDO_CACHE_LIMIT = 64;
   const undoInflight = new Map<string, Promise<void>>();
-  const undoCompleted = new Map<string, true>();
+  // F2 (security review 2026-12-01): completion records carry the payload
+  // identity, never just the key. A key-only record accepted a DIFFERENT
+  // payload under a reused key — an acceptance of a mutation that never
+  // happened. Match joins; mismatch rejects with reuse wording.
+  const undoCompleted = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly operationId: string;
+      readonly confirmedPreviewDigest: string;
+    }
+  >();
+  // In-flight joins compare payload identity too: a same-key different-
+  // payload retry arriving mid-execution must not wait for a mutation it
+  // never asked for and then claim it.
+  const undoInflightPayloads = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly operationId: string;
+      readonly confirmedPreviewDigest: string;
+    }
+  >();
   // session.compact dedupe: the retry discipline of session.create because
   // compaction is NOT naturally idempotent — compact twice compacts
   // differently. The execution is synchronous, so an in-flight join is only
   // ever theoretical inside one drain; the case that matters is the retry
   // after completion, which returns the recorded outcome rather than
   // compacting again.
-  const compactCompleted = new Map<string, true>();
-  const COMPACT_CACHE_LIMIT = 64;
+  // F2: payload identity, same as undo. F3: NO eviction within the
+  // connection lifetime — eviction would convert a legitimate retry into a
+  // false drift rejection because compaction moves the tail seq by design.
+  // The volume justification: compaction is an operator-paced action on a
+  // small session registry; even a pathological operator cannot produce
+  // enough keys in one connection to matter against process memory. The
+  // memory cost is bounded by what the operator actually does, and the
+  // alternative (eviction) is a correctness defect, so the honest shape is
+  // retention.
+  const compactCompleted = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly confirmedTailSeq: number;
+    }
+  >();
 
   /** Execute one undo intent exactly once under its idempotency key.
    *
@@ -1190,11 +1243,14 @@ export function createTuiTransportServer(
         throw new Error(preview.reason ?? "undo cannot be applied");
       await app.undo(sessionId, operationId, "tui-operator");
     })();
+    const payload = { sessionId, operationId, confirmedPreviewDigest };
     undoInflight.set(idempotencyKey, execution);
+    undoInflightPayloads.set(idempotencyKey, payload);
     execution.then(
       () => {
         undoInflight.delete(idempotencyKey);
-        undoCompleted.set(idempotencyKey, true);
+        undoInflightPayloads.delete(idempotencyKey);
+        undoCompleted.set(idempotencyKey, payload);
         // Bounded retention: only completed keys evict, and only the
         // oldest. An in-flight key is never evicted — dropping it would
         // break the exactly-once join the cache exists to provide. Evicted
@@ -1207,6 +1263,7 @@ export function createTuiTransportServer(
         // A rejected execution never joins later retries: the operator
         // correcting drift and confirming again deserves a real attempt.
         undoInflight.delete(idempotencyKey);
+        undoInflightPayloads.delete(idempotencyKey);
       },
     );
     return execution;
@@ -1366,8 +1423,29 @@ export function createTuiTransportServer(
         return;
       }
       if (intent.type === "workspace.undo") {
+        // F2: payload identity decides what a reused key means. A matching
+        // payload is the retry the cache exists for; a mismatch is key
+        // reuse across different mutations — rejected explicitly, never
+        // silently accepted and never executed.
+        const undoPayloadMatches = (stored: {
+          readonly sessionId: string;
+          readonly operationId: string;
+          readonly confirmedPreviewDigest: string;
+        }): boolean =>
+          stored.sessionId === intent.sessionId &&
+          stored.operationId === intent.operationId &&
+          stored.confirmedPreviewDigest === intent.confirmedPreviewDigest;
+        const inflightPayload = undoInflightPayloads.get(intent.idempotencyKey);
+        const completedPayload = undoCompleted.get(intent.idempotencyKey);
+        if (
+          (inflightPayload !== undefined && !undoPayloadMatches(inflightPayload)) ||
+          (completedPayload !== undefined && !undoPayloadMatches(completedPayload))
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different undo — a key names one mutation, never two`,
+          );
         let execution = undoInflight.get(intent.idempotencyKey);
-        if (execution === undefined && undoCompleted.has(intent.idempotencyKey)) {
+        if (execution === undefined && completedPayload !== undefined) {
           // The completed join: a retried key returns the same accepted
           // outcome without re-executing anything.
           emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
@@ -1500,11 +1578,18 @@ export function createTuiTransportServer(
         );
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
-      if (compactCompleted.get(intent.idempotencyKey) === true) {
-        // A retried key returns the recorded outcome: compaction is not
-        // idempotent, so executing again would silently compact twice. The
-        // operator gets acceptance either way — the first execution is the
-        // one that did the work.
+      const completedPayload = compactCompleted.get(intent.idempotencyKey);
+      if (completedPayload !== undefined) {
+        if (
+          completedPayload.sessionId !== intent.sessionId ||
+          completedPayload.confirmedTailSeq !== intent.confirmedTailSeq
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different compaction — a key names one mutation, never two`,
+          );
+        // A retried key with the same payload returns the recorded outcome:
+        // compaction is not idempotent, so executing again would silently
+        // compact twice. Acceptance either way — the first execution did it.
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
@@ -1516,9 +1601,10 @@ export function createTuiTransportServer(
       if (liveTailSeq !== intent.confirmedTailSeq)
         throw new Error("The conversation changed. Request /compact again.");
       const result = app.compact(intent.sessionId);
-      compactCompleted.set(intent.idempotencyKey, true);
-      while (compactCompleted.size > COMPACT_CACHE_LIMIT)
-        compactCompleted.delete(compactCompleted.keys().next().value!);
+      compactCompleted.set(intent.idempotencyKey, {
+        sessionId: intent.sessionId,
+        confirmedTailSeq: intent.confirmedTailSeq,
+      });
       // The bounded result event: counts and bounded identity lists mirror
       // the TS detail panel; the summary caps at 2000 characters with an
       // honest truncation flag.
@@ -1585,6 +1671,26 @@ export function createTuiTransportServer(
   input.on("data", (chunk: Buffer | string) => {
     if (closed) return;
     incoming += chunk.toString();
+    // F1: the pending-input cap mirrors closeForOverflow's discipline
+    // exactly — one best-effort diagnostic, then close. The check runs
+    // BEFORE newline consumption so a giant single line is caught at the
+    // same bound as a newline-less stream; legitimately sized intents are
+    // two orders of magnitude below the cap, so no real flow can trip it.
+    if (!closed && incoming.length > TUI_WIRE_INPUT_MAX_BYTES) {
+      try {
+        const line = serializeTuiProtocolMessage({
+          type: "diagnostic",
+          message:
+            "wire input overflow — intent bytes without a newline exceeded the cap, connection closed",
+        });
+        parseTuiProtocolMessage(line);
+        output.write(`${line}\n`);
+      } catch {
+        // The stream is already untrustworthy; the close carries the signal.
+      }
+      close();
+      return;
+    }
     let index = incoming.indexOf("\n");
     while (index >= 0) {
       const line = incoming.slice(0, index);

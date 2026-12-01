@@ -749,6 +749,21 @@ function wireSession(value: unknown, field: string): void {
         invalidProtocolMessage(`${field}.tags.${index} must be a string of at most 40 characters`);
     });
   }
+  // F4: the remaining declared optional fields validate to their shapes.
+  if (session.state !== undefined)
+    wireText(session.state, `${field}.state`, 80);
+  if (session.provider !== undefined)
+    wireText(session.provider, `${field}.provider`, 120);
+  if (session.runId !== undefined)
+    wireText(session.runId, `${field}.runId`, 160);
+  if (session.parentId !== undefined)
+    wireText(session.parentId, `${field}.parentId`, 160);
+  if (session.project !== undefined)
+    wireText(session.project, `${field}.project`, 400);
+  if (session.agent !== undefined)
+    wireText(session.agent, `${field}.agent`, 160);
+  if (session.contextMessages !== undefined)
+    wireInteger(session.contextMessages, `${field}.contextMessages`);
   wireText(session.status, `${field}.status`, 80);
   wireInteger(session.continuationCount, `${field}.continuationCount`);
   wireInteger(session.runTokenCount, `${field}.runTokenCount`);
@@ -761,6 +776,32 @@ function wireTranscriptEvent(value: unknown, field: string): void {
   wireText(event.kind, `${field}.kind`, 80);
   if (typeof event.text !== "string")
     invalidProtocolMessage(`${field}.text must be a string`);
+  // F4 (security review 2026-12-01): the cap is generous by design — it
+  // protects the client from server defects, never legitimate content.
+  // User prompts cap at 32000 chars; provider output rows have no hard
+  // system bound, so the cap sits at 1 MiB: two orders past anything a
+  // real event carries, low enough that a defect producing unbounded text
+  // fails here in-process rather than at the client's allocator. The
+  // correct response to a legitimate event exceeding this is raising the
+  // cap to match the real bound — never truncation, because a cut row is
+  // a lie about what the transcript holds.
+  if ((event.text as string).length > 1024 * 1024)
+    invalidProtocolMessage(`${field}.text exceeds the 1 MiB wire cap`);
+  // Declared optional fields validated to their type shapes; absent stays
+  // absent, present must be what the type claims.
+  if (event.id !== undefined) wireText(event.id, `${field}.id`, 160);
+  if (event.sessionId !== undefined)
+    wireText(event.sessionId, `${field}.sessionId`, 160);
+  if (event.runId !== undefined) wireText(event.runId, `${field}.runId`, 160);
+  if (event.type !== undefined) wireText(event.type, `${field}.type`, 120);
+  if (event.schemaVersion !== undefined)
+    wireInteger(event.schemaVersion, `${field}.schemaVersion`, 1);
+  // payload is deliberately unexamined beyond record-ness: it is the
+  // structured catch-all whose shapes belong to each kind, and a closed
+  // validation here would reject kinds added after this codec version —
+  // exactly the forward-compat the envelope versioning exists to allow.
+  if (event.payload !== undefined && !isRecord(event.payload))
+    invalidProtocolMessage(`${field}.payload must be an object`);
 }
 
 function wireTranscriptPage(value: unknown, field: string): void {

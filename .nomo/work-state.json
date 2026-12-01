@@ -8439,13 +8439,23 @@
   {
    "id": "r26-wire-security-fixes",
    "title": "Wire security fixes: inbound byte cap, idempotency payload binding",
-   "status": "pending",
+   "status": "done",
    "dependsOn": [
-    "r23b-settings-writes-over-wire"
+    "r24-compact-over-wire"
    ],
-   "owner": "main-session",
-   "evidence": [],
-   "notes": "Security review 2026-12-01: F1 inbound unbounded accumulation (HIGH), F2 key-only completion records accept mutations never executed (MEDIUM), F3 compact eviction false drift, F4 encode-side validation thinner than types, F5 hardening note. Brief /tmp/r26-security-brief.md."
+   "owner": "UndoWireWave",
+   "evidence": [
+    "tsc exit 0 (direct, no pipe); node --test 43/43 pass 0 fail (5 new security regression tests); cargo test 185/185 unchanged (no client surface affected); PTY regressions r23a PASS + r23b PASS + r23cd PASS \u2014 the input cap never trips legit flows; graph-check exit 0.",
+    "Security review 2026-12-01 (independent): F1 HIGH inbound byte accumulation unbounded \u2014 fixed with TUI_WIRE_INPUT_MAX_BYTES 1 MiB checked before newline consumption, best-effort diagnostic + close mirroring closeForOverflow. Cap justification: largest legit intent is a 32000-char prompt, two orders below the cap. Tests: newline-less overflow closes with diagnostic; giant single line closes; legitimate 32000-char prompt passes.",
+    "F2 MEDIUM key-only completion records \u2014 undoCompleted/compactCompleted now store payload identity ({sessionId, operationId, confirmedPreviewDigest} / {sessionId, confirmedTailSeq}). Payload match joins; mismatch rejects with 'idempotency key reuse ... a key names one mutation, never two'. In-flight joins compare identity too via undoInflightPayloads. Tests prove: reuse with different operation rejects, beta never mutated; legitimate same-payload retry accepts; alpha undone exactly once.",
+    "F3 LOW compact eviction false drift \u2014 compact never evicts within the connection lifetime: eviction would convert legitimate retries into false drift rejections because compaction moves the tail seq by design. Volume justified as operator-small; test proves a post-compaction retry with the original seq accepts rather than drift-rejecting. Undo keeps eviction because already-undone convergence is workspace truth.",
+    "F4 LOW encode-side validation \u2014 transcript text capped at 1 MiB (generous by design: user prompts cap at 32000, no hard provider bound exists, so the cap protects the client from server defects and never rejects legitimate content; the correct response to a legit excess is raising the cap, never truncation). Transcript optional fields id/sessionId/runId/type/schemaVersion now validated; payload validated as record only \u2014 closed validation would reject future kinds, exactly what envelope versioning exists to allow. Session optional fields state/provider/runId/parentId/project/agent/contextMessages validated.",
+    "F5 documented in the server header: unbounded concurrent intent execution + full-projection publish cost is a known self-inflicted exposure under the operator-child threat model; machinery becomes mandatory only if the wire crosses a trust boundary.",
+    "Verified-as-sound surface left untouched per the review: settings.patch validation, session.patch allowlist, digest gate, already-undone convergence ordering, no secrets on wire, output debt accounting, project.decide exactly-once."
+   ],
+   "notes": "Security review 2026-12-01: F1 inbound unbounded accumulation (HIGH), F2 key-only completion records accept mutations never executed (MEDIUM), F3 compact eviction false drift, F4 encode-side validation thinner than types, F5 hardening note. Brief /tmp/r26-security-brief.md.",
+   "updatedAt": "2026-12-01T23:59:45Z",
+   "goal": "Wire security fixes: input byte cap, payload-identity idempotency, compact no-eviction, encode-side validation."
   },
   {
    "id": "r23c-session-metadata-over-wire",

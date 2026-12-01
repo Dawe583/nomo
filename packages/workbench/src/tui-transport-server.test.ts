@@ -81,6 +81,15 @@ type Harness = {
   readonly close: () => void;
   readonly intent: (intent: TuiIntent) => void;
   readonly raw: (line: string) => void;
+  /** Write bytes without any newline framing — the overflow probes need
+   * exact control over what the server's input accumulation sees. */
+  readonly sendRaw: (bytes: string) => void;
+  /** True once the server closed the connection (input destroyed). */
+  readonly closed: boolean;
+  /** The raw output chunks exactly as delivered — diagnostic probes read
+   * the wire bytes, not the parsed envelopes, because overflow closes may
+   * race framing. */
+  readonly delivered: string[];
 };
 
 /** Connects one transport peer over in-memory streams and collects every
@@ -103,13 +112,32 @@ const connect = (
       index = buffer.indexOf("\n");
     }
   });
+  const delivered: string[] = [];
+  let serverClosed = false;
+  output.on("data", (chunk: Buffer | string) => {
+    delivered.push(chunk.toString());
+  });
+  // The server closes by ending output, never by touching input — closure
+  // detection watches the output lifecycle, not input.destroyed.
+  output.on("finish", () => {
+    serverClosed = true;
+  });
+  output.on("close", () => {
+    serverClosed = true;
+  });
   const server = createTuiTransportServer(app, { input, output });
-  return {
+  const harness = {
     envelopes,
     close: () => server.close(),
-    intent: (intent) => input.write(`${serializeTuiClientMessage(intent)}\n`),
-    raw: (line) => input.write(`${line}\n`),
+    intent: (intent: TuiIntent) => input.write(`${serializeTuiClientMessage(intent)}\n`),
+    raw: (line: string) => input.write(`${line}\n`),
+    sendRaw: (bytes: string) => input.write(bytes),
+    delivered,
+    get closed() {
+      return serverClosed;
+    },
   };
+  return harness as Harness;
 };
 
 const eventsOf = (envelopes: readonly TuiProtocolMessage[], type: string) =>
@@ -2449,5 +2477,254 @@ test("compaction of an unknown session rejects honestly", async (t) => {
           envelope.event.idempotencyKey === "session-compact-4",
       ),
     "the ghost rejection",
+  );
+});
+
+// --- r26 wire security fixes ---------------------------------------------------
+// The independent security review (2026-12-01) found framing- and cache-layer
+// defects. These tests pin the fixes: input cap, payload-identity idempotency,
+// no-eviction compact retention.
+
+test("F1: a newline-less input overflow closes the connection with a diagnostic", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  await fixture.app.start("overflow seed", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // 1.2 MiB of intent bytes without a single newline.
+  peer.sendRaw("x".repeat(1024 * 1024 + 200 * 1024));
+  await waitFor(() => peer.closed, "the input overflow close", 5000);
+  const diagnostic = peer.delivered.join("").includes("wire input overflow");
+  assert.equal(diagnostic, true, "the reason crosses best-effort before close");
+});
+
+test("F1: one giant single line hits the same cap and closes", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  await fixture.app.start("line seed", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // One JSON line of 1.5 MiB — parsed never, because the cap fires first.
+  peer.sendRaw(
+    JSON.stringify({
+      version: 1,
+      intent: {
+        type: "session.create",
+        prompt: "x".repeat(1024 * 1024 + 400 * 1024),
+        model: "fixture",
+        idempotencyKey: "giant-line-00001",
+      },
+    }) + "\n",
+  );
+  await waitFor(() => peer.closed, "the giant-line close", 5000);
+});
+
+test("F1: a legitimate maximum-size prompt passes under the cap", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("big but legitimate");
+  });
+  await fixture.app.start("cap seed", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // 32000 chars is the protocol's own prompt maximum — orders below the cap.
+  peer.intent({
+    type: "session.create",
+    prompt: "legitimate ".repeat(2900).slice(0, 32000),
+    model: "fixture",
+    idempotencyKey: "legit-large-00001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "legit-large-00001",
+      ),
+    "the large-but-legitimate acceptance",
+  );
+  assert.equal(peer.closed, false, "a legitimate flow never trips the cap");
+});
+
+test("F2: a reused undo key for a different operation rejects without executing", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seed");
+  });
+  const session = await fixture.app.start("reuse probe", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "alpha.md",
+    content: "alpha one",
+    expectedRevision: null,
+  });
+  await fixture.app.editDocument(session.id, {
+    path: "beta.md",
+    content: "beta one",
+    expectedRevision: null,
+  });
+  const operations = fixture.app.workspace(session.id).operations;
+  const opAlpha = operations.find((operation) => operation.path === "alpha.md")!;
+  const opBeta = operations.find((operation) => operation.path === "beta.md")!;
+  const previewAlpha = await fixture.app.undoPreview(session.id, opAlpha.id);
+  const { createHash: hash } = await import("node:crypto");
+  const { canonicalJson: canon } = await import("../../ledger/src/canonical.ts");
+  const digestAlpha = hash("sha256").update(canon(previewAlpha)).digest("hex");
+  const previewBeta = await fixture.app.undoPreview(session.id, opBeta.id);
+  const digestBeta = hash("sha256").update(canon(previewBeta)).digest("hex");
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // First: a legitimate undo of alpha under the key.
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: opAlpha.id,
+    confirmedPreviewDigest: digestAlpha,
+    idempotencyKey: "reuse-key-0000001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "reuse-key-0000001",
+      ),
+    "the first undo acceptance",
+  );
+
+  // Now the reuse: SAME key, DIFFERENT operation. Before F2 this accepted
+  // without executing — an acceptance of a mutation that never happened.
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: opBeta.id,
+    confirmedPreviewDigest: digestBeta,
+    idempotencyKey: "reuse-key-0000001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "reuse-key-0000001",
+      ),
+    "the reuse rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected").find(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === "reuse-key-0000001",
+  );
+  assert.match(
+    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /idempotency key reuse.*a key names one mutation, never two/,
+  );
+  // Beta was never undone: the file content stands.
+  const workspace = fixture.app.workspace(session.id);
+  assert.equal(workspace.files["beta.md"], "beta one", "beta never mutated");
+  // And the true retry still joins: same key, SAME payload — accepted.
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: opAlpha.id,
+    confirmedPreviewDigest: digestAlpha,
+    idempotencyKey: "reuse-key-0000001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").filter(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "reuse-key-0000001",
+      ).length === 2,
+    "the legitimate retry acceptance",
+  );
+  assert.equal(workspace.files["alpha.md"], undefined, "alpha was undone exactly once");
+});
+
+test("F2/F3: compact key reuse across different tail seqs rejects; completed retries never drift-reject", async (t) => {
+  const { fixture, session } = await sessionWithTurns(t, 3);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq,
+    idempotencyKey: "compact-reuse-001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "compact-reuse-001",
+      ),
+    "the first compaction acceptance",
+  );
+
+  // F3: the compaction itself moved the tail seq (the context.compacted
+  // transcript event). A retried key with the ORIGINAL seq would now fail
+  // the drift gate if re-evaluated — but completion identity short-circuits
+  // before the gate. This is the false-drift the eviction-free design fixes.
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq,
+    idempotencyKey: "compact-reuse-001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").filter(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === "compact-reuse-001",
+      ).length === 2,
+    "the post-compaction retry acceptance",
+  );
+
+  // F2: same key, different payload (a different tail seq — as a confused
+  // or hostile client might send) rejects explicitly.
+  peer.intent({
+    type: "session.compact",
+    sessionId: session.id,
+    confirmedTailSeq: tailSeq + 1,
+    idempotencyKey: "compact-reuse-001",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === "compact-reuse-001",
+      ),
+    "the mismatched reuse rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected").find(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === "compact-reuse-001",
+  );
+  assert.match(
+    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /idempotency key reuse/,
   );
 });
