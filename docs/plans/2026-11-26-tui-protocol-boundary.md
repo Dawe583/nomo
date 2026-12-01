@@ -543,3 +543,48 @@ title — is a true no-op rename and invisibility is the honest rendering of
 it. This needs no workbench change, no per-connection tracking, survives
 restarts, and works for renames made through any surface, because the
 distinction is computed from truth rather than remembered from intents.
+
+## R32 endgame — parity definition and default-flip criteria, 2026-12-01
+
+The migration is nearly exhausted. What "parity" means, precisely:
+
+**Done on the wire (waves r18–r28):** transcript + paging, approvals,
+models/provider status, project offer, usage, ledger, documents/diff,
+settings read+write, undo, session metadata, compact, export,
+rewind/recovery, queue/resume/open/branch. Bounded write queue with honest
+disconnect. Wire input/output byte caps. Idempotency payload-identity
+binding across every mutation.
+
+**Landing next:** document editing (r31), client-local surfaces — SIGHUP
+ignore, /filter, /verify decision (r32).
+
+**Client-local permanently (no wire by design):** terminal.* / theme.* /
+chat.* render context, keybindings, clipboard copy. `/import-provider` and
+`--once` stay TS-only flags, refused with explicit errors rather than
+silently dropped.
+
+**TS-only permanently:** provider/harness administration (mcp, conformance,
+agent-file, policy-file, hook-file, connector-file, project-file,
+revoke-agent, role, subagent, harness cloud). The rust client is the
+operator surface, never the administration surface.
+
+### Default-flip criteria (`--frontend` default becoming `rust`)
+
+1. All operator-surface waves landed, green across the PTY battery.
+2. TS-only flag refusals documented in `--help`: an operator hitting them
+   gets directed to `--frontend ts` explicitly.
+3. The TS frontend stays available through a deprecation window — the
+   strangler keeps both until real usage (not enthusiasm) shows the rust
+   surface covers what operators need.
+4. The wire protocol version discipline means mixed-version chains fail
+   loudly — the flip changes only which client spawns, never the protocol.
+5. **The flip itself is a human product decision, not an autonomous one.**
+   These waves prepare the technical ground; the operator of the repository
+   decides when.
+
+### What the endgame is not
+
+Not a rewrite of the TS frontend, not a deprecation commitment, not a date.
+The audit posture stays: every future mutation wave implements the R30
+propagation discipline, every surface carries honest absence rather than
+fabricated zeros, and the PTY battery gates every wave end-to-end.
