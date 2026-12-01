@@ -444,3 +444,24 @@ it requires its own boundary analysis first.
 This inventory replaces the earlier "remaining surfaces" list; wave order
 stands: read surfaces close with r21, then the bounded write queue, then
 mutations in R26 order, conversation surfaces after.
+
+## R28 SIGHUP survival decision, 2026-12-01
+
+The r22b discovery has a clean resolution. The client's lifecycle is defined
+by its pipes, not its controlling terminal: stdin EOF is the death signal
+that matters, because the pipes are the only channel and the workbench dies
+with the process that owns them. SIGHUP exists for terminal hangup, and the
+client's terminal (/dev/tty) is a display device here, not a session
+lifeline — when the terminal itself closes, writes to it start failing and
+the client's error path exits anyway, so no SIGHUP semantics is needed for
+that case either.
+
+**Decision: the client ignores SIGHUP.** In the wrapper scenarios where the
+node parent is the posix session leader, the client then survives the
+parent's abnormal death long enough to read stdin EOF, run its exit path,
+restore the terminal and print the server-closed line — the operator always
+gets the explanation. In normal operation nothing changes: EOF was already
+the signal. The change is one line of client signal setup plus a crate test
+that the handler is installed before the input thread starts; no wire or
+server surface is involved. Scheduled with the conversation-surface waves,
+since it is client-only and small.
