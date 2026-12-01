@@ -8784,6 +8784,25 @@
         "cargo fmt reformatted main.rs broadly (968+/522- churn) - required for fmt cleanliness, inflates the pending diff",
         "pi node pi-cli-rust-frontend-flag-documentation handed off in /tmp/nomo-omp-pi-handoff.json, not started by pi yet"
       ]
+    },
+    {
+      "id": "pi-cli-rust-frontend-flag-documentation",
+      "status": "done",
+      "owner": "pi-agent",
+      "title": "R32 criterion 2: TS-only flag refusals direct operators to --frontend ts",
+      "dependsOn": [],
+      "evidence": [
+        "grep -n 'use --frontend ts' packages/cli/src/tui/workspace-runner.ts -> line 1331 exact string present",
+        "pnpm exec tsc -p packages/cli/tsconfig.json -> exit 0 (independently re-run by omp session)",
+        "git diff --check -> clean",
+        "integrated and pushed in commit 9829a86340 by omp session per user authorization"
+      ],
+      "changedPaths": [
+        "packages/cli/src/tui/workspace-runner.ts"
+      ],
+      "limitations": [
+        "message text only; no behavior change"
+      ]
     }
   ]
 }
