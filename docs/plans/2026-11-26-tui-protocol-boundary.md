@@ -497,18 +497,22 @@ the TS-only administration surfaces stand as classified in R27.
 
 ## R30 mutation propagation discipline, 2026-12-01
 
-A systematic fact every mutation wave must implement: the workbench's
-operator-mutation methods (`patchSession`, `patchHarnessSettings`,
-`patchHarnessTextSettings`, `compact`) persist but never call
-`notifyStateListeners` — verified against source. Run-driven mutations
-(prompts, stops, undo through the runtime path) emit through their own
-machinery, which is why the gap stayed invisible until mutations moved onto
-the wire. A wire intent handler that applies such a mutation must call
-`publish()` explicitly after applying — mirroring what executeUndo does —
-or the operator never sees the result in a quiet session: the honesty echo
-loop (the republished surface showing what the system actually resolved)
-depends on it. The workbench's own notification discipline is shared with
-every consumer and the wire surface does not reshape it; the explicit
-publish lives in the transport, one line per intent handler, asserted by
-each wave's transport test against the emitted snapshot rather than the
-mutated state.
+A systematic fact every mutation wave must implement, corrected after the
+r23b audit disproved the first version of this section. **The original
+analysis was wrong**: it claimed the operator-mutation methods persist
+without notifying. In fact `persist()` itself calls
+`notifyStateListeners()` at its tail (index.ts, the method's last
+statement), so `patchSession`, `patchHarnessSettings`, and `compact` all
+propagate through the normal subscribe/publish path with no help. The error
+came from reading the mutation methods' own bodies and missing that the
+notification lives one frame deeper, inside persist. The corrected
+discipline: reactive propagation exists and works, but it is asynchronous —
+the subscribe callback schedules a publish that races the intent response.
+A wire intent handler therefore still calls `publish()` explicitly after
+applying, not because the echo would otherwise never arrive, but to order
+it: the snapshot carrying the mutation's effect precedes `intent.accepted`
+on the wire, so a client that reacts to acceptance already holds the truth
+it accepted. Each wave's transport test asserts the ordering against the
+emitted snapshot, not the mutated state. The workbench's own notification
+discipline is shared with every consumer and the wire surface does not
+reshape it.
