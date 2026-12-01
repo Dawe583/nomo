@@ -20,10 +20,33 @@ for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_veri
   fi
 done
 
-(cd packages/tui-rs && cargo test --offline 2>&1 | grep "test result" | tail -1) || FAIL=1
-node --test packages/workbench/src/tui-transport-server.test.ts 2>&1 | grep -E "pass|fail" | head -2
-node scripts/src/work-graph-check.mjs 2>&1 | tail -1
-git diff --check | head -2
+# Gate semantics: every gate must flip FAIL on failure. cargo test itself
+# exits nonzero on failure, so the exit code is the truth; grep display is
+# cosmetic only. Piped display output never decides the verdict.
+if (cd packages/tui-rs && cargo test --offline > /tmp/battery-cargo.log 2>&1); then
+  grep "test result" /tmp/battery-cargo.log | tail -1
+else
+  echo "FAIL cargo test (see /tmp/battery-cargo.log)"
+  grep -E "test result|error" /tmp/battery-cargo.log | tail -3
+  FAIL=1
+fi
+if node --test packages/workbench/src/tui-transport-server.test.ts > /tmp/battery-transport.log 2>&1; then
+  grep -E "pass|fail" /tmp/battery-transport.log | head -2
+else
+  echo "FAIL transport tests (see /tmp/battery-transport.log)"
+  FAIL=1
+fi
+if node scripts/src/work-graph-check.mjs > /tmp/battery-graph.log 2>&1; then
+  tail -1 /tmp/battery-graph.log
+else
+  echo "FAIL graph-check (see /tmp/battery-graph.log)"
+  FAIL=1
+fi
+if ! git diff --check > /tmp/battery-diffcheck.log 2>&1; then
+  echo "FAIL git diff --check (see /tmp/battery-diffcheck.log)"
+  head -2 /tmp/battery-diffcheck.log
+  FAIL=1
+fi
 
 if [ "$FAIL" -eq 0 ]; then
   echo "BATTERY PASS: all drivers and gates green"

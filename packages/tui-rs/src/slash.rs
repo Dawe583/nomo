@@ -468,17 +468,27 @@ pub fn usage_lines(state: &ClientState) -> Vec<String> {
 /// Short clock from an ISO-ish wire timestamp: HH:MM when the shape is
 // recognizable, the raw string trimmed otherwise — never fabricated.
 fn short_clock(at: &str) -> String {
-    // ISO 8601: ...T HH:MM:SS...
+    // ISO 8601: ...T HH:MM:SS... Byte-length guards alone do not make the
+    // slices safe: a malformed-but-parseable wire timestamp carrying a
+    // multi-byte character inside the first five bytes would panic. Real
+    // timestamps are ASCII; the boundary backoff keeps even malformed wire
+    // input crash-free, which is the honest posture for untrusted strings.
+    let head5 = |s: &str| -> String {
+        if s.len() <= 5 {
+            return s.to_string();
+        }
+        let mut end = 5;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
+    };
     if let Some(time) = at.split('T').nth(1) {
         if time.len() >= 5 {
-            return time[..5].to_string();
+            return head5(time);
         }
     }
-    if at.len() <= 5 {
-        at.to_string()
-    } else {
-        at[..5].to_string()
-    }
+    head5(at)
 }
 
 /// Panel rows, mirroring the TS usage surface semantics in list form:

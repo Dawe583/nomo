@@ -1370,11 +1370,12 @@ pub fn approval_row(
         .session_id
         .as_deref()
         .map(|id| {
+            // 12-character truncation: slice at the START of the 12th char,
+            // never inside it - the earlier +1 byte offset panicked whenever
+            // the 12th character was multi-byte.
             if id.len() > 12 {
-                format!(
-                    "{}…",
-                    &id[..id.char_indices().nth(11).map_or(id.len(), |(i, _)| i) + 1]
-                )
+                let cut = id.char_indices().nth(11).map_or(id.len(), |(i, _)| i);
+                format!("{}…", &id[..cut])
             } else {
                 id.to_string()
             }
@@ -2935,8 +2936,16 @@ pub fn recovery_overlay_lines(
 
 fn compact_json(value: &serde_json::Value) -> String {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "?".to_string());
+    // Byte-budget truncation must land on a UTF-8 boundary: outcome and
+    // residual values legitimately carry operator content (document text,
+    // reasons) in any language, and slicing mid-character panics. Backing
+    // off to the nearest boundary keeps the byte cap honest for every input.
     if text.len() > 100 {
-        format!("{}...", &text[..100])
+        let mut end = 100;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &text[..end])
     } else {
         text
     }

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../../ledger/src/canonical.ts";
@@ -2168,10 +2169,19 @@ export function createTuiTransportServer(
   output.on("error", () => close());
   output.on("close", () => close());
 
+  // UTF-8 framing integrity: pipe chunks split at kernel byte boundaries,
+  // never at character boundaries, so a per-chunk toString() would decode a
+  // multi-byte character split across two chunks as U+FFFD in both halves -
+  // silently corrupting operator text (non-ASCII prompts, document content)
+  // before JSON parsing, with no downstream validation able to detect it.
+  // The StringDecoder holds partial sequences across chunks; string chunks
+  // (in-memory test streams) pass through unchanged.
+  const decoder = new StringDecoder("utf8");
   let incoming = "";
   input.on("data", (chunk: Buffer | string) => {
     if (closed) return;
-    incoming += chunk.toString();
+    incoming +=
+      typeof chunk === "string" ? chunk : decoder.write(chunk);
     // F1: the pending-input cap mirrors closeForOverflow's discipline
     // exactly — one best-effort diagnostic, then close. The check runs
     // BEFORE newline consumption so a giant single line is caught at the
@@ -2200,7 +2210,13 @@ export function createTuiTransportServer(
       index = incoming.indexOf("\n");
     }
   });
-  input.on("end", () => close());
+  input.on("end", () => {
+    // Flush any trailing partial sequence before closing: a complete final
+    // character must still decode; a genuinely truncated tail surfaces as
+    // U+FFFD, which is the honest rendering of corrupt input.
+    incoming += decoder.end();
+    close();
+  });
   input.on("error", () => close());
 
   // Exactly one initial full snapshot per connection, before anything else.
