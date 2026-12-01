@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { canonicalJson } from "../../ledger/src/canonical.ts";
 import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
@@ -147,6 +149,23 @@ export type TuiTransportWorkbench = {
    * through sessionPatch — throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
   patchSession?(id: string, body: Record<string, unknown>): unknown;
+  /** Strict ledger verification read: THROWS when the chain fails
+   * verification — that throw IS the export gate's refusal. Returns
+   * verified entries plus the verification report. Undefined when the
+   * workspace has no managed documents at all. */
+  ledger?(workspace: string): Promise<
+    | {
+        readonly entries: readonly unknown[];
+        readonly result: unknown;
+      }
+    | undefined
+  >;
+  /** Document content read: documentView shape — content is null when the
+   * document does not exist, never invented. */
+  document?(
+    id: string,
+    path: string,
+  ): { readonly content: string | null; readonly bytes: number };
   /** Context compaction. Sync (never async — the summary path is a
    * separate call the wire does not expose); throws on unknown session or
    * an active run. Returns the CompactionResult shape. */
@@ -1180,6 +1199,22 @@ export function createTuiTransportServer(
       readonly confirmedTailSeq: number;
     }
   >();
+  // session.export completion cache: payload identity bound (F2 discipline)
+  // and NO eviction within the connection lifetime — a retried key must
+  // never write a second file (wx means a duplicate artifact is real), and
+  // unlike undo there is no convergence underneath to make eviction safe.
+  // Volume is operator-small: exports are deliberate, rare actions.
+  const exportCompleted = new Map<
+    string,
+    {
+      readonly kind: string;
+      readonly sessionId: string;
+      readonly documentPath?: string;
+      readonly path: string;
+      readonly bytes: number;
+      readonly entriesCount?: number;
+    }
+  >();
 
   /** Execute one undo intent exactly once under its idempotency key.
    *
@@ -1463,7 +1498,122 @@ export function createTuiTransportServer(
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
-      if (intent.type === "settings.patch") {
+      if (intent.type === "session.export") {
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      // Payload-identity binding (F2): a reused key for a different export
+      // rejects; the same export retries with the recorded outcome — never
+      // a second file, because wx makes duplicates real artifacts.
+      const completed = exportCompleted.get(intent.idempotencyKey);
+      if (completed !== undefined) {
+        if (
+          completed.kind !== intent.kind ||
+          completed.sessionId !== intent.sessionId ||
+          completed.documentPath !== intent.documentPath
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export — a key names one mutation, never two`,
+          );
+        emit({
+          type: "session.export-result",
+          result: {
+            kind: completed.kind as "ledger" | "chat" | "document",
+            path: completed.path,
+            bytes: completed.bytes,
+            ...(completed.entriesCount === undefined
+              ? {}
+              : { entriesCount: completed.entriesCount }),
+          },
+        });
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+
+      // The write discipline mirrors the TS surface exactly: server-side
+      // env resolution, recursive 0700 mkdir, generated filename, wx/0600.
+      // The server resolves its own environment — never anything the
+      // client supplies — so the export lands where the host operator
+      // configured it, and a client can never steer the path.
+      const folder = resolve(process.env.NOMO_EXPORT_DIR ?? "nomo-exports");
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const name = `${intent.kind}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+
+      let content: string;
+      let suffix: string;
+      let entriesCount: number | undefined;
+      if (intent.kind === "ledger") {
+        // The verification gate: strict app.ledger THROWS on a chain that
+        // fails verification, and that throw is the refusal — caught here
+        // into rejection with the TS wording verbatim. Undefined means the
+        // workspace has no managed documents at all; the TS surface exports
+        // an empty chain without complaint in that case, so the wire does
+        // the same rather than inventing strictness TS lacks.
+        if (typeof app.ledger !== "function")
+          throw new Error(
+            "this workbench cannot read ledger evidence — no export path exists to answer honestly",
+          );
+        const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
+        let entries: readonly unknown[] = [];
+        try {
+          const chain = await app.ledger(view.workspace);
+          entries = chain?.entries ?? [];
+        } catch {
+          throw new Error("Export refused: a ledger has not been verified.");
+        }
+        // The workspace chain carries proxy-sourced records already — the
+        // workbench's syncStdio commits them verified into the same chain,
+        // so this jsonl is the complete deduplicated evidence picture, not
+        // a partial one. No proxy section exists or is needed.
+        content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+        entriesCount = entries.length;
+        suffix = ".jsonl";
+      } else if (intent.kind === "chat") {
+        // The session view serialized exactly as the TS surface does:
+        // JSON.stringify of the view object, events included.
+        const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
+        content = JSON.stringify(view, null, 2);
+        suffix = ".json";
+      } else {
+        if (typeof app.document !== "function")
+          throw new Error(
+            "this workbench cannot read documents — no export path exists to answer honestly",
+          );
+        const documentPath = intent.documentPath!;
+        const view = app.document(intent.sessionId, documentPath);
+        if (view.content === null)
+          throw new Error(
+            `No document ${JSON.stringify(documentPath)} exists in this session's workspace.`,
+          );
+        content = view.content;
+        suffix = ".txt";
+      }
+
+      const filePath = join(folder, name + suffix);
+      await writeFile(filePath, content, { flag: "wx", mode: 0o600 });
+      const bytes = Buffer.byteLength(content);
+      exportCompleted.set(intent.idempotencyKey, {
+        kind: intent.kind,
+        sessionId: intent.sessionId,
+        ...(intent.documentPath === undefined
+          ? {}
+          : { documentPath: intent.documentPath }),
+        path: filePath,
+        bytes,
+        ...(entriesCount === undefined ? {} : { entriesCount }),
+      });
+      emit({
+        type: "session.export-result",
+        result: {
+          kind: intent.kind,
+          path: filePath,
+          bytes,
+          ...(entriesCount === undefined ? {} : { entriesCount }),
+        },
+      });
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "settings.patch") {
         if (
           typeof app.patchHarnessSettings !== "function" ||
           typeof app.patchHarnessTextSettings !== "function"

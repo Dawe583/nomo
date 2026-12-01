@@ -8548,6 +8548,47 @@
     "The compact dedupe mirrors session.create rather than undo: compaction is not convergent, so the completed-key cache is a correctness dependency, not a fast path \u2014 tested via createdAt identity after a retry."
    ],
    "updatedAt": "2026-12-01T23:59:30Z"
+  },
+  {
+   "id": "r25-export-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Server-side export (ledger/chat/document) over the wire: TS write discipline exactly \u2014 env-resolved dir, generated filenames, wx/0600, strict verification gate \u2014 with payload-identity idempotency and no-eviction completion cache.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r25-export-brief.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r25_verify.py"
+   ],
+   "evidence": [
+    "tsc exit 0 workbench",
+    "node --test tui-transport-server.test.ts 47/47 pass",
+    "cargo test --offline 189/189 pass",
+    "python3 scripts/rust-tui-pty/r25_verify.py PASS (17 checks)"
+   ],
+   "dependsOn": [
+    "r24-compact-over-wire"
+   ],
+   "actions": [
+    "session.export wire intent + session.export-result event with validation",
+    "server export handler: strict app.ledger verification gate with TS refusal wording, TS write discipline exactly (NOMO_EXPORT_DIR/.nomo-exports, generated kind-timestamp-uuid names, mkdir 0700 recursive, writeFile wx 0600), entriesCount honest-absent for chat/document",
+    "payload-identity idempotency cache, no eviction within the connection (export volume is operator-small)",
+    "Rust /export ledger|chat slash (bare /export defaults to ledger, TS parity), /export document selection-based on surviving documents-panel selection, x key in documents panel"
+   ],
+   "acceptance": [
+    "47/47 node tests incl. ledger gate refusal wording, retry-same-file, cross-payload rejection, content fidelity vs in-process truth",
+    "PTY: file contents verified inside isolated HOME, 0600 mode, byte count honest, exactly-once per key"
+   ],
+   "updatedAt": "2026-12-01T14:38:33.089353"
   }
  ]
 }

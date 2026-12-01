@@ -144,7 +144,7 @@ use protocol::{
     approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
     prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
     transcript_page_intent, undo_intent, undo_preview_intent, settings_patch_intent,
-    session_patch_intent, session_compact_intent, ServerLine,
+    session_patch_intent, session_compact_intent, session_export_intent, ServerLine,
 };
 use render::{
     anchored_scroll, approval_row, body_budget, draw_lines,
@@ -312,6 +312,31 @@ fn emit_settings_patch(
             Ok(None)
         }
         None => Ok(Some("the patch intent would not validate — nothing sent".to_string())),
+    }
+}
+
+/// Emit one export intent. The server writes host-side with the TS
+/// discipline; the client only ever displays the reported path.
+fn emit_export(
+    out: &mut impl Write,
+    pending: &mut Option<String>,
+    kind: &str,
+    session_id: &str,
+    document_path: Option<&str>,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    if pending.is_some() {
+        return Ok(Some("an export is already in flight".to_string()));
+    }
+    let key_out = next_idempotency_key();
+    match session_export_intent(kind, session_id, document_path, &key_out) {
+        Some(line) => {
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            *pending = Some(key_out);
+            Ok(None)
+        }
+        None => Ok(Some("the export intent would not validate — nothing sent".to_string())),
     }
 }
 
@@ -496,6 +521,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // rename/archive notices through them.
     let mut session_patches_pending: std::collections::HashMap<String, SessionPatchKind> =
         std::collections::HashMap::new();
+    // In-flight export keys: exactly-once client-side. The result event
+    // carries no key, so the latest result rides `export_last_result` and
+    // the acceptance consumes it — the server's emit order guarantees
+    // result-before-accepted per key, and a single operator never overlaps
+    // exports.
+    let mut export_pending: Option<String> = None;
+    let mut export_last_result: Option<crate::protocol::WireExportResult> = None;
     // The operation id a workspace.undo-preview intent is in flight for.
     // Client-side single-flight: one preview at a time, because the
     // preview-result event carries no correlation key.
@@ -567,6 +599,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice — all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::ExportResult(result) => {
+                            // Held until the matching acceptance consumes
+                            // it — the result carries no idempotency key.
+                            export_last_result = Some(result.clone());
+                        }
                         protocol::ServerEvent::CompactResult(result) => {
                             // The outcome closes the confirmation and opens
                             // the result surface — counts the operator reads
@@ -629,6 +666,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .to_string(),
                                 );
                             }
+                            if export_pending.as_deref() == Some(key.as_str()) {
+                                export_pending = None;
+                                match export_last_result.take() {
+                                    Some(result) => {
+                                        let detail = match result.entries_count {
+                                            Some(count) => format!(
+                                                " · {} entries",
+                                                count
+                                            ),
+                                            None => String::new(),
+                                        };
+                                        notice = Some(format!(
+                                            "Export: {} · {} bytes{detail}",
+                                            result.path, result.bytes
+                                        ));
+                                    }
+                                    None => {
+                                        notice = Some(
+                                            "export accepted — the result event is still in flight"
+                                                .to_string(),
+                                        );
+                                    }
+                                }
+                            }
                             if let Some(kind) = session_patches_pending.remove(key.as_str()) {
                                 match kind {
                                     SessionPatchKind::Rename => {
@@ -679,6 +740,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         SessionPatchKind::Archive => "archive",
                                     };
                                     notice = Some(format!("{what} refused: {message}"));
+                                }
+                                if export_pending.as_deref() == Some(key) {
+                                    export_pending = None;
+                                    export_last_result = None;
+                                    notice = Some(format!("export refused: {message}"));
                                 }
                                 if compact_overlay
                                     .as_ref()
@@ -1490,6 +1556,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // keep their plain scrolling semantics. `u` previews an undo of
             // the selected operation — the first mutation the wire carries.
             enum DocumentsKey {
+                Export,
                 Close,
                 Scroll(isize),
                 Select(isize),
@@ -1505,6 +1572,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 KeyCode::Char('j') => DocumentsKey::Select(1),
                 KeyCode::Char('k') => DocumentsKey::Select(-1),
                 KeyCode::Char('u') => DocumentsKey::Preview,
+                KeyCode::Char('x') => DocumentsKey::Export,
                 _ => DocumentsKey::Ignored,
             };
             let operation_count = app
@@ -1515,7 +1583,64 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             match action {
                 DocumentsKey::Close => {
                     documents_panel_scroll = None;
-                    documents_selected = None;
+                    // The selection survives a close: /export document and a
+                    // later reopening both read it — it is operator context,
+                    // not panel furniture.
+                }
+                DocumentsKey::Export => {
+                    // x exports the document behind the selected operation
+                    // row — the selection-based document export mirroring
+                    // the TS editTarget flow. The server writes host-side.
+                    if export_pending.is_some() {
+                        notice = Some("an export is already in flight".to_string());
+                    } else {
+                        let effective = if operation_count == 0 {
+                            None
+                        } else {
+                            Some(
+                                documents_selected
+                                    .unwrap_or(operation_count - 1)
+                                    .min(operation_count - 1),
+                            )
+                        };
+                        let path = effective.and_then(|selected| {
+                            app.documents_panel
+                                .as_ref()
+                                .and_then(|panel| panel.operations.get(selected))
+                                .map(|operation| operation.path.clone())
+                        });
+                        match path {
+                            None => {
+                                notice = Some(
+                                    "no document selected — the panel carries no operations"
+                                        .to_string(),
+                                );
+                            }
+                            Some(path) => {
+                                if app.session_id.is_empty() {
+                                    notice = Some(
+                                        "no active session to export".to_string(),
+                                    );
+                                } else {
+                                    match emit_export(
+                                        &mut protocol_out,
+                                        &mut export_pending,
+                                        "document",
+                                        &app.session_id.clone(),
+                                        Some(&path),
+                                    ) {
+                                        Ok(Some(problem)) => notice = Some(problem),
+                                        Ok(None) => {
+                                            notice = Some(format!(
+                                                "exporting document {path} — server writes host-side"
+                                            ))
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 DocumentsKey::Scroll(delta) => {
                     let rows = slash::documents_panel_lines(&app).len();
@@ -2232,6 +2357,78 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     .to_string(),
                                                 in_flight: false,
                                             });
+                                        }
+                                    }
+                                    SlashAction::ExportDocument => {
+                                        // TS editTarget parity: the export
+                                        // reads the surviving documents-panel
+                                        // selection. No selection ever made
+                                        // is the honest refusal — mirroring
+                                        // TS's "Select a document first."
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to export".to_string(),
+                                            );
+                                        } else {
+                                            let count = app
+                                                .documents_panel
+                                                .as_ref()
+                                                .map(|panel| panel.operations.len())
+                                                .unwrap_or(0);
+                                            let path = documents_selected.and_then(|selected| {
+                                                app.documents_panel
+                                                    .as_ref()
+                                                    .and_then(|panel| panel.operations.get(selected.min(count.saturating_sub(1))))
+                                                    .map(|operation| operation.path.clone())
+                                            });
+                                            match path {
+                                                None => {
+                                                    notice = Some(
+                                                        "select a document in the documents panel first"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Some(path) => {
+                                                    match emit_export(
+                                                        &mut protocol_out,
+                                                        &mut export_pending,
+                                                        "document",
+                                                        &app.session_id.clone(),
+                                                        Some(&path),
+                                                    ) {
+                                                        Ok(Some(problem)) => notice = Some(problem),
+                                                        Ok(None) => {
+                                                            notice = Some(format!(
+                                                                "exporting document {path} — server writes host-side"
+                                                            ))
+                                                        }
+                                                        Err(error) => return Err(error),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::ExportSession { kind } => {
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to export".to_string(),
+                                            );
+                                        } else {
+                                            match emit_export(
+                                                &mut protocol_out,
+                                                &mut export_pending,
+                                                &kind,
+                                                &app.session_id.clone(),
+                                                None,
+                                            ) {
+                                                Ok(Some(problem)) => notice = Some(problem),
+                                                Ok(None) => {
+                                                    notice = Some(format!(
+                                                        "exporting {kind} — server writes host-side"
+                                                    ))
+                                                }
+                                                Err(error) => return Err(error),
+                                            }
                                         }
                                     }
                                 }

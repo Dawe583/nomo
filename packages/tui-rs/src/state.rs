@@ -291,6 +291,10 @@ impl ClientState {
                 // preview answer is transient — the documents surface is
                 // the durable truth and it republishes on its own channel.
             }
+            ServerEvent::ExportResult(_) => {
+                // Export outcomes are transient UI state owned by the event
+                // loop — the notice there consumes path and bytes.
+            }
             ServerEvent::CompactResult(_) => {
                 // The compact outcome is UI state owned by the event loop —
                 // the confirmation overlay there consumes the counts.

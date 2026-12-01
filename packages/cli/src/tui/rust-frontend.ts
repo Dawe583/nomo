@@ -60,6 +60,7 @@ const RUST_PALETTE = [
   ["rename", "Rename the active session"],
   ["archive", "Archive the active session"],
   ["compact", "Compact conversation context"],
+  ["export", "Export session ledger, chat or document"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

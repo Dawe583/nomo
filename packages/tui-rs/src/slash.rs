@@ -60,6 +60,12 @@ pub enum SlashAction {
     /// /compact — opens the compaction confirmation overlay for the active
     /// session, capturing the tail seq the operator last saw.
     CompactSession,
+    /// /export ledger|chat — direct export intents.
+    ExportSession { kind: String },
+    /// /export document — exports the document selected in the documents
+    /// panel (the selection survives panel close, mirroring the TS
+    /// editTarget flow); no selection means an honest notice, no intent.
+    ExportDocument,
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -131,6 +137,18 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "archive" => SlashAction::ArchiveSession,
         "compact" => SlashAction::CompactSession,
+        "export" => {
+            // /export with no argument defaults to ledger — the TS surface
+            // does exactly this (`arg || "ledger"`).
+            let kind = text.split_whitespace().nth(1).unwrap_or("ledger");
+            match kind {
+                "ledger" | "chat" => SlashAction::ExportSession {
+                    kind: kind.to_string(),
+                },
+                "document" => SlashAction::ExportDocument,
+                _ => SlashAction::Notice("/export ledger | chat".to_string()),
+            }
+        }
         "sessions" => SlashAction::OpenSessions,
         "approvals" => {
             if state.pending_approvals().is_empty() {
@@ -574,7 +592,7 @@ pub fn documents_panel_render(
     }
     rows.push(String::new());
     rows.push(
-        "j/k select operation · u undo preview · Up/Down scroll".to_string(),
+        "j/k select operation · u undo preview · x export document · Up/Down scroll".to_string(),
     );
     (rows, operation_lines)
 }

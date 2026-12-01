@@ -387,6 +387,10 @@ export type TuiServerEvent =
   | {
       readonly type: "session.compact-result";
       readonly result: TuiCompactResult;
+    }
+  | {
+      readonly type: "session.export-result";
+      readonly result: TuiExportResult;
     };
 
 export type TuiProtocolMessage = {
@@ -457,6 +461,13 @@ export type TuiIntent =
       readonly idempotencyKey: string;
     }
   | {
+      readonly type: "session.export";
+      readonly kind: "ledger" | "chat" | "document";
+      readonly sessionId: string;
+      readonly documentPath?: string;
+      readonly idempotencyKey: string;
+    }
+  | {
       readonly type: "settings.patch";
       readonly patch: Record<string, unknown>;
       readonly idempotencyKey: string;
@@ -497,6 +508,18 @@ export type TuiCompactResult = {
   readonly retainedTruncated: boolean;
   readonly summary: string;
   readonly summaryTruncated: boolean;
+};
+
+/** The export outcome the operator reads: the host path (display string
+ * only — the client never types or resolves it) and the byte count, plus
+ * the entry count for ledger exports. The content itself never crosses
+ * the wire: it was written host-side with wx/0600 exactly as the TS
+ * surface writes it. */
+export type TuiExportResult = {
+  readonly kind: "ledger" | "chat" | "document";
+  readonly path: string;
+  readonly bytes: number;
+  readonly entriesCount?: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -691,6 +714,27 @@ export function parseTuiIntent(
       type: "session.compact",
       sessionId,
       confirmedTailSeq: value.confirmedTailSeq,
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "session.export") {
+    const sessionId = text(value.sessionId, "sessionId", 160);
+    if (
+      value.kind !== "ledger" &&
+      value.kind !== "chat" &&
+      value.kind !== "document"
+    )
+      invalid("kind must be ledger, chat or document");
+    const documentPath = optionalText(value.documentPath, "documentPath", 400);
+    if (value.kind === "document" && documentPath === undefined)
+      invalid("document exports carry the document path — the server never guesses which document");
+    if (value.kind !== "document" && documentPath !== undefined)
+      invalid("documentPath only rides document exports");
+    return {
+      type: "session.export",
+      kind: value.kind,
+      sessionId,
+      ...(documentPath === undefined ? {} : { documentPath }),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -1185,6 +1229,20 @@ function wireServerEvent(event: Record<string, unknown>): void {
       invalidProtocolMessage("event.result.summary must be a string of at most 2000 characters");
     if (typeof result.summaryTruncated !== "boolean")
       invalidProtocolMessage("event.result.summaryTruncated must be a boolean");
+    return;
+  }
+  if (type === "session.export-result") {
+    const result = wireRecord(event.result, "event.result");
+    if (
+      result.kind !== "ledger" &&
+      result.kind !== "chat" &&
+      result.kind !== "document"
+    )
+      invalidProtocolMessage("event.result.kind must be ledger, chat or document");
+    wireText(result.path, "event.result.path", 1024);
+    wireInteger(result.bytes, "event.result.bytes");
+    if (result.entriesCount !== undefined)
+      wireInteger(result.entriesCount, "event.result.entriesCount");
     return;
   }
   invalidProtocolMessage(`unknown event type ${type}`);

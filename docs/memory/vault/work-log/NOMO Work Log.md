@@ -10235,3 +10235,27 @@ Independent security review of the mutation surface (2026-12-01), four fixes plu
 **F5** documented in the transport header: unbounded concurrent intent execution + full-projection publish cost is accepted under the operator-child threat model; machinery becomes mandatory only if the wire crosses a trust boundary.
 
 Verified: tsc exit 0; node --test 43/43 pass (5 new security regression tests); cargo test 185/185 (client surface untouched); PTY regressions r23a, r23b, r23cd all PASS — the input cap never trips legitimate flows; graph-check exit 0.
+
+### 2026-12-01 r25 export over the wire (omp session)
+
+Server-side export for ledger/chat/document — the data never crosses the wire at
+all; the server writes host-side and the client displays the reported path +
+byte count. TS write discipline exactly: NOMO_EXPORT_DIR else ./nomo-exports,
+mkdir recursive 0700, writeFile wx/0600, generated kind-timestamp-uuid
+filenames, server-generated names only (the client never supplies a host path).
+Ledger export gates on strict app.ledger — a failed verification refuses with
+the TS wording "Export refused: a ledger has not been verified." and no file.
+entriesCount rides honest-absent for chat/document (never zero-invented).
+Idempotency: payload-identity cache mirroring compact, no eviction within the
+connection — export volume is operator-small and a duplicate artifact would be
+a real correctness defect. /export document is selection-based on the surviving
+documents-panel selection mirroring TS editTarget; the x key in the documents
+panel exports the selected operation row document. Divergences: the x key is
+Rust-only ergonomics (TS has no panel key for it); chat serialization mirrors
+TS (JSON.stringify over the session view). Gates: tsc exit 0 (direct), node
+--test 47/47, cargo test 189/189 (4 new), PTY r25_verify.py 17/17 PASS —
+seeded-content fidelity, isolated-dir isolation, 0600, honest byte count,
+exactly-once per key. Caught during verification: the fixture PTY initially
+polluted the real repo root via the ./nomo-exports default (child cwd IS the
+repo) — fixed by pinning NOMO_EXPORT_DIR into the harness isolated tempdir,
+which also proved the server honors its own env resolution.

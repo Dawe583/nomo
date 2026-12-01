@@ -3937,3 +3937,85 @@ fn compact_result_event_parses() {
         other => panic!("compact result parses, got {:?}", std::mem::discriminant(&other)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// r25 export over the wire
+// ---------------------------------------------------------------------------
+
+use crate::protocol::session_export_intent;
+
+#[test]
+fn session_export_intent_shapes_and_guards() {
+    let line = session_export_intent("ledger", "sess-1", None, "export-key-0001").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "session.export");
+    assert_eq!(value["intent"]["kind"], "ledger");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert!(value["intent"].get("documentPath").is_none(), "ledger never carries a path");
+    // Document exports must carry the path — the server never guesses.
+    assert!(session_export_intent("document", "sess-1", None, "export-key-0002").is_none());
+    let line = session_export_intent("document", "sess-1", Some("notes.md"), "export-key-0003").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["documentPath"], "notes.md");
+    // Non-document kinds never carry a path.
+    assert!(session_export_intent("ledger", "sess-1", Some("x.md"), "export-key-0004").is_none());
+    // Unknown kinds never emit.
+    assert!(session_export_intent("everything", "sess-1", None, "export-key-0005").is_none());
+    assert!(session_export_intent("chat", "", None, "export-key-0006").is_none());
+    assert!(session_export_intent("chat", "sess-1", None, "short").is_none());
+}
+
+#[test]
+fn export_result_event_parses() {
+    let line = concat!(
+        r#"{"version":1,"event":{"type":"session.export-result","result":{"kind":"ledger","#,
+        r#""path":"/tmp/nomo-exports/ledger-1-abcdef12.jsonl","bytes":1234,"entriesCount":7}}}"#
+    );
+    match crate::protocol::parse_server_line(line) {
+        ServerLine::Event(ServerEvent::ExportResult(result)) => {
+            assert_eq!(result.kind, "ledger");
+            assert_eq!(result.bytes, 1234);
+            assert_eq!(result.entries_count, Some(7));
+        }
+        other => panic!("export result parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    // entriesCount absent for chat/document exports.
+    let bare = line.replace(r#","entriesCount":7"#, "").replace(r#""kind":"ledger""#, r#""kind":"chat""#);
+    match crate::protocol::parse_server_line(&bare) {
+        ServerLine::Event(ServerEvent::ExportResult(result)) => {
+            assert_eq!(result.entries_count, None);
+        }
+        other => panic!("bare export result parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn slash_export_defaults_to_ledger_and_parses_kinds() {
+    let state = fixture_state();
+    // /export bare is ledger — the TS surface's `arg || "ledger"` exactly.
+    match crate::slash::interpret("/export", &state, false) {
+        crate::slash::SlashAction::ExportSession { kind } => assert_eq!(kind, "ledger"),
+        other => panic!("bare export is ledger, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/export chat", &state, false) {
+        crate::slash::SlashAction::ExportSession { kind } => assert_eq!(kind, "chat"),
+        other => panic!("chat parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/export document", &state, false) {
+        crate::slash::SlashAction::ExportDocument => {}
+        other => panic!("document is selection-based, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/export everything", &state, false) {
+        crate::slash::SlashAction::Notice(text) => assert!(text.contains("/export ledger | chat")),
+        other => panic!("unknown kind is a notice, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn documents_footer_guides_the_export_key() {
+    let lines = documents_panel_lines(&documents_state(Some(sample_panel(
+        vec![],
+        vec![doc_operation("op-1", "write", "a.md", "recoverable", None, false)],
+    ))));
+    assert!(lines.iter().any(|line| line.contains("x export document")), "{:?}", lines);
+}

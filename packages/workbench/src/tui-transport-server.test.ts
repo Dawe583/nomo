@@ -1,4 +1,8 @@
 import test from "node:test";
+import { readFile, stat } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -2727,4 +2731,251 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
     rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
     /idempotency key reuse/,
   );
+});
+
+// --- r25 export over the wire -------------------------------------------------
+// Server-side export with the TS write discipline exactly: env-resolved dir,
+// generated filename, wx/0600. The verification gate is strict app.ledger —
+// its throw is the refusal. Payload-bound completion cache, no eviction.
+
+
+const exportFixture = async (
+  t: Parameters<typeof isolatedWorkbench>[0],
+  exportDir: string,
+) => {
+  process.env.NOMO_EXPORT_DIR = exportDir;
+  t.after(() => {
+    delete process.env.NOMO_EXPORT_DIR;
+  });
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("export seed");
+  });
+  const session = await fixture.app.start("export probe", "fixture");
+  await fixture.app.settled();
+  return { fixture, session };
+};
+
+const exportOutcome = async (
+  peer: Harness,
+  intent: Record<string, unknown>,
+  key: string,
+) => {
+  // Retried keys accumulate acceptances in the stream, so outcome reading
+  // only considers envelopes that arrive AFTER this send — anything older
+  // belongs to an earlier attempt.
+  const before = peer.envelopes.length;
+  peer.intent({ ...intent, idempotencyKey: key } as never);
+  const later = () => peer.envelopes.slice(before);
+  await waitFor(
+    () =>
+      later().some(
+        (envelope) =>
+          (envelope.event.type === "intent.accepted" ||
+            envelope.event.type === "intent.rejected") &&
+          envelope.event.idempotencyKey === key,
+      ),
+    `the outcome for ${key}`,
+  );
+  const accepted = later().some(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === key,
+  );
+  const result = later()
+    .filter((envelope) => envelope.event.type === "session.export-result")
+    .at(-1);
+  const rejection = later()
+    .filter(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.idempotencyKey === key,
+    )
+    .at(-1);
+  return {
+    accepted,
+    result: result?.event.type === "session.export-result" ? result.event.result : undefined,
+    message:
+      rejection?.event.type === "intent.rejected"
+        ? rejection.event.error.message
+        : undefined,
+  };
+};
+
+test("ledger export writes verified entries with the TS discipline exactly", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-ledger-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  // Seed real writes so the chain carries genuine signed entries.
+  await fixture.app.editDocument(session.id, {
+    path: "evidence.md",
+    content: "export evidence one",
+    expectedRevision: null,
+  });
+  await fixture.app.editDocument(session.id, {
+    path: "evidence-two.md",
+    content: "export evidence two",
+    expectedRevision: null,
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "ledger", sessionId: session.id },
+    "export-ledger-0001",
+  );
+  assert.equal(outcome.accepted, true, `accepted: ${outcome.message}`);
+  assert.ok(outcome.result, "a result event rides");
+  assert.equal(outcome.result!.kind, "ledger");
+  assert.ok(outcome.result!.path.startsWith(exportDir), "the file lands in the env-resolved dir");
+  assert.match(outcome.result!.path, /ledger-\d+-[0-9a-f]{8}\.jsonl$/, "the generated naming shape");
+  assert.equal(typeof outcome.result!.entriesCount, "number");
+  assert.ok(outcome.result!.entriesCount! >= 2, "the seeded entries count rides");
+
+  // Content truth: verified entries as jsonl, mode 0600.
+  const written = await readFile(outcome.result!.path, "utf8");
+  const lines = written.trim().split("\n");
+  assert.equal(lines.length, outcome.result!.entriesCount, "every entry rides one line");
+  const first = JSON.parse(lines[0]);
+  assert.ok(first.hash || first.seq !== undefined, "entries are real chain records");
+  const mode = (await stat(outcome.result!.path)).mode & 0o777;
+  assert.equal(mode, 0o600, "the 0600 write discipline holds");
+  assert.equal(outcome.result!.bytes, Buffer.byteLength(written), "the byte count is honest");
+});
+
+test("chat export serializes the session view; document export needs an existing document", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-misc-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  await fixture.app.editDocument(session.id, {
+    path: "notes.md",
+    content: "the document body",
+    expectedRevision: null,
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const chat = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "chat", sessionId: session.id },
+    "export-chat-000001",
+  );
+  assert.equal(chat.accepted, true, `chat accepted: ${chat.message}`);
+  const chatContent = JSON.parse(await readFile(chat.result!.path, "utf8"));
+  assert.equal(chatContent.id, session.id, "the serialized view is the session");
+  assert.ok(Array.isArray(chatContent.events), "events ride the export");
+
+  const doc = await exportOutcome(
+    peer,
+    {
+      type: "session.export",
+      kind: "document",
+      sessionId: session.id,
+      documentPath: "notes.md",
+    },
+    "export-doc-0000001",
+  );
+  assert.equal(doc.accepted, true, `doc accepted: ${doc.message}`);
+  assert.equal(
+    await readFile(doc.result!.path, "utf8"),
+    "the document body",
+    "the document content exports verbatim",
+  );
+
+  // Missing document: rejected honestly, no file.
+  const missing = await exportOutcome(
+    peer,
+    {
+      type: "session.export",
+      kind: "document",
+      sessionId: session.id,
+      documentPath: "ghost.md",
+    },
+    "export-doc-0000002",
+  );
+  assert.equal(missing.accepted, false, "a missing document rejects");
+  assert.match(missing.message ?? "", /No document "ghost.md" exists/, missing.message ?? "");
+});
+
+test("a retried export key never writes a second file; cross-payload reuse rejects", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-retry-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const first = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "chat", sessionId: session.id },
+    "export-retry-00001",
+  );
+  assert.equal(first.accepted, true);
+  const firstPath = first.result!.path;
+
+  // Same key, same payload: the recorded outcome, same path, NO new file.
+  const retry = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "chat", sessionId: session.id },
+    "export-retry-00001",
+  );
+  assert.equal(retry.accepted, true, "the retry accepts");
+  assert.equal(retry.result!.path, firstPath, "the retry reports the SAME file — never a duplicate artifact");
+
+  // Same key, different kind: F2-style rejection.
+  const reuse = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "ledger", sessionId: session.id },
+    "export-retry-00001",
+  );
+  assert.equal(reuse.accepted, false, "cross-payload reuse rejects");
+  assert.match(reuse.message ?? "", /idempotency key reuse/, reuse.message ?? "");
+});
+
+test("an unverifiable chain refuses with the TS wording; unknown sessions reject", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-refuse-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // A workspace with no tampering exports fine — the refusal needs a real
+  // verification failure, which the fixture cannot produce without corrupting
+  // the chain. Test the gate wiring instead: a workbench whose ledger throws.
+  const sabotaged = {
+    start: fixture.app.start.bind(fixture.app),
+    send: fixture.app.send.bind(fixture.app),
+    stopRun: fixture.app.stopRun.bind(fixture.app),
+    decide: fixture.app.decide.bind(fixture.app),
+    allViews: fixture.app.allViews.bind(fixture.app),
+    approvals: fixture.app.approvals.bind(fixture.app),
+    subscribe: fixture.app.subscribe.bind(fixture.app),
+    confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
+    ledger: async () => {
+      throw new Error("Workspace ledger signature verification failed.");
+    },
+  };
+  const saboteur = connect(sabotaged);
+  t.after(() => saboteur.close());
+  await waitFor(() => saboteur.envelopes.length >= 1, "the saboteur snapshot");
+  const refusal = await exportOutcome(
+    saboteur,
+    { type: "session.export", kind: "ledger", sessionId: session.id },
+    "export-refuse-0001",
+  );
+  assert.equal(refusal.accepted, false, "the unverifiable chain refuses");
+  assert.equal(
+    refusal.message,
+    "Export refused: a ledger has not been verified.",
+    "the TS wording verbatim",
+  );
+
+  // Unknown session rejects before anything touches the filesystem.
+  const ghost = await exportOutcome(
+    peer,
+    { type: "session.export", kind: "chat", sessionId: "sess-ghost" },
+    "export-ghost-00001",
+  );
+  assert.equal(ghost.accepted, false);
+  assert.match(ghost.message ?? "", /unknown session/);
 });

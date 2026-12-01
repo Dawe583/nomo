@@ -338,6 +338,16 @@ pub struct WireSnapshot {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WireExportResult {
+    pub kind: String,
+    pub path: String,
+    pub bytes: u64,
+    pub entries_count: Option<u64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WireCompactResult {
     pub session_id: String,
     pub omitted_message_count: u64,
@@ -403,6 +413,8 @@ pub enum ServerEvent {
     UndoPreviewResult(WireUndoPreviewResult),
     /// The compaction outcome: the confirmation closes with the counts.
     CompactResult(WireCompactResult),
+    /// The export outcome: path and bytes for the notice.
+    ExportResult(WireExportResult),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -517,6 +529,14 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::Diagnostic(message.to_string()))
+        }
+        "session.export-result" => {
+            let Ok(result) = serde_json::from_value::<WireExportResult>(
+                event["result"].clone(),
+            ) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ExportResult(result))
         }
         "session.compact-result" => {
             let Ok(result) = serde_json::from_value::<WireCompactResult>(
@@ -833,4 +853,41 @@ pub fn session_compact_intent(
         "confirmedTailSeq": confirmed_tail_seq,
         "idempotencyKey": idempotency_key,
     })))
+}
+
+/// session.export — server-side export with the TS write discipline exactly:
+/// the server resolves the directory, generates the filename, writes wx/0600.
+/// The client never supplies a host path. Document exports carry the path of
+/// the document selected in the documents panel — the server never guesses.
+pub fn session_export_intent(
+    kind: &str,
+    session_id: &str,
+    document_path: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if !matches!(kind, "ledger" | "chat" | "document")
+        || session_id.trim().is_empty()
+        || session_id.len() > 160
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    if kind == "document" {
+        let path = document_path?;
+        if path.trim().is_empty() || path.len() > 400 {
+            return None;
+        }
+    } else if document_path.is_some() {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "session.export",
+        "kind": kind,
+        "sessionId": session_id,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(path) = document_path {
+        intent["documentPath"] = serde_json::Value::String(path.to_string());
+    }
+    Some(envelope(intent))
 }
