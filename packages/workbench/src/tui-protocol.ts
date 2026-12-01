@@ -433,6 +433,11 @@ export type TuiIntent =
       readonly confirmedPreviewDigest: string;
       readonly idempotencyKey: string;
     }
+  | {
+      readonly type: "settings.patch";
+      readonly patch: Record<string, unknown>;
+      readonly idempotencyKey: string;
+    }
   | { readonly type: "view.select"; readonly view: TuiViewName };
 
 /** The operator undo-preview answer: one workspace operation's reversal
@@ -594,6 +599,25 @@ export function parseTuiIntent(
         64,
         { pattern: /^[0-9a-f]{64}$/ },
       ),
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "settings.patch") {
+    if (!isRecord(value.patch)) invalid("patch must be an object");
+    const keys = Object.keys(value.patch);
+    if (keys.length === 0) invalid("patch must carry at least one key");
+    if (keys.length > 64) invalid("patch carries more than 64 keys");
+    for (const key of keys) {
+      if (!key.trim() || key.length > 80)
+        invalid("patch keys must be non-empty strings of at most 80 characters");
+      // Values deliberately pass unexamined: the numeric/text registry
+      // semantics — type, range, precision, shape — are server-side domain
+      // validation, and a wire validator that guessed them would duplicate
+      // the registry with worse error messages.
+    }
+    return {
+      type: "settings.patch",
+      patch: value.patch,
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }

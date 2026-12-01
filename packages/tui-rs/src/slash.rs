@@ -47,6 +47,10 @@ pub enum SlashAction {
     /// /undo — opens the documents panel with guidance to select an
     /// operation; the undo flow itself lives there in this wave.
     OpenUndo,
+    /// /settings key value — a direct settings patch without opening the
+    /// panel (TS parity). `raw` is the unconverted value text; numeric
+    /// rows parse at send time.
+    PatchSettings { key: String, raw: String },
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -133,7 +137,25 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "ledger" => SlashAction::OpenLedger,
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
-        "settings" => SlashAction::OpenSettings,
+        "settings" => {
+            // Whitespace-delimited tokens: key is the first argument, the
+            // value the second — a value with spaces is never a valid model
+            // id or number anyway, so anything past it is honestly ignored.
+            let key = text.split_whitespace().nth(1).unwrap_or("");
+            let raw = text.split_whitespace().nth(2).unwrap_or("");
+            if key.is_empty() {
+                SlashAction::OpenSettings
+            } else if raw.is_empty() {
+                SlashAction::Notice(format!(
+                    "/settings {key} needs a value — /settings alone opens the panel"
+                ))
+            } else {
+                SlashAction::PatchSettings {
+                    key: key.to_string(),
+                    raw: raw.to_string(),
+                }
+            }
+        }
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
@@ -543,19 +565,63 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
 // Settings overlay: harness run limits and selections, read-only. Every row
 // is the server's own view projection — value, compiled default, bounds and
 // honest changed-marking; the client never recomputes or re-derives.
-pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
+/// One selectable settings row: numeric limits first, then selections —
+/// the unified order the selection cursor walks. `value` is formatted for
+/// the edit prompt pre-fill: numeric rows bare, text rows raw.
+#[derive(Clone, Debug)]
+pub struct SettingsRowInfo {
+    pub key: String,
+    pub label: String,
+    pub numeric: bool,
+    pub value: String,
+}
+
+/// The settings rows exactly as the panel orders them. Selection indexes
+/// follow this vector, so index arithmetic stays honest across sections.
+pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
+    let Some(panel) = state.settings_panel.as_ref() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<SettingsRowInfo> = panel
+        .numeric
+        .iter()
+        .map(|row| SettingsRowInfo {
+            key: row.key.clone(),
+            label: row.label.clone(),
+            numeric: true,
+            value: format_number(row.value),
+        })
+        .collect();
+    rows.extend(panel.text.iter().map(|row| SettingsRowInfo {
+        key: row.key.clone(),
+        label: row.label.clone(),
+        numeric: false,
+        value: row.value.clone(),
+    }));
+    rows
+}
+
+/// The full rendering: content rows plus, for every selectable setting,
+/// the content line index where its row starts. `selected` is the unified
+/// selection index into `settings_row_infos` — the row gains the cursor
+/// marker in place of the leading glyph spacing, never widening.
+pub fn settings_panel_render(
+    state: &ClientState,
+    selected: Option<usize>,
+) -> (Vec<String>, Vec<usize>) {
     let mut rows = vec!["HARNESS SETTINGS".to_string(), String::new()];
+    let mut row_lines: Vec<usize> = Vec::new();
     let Some(panel) = state.settings_panel.as_ref() else {
         rows.push("No settings surface on the wire.".to_string());
         rows.push(
             "The panel appears when the server projects harness settings.".to_string(),
         );
-        return rows;
+        return (rows, row_lines);
     };
     if panel.numeric.is_empty() && panel.text.is_empty() {
         rows.push("No harness settings reported.".to_string());
         rows.push("The server projected an empty settings table.".to_string());
-        return rows;
+        return (rows, row_lines);
     }
     rows.push("run limits".to_string());
     rows.push(
@@ -564,12 +630,16 @@ pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
     rows.push(
         "  ─────────────────────────────  ────────  ────────  ─────────────".to_string(),
     );
-    for row in &panel.numeric {
+    for (index, row) in panel.numeric.iter().enumerate() {
         let value = format_number(row.value);
         let default = format_number(row.default);
         let marking = if row.changed { " ·changed" } else { "" };
+        row_lines.push(rows.len());
+        // The cursor marker reuses the icon slot's leading cell: the row
+        // stays exactly as wide, and the icon still rides after it.
         rows.push(format!(
-            "  {} {:<28} {:>8}  {:>8}  {}–{}{}",
+            "{}{} {:<28} {:>8}  {:>8}  {}–{}{}",
+            if selected == Some(index) { "▸" } else { " " },
             row.icon,
             row.label,
             value,
@@ -586,15 +656,18 @@ pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
     if !panel.text.is_empty() {
         rows.push(String::new());
         rows.push("selections".to_string());
-        for row in &panel.text {
+        for (index, row) in panel.text.iter().enumerate() {
+            let unified = panel.numeric.len() + index;
             let display = if row.value.is_empty() {
                 "(unset — the conversation's own model)".to_string()
             } else {
                 row.value.clone()
             };
             let marking = if row.changed { " ·changed" } else { "" };
+            row_lines.push(rows.len());
             rows.push(format!(
-                "  {} {:<28} {}{}",
+                "{}{} {:<28} {}{}",
+                if selected == Some(unified) { "▸" } else { " " },
                 row.icon, row.label, display, marking
             ));
             rows.push(format!(
@@ -605,9 +678,14 @@ pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
     }
     rows.push(String::new());
     rows.push(
-        "read-only panel — settings writes are not wired in this client yet".to_string(),
+        "j/k select row · e edit value · /settings key value writes directly".to_string(),
     );
-    rows
+    (rows, row_lines)
+}
+
+/// Content rows without selection tracking — the plain surface.
+pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
+    settings_panel_render(state, None).0
 }
 
 fn format_number(value: f64) -> String {

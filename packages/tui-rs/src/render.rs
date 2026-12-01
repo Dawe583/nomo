@@ -1772,6 +1772,73 @@ pub fn overlay_project_panel(
 }
 
 // ---------------------------------------------------------------------------
+// Settings edit overlay
+// ---------------------------------------------------------------------------
+//
+// One-row composer-style edit prompt for the settings panel: pre-filled
+// with the row's current value, Enter sends the patch, Esc cancels. The
+// input is the shared Composer — never a parallel line editor.
+
+/// Content rows for the settings edit overlay. Pure for testing.
+pub fn settings_edit_lines(
+    label: &str,
+    key: &str,
+    numeric: bool,
+    buffer: &Composer,
+    symbols: &Symbols,
+) -> Vec<String> {
+    let mut rows = vec![
+        format!("EDIT {}", label),
+        format!("setting {key}"),
+    ];
+    if numeric {
+        rows.push("numeric limit — the server validates against the registry bounds".to_string());
+    } else {
+        rows.push("selection — empty input clears to the unset default".to_string());
+    }
+    rows.push(String::new());
+    rows.push(format!("▏{}", buffer.display(symbols)));
+    rows.push(String::new());
+    rows.push("Enter apply · Esc cancel".to_string());
+    rows
+}
+
+/// Small modal overlay for the settings edit prompt. Same chrome discipline
+/// as the undo confirmation: hard-wrapped inside the panel width.
+pub fn overlay_settings_edit(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    label: &str,
+    key: &str,
+    numeric: bool,
+    buffer: &Composer,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 56usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in settings_edit_lines(label, key, numeric, buffer, symbols) {
+        for piece in wrap_cells(&row, content_width, symbols) {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!(" {}", piece), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
 // Undo confirmation overlay
 // ---------------------------------------------------------------------------
 //

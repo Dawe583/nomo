@@ -3303,7 +3303,7 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
     // empty selection renders as unset, never blank
     assert!(lines.iter().any(|line| line.contains("(unset")), "{:?}", lines);
     // read-only footer
-    assert!(lines.iter().any(|line| line.contains("read-only panel")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("e edit value")), "{:?}", lines);
 }
 
 #[test]
@@ -3577,4 +3577,184 @@ fn documents_footer_guides_the_undo_flow() {
     assert!(lines.iter().any(|line| line.contains("u undo preview")), "{:?}", lines);
     assert!(!lines.iter().any(|line| line.contains("read-only")),
         "the read-only claim is gone — the wave is a mutation wave");
+}
+
+// ---------------------------------------------------------------------------
+// r23b settings writes over the wire
+// ---------------------------------------------------------------------------
+
+use crate::protocol::settings_patch_intent;
+use crate::slash::{settings_panel_render, settings_row_infos, SettingsRowInfo};
+use crate::render::settings_edit_lines;
+
+fn settings_state_full() -> ClientState {
+    let mut state = fixture_state();
+    state.settings_panel = Some(crate::protocol::WireSettingsPanel {
+        numeric: vec![crate::protocol::WireSettingsNumericRow {
+            key: "maxOutputTokens".to_string(),
+            label: "Output tokens per request".to_string(),
+            description: "ceiling".to_string(),
+            consumer: "complete".to_string(),
+            icon: "◼".to_string(),
+            min: 256.0,
+            max: 32768.0,
+            default: 4096.0,
+            value: 4096.0,
+            changed: false,
+        }],
+        text: vec![crate::protocol::WireSettingsTextRow {
+            key: "refinementModel".to_string(),
+            label: "Reviewer model".to_string(),
+            description: "review model".to_string(),
+            consumer: "serveHarnessBoundary".to_string(),
+            icon: "◕".to_string(),
+            default: String::new(),
+            value: String::new(),
+            changed: false,
+            max_length: 128,
+        }],
+    });
+    state
+}
+
+#[test]
+fn settings_patch_intent_shape_carries_patch_and_key() {
+    let mut patch = serde_json::Map::new();
+    patch.insert("maxOutputTokens".to_string(), serde_json::Value::from(8192));
+    let line = settings_patch_intent(&patch, "patch-key-0001").expect("valid intent");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "settings.patch");
+    assert_eq!(value["intent"]["patch"]["maxOutputTokens"], 8192);
+    assert_eq!(value["intent"]["idempotencyKey"], "patch-key-0001");
+    // An empty patch never emits: a no-op mutation is client error, not wire traffic.
+    assert!(settings_patch_intent(&serde_json::Map::new(), "patch-key-0001").is_none());
+    assert!(settings_patch_intent(&patch, "short").is_none());
+    // Text values ride as strings unexamined — conversion is server domain.
+    let mut text_patch = serde_json::Map::new();
+    text_patch.insert(
+        "refinementModel".to_string(),
+        serde_json::Value::String("fixture-model".to_string()),
+    );
+    let line = settings_patch_intent(&text_patch, "patch-key-0002").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["patch"]["refinementModel"], "fixture-model");
+}
+
+#[test]
+fn settings_row_infos_unify_numeric_then_text() {
+    let state = settings_state_full();
+    let rows = settings_row_infos(&state);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].key, "maxOutputTokens");
+    assert!(rows[0].numeric);
+    assert_eq!(rows[0].value, "4096", "numeric pre-fill is the bare value");
+    assert_eq!(rows[1].key, "refinementModel");
+    assert!(!rows[1].numeric);
+    assert_eq!(rows[1].value, "", "text pre-fill is the raw selection");
+    // Absent panel means no rows, never fabricated ones.
+    assert!(settings_row_infos(&fixture_state()).is_empty());
+}
+
+#[test]
+fn settings_selection_cursor_marks_unified_rows() {
+    let state = settings_state_full();
+    let (plain_rows, plain_lines) = settings_panel_render(&state, None);
+    let (marked_rows, marked_lines) = settings_panel_render(&state, Some(1));
+    assert_eq!(plain_lines.len(), 2, "numeric and text rows both record lines");
+    assert_eq!(marked_lines, plain_lines, "selection does not move rows");
+    let selected = &marked_rows[marked_lines[1]];
+    assert!(selected.starts_with('▸'), "cursor marks the text row: {selected:?}");
+    let plain = &plain_rows[plain_lines[1]];
+    assert_eq!(
+        crate::render::visible_len(selected),
+        crate::render::visible_len(plain),
+        "selection never widens the row"
+    );
+    // Numeric rows mark too.
+    let (numeric_marked, numeric_lines) = settings_panel_render(&state, Some(0));
+    assert!(numeric_marked[numeric_lines[0]].starts_with('▸'));
+}
+
+#[test]
+fn settings_footer_guides_the_write_flow() {
+    let state = settings_state_full();
+    let lines = crate::slash::settings_panel_lines(&state);
+    assert!(lines.iter().any(|line| line.contains("e edit value")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("/settings key value")), "{:?}", lines);
+    assert!(!lines.iter().any(|line| line.contains("read-only")),
+        "the read-only claim is gone — this wave is a mutation wave");
+}
+
+#[test]
+fn settings_edit_lines_prefill_and_footer() {
+    let symbols = crate::render::symbols_from_env();
+    let mut buffer = Composer::new();
+    buffer.insert_str("4096");
+    let rows = settings_edit_lines("Output tokens per request", "maxOutputTokens", true, &buffer, &symbols);
+    assert!(rows.iter().any(|row| row.contains("EDIT Output tokens per request")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row.contains("4096")), "the pre-filled value renders: {:?}", rows);
+    assert!(rows.iter().any(|row| row.contains("numeric limit")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row == "Enter apply · Esc cancel"), "{:?}", rows);
+    // Text rows document the honest empty-clears semantics.
+    let rows = settings_edit_lines("Reviewer model", "refinementModel", false, &Composer::new(), &symbols);
+    assert!(rows.iter().any(|row| row.contains("empty input clears")), "{:?}", rows);
+}
+
+#[test]
+fn slash_settings_arguments_parse_key_and_value() {
+    let state = fixture_state();
+    // Bare /settings opens the panel.
+    match crate::slash::interpret("/settings", &state, false) {
+        crate::slash::SlashAction::OpenSettings => {}
+        other => panic!("bare /settings opens the panel, got {:?}", std::mem::discriminant(&other)),
+    }
+    // /settings key value is a direct patch.
+    match crate::slash::interpret("/settings maxOutputTokens 8192", &state, false) {
+        crate::slash::SlashAction::PatchSettings { key, raw } => {
+            assert_eq!(key, "maxOutputTokens");
+            assert_eq!(raw, "8192");
+        }
+        other => panic!("key+value is a patch, got {:?}", std::mem::discriminant(&other)),
+    }
+    // A key without a value is an honest notice, never a silent patch.
+    match crate::slash::interpret("/settings maxTurns", &state, false) {
+        crate::slash::SlashAction::Notice(text) => {
+            assert!(text.contains("needs a value"), "{text}");
+        }
+        other => panic!("key alone is a notice, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn emit_settings_patch_numeric_conversion() {
+    // The conversion semantics the edit prompt and slash path share:
+    // numeric rows parse, failures are honest, text rows pass raw.
+    let mut sink: Vec<u8> = Vec::new();
+    let mut pending = std::collections::HashSet::new();
+    let outcome = crate::emit_settings_patch(&mut sink, &mut pending, "maxOutputTokens", true, "8192")
+        .expect("no io error");
+    assert!(outcome.is_none(), "a valid numeric patch emits: {outcome:?}");
+    assert_eq!(pending.len(), 1, "the key registers in-flight");
+    let written = String::from_utf8(sink).unwrap();
+    let value: serde_json::Value = serde_json::from_str(written.trim()).unwrap();
+    assert_eq!(value["intent"]["patch"]["maxOutputTokens"], 8192);
+
+    // Non-numeric input for a numeric row never reaches the wire.
+    let mut sink: Vec<u8> = Vec::new();
+    let mut pending = std::collections::HashSet::new();
+    let outcome = crate::emit_settings_patch(&mut sink, &mut pending, "maxOutputTokens", true, "abc")
+        .expect("no io error");
+    assert!(outcome.as_deref().unwrap_or("").contains("not a number"), "{outcome:?}");
+    assert!(sink.is_empty(), "nothing emitted for invalid input");
+    assert!(pending.is_empty(), "nothing registered for invalid input");
+
+    // Text rows pass the raw string, empty included.
+    let mut sink: Vec<u8> = Vec::new();
+    let mut pending = std::collections::HashSet::new();
+    let outcome = crate::emit_settings_patch(&mut sink, &mut pending, "refinementModel", false, "")
+        .expect("no io error");
+    assert!(outcome.is_none(), "an empty clear is legitimate: {outcome:?}");
+    let written = String::from_utf8(sink).unwrap();
+    let value: serde_json::Value = serde_json::from_str(written.trim()).unwrap();
+    assert_eq!(value["intent"]["patch"]["refinementModel"], "");
 }

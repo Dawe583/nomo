@@ -721,3 +721,29 @@ pub fn undo_intent(
         "idempotencyKey": idempotency_key,
     })))
 }
+
+/// settings.patch — the settings mutation intent. One intent covers both
+/// numeric limits and text selections; the server routes each key by
+/// registry membership. Naturally idempotent: the same patch converges, so
+/// the key only dedupes retries. Values pass unexamined here — type, range
+/// and shape are the server's domain validation, and a client that guessed
+/// them would duplicate the registry with worse error messages.
+pub fn settings_patch_intent(
+    patch: &serde_json::Map<String, serde_json::Value>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if patch.is_empty() || patch.len() > 64 || !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    if patch
+        .keys()
+        .any(|key| key.trim().is_empty() || key.len() > 80)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "settings.patch",
+        "patch": patch,
+        "idempotencyKey": idempotency_key,
+    })))
+}

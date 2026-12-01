@@ -2,9 +2,13 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../../ledger/src/canonical.ts";
 import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
+  HARNESS_SETTINGS,
   HARNESS_TEXT_SETTINGS,
   harnessSettingsView,
   harnessTextSettingsView,
+  harnessTextSettingRejection,
+  type HarnessSettingKey,
+  type HarnessTextSettingKey,
 } from "./harness-settings.ts";
 import type { SessionView } from "./index.ts";
 import {
@@ -154,6 +158,16 @@ export type TuiTransportWorkbench = {
     operationId: string,
     operator?: "web-operator" | "tui-operator",
   ): Promise<unknown>;
+  /** Numeric harness limit patch. The workbench validates keys and CLAMPS
+   * values silently — the transport therefore validates ranges against the
+   * HARNESS_SETTINGS spec itself before calling, so out-of-range input is
+   * rejected rather than clamped into a different value than the operator
+   * typed. Absent on a workbench that cannot mutate harness state. */
+  patchHarnessSettings?(body: Record<string, unknown>): unknown;
+  /** Text selection patch (currently refinementModel). Validates strictly —
+   * empty string is the honest unset selection, never a rejection. Absent
+   * under the same rule as patchHarnessSettings. */
+  patchHarnessTextSettings?(body: Record<string, unknown>): unknown;
 };
 
 export type TuiTransportServerOptions = {
@@ -1346,6 +1360,82 @@ export function createTuiTransportServer(
             intent.idempotencyKey,
           );
         await execution;
+        publish();
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+      if (intent.type === "settings.patch") {
+        if (
+          typeof app.patchHarnessSettings !== "function" ||
+          typeof app.patchHarnessTextSettings !== "function"
+        )
+          throw new Error(
+            "this workbench cannot mutate harness settings — no mutation path exists to execute honestly",
+          );
+        // Validation is fully upfront so the patch applies atomically: a
+        // mixed patch never half-applies. The transport validates ranges
+        // itself because patchHarnessSettings CLAMPS silently — the wire
+        // contract is that out-of-range input is rejected with the bounds
+        // named, never clamped into a different value than the operator
+        // typed.
+        const numericEntries: [string, number][] = [];
+        const textEntries: [string, string][] = [];
+        for (const [key, value] of Object.entries(intent.patch)) {
+          if (key === "permissionMode")
+            throw new Error(
+              "permissionMode is server-controlled authority, not a preference — the wire is not a path around that",
+            );
+          if (Object.hasOwn(HARNESS_SETTINGS, key)) {
+            const spec = HARNESS_SETTINGS[key as HarnessSettingKey];
+            if (typeof value !== "number" || !Number.isFinite(value))
+              throw new Error(
+                `Invalid ${key}: expected a finite number, got ${typeof value === "string" ? JSON.stringify(value) : typeof value}.`,
+              );
+            if (value < spec.min || value > spec.max)
+              throw new Error(
+                `${key} must be between ${spec.min} and ${spec.max}; got ${value} — nothing applied.`,
+              );
+            if (spec.precision === undefined && !Number.isInteger(value))
+              throw new Error(
+                `Invalid ${key}: ${spec.label} is an integer limit between ${spec.min} and ${spec.max}; got ${value}.`,
+              );
+            if (spec.precision !== undefined) {
+              const factor = 10 ** spec.precision;
+              if (Math.round(value * factor) / factor !== value)
+                throw new Error(
+                  `Invalid ${key}: ${spec.label} carries at most ${spec.precision} decimal places between ${spec.min} and ${spec.max}; got ${value}.`,
+                );
+            }
+            numericEntries.push([key, value]);
+            continue;
+          }
+          if (Object.hasOwn(HARNESS_TEXT_SETTINGS, key)) {
+            const rejection = harnessTextSettingRejection(
+              key as HarnessTextSettingKey,
+              value,
+            );
+            if (rejection) throw new Error(rejection);
+            textEntries.push([key, value as string]);
+            continue;
+          }
+          throw new Error(
+            `Unknown harness setting ${key}. Known numeric: ${Object.keys(HARNESS_SETTINGS).sort().join(", ")}. Known selections: ${Object.keys(HARNESS_TEXT_SETTINGS).sort().join(", ")}.`,
+          );
+        }
+        // Naturally idempotent and synchronous: applying the same patch
+        // twice converges to the same resolved state, so the intent key
+        // needs no execution cache — the republished panel echoing the
+        // resolved value is the honesty loop closing.
+        if (numericEntries.length)
+          app.patchHarnessSettings(Object.fromEntries(numericEntries));
+        if (textEntries.length)
+          app.patchHarnessTextSettings(Object.fromEntries(textEntries));
+        // Audit note: persist() inside both patch paths ends in
+        // notifyStateListeners(), so the reactive publish fires on a
+        // microtask — but the explicit publish here is synchronous-order
+        // insurance exactly like executeUndo, and the comparison-based
+        // republish discipline makes the duplicate a no-op when nothing
+        // further changed.
         publish();
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;

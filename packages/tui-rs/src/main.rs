@@ -32,9 +32,11 @@
 //!                   operation, and the confirmation overlay's y applies it
 //!                   — the server re-verifies the preview digest before
 //!                   anything mutates
-//!   S               settings panel — harness run limits and selections,
-//!                   read-only; workbench-scoped, survives session switches.
-//!                   Uppercase because lowercase s stops the active run
+//!   S               settings panel — harness run limits and selections with
+//!                   a j/k row cursor; e opens the edit prompt pre-filled
+//!                   with the current value, Enter sends settings.patch.
+//!                   Workbench-scoped, survives session switches. Uppercase
+//!                   because lowercase s stops the active run
 //!   /               search the retained transcript window; Enter runs it,
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
@@ -72,7 +74,9 @@
 //!   /documents    documents overlay (same surface as the D key)
 //!   /undo         documents overlay plus guidance — select an operation
 //!                 with j/k, then u for its undo preview
-//!   /settings     settings overlay (same surface as the S key)
+//!   /settings     settings overlay, or /settings key value to write a
+//!                 setting directly — the server validates against the
+//!                 registry ranges, never a clamp
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -133,13 +137,13 @@ use std::time::Duration;
 use protocol::{
     approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
     prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
-    transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
+    transcript_page_intent, undo_intent, undo_preview_intent, settings_patch_intent, ServerLine,
 };
 use render::{
     anchored_scroll, approval_row, body_budget, draw_lines,
     help_rows, history_active, history_down, history_up, overlay_approvals_panel,
     overlay_detail_panel, overlay_help_panel, overlay_palette_panel, overlay_session_panel,
-    overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    overlay_settings_edit, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
     FrameOptions, line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel,
     SessionPicker, UndoConfirmation,
 };
@@ -237,6 +241,53 @@ impl Drop for TerminalGuard {
                 LeaveAlternateScreen
             );
         }
+    }
+}
+
+/// Emit one settings patch intent: one key, the raw value converted to
+/// number for numeric rows or passed as string for selections. Numeric
+/// conversion failure is honest client-side: nothing sent, None returned
+/// so the caller can name the problem. The idempotency key is registered
+/// in-flight so the outcome correlates to a notice.
+fn emit_settings_patch(
+    out: &mut impl Write,
+    pending: &mut std::collections::HashSet<String>,
+    key: &str,
+    numeric: bool,
+    raw: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let mut patch = serde_json::Map::new();
+    if numeric {
+        let value: f64 = match raw.trim().parse() {
+            Ok(value) => value,
+            Err(_) => return Ok(Some(format!("{raw} is not a number — nothing sent"))),
+        };
+        if !value.is_finite() {
+            return Ok(Some(format!("{raw} is not a finite number — nothing sent")));
+        }
+        // Integer-valued input rides as an integer literal: 8192.0 IS 8192,
+        // and the canonical form keeps the wire honest to what the operator
+        // typed. Non-integral values keep their exact float.
+        let json_value = if value.fract() == 0.0 && value.abs() < 9.007_199_254_740_992e15 {
+            serde_json::Value::from(value as i64)
+        } else {
+            serde_json::Value::from(value)
+        };
+        patch.insert(key.to_string(), json_value);
+    } else {
+        patch.insert(key.to_string(), serde_json::Value::String(raw.to_string()));
+    }
+    let key_out = next_idempotency_key();
+    let line = settings_patch_intent(&patch, &key_out);
+    match line {
+        Some(line) => {
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            pending.insert(key_out);
+            Ok(None)
+        }
+        None => Ok(Some("the patch intent would not validate — nothing sent".to_string())),
     }
 }
 
@@ -424,6 +475,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // closes it nor resets its scroll. `S` opens (lowercase s stops the
     // active run), Esc or `S` closes.
     let mut settings_panel_scroll: Option<usize> = None;
+    // The unified settings row cursor: numeric limits first, then
+    // selections — the order settings_row_infos returns. j/k move it with
+    // scroll-follow, e opens the edit prompt; scroll keys still scroll.
+    // Workbench-scoped like the panel itself: no session-change reset.
+    let mut settings_selected: Option<usize> = None;
+    // The settings edit prompt: (row key, label, numeric flag, composer).
+    // The composer is pre-filled with the current value — the shared line
+    // editor, never a parallel input.
+    let mut settings_edit: Option<(String, String, bool, Composer)> = None;
+    // In-flight settings.patch idempotency keys: the rejection notice is
+    // correlated through them. A set rather than a single slot because
+    // /settings can send while an edit prompt patch is already away.
+    let mut settings_patches_pending: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     // Fresh-start flag armed by /new or /clear: the next plain prompt
     // creates a new session instead of submitting to the current one.
     let mut fresh_start_armed = false;
@@ -513,6 +578,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     "undo completed and signed — history is preserved".to_string(),
                                 );
                             }
+                            if settings_patches_pending.remove(key.as_str()) {
+                                // The applied state echoes through the
+                                // republished settings panel — the operator
+                                // sees what the harness actually resolved,
+                                // which is the honesty loop closing.
+                                notice = Some(
+                                    "settings patch applied — the panel echoes the resolved value"
+                                        .to_string(),
+                                );
+                            }
                         }
                         protocol::ServerEvent::IntentRejected {
                             idempotency_key,
@@ -532,6 +607,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 undo_overlay = None;
                                 undo_accept_key = None;
                                 notice = Some(format!("undo refused: {message}"));
+                            }
+                            if let Some(key) = idempotency_key.as_deref() {
+                                if settings_patches_pending.remove(key) {
+                                    // The validation message is the server
+                                    // truth — bounds and key names included.
+                                    notice = Some(format!("settings patch refused: {message}"));
+                                }
                             }
                         }
                         _ => {}
@@ -574,7 +656,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || detail_panel.is_some()
                 || search_input.is_some()
                 || composer.is_some()
-                || undo_overlay.is_some();
+                || undo_overlay.is_some()
+                || settings_edit.is_some();
             if !project_panel_open && !anything_open && !project_dismissed.contains(&offer.root) {
                 project_panel_open = true;
                 redraw = true;
@@ -753,7 +836,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(settings_at) = settings_panel_scroll {
-                let content = slash::settings_panel_lines(&app);
+                let count = slash::settings_row_infos(&app).len();
+                let effective = if count == 0 {
+                    None
+                } else {
+                    Some(settings_selected.unwrap_or(0).min(count - 1))
+                };
+                let (content, _) = slash::settings_panel_render(&app, effective);
                 render::overlay_settings_panel(
                     &mut lines,
                     size.0 as usize,
@@ -794,6 +883,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     panel,
                     &session_rows,
+                    &symbols,
+                );
+            }
+            if let Some((row_key, label, numeric, buffer)) = settings_edit.as_ref() {
+                overlay_settings_edit(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    label,
+                    row_key,
+                    *numeric,
+                    buffer,
                     &symbols,
                 );
             }
@@ -1058,24 +1159,170 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // it — same semantics as the usage panel.
         // The settings panel captures every key while it is open.
         // Workbench-scoped: no session-change reset.
-        if let Some(at) = settings_panel_scroll.as_mut() {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('S') => settings_panel_scroll = None,
-                KeyCode::Up => {
-                    *at = at.saturating_sub(1);
+        // The settings edit prompt captures every key while it is open: it
+        // is a Composer — the shared line editor, same mechanics as the
+        // prompt composer. Enter emits the patch and closes, Esc cancels.
+        if settings_edit.is_some() {
+            enum EditKey {
+                Apply,
+                Cancel,
+                Ignored,
+            }
+            let action = match key.code {
+                KeyCode::Enter => EditKey::Apply,
+                KeyCode::Esc => EditKey::Cancel,
+                KeyCode::Backspace => {
+                    settings_edit.as_mut().expect("checked").3.backspace();
+                    EditKey::Ignored
                 }
-                KeyCode::Down => {
+                KeyCode::Delete => {
+                    settings_edit.as_mut().expect("checked").3.delete();
+                    EditKey::Ignored
+                }
+                KeyCode::Left => {
+                    settings_edit.as_mut().expect("checked").3.left();
+                    EditKey::Ignored
+                }
+                KeyCode::Right => {
+                    settings_edit.as_mut().expect("checked").3.right();
+                    EditKey::Ignored
+                }
+                KeyCode::Home => {
+                    settings_edit.as_mut().expect("checked").3.cursor = 0;
+                    EditKey::Ignored
+                }
+                KeyCode::End => {
+                    let buffer = &mut settings_edit.as_mut().expect("checked").3;
+                    buffer.cursor = buffer.text.len();
+                    EditKey::Ignored
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    settings_edit.as_mut().expect("checked").3.clear();
+                    EditKey::Ignored
+                }
+                KeyCode::Char(ch)
+                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                {
+                    settings_edit.as_mut().expect("checked").3.insert_char(ch);
+                    EditKey::Ignored
+                }
+                _ => EditKey::Ignored,
+            };
+            match action {
+                EditKey::Apply => {
+                    let (row_key, _label, numeric, buffer) =
+                        settings_edit.take().expect("checked");
+                    if numeric && buffer.text.trim().is_empty() {
+                        notice = Some("empty input is not a number — nothing sent".to_string());
+                    } else {
+                        match emit_settings_patch(
+                            &mut protocol_out,
+                            &mut settings_patches_pending,
+                            &row_key,
+                            numeric,
+                            buffer.text.trim(),
+                        ) {
+                            Ok(Some(problem)) => notice = Some(problem),
+                            Ok(None) => {
+                                notice = Some(format!("settings patch sent for {row_key}"))
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                EditKey::Cancel => {
+                    settings_edit = None;
+                    notice = Some("edit cancelled — nothing sent".to_string());
+                }
+                EditKey::Ignored => {}
+            }
+            redraw = true;
+            continue;
+        }
+        if settings_panel_scroll.is_some() {
+            // j/k move the unified row cursor with scroll-follow; Up/Down
+            // and PgUp/PgDn keep plain scrolling semantics. `e` opens the
+            // edit prompt pre-filled with the row's current value.
+            enum SettingsKey {
+                Close,
+                Scroll(isize),
+                Select(isize),
+                Edit,
+                Ignored,
+            }
+            let action = match key.code {
+                KeyCode::Esc | KeyCode::Char('S') => SettingsKey::Close,
+                KeyCode::Up => SettingsKey::Scroll(-1),
+                KeyCode::Down => SettingsKey::Scroll(1),
+                KeyCode::PageUp => SettingsKey::Scroll(-8),
+                KeyCode::PageDown => SettingsKey::Scroll(8),
+                KeyCode::Char('j') => SettingsKey::Select(1),
+                KeyCode::Char('k') => SettingsKey::Select(-1),
+                KeyCode::Char('e') => SettingsKey::Edit,
+                _ => SettingsKey::Ignored,
+            };
+            let row_count = slash::settings_row_infos(&app).len();
+            match action {
+                SettingsKey::Close => {
+                    settings_panel_scroll = None;
+                    settings_selected = None;
+                }
+                SettingsKey::Scroll(delta) => {
                     let rows = slash::settings_panel_lines(&app).len();
-                    *at = (*at + 1).min(rows.saturating_sub(1));
+                    let at = settings_panel_scroll.as_mut().expect("checked");
+                    if delta < 0 {
+                        *at = at.saturating_sub((-delta) as usize);
+                    } else {
+                        *at = (*at + delta as usize).min(rows.saturating_sub(1));
+                    }
                 }
-                KeyCode::PageUp => {
-                    *at = at.saturating_sub(8);
+                SettingsKey::Select(delta) => {
+                    if row_count > 0 {
+                        let current = settings_selected.unwrap_or(0).min(row_count - 1);
+                        let next = if delta < 0 {
+                            current.saturating_sub((-delta) as usize)
+                        } else {
+                            (current + delta as usize).min(row_count - 1)
+                        };
+                        settings_selected = Some(next);
+                        let (_, row_lines) =
+                            slash::settings_panel_render(&app, settings_selected);
+                        if let Some(start) = row_lines.get(next) {
+                            let visible =
+                                (size.1 as usize).saturating_sub(8).max(1);
+                            let at = settings_panel_scroll.as_mut().expect("checked");
+                            if *start < *at {
+                                *at = *start;
+                            } else if *start >= *at + visible {
+                                *at = start.saturating_sub(visible - 1);
+                            }
+                        }
+                    }
                 }
-                KeyCode::PageDown => {
-                    let rows = slash::settings_panel_lines(&app).len();
-                    *at = (*at + 8).min(rows.saturating_sub(1));
+                SettingsKey::Edit => {
+                    if row_count == 0 {
+                        notice = Some(
+                            "no settings rows to edit — the wire carries no settings".to_string(),
+                        );
+                    } else {
+                        let effective =
+                            settings_selected.unwrap_or(0).min(row_count - 1);
+                        let rows = slash::settings_row_infos(&app);
+                        if let Some(row) = rows.get(effective) {
+                            let mut buffer = Composer::new();
+                            // Pre-filled with the current value: the operator
+                            // edits what the harness resolved, never a blank.
+                            buffer.insert_str(&row.value);
+                            settings_edit = Some((
+                                row.key.clone(),
+                                row.label.clone(),
+                                row.numeric,
+                                buffer,
+                            ));
+                        }
+                    }
                 }
-                _ => {}
+                SettingsKey::Ignored => {}
             }
             redraw = true;
             continue;
@@ -1666,6 +1913,69 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         model_picker = None;
                                         project_panel_open = false;
                                         settings_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::PatchSettings { key, raw } => {
+                                        // TS parity: a direct patch without
+                                        // opening the panel. Key validation
+                                        // client-side when the rows ride the
+                                        // wire — an unknown key is a notice
+                                        // rather than a guaranteed rejection.
+                                        let rows = slash::settings_row_infos(&app);
+                                        let row = rows.iter().find(|row| row.key == key);
+                                        match row {
+                                            Some(row) => {
+                                                let numeric = row.numeric;
+                                                match emit_settings_patch(
+                                                    &mut protocol_out,
+                                                    &mut settings_patches_pending,
+                                                    &key,
+                                                    numeric,
+                                                    &raw,
+                                                ) {
+                                                    Ok(Some(problem)) => notice = Some(problem),
+                                                    Ok(None) => {
+                                                        notice = Some(format!(
+                                                            "settings patch sent for {key}"
+                                                        ))
+                                                    }
+                                                    Err(error) => return Err(error),
+                                                }
+                                            }
+                                            None if app.settings_panel.is_some() => {
+                                                let known: Vec<&str> = rows
+                                                    .iter()
+                                                    .map(|row| row.key.as_str())
+                                                    .collect();
+                                                notice = Some(format!(
+                                                    "unknown setting {key} — the wire carries: {}",
+                                                    known.join(", ")
+                                                ));
+                                            }
+                                            None => {
+                                                // No settings surface yet:
+                                                // the server is the single
+                                                // authority — the value type
+                                                // is the parse's best honest
+                                                // guess and the registry
+                                                // rejects a mismatch with its
+                                                // own message.
+                                                match emit_settings_patch(
+                                                    &mut protocol_out,
+                                                    &mut settings_patches_pending,
+                                                    &key,
+                                                    raw.parse::<f64>().is_ok(),
+                                                    &raw,
+                                                ) {
+                                                    Ok(Some(problem)) => notice = Some(problem),
+                                                    Ok(None) => {
+                                                        notice = Some(format!(
+                                                            "settings patch sent for {key}"
+                                                        ))
+                                                    }
+                                                    Err(error) => return Err(error),
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

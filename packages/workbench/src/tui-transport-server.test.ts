@@ -1718,3 +1718,330 @@ test("undo retries with one idempotency key apply exactly once", async (t) => {
     "the operation log is exactly two writes plus one undo",
   );
 });
+
+// --- r23b settings writes over the wire --------------------------------------
+// The second mutation wave: numeric and text harness settings ride one
+// intent, validated atomically server-side. The transport validates ranges
+// against the HARNESS_SETTINGS spec itself because patchHarnessSettings
+// clamps silently — out-of-range input must never become a different value
+// than the operator typed.
+
+const settingsFixture = async (
+  t: Parameters<typeof isolatedWorkbench>[0],
+) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("settings patch seed");
+  });
+  const session = await fixture.app.start("settings patch session", "fixture");
+  await fixture.app.settled();
+  return { fixture, session };
+};
+
+const patchOutcome = async (
+  peer: Harness,
+  patch: Record<string, unknown>,
+  key: string,
+) => {
+  peer.intent({ type: "settings.patch", patch, idempotencyKey: key });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted")
+        .concat(eventsOf(peer.envelopes, "intent.rejected"))
+        .some(
+          (envelope) =>
+            (envelope.event.type === "intent.accepted" ||
+              envelope.event.type === "intent.rejected") &&
+            envelope.event.idempotencyKey === key,
+        ),
+    `the outcome for ${key}`,
+  );
+  const accepted = eventsOf(peer.envelopes, "intent.accepted").some(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === key,
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.idempotencyKey === key,
+    )
+    .at(-1);
+  return {
+    accepted,
+    message:
+      rejection?.event.type === "intent.rejected"
+        ? rejection.event.error.message
+        : undefined,
+  };
+};
+
+const settingsSnapshotRows = (peer: Harness) =>
+  eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.settings !== undefined,
+    )
+    .map((envelope) =>
+      envelope.event.type === "snapshot" ? envelope.event.snapshot.settings! : undefined,
+    )
+    .at(-1);
+
+test("a valid numeric patch is accepted and the republished snapshot echoes changed state", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await patchOutcome(
+    peer,
+    { maxOutputTokens: 8192 },
+    "settings-patch-valid01",
+  );
+  assert.equal(outcome.accepted, true, `accepted: ${outcome.message}`);
+  assert.equal(
+    fixture.app.harnessSettings().maxOutputTokens,
+    8192,
+    "the resolved value really changed",
+  );
+
+  // The honesty echo: a snapshot published after the patch carries the new
+  // value with changed:true against the compiled default. This is the
+  // propagation the operator reads — not just the mutated state.
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings?.numeric.some(
+            (row) =>
+              row.key === "maxOutputTokens" &&
+              row.value === 8192 &&
+              row.changed === true,
+          ),
+      ),
+    "a republished snapshot echoing the applied value",
+  );
+  const rows = settingsSnapshotRows(peer);
+  const echo = rows?.numeric.find((row) => row.key === "maxOutputTokens")!;
+  assert.equal(echo.value, 8192);
+  assert.equal(echo.default, 4096, "the compiled default still rides");
+  assert.equal(echo.changed, true);
+});
+
+test("out-of-range numeric patches reject naming min and max, state unchanged", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // maxOutputTokens bounds: 256–32768. Above the max.
+  const high = await patchOutcome(
+    peer,
+    { maxOutputTokens: 65536 },
+    "settings-patch-high001",
+  );
+  assert.equal(high.accepted, false, "out-of-range high is rejected");
+  assert.match(
+    high.message ?? "",
+    /must be between 256 and 32768; got 65536/,
+    `the rejection names both bounds and the typed value: ${high.message}`,
+  );
+  assert.equal(
+    fixture.app.harnessSettings().maxOutputTokens,
+    4096,
+    "no silent clamp — the default stands untouched",
+  );
+
+  // Below the min.
+  const low = await patchOutcome(
+    peer,
+    { maxTurns: 0 },
+    "settings-patch-low0001",
+  );
+  assert.equal(low.accepted, false);
+  assert.match(
+    low.message ?? "",
+    /must be between 1 and 20; got 0/,
+    `the rejection names the maxTurns bounds: ${low.message}`,
+  );
+  assert.equal(fixture.app.harnessSettings().maxTurns, 20);
+
+  // Non-integer input for an integer limit is rejected rather than rounded
+  // into a different value.
+  const fractional = await patchOutcome(
+    peer,
+    { maxTurns: 12.5 },
+    "settings-patch-frac001",
+  );
+  assert.equal(fractional.accepted, false);
+  assert.match(
+    fractional.message ?? "",
+    /integer limit between 1 and 20/,
+    `the rejection names the integer rule: ${fractional.message}`,
+  );
+  assert.equal(fixture.app.harnessSettings().maxTurns, 20);
+});
+
+test("unknown keys reject atomically — no partial application of mixed patches", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // One valid key plus one misspelled key: the valid half must not apply.
+  const outcome = await patchOutcome(
+    peer,
+    { maxOutputTokens: 8192, maxOutputTokenss: 8192 },
+    "settings-patch-mixed01",
+  );
+  assert.equal(outcome.accepted, false, "the mixed patch rejects wholesale");
+  assert.match(
+    outcome.message ?? "",
+    /Unknown harness setting maxOutputTokenss/,
+    `the unknown key is named: ${outcome.message}`,
+  );
+  assert.equal(
+    fixture.app.harnessSettings().maxOutputTokens,
+    4096,
+    "the valid half never applied — atomicity holds",
+  );
+});
+
+test("permissionMode is rejected explicitly — the wire is not a path around authority", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await patchOutcome(
+    peer,
+    { permissionMode: "normal" },
+    "settings-patch-auth001",
+  );
+  assert.equal(outcome.accepted, false, "permissionMode never applies");
+  assert.match(
+    outcome.message ?? "",
+    /server-controlled authority, not a preference/,
+    `the rejection names the authority boundary: ${outcome.message}`,
+  );
+
+  // Even mixed with a valid key: atomicity means nothing applies.
+  const mixed = await patchOutcome(
+    peer,
+    { permissionMode: 1, maxOutputTokens: 8192 },
+    "settings-patch-auth002",
+  );
+  assert.equal(mixed.accepted, false);
+  assert.equal(fixture.app.harnessSettings().maxOutputTokens, 4096);
+});
+
+test("text selection patches apply and empty string clears to the unset default honestly", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const set = await patchOutcome(
+    peer,
+    { refinementModel: "fixture-model" },
+    "settings-patch-text001",
+  );
+  assert.equal(set.accepted, true, `accepted: ${set.message}`);
+  assert.equal(fixture.app.harnessTextSettings().refinementModel, "fixture-model");
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings?.text.some(
+            (row) =>
+              row.key === "refinementModel" &&
+              row.value === "fixture-model" &&
+              row.changed === true,
+          ),
+      ),
+    "the republished echo carries the selection",
+  );
+
+  // Empty string is the honest unset selection per the registry semantics
+  // (harnessTextSettingRejection returns null for "") — never a rejection.
+  const cleared = await patchOutcome(
+    peer,
+    { refinementModel: "" },
+    "settings-patch-clear01",
+  );
+  assert.equal(cleared.accepted, true, `clearing is accepted: ${cleared.message}`);
+  assert.equal(fixture.app.harnessTextSettings().refinementModel, "");
+
+  // Shape violations reject with the validator's own message.
+  const invalid = await patchOutcome(
+    peer,
+    { refinementModel: "has spaces in it" },
+    "settings-patch-shape01",
+  );
+  assert.equal(invalid.accepted, false);
+  assert.match(
+    invalid.message ?? "",
+    /may hold letters, digits/,
+    `the shape rejection names the rule: ${invalid.message}`,
+  );
+  // Overlong ids reject with the length rule.
+  const tooLong = await patchOutcome(
+    peer,
+    { refinementModel: "x".repeat(200) },
+    "settings-patch-long001",
+  );
+  assert.equal(tooLong.accepted, false);
+  assert.match(tooLong.message ?? "", /at most 128 characters/);
+
+  // A mixed numeric+text patch applies atomically in one intent.
+  const both = await patchOutcome(
+    peer,
+    { maxOutputTokens: 1024, refinementModel: "fixture-model" },
+    "settings-patch-both001",
+  );
+  assert.equal(both.accepted, true, `mixed patch accepted: ${both.message}`);
+  assert.equal(fixture.app.harnessSettings().maxOutputTokens, 1024);
+  assert.equal(fixture.app.harnessTextSettings().refinementModel, "fixture-model");
+
+  // Natural idempotency: the same patch converges — reapplication is the
+  // same resolved state, accepted again.
+  const again = await patchOutcome(
+    peer,
+    { maxOutputTokens: 1024, refinementModel: "fixture-model" },
+    "settings-patch-both002",
+  );
+  assert.equal(again.accepted, true);
+  assert.equal(fixture.app.harnessSettings().maxOutputTokens, 1024);
+});
+
+test("a workbench without settings mutation access rejects honestly", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const blind = {
+    start: fixture.app.start.bind(fixture.app),
+    send: fixture.app.send.bind(fixture.app),
+    stopRun: fixture.app.stopRun.bind(fixture.app),
+    decide: fixture.app.decide.bind(fixture.app),
+    allViews: fixture.app.allViews.bind(fixture.app),
+    approvals: fixture.app.approvals.bind(fixture.app),
+    subscribe: fixture.app.subscribe.bind(fixture.app),
+    confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
+  };
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const outcome = await patchOutcome(
+    peer,
+    { maxOutputTokens: 8192 },
+    "settings-patch-blind01",
+  );
+  assert.equal(outcome.accepted, false);
+  assert.match(
+    outcome.message ?? "",
+    /cannot mutate harness settings/,
+    `the absence is honest: ${outcome.message}`,
+  );
+});

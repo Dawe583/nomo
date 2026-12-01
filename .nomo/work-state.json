@@ -8388,6 +8388,53 @@
     "PTY python3 /tmp/nomo-r18-pty/r23a_verify.py production chain: 33/33 PASS, and identical count in the repo copy scripts/rust-tui-pty/r23a_verify.py \u2014 seeded writes through real editDocument, D panel with selection cursor, superseded-write preview refuses with server reason (no dead-end overlay), u/y applies: undo row grows the log, undoes targets the newest write, after-content restored to seeded write one, workspace truth reports kept; acceptance notice; republished panel carries undo row and kept marking; undo row itself refuses 'cannot themselves be undone' with no overlay and no mutation; Esc cancel mutates nothing; /undo opens documents with guidance; q exits rc 0; alternate screen restored.",
     "graph-check exit 0. Honest limits: (1) the drift-rejection wire path is transport-test verified but not triggerable in the single-client PTY chain \u2014 the client wires no other workspace mutation, so nothing can drift a confirmed preview; server-side coverage is exact. (2) Esc during in-flight undo is a no-op by design \u2014 a signed mutation never cancels. (3) The undo-preview-result event carries no correlation key; the client enforces single-flight. (4) LEFT FOR PARENT: RUST_PALETTE in packages/cli/src/tui/rust-frontend.ts needs a /undo entry (file outside wave ownership)."
    ]
+  },
+  {
+   "id": "r23b-settings-writes-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Settings writes over the wire \u2014 the second mutation wave (R26): numeric limits and text selections ride one settings.patch intent, validated atomically server-side against the registry, never clamped silently.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r23b-brief.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r23b_verify.py"
+   ],
+   "actions": [
+    "settings.patch intent {patch, idempotencyKey} + closed wire validation",
+    "server routes keys by registry: HARNESS_SETTINGS numeric / HARNESS_TEXT_SETTINGS text / unknown rejects atomically",
+    "transport validates ranges against the HARNESS_SETTINGS spec FIRST because patchHarnessSettings clamps silently \u2014 out-of-range rejects naming min/max, integer rounding rejects naming the integer rule",
+    "permissionMode rejected explicitly with server-controlled authority wording, explicit test",
+    "settings_panel_render selection-aware with j/k unified cursor mirroring documents; e opens Composer-based edit prompt pre-filled with current value",
+    "/settings key value direct-write slash parsing with key validation client-side when rows ride the wire",
+    "integer-valued input emits integer wire literals; empty string clears text selections honestly"
+   ],
+   "acceptance": [
+    "pnpm exec tsc exit 0",
+    "node --test transport server green",
+    "cargo test --offline green",
+    "PTY r23b verify: panel republishes with changed echo, out-of-range rejection names bounds, Esc paths, q rc 0"
+   ],
+   "dependsOn": [
+    "r23a-undo-over-wire"
+   ],
+   "evidence": [
+    "tsc exit 0; node --test 30/30 pass 0 fail (6 new settings tests); cargo test 177/177 pass, 0 warnings (7 new settings tests); PTY r23b_verify.py 30/30 PASS both copies incl. q rc 0 and alternate-screen restore; graph-check exit 0.",
+    "Propagation audit (parent question): persist() at packages/workbench/src/index.ts line ~2017 DOES call notifyStateListeners() \u2014 two spaces indentation, inside the method, after storage.save. The claim that patchHarnessSettings never triggers republish is incorrect: persist() is called inside patchHarnessSettings and its tail notifies; the transport subscribe re-projects on the microtask-scheduled listener. Verified end-to-end by the test 'a valid numeric patch is accepted and the republished snapshot echoes changed state', which fails if the echo never arrives. executeSettingsPatch still calls publish() explicitly post-apply for synchronous ordering identical to executeUndo.",
+    "Honesty spine: the transport validates ranges itself because clampHarnessSetting inside patchHarnessSettings rounds/clamps silently (clamp min/max, round to precision) \u2014 a wire that accepted the clamped value would report a different number than the operator typed. Out-of-range input rejects with 'must be between {min} and {max}; got {value}'; integer rounding rejects with the integer-limit wording. permissionMode has its own refusal text because the generic unknown-key error would hide the authority boundary.",
+    "Idempotency: natural convergence \u2014 settings are last-write-wins key-value state, so a retried patch applies the same resolved state. No dedupe cache server-side; the idempotencyKey rides for wire discipline and rejection correlation client-side.",
+    "PTY discoveries: the settings panel captures keys while open, so /settings direct writes require closing it first (same discipline as /undo, documented in driver); the cursor row carries the panel border before the cursor glyph; footer guidance rows sit below the scroll fold at 120x40 and require paging to verify."
+   ],
+   "updatedAt": "2026-12-01T23:59:00Z"
   }
  ]
 }
