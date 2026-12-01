@@ -403,6 +403,10 @@ export type TuiServerEvent =
   | {
       readonly type: "workspace.recovery-status-result";
       readonly result: TuiRecoveryStatus;
+    }
+  | {
+      readonly type: "session.branched";
+      readonly result: TuiBranchResult;
     };
 
 export type TuiProtocolMessage = {
@@ -492,6 +496,12 @@ export type TuiIntent =
       readonly type: "workspace.recovery-status";
       readonly sessionId: string;
       readonly jobId: string;
+    }
+  | {
+      readonly type: "session.branch";
+      readonly sessionId: string;
+      readonly seq?: number;
+      readonly idempotencyKey: string;
     }
   | {
       readonly type: "session.export";
@@ -602,6 +612,15 @@ export type TuiRecoveryStatus = {
  readonly outcomes?: readonly unknown[];
  readonly residuals?: readonly unknown[];
  readonly detailJson: string;
+};
+
+/** The branch outcome: parent and child identities. The child session
+ * itself arrives through the normal snapshot republish — this event carries
+ * only the correlation the operator's client needs to follow it. */
+export type TuiBranchResult = {
+ readonly parentId: string;
+ readonly childId: string;
+ readonly seq: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -843,6 +862,21 @@ export function parseTuiIntent(
     const sessionId = text(value.sessionId, "sessionId", 160),
       jobId = text(value.jobId, "jobId", 160);
     return { type: "workspace.recovery-status", sessionId, jobId };
+  }
+  if (value.type === "session.branch") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      key = idempotencyKey(value.idempotencyKey);
+    if (value.seq !== undefined) {
+      if (typeof value.seq !== "number" || !Number.isSafeInteger(value.seq) || value.seq < 1)
+        invalid("seq must be a positive integer");
+      return {
+        type: "session.branch",
+        sessionId,
+        seq: value.seq,
+        idempotencyKey: key,
+      };
+    }
+    return { type: "session.branch", sessionId, idempotencyKey: key };
   }
   if (value.type === "session.export") {
     const sessionId = text(value.sessionId, "sessionId", 160);
@@ -1381,6 +1415,13 @@ function wireServerEvent(event: Record<string, unknown>): void {
     if (result.shape !== "plan" && result.shape !== "result")
       invalidProtocolMessage("event.result.shape is not plan or result");
     wireText(result.detailJson, "event.result.detailJson", 262144);
+    return;
+  }
+  if (type === "session.branched") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.parentId, "event.result.parentId", 160);
+    wireText(result.childId, "event.result.childId", 160);
+    wireInteger(result.seq, "event.result.seq", 1);
     return;
   }
   if (type === "session.export-result") {

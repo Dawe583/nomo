@@ -8631,6 +8631,46 @@
     "r25-export-over-wire"
    ],
    "updatedAt": "2026-12-01T20:42:58.499208"
+  },
+  {
+   "id": "r28-conversation-surfaces-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Conversation surfaces: client-side prompt queue with TS semantics exactly, /resume /open aliases, session.branch wire mutation with workbench-native idempotency.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r28-conversation-brief.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r28_verify.py"
+   ],
+   "actions": [
+    "client-side prompt queue: one max, TS refusal wording verbatim, 32000-cap, auto-dispatch with FRESH key on idle transition, Ctrl+Q queue / Alt+Up restore bindings mirroring TS",
+    "/queue detail surface + /cancel discards with TS wording; no /queue resume needed \u2014 rust has no recovery-paused queue state",
+    "/resume /open reversed-rows numeric or exact-id selection (TS rows semantics exactly)",
+    "session.branch wire intent + session.branched event; server default-seq resolution mirroring TS; idempotency passed through to the workbench's own key+payload dedupe"
+   ],
+   "acceptance": [
+    "tsc exit 0 (direct); node --test 53/53 (2 new branch tests incl. retry-returns-same-child)",
+    "cargo test 198/198, 0 warnings (5 new)",
+    "PTY r28_verify.py PASS 15 checks; r23a/r27 regression PASS same sweep"
+   ],
+   "evidence": [
+    "TS queue semantics audited to source: queueFollowUpPrompt REFUSES a second (no replace), queue is global not session-scoped, dispatch re-queues on failure, /cancel is the documented discard",
+    "workbench branch dedupes by (idempotencyKey, payload) through this.request \u2014 verified in source; transport adds nothing because anything added would diverge from the domain"
+   ],
+   "dependsOn": [
+    "r27-rewind-recovery-over-wire"
+   ],
+   "updatedAt": "2026-12-01T20:55:42.358384"
   }
  ]
 }

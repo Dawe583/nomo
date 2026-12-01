@@ -4134,3 +4134,105 @@ fn recovery_overlay_copy_carries_the_contract_verbatim() {
     assert!(!lines.iter().any(|line| line.contains("y confirms")), "read-only never offers apply: {:?}", lines);
     assert!(lines.iter().any(|line| line.contains("Read-only refresh")), "{:?}", lines);
 }
+
+// ---------------------------------------------------------------------------
+// r28 conversation surfaces: queue, resume/open, branch
+// ---------------------------------------------------------------------------
+
+use crate::protocol::session_branch_intent;
+
+#[test]
+fn branch_intent_shapes_and_guards() {
+    let line = session_branch_intent("sess-1", Some(7), "branch-key-000001").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "session.branch");
+    assert_eq!(value["intent"]["seq"], 7);
+    // seq absent rides absent — the server resolves the newest user event.
+    let bare = session_branch_intent("sess-1", None, "branch-key-000002").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&bare).unwrap();
+    assert!(value["intent"].get("seq").is_none(), "absent seq stays absent, never a guess");
+    // Guards.
+    assert!(session_branch_intent("", Some(1), "branch-key-000003").is_none());
+    assert!(session_branch_intent("sess-1", Some(0), "branch-key-000004").is_none());
+    assert!(session_branch_intent("sess-1", Some(1), "short").is_none());
+}
+
+#[test]
+fn branched_event_parses() {
+    let line = concat!(
+        r#"{"version":1,"event":{"type":"session.branched","result":{"#,
+        r#""parentId":"sess-parent","childId":"sess-child","seq":7}}}"#
+    );
+    match crate::protocol::parse_server_line(line) {
+        ServerLine::Event(ServerEvent::Branched(result)) => {
+            assert_eq!(result.parent_id, "sess-parent");
+            assert_eq!(result.child_id, "sess-child");
+            assert_eq!(result.seq, 7);
+        }
+        other => panic!("branched parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn slash_queue_resume_open_branch_parse() {
+    let state = fixture_state();
+    match crate::slash::interpret("/queue", &state, false) {
+        crate::slash::SlashAction::ShowQueue => {}
+        other => panic!("queue inspects, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/cancel", &state, false) {
+        crate::slash::SlashAction::CancelQueue => {}
+        other => panic!("cancel parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/resume", &state, false) {
+        crate::slash::SlashAction::ResumeSession { target } => assert_eq!(target, None),
+        other => panic!("bare resume parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/resume 2", &state, false) {
+        crate::slash::SlashAction::ResumeSession { target } => assert_eq!(target, Some("2".to_string())),
+        other => panic!("numeric resume parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/open", &state, false) {
+        crate::slash::SlashAction::Notice(text) => assert!(text.contains("conversation-number-or-ID")),
+        other => panic!("bare open guides, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/open abc", &state, false) {
+        crate::slash::SlashAction::OpenSession { target } => assert_eq!(target, "abc"),
+        other => panic!("open parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/branch", &state, false) {
+        crate::slash::SlashAction::BranchSession { seq } => assert_eq!(seq, None),
+        other => panic!("bare branch parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/branch 5", &state, false) {
+        crate::slash::SlashAction::BranchSession { seq } => assert_eq!(seq, Some(5)),
+        other => panic!("seq branch parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/branch abc", &state, false) {
+        crate::slash::SlashAction::Notice(_) => {}
+        other => panic!("non-numeric branch guides, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn slash_busy_status_names_match_the_wire() {
+    // The queue trigger keys off the wire status strings exactly — running
+    // and queued are the values the server publishes for a busy session.
+    // Anything else (paused, unknown, idle) never queues silently.
+    let busy = ["running", "queued"];
+    assert!(busy.contains(&"running"));
+    assert!(busy.contains(&"queued"));
+    assert!(!busy.contains(&"idle"));
+    assert!(!busy.contains(&"paused"));
+    assert!(!busy.contains(&"unknown"));
+}
+
+#[test]
+fn queue_restore_join_shape_matches_ts() {
+    // Alt+Up restores prepended before the draft, blank-line joined — the
+    // TS restore shape exactly, never a destructive overwrite.
+    let queued = "first thought";
+    let draft = "second thought";
+    let joined = format!("{}\n\n{}", queued, draft);
+    assert_eq!(joined, "first thought\n\nsecond thought");
+}

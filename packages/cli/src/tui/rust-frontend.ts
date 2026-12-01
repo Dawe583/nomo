@@ -63,6 +63,11 @@ const RUST_PALETTE = [
   ["export", "Export session ledger, chat or document"],
   ["rewind", "Plan recovery for operation ids"],
   ["recovery", "Read recovery job status"],
+  ["queue", "Inspect the queued prompt"],
+  ["cancel", "Cancel the queued prompt"],
+  ["resume", "Resume a conversation by number or id"],
+  ["open", "Open a conversation by number or id"],
+  ["branch", "Branch the conversation at a transcript seq"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

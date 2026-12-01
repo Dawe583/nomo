@@ -418,6 +418,7 @@ pub enum ServerEvent {
     RecoveryPlanResult(WireRecoveryPlan),
     RecoveryOutcome(WireRecoveryOutcome),
     RecoveryStatusResult(WireRecoveryStatus),
+    Branched(WireBranchResult),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -541,7 +542,15 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             };
             ServerLine::Event(ServerEvent::ExportResult(result))
         }
-            "workspace.recovery-plan-result" => {
+            "session.branched" => {
+            let Ok(result) =
+                serde_json::from_value::<WireBranchResult>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::Branched(result))
+        }
+        "workspace.recovery-plan-result" => {
             let Ok(result) =
                 serde_json::from_value::<WireRecoveryPlan>(event["result"].clone())
             else {
@@ -1048,4 +1057,39 @@ pub fn recovery_status_intent(session_id: &str, job_id: &str) -> Option<String> 
         "sessionId": session_id,
         "jobId": job_id,
     })))
+}
+
+/// session.branch — deep-copies the conversation at a transcript seq with
+/// documents snapshotted. seq absent means the server resolves the newest
+/// user event, mirroring TS exactly. Idempotency is the workbench's own
+/// (key + payload) dedupe; the wire passes the key through untouched.
+pub fn session_branch_intent(
+    session_id: &str,
+    seq: Option<u64>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty() || session_id.len() > 160 || !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "session.branch",
+        "sessionId": session_id,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(seq) = seq {
+        if seq == 0 {
+            return None;
+        }
+        intent["seq"] = serde_json::Value::Number(seq.into());
+    }
+    Some(envelope(intent))
+}
+
+#[allow(dead_code)] // the wire carries it, the display reads what it needs
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireBranchResult {
+    pub parent_id: String,
+    pub child_id: String,
+    pub seq: u64,
 }

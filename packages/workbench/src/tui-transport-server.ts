@@ -154,6 +154,14 @@ export type TuiTransportWorkbench = {
     input: { readonly jobId: string; readonly selection: unknown },
   ): Promise<unknown>;
   recoveryJobStatus?(id: string, jobId: string): Promise<unknown>;
+  branch?(
+    id: string,
+    body: {
+      readonly seq: number;
+      readonly snapshotDocuments: boolean;
+      readonly idempotencyKey: string;
+    },
+  ): Promise<unknown>;
   applyRecoveryJob?(
     id: string,
     input: {
@@ -1829,6 +1837,42 @@ export function createTuiTransportServer(
           detailJson,
         },
       });
+      return;
+    }
+    if (intent.type === "session.branch") {
+      if (typeof app.branch !== "function")
+        throw new Error("this workbench cannot run branch mutations");
+      const parent = app.allViews().find((view) => view.id === intent.sessionId);
+      if (!parent) throw new Error(`unknown session ${intent.sessionId}`);
+      // Default seq mirrors TS exactly: the newest user event when the
+      // intent carries none. An absent transcript means there is nothing
+      // to branch from — the honest refusal, not a guess.
+      let seq = intent.seq;
+      if (seq === undefined) {
+        const newest = [...parent.events]
+          .reverse()
+          .find((event) => event.kind === "user");
+        if (!newest)
+          throw new Error("no user message to branch from");
+        seq = newest.seq;
+      }
+      // Idempotency is the workbench's own: branch keys by
+      // (idempotencyKey, payload) through this.request — a retried key with
+      // the same payload returns the SAME child without duplicating, a
+      // reused key with a different payload throws inside the domain. The
+      // transport adds nothing because adding anything would be looser or
+      // stricter than the truth.
+      const child = (await app.branch(intent.sessionId, {
+        seq,
+        snapshotDocuments: true,
+        idempotencyKey: intent.idempotencyKey,
+      })) as { id: string };
+      publish(); // the child joins the sessions list — R30 ordering
+      emit({
+        type: "session.branched",
+        result: { parentId: intent.sessionId, childId: child.id, seq },
+      });
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
       return;
     }
     if (intent.type === "settings.patch") {

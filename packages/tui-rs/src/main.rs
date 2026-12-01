@@ -540,6 +540,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut recovery_pending: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut recovery_notice_job: Option<String> = None;
+    // The client-side prompt queue — TS parity exactly: ONE queued prompt
+    // maximum, global (not session-scoped, matching the TS queuedPrompt),
+    // submitted automatically when the active session goes idle with a
+    // FRESH idempotency key. None means nothing queued; the wire is never
+    // shadowed — queuedPrompt/queuedImages are server-side TS state that
+    // does not apply to the rust client's own queue.
+    let mut queued_prompt: Option<String> = None;
+    // Branch flow: the key in flight, so the branched event can trigger the
+    // auto-switch mirroring TS's useSession(child).
+    let mut branch_pending: Option<String> = None;
     let mut compact_result_overlay: Option<crate::protocol::WireCompactResult> = None;
     // In-flight session.patch keys: the acceptance/rejection correlates the
     // rename/archive notices through them.
@@ -623,6 +633,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice — all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::Branched(result) => {
+                            if branch_pending.is_some() {
+                                branch_pending = None;
+                                // TS parity: the operator follows the branch
+                                // automatically — the select intent fires as
+                                // soon as the child is known.
+                                if let Some(line) = session_select_intent(&result.child_id) {
+                                    let _ = protocol_out.write_all(line.as_bytes())
+                                        .and_then(|_| protocol_out.write_all(b"\n"))
+                                        .and_then(|_| protocol_out.flush());
+                                }
+                                notice = Some(
+                                    "Branch created. Historical tools are not replayed."
+                                        .to_string(),
+                                );
+                            }
+                        }
                         protocol::ServerEvent::RecoveryPlanResult(result) => {
                             if let Some(overlay) = recovery_overlay.as_mut() {
                                 if overlay.job_id == result.job_id {
@@ -802,7 +829,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     };
                                     notice = Some(format!("{what} refused: {message}"));
                                 }
-                                if let Some(_job) = recovery_pending.remove(key) {
+                                if branch_pending.as_deref() == Some(key) {
+                                    branch_pending = None;
+                                    notice = Some(format!("branch refused: {message}"));
+                                } else if let Some(_job) = recovery_pending.remove(key) {
                                     if let Some(overlay) = recovery_overlay.as_mut() {
                                         overlay.in_flight = false;
                                     }
@@ -845,6 +875,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Input::ServerGone => {
                     server_gone = true;
                     break;
+                }
+            }
+        }
+        // Queue dispatch — TS parity exactly: the queued prompt sends when
+        // the active session is idle, with a FRESH idempotency key. The
+        // confirmation the operator sees is the transcript event itself;
+        // there is no client-side echo.
+        if queued_prompt.is_some()
+            && app.has_active_session()
+            && !matches!(app.status.as_str(), "running" | "queued")
+        {
+            let prompt = queued_prompt.take().expect("checked");
+            let key = next_idempotency_key();
+            match prompt_submit_intent(&app.session_id, &prompt, &key) {
+                line @ Some(_) => {
+                    emit(&mut protocol_out, line)?;
+                    notice = Some("queued prompt sent".to_string());
+                    redraw = true;
+                }
+                None => {
+                    // The wire would refuse the shape — re-queue honestly
+                    // rather than drop operator text.
+                    queued_prompt = Some(prompt);
                 }
             }
         }
@@ -2160,24 +2213,66 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if !prompt.is_empty() {
                                 match slash::interpret(&prompt, &app, fresh_start_armed) {
                                     SlashAction::Passthrough => {
-                                        let key = next_idempotency_key();
-                                        // The armed fresh-start flag routes
-                                        // this prompt to session.create even
-                                        // while a session is active.
-                                        let line = if app.has_active_session() && !fresh_start_armed {
-                                            prompt_submit_intent(&app.session_id, &prompt, &key)
-                                        } else {
-                                            session_create_intent(&prompt, &key, app.pending_model.as_deref())
-                                        };
-                                        if line.is_some() {
-                                            fresh_start_armed = false;
-                                            history.push(prompt.clone());
-                                            if history.len() > HISTORY_CAP {
-                                                let drop = history.len() - HISTORY_CAP;
-                                                history.drain(..drop);
+                                        // The queue decision mirrors TS
+                                        // exactly: while the active session
+                                        // is busy (running/queued) a
+                                        // follow-up prompt queues client-
+                                        // side — at most ONE, the second
+                                        // refuses with the TS wording. The
+                                        // server would reject the send with
+                                        // "not ready for another message"
+                                        // anyway; the queue is the honest
+                                        // client parity surface, not a wire
+                                        // behavior change.
+                                        let session_busy = app.has_active_session()
+                                            && !fresh_start_armed
+                                            && matches!(app.status.as_str(), "running" | "queued");
+                                        if session_busy {
+                                            if queued_prompt.is_some() {
+                                                notice = Some(
+                                                    "A prompt is already queued. Restore or cancel it before queueing another."
+                                                        .to_string(),
+                                                );
+                                            } else {
+                                                let capped: String = prompt.chars().take(32000).collect();
+                                                if capped.len() < prompt.len() {
+                                                    notice = Some(
+                                                        "the prompt exceeds 32000 characters — only the cap was queued"
+                                                            .to_string(),
+                                                    );
+                                                } else {
+                                                    notice = Some(
+                                                        "Run is active. The prompt is queued and sends when it stops."
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                queued_prompt = Some(capped);
+                                                history.push(prompt.clone());
+                                                if history.len() > HISTORY_CAP {
+                                                    let drop = history.len() - HISTORY_CAP;
+                                                    history.drain(..drop);
+                                                }
                                             }
+                                        } else {
+                                            let key = next_idempotency_key();
+                                            // The armed fresh-start flag routes
+                                            // this prompt to session.create even
+                                            // while a session is active.
+                                            let line = if app.has_active_session() && !fresh_start_armed {
+                                                prompt_submit_intent(&app.session_id, &prompt, &key)
+                                            } else {
+                                                session_create_intent(&prompt, &key, app.pending_model.as_deref())
+                                            };
+                                            if line.is_some() {
+                                                fresh_start_armed = false;
+                                                history.push(prompt.clone());
+                                                if history.len() > HISTORY_CAP {
+                                                    let drop = history.len() - HISTORY_CAP;
+                                                    history.drain(..drop);
+                                                }
+                                            }
+                                            emit(&mut protocol_out, line)?;
                                         }
-                                        emit(&mut protocol_out, line)?;
                                     }
                                     SlashAction::Notice(text) => notice = Some(text),
                                     SlashAction::ArmFreshStart(text) => {
@@ -2642,6 +2737,188 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             }
                                         }
                                     }
+                                    SlashAction::ShowQueue => {
+                                        // TS /queue parity: the detail
+                                        // surface. The rust mirror is the
+                                        // notice surface — the queued text
+                                        // itself, never a summary of it.
+                                        match queued_prompt.as_ref() {
+                                            Some(queued) => {
+                                                detail_panel = Some((
+                                            "QUEUED MESSAGE".to_string(),
+                                            vec![
+                                                format!("Pending: {queued}"),
+                                                String::new(),
+                                                "The queued prompt sends when the active run stops.".to_string(),
+                                                "Use /cancel to discard it.".to_string(),
+                                            ],
+                                        ));
+                                                picker = None;
+                                                approvals_panel = None;
+                                                help_scroll = None;
+                                                usage_panel_scroll = None;
+                                                palette_panel = None;
+                                            }
+                                            None => {
+                                                detail_panel = Some((
+                                            "QUEUED MESSAGE".to_string(),
+                                            vec![
+                                                "No queued prompt.".to_string(),
+                                                String::new(),
+                                                "Submit while a run is active and the prompt queues.".to_string(),
+                                            ],
+                                        ));
+                                                picker = None;
+                                                approvals_panel = None;
+                                                help_scroll = None;
+                                                usage_panel_scroll = None;
+                                                palette_panel = None;
+                                            }
+                                        }
+                                    }
+                                    SlashAction::CancelQueue => {
+                                        // TS /cancel parity exactly: the
+                                        // wording rides verbatim.
+                                        if queued_prompt.take().is_some() {
+                                            notice = Some("Queued prompt cancelled.".to_string());
+                                        } else {
+                                            notice = Some("no queued prompt to cancel".to_string());
+                                        }
+                                    }
+                                    SlashAction::ResumeSession { target } => {
+                                        match target {
+                                            None => {
+                                                // TS parity: bare /resume
+                                                // opens the picker with the
+                                                // guidance notice.
+                                                let current = app
+                                                    .sessions
+                                                    .iter()
+                                                    .position(|session| session.id == app.session_id)
+                                                    .unwrap_or(0);
+                                                picker = Some(SessionPicker::new(current));
+                                                notice = Some(
+                                                    "Enter opens a conversation. Use /resume NUMBER or /resume ID to open it directly."
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Some(target) => {
+                                                // TS rows: the sessions list
+                                                // reversed; numeric index or
+                                                // exact id, never substring.
+                                                let rows: Vec<&crate::protocol::WireSession> =
+                                                    app.sessions.iter().rev().collect();
+                                                let selected = rows
+                                                    .iter()
+                                                    .find(|session| session.id == target)
+                                                    .copied()
+                                                    .or_else(|| {
+                                                        target
+                                                            .parse::<usize>()
+                                                            .ok()
+                                                            .and_then(|n| n.checked_sub(1))
+                                                            .and_then(|index| rows.get(index).copied())
+                                                    });
+                                                match selected {
+                                                    None => {
+                                                        notice = Some(
+                                                            "/resume conversation-number-or-ID".to_string(),
+                                                        );
+                                                    }
+                                                    Some(session) => {
+                                                        emit(
+                                                            &mut protocol_out,
+                                                            session_select_intent(&session.id),
+                                                        )?;
+                                                        notice = Some(format!(
+                                                            "resumed {}",
+                                                            app.session_label(&session.id)
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::OpenSession { target } => {
+                                        let rows: Vec<&crate::protocol::WireSession> =
+                                            app.sessions.iter().rev().collect();
+                                        let selected = rows
+                                            .iter()
+                                            .find(|session| session.id == target)
+                                            .copied()
+                                            .or_else(|| {
+                                                target
+                                                    .parse::<usize>()
+                                                    .ok()
+                                                    .and_then(|n| n.checked_sub(1))
+                                                    .and_then(|index| rows.get(index).copied())
+                                            });
+                                        match selected {
+                                            None => {
+                                                notice = Some(
+                                                    "/open conversation-number-or-ID".to_string(),
+                                                );
+                                            }
+                                            Some(session) => {
+                                                emit(
+                                                    &mut protocol_out,
+                                                    session_select_intent(&session.id),
+                                                )?;
+                                            }
+                                        }
+                                    }
+                                    SlashAction::BranchSession { seq } => {
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "select a conversation to branch".to_string(),
+                                            );
+                                        } else if matches!(app.status.as_str(), "running" | "queued") {
+                                            // TS throws "Wait for cancellation
+                                            // to finish" while running — the
+                                            // workbench refuses with its own
+                                            // wording too; mirroring the honest
+                                            // client gate first.
+                                            notice = Some(
+                                                "Wait for the active run to settle before branching."
+                                                    .to_string(),
+                                            );
+                                        } else if branch_pending.is_some() {
+                                            notice = Some(
+                                                "a branch is already in flight".to_string(),
+                                            );
+                                        } else {
+                                            // TS parity: one key per branch
+                                            // INTENT, minted here; retries
+                                            // reuse it through the operator's
+                                            // own repeated command, and the
+                                            // workbench dedupes by key+payload.
+                                            let key = next_idempotency_key();
+                                            match crate::protocol::session_branch_intent(
+                                                &app.session_id.clone(),
+                                                seq,
+                                                &key,
+                                            ) {
+                                                Some(line) => {
+                                                    if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.write_all(b"\n") {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.flush() {
+                                                        return Err(error.into());
+                                                    }
+                                                    branch_pending = Some(key);
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the branch intent would not validate — nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     SlashAction::ExportSession { kind } => {
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice = Some(
@@ -2697,6 +2974,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             buffer.kill_to_end();
+                        }
+                        // Ctrl+Q queues the draft while a run is active —
+                        // the TS binding exactly, one queued prompt maximum.
+                        KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let draft = buffer.text.trim().to_string();
+                            if draft.is_empty() {
+                                notice = Some("Type a prompt before queueing it.".to_string());
+                            } else if queued_prompt.is_some() {
+                                notice = Some(
+                                    "A prompt is already queued. Restore or cancel it before queueing another."
+                                        .to_string(),
+                                );
+                            } else {
+                                let capped: String = draft.chars().take(32000).collect();
+                                queued_prompt = Some(capped);
+                                composer = None;
+                                notice = Some(
+                                    "Run is active. The prompt is queued and sends when it stops."
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        // Alt+Up restores the queued prompt into the
+                        // composer — TS Alt+Up parity: prepended before the
+                        // current draft, blank-line joined.
+                        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => {
+                            if let Some(queued) = queued_prompt.take() {
+                                let restored = if buffer.text.is_empty() {
+                                    queued
+                                } else {
+                                    format!("{}\n\n{}", queued, buffer.text)
+                                };
+                                buffer.text = restored;
+                                buffer.cursor = buffer.text.len();
+                                notice = Some("Queued prompt restored to the composer.".to_string());
+                            } else {
+                                notice = Some("no queued prompt to restore".to_string());
+                            }
                         }
                         KeyCode::Char(ch)
                             if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>

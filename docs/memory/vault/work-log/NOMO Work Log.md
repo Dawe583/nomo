@@ -10286,3 +10286,25 @@ PTY 21/21 PASS + all regression drivers green. Driver bug worth recording:
 the driver's state() helper swallowed a missing json import for every read —
 a bare except hiding a NameError made the probe read as empty while the file
 was fine; found by instrumenting, not by trusting.
+
+### 2026-12-01 r28 conversation surfaces over the wire (omp session)
+
+Three parts. Part 1 — client-side prompt queue, NO wire change (the server
+already rejects busy sends; the rust client was surfacing rejections instead
+of queueing): one queued prompt max mirroring TS queueFollowUpPrompt exactly
+(REFUSAL not replace — "A prompt is already queued. Restore or cancel it
+before queueing another."), 32000-char cap, auto-dispatch with a FRESH
+idempotency key when the wire status leaves running/queued, /queue detail
+surface, /cancel discards with the TS wording verbatim, Ctrl+Q queues the
+composer draft and Alt+Up restores blank-line-joined — both TS bindings,
+both conflict-free in the rust keymap. The queue is global not session-
+scoped mirroring TS queuedPrompt honestly. Part 2 — /resume /open pure slash
+aliases over the existing session.select intent: reversed-rows numeric or
+EXACT id, never substring. Part 3 — session.branch wire intent: server
+resolves default seq to the newest user event mirroring TS, snapshotDocuments
+always true, idempotency passed THROUGH to the workbench's own (key,payload)
+dedupe — verified in source, so the transport deliberately adds no cache
+(anything added would diverge from the domain truth). Retry-same-key returns
+the SAME child proven in the node test. Auto-switch to the child on the
+branched event with the verbatim TS notice. Gates: tsc exit 0, node 53/53,
+cargo 198/198 zero warnings, PTY 15/15 PASS + regressions green.

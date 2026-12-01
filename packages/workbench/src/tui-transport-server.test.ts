@@ -3298,3 +3298,180 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
     "the unknown-job rejection",
   );
 });
+
+
+// --- r28 conversation surfaces: session.branch over the wire ----------------
+// The workbench dedupes by (idempotencyKey, payload) internally — the
+// transport passes through because anything added would be looser or
+// stricter than the domain truth.
+
+const branchKey = (suffix: string) => `branch-key-${suffix}`.padEnd(20, "0");
+
+test("branch creates a snapshotted child; default seq resolves the newest user event", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("branch parent answer");
+  });
+  const session = await fixture.app.start("branch parent", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "branch-doc.md", content: "carried into the branch", expectedRevision: null,
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const sessionCountBefore = fixture.app.allViews().length;
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "session.branch",
+    sessionId: session.id,
+    idempotencyKey: branchKey("000001"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "session.branched",
+      ),
+    "the branched event",
+  );
+  const branchedEnvelope = peer.envelopes.slice(before).find(
+    (candidate) => candidate.event.type === "session.branched",
+  );
+  const branched = branchedEnvelope!.event.type === "session.branched"
+    ? branchedEnvelope!.event.result
+    : undefined;
+  assert.equal(branched!.parentId, session.id);
+  assert.notEqual(branched!.childId, session.id);
+  assert.ok(branched!.seq >= 1, "the default seq resolved to a real user event");
+
+  // The acceptance follows the branched event on the wire (R30 ordering).
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
+      ),
+    "the branch acceptance",
+  );
+  const branchedIndex = peer.envelopes.findIndex(
+    (candidate) => candidate.event.type === "session.branched",
+  );
+  const acceptedIndex = peer.envelopes.findIndex(
+    (candidate) =>
+      candidate.event.type === "intent.accepted" &&
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
+  );
+  assert.ok(branchedIndex !== -1 && acceptedIndex !== -1 && branchedIndex < acceptedIndex,
+    "the effect precedes the acceptance");
+
+  // The child exists with the parent's documents snapshotted.
+  assert.equal(fixture.app.allViews().length, sessionCountBefore + 1, "exactly one child");
+  const childView = fixture.app.allViews().find((view) => view.id === branched!.childId);
+  assert.ok(childView, "the child is live");
+  const childDoc = await fixture.app.document(branched!.childId, "branch-doc.md");
+  assert.equal(childDoc.content, "carried into the branch", "the documents snapshot rides");
+
+  // Retry the same key + payload: the workbench's own dedupe returns the
+  // SAME child — no second child ever.
+  const retryBefore = peer.envelopes.length;
+  peer.intent({
+    type: "session.branch",
+    sessionId: session.id,
+    idempotencyKey: branchKey("000001"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(retryBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
+      ),
+    "the retry acceptance",
+  );
+  assert.equal(fixture.app.allViews().length, sessionCountBefore + 1,
+    "the retry never duplicates the child");
+  const retryBranched = peer.envelopes.slice(retryBefore).find(
+    (candidate) => candidate.event.type === "session.branched",
+  );
+  assert.ok(retryBranched, "the retry still reports the outcome honestly");
+  assert.equal(
+    retryBranched!.event.type === "session.branched"
+      ? retryBranched!.event.result.childId
+      : undefined,
+    branched!.childId,
+    "the same child — the workbench dedupe is the authority",
+  );
+});
+
+test("branch with an explicit seq; invalid seq and unknown sessions reject", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("seq test answer");
+  });
+  const session = await fixture.app.start("seq test", "fixture");
+  await fixture.app.settled();
+  const userEvent = [...session.events].reverse().find((event) => event.kind === "user");
+  assert.ok(userEvent, "the fixture transcript carries the user event");
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  // Explicit valid seq.
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "session.branch",
+    sessionId: session.id,
+    seq: userEvent!.seq,
+    idempotencyKey: branchKey("000101"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "session.branched",
+      ),
+    "the explicit-seq branch",
+  );
+  // A seq that never existed: the domain refuses "Choose an existing message."
+  const badBefore = peer.envelopes.length;
+  peer.intent({
+    type: "session.branch",
+    sessionId: session.id,
+    seq: 99999,
+    idempotencyKey: branchKey("000102"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(badBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000102"),
+      ),
+    "the invalid-seq rejection",
+  );
+  const rejection = peer.envelopes.slice(badBefore).find(
+    (candidate) =>
+      candidate.event.type === "intent.rejected" &&
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000102"),
+  );
+  assert.match(
+    (rejection!.event as { error?: { message?: string } }).error?.message ?? "",
+    /existing message/,
+    "the domain wording rides",
+  );
+  // Unknown session.
+  const unknownBefore = peer.envelopes.length;
+  peer.intent({
+    type: "session.branch",
+    sessionId: "sess-never-existed",
+    idempotencyKey: branchKey("000103"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(unknownBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000103"),
+      ),
+    "the unknown-session rejection",
+  );
+});

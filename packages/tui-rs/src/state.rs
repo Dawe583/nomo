@@ -291,6 +291,11 @@ impl ClientState {
                 // preview answer is transient — the documents surface is
                 // the durable truth and it republishes on its own channel.
             }
+            ServerEvent::Branched(_) => {
+                // The branched event is correlation input for the event
+                // loop's auto-switch — the child session itself arrives
+                // through the snapshot.
+            }
             ServerEvent::RecoveryPlanResult(_)
             | ServerEvent::RecoveryOutcome(_)
             | ServerEvent::RecoveryStatusResult(_) => {
