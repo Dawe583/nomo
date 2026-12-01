@@ -253,6 +253,24 @@ impl Drop for TerminalGuard {
 
 /// The compact confirmation's lifecycle: which session, the tail seq the
 /// operator last saw, whether the intent is already away.
+/// Recovery interaction state: plan review, apply in flight, outcome, and
+/// the status read surface. The overlay renders from these fields exactly
+/// like the undo confirmation does — one session owns it, a switch drops it.
+struct RecoveryState {
+    session_id: String,
+    job_id: String,
+    /// The confirmed plan digest — the drift-checked identity of what the
+    /// operator approved. Present once the plan result lands.
+    plan_digest: Option<String>,
+    plan: Option<crate::protocol::WireRecoveryPlan>,
+    outcome: Option<crate::protocol::WireRecoveryOutcome>,
+    status: Option<crate::protocol::WireRecoveryStatus>,
+    /// Apply in flight: keys are captured and never interpreted.
+    in_flight: bool,
+    /// Read-only mode (/recovery) — no apply keys exist there.
+    read_only: bool,
+}
+
 struct CompactState {
     session_id: String,
     confirmed_tail_seq: u64,
@@ -516,6 +534,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // later are ones they never reviewed). `in_flight` latches at confirm
     // until the outcome event or rejection closes it.
     let mut compact_overlay: Option<CompactState> = None;
+    let mut recovery_overlay: Option<RecoveryState> = None;
+    // In-flight plan/apply idempotency keys for correlation — exactly-once
+    // client-side, like every other mutation intent.
+    let mut recovery_pending: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut recovery_notice_job: Option<String> = None;
     let mut compact_result_overlay: Option<crate::protocol::WireCompactResult> = None;
     // In-flight session.patch keys: the acceptance/rejection correlates the
     // rename/archive notices through them.
@@ -599,6 +623,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice — all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::RecoveryPlanResult(result) => {
+                            if let Some(overlay) = recovery_overlay.as_mut() {
+                                if overlay.job_id == result.job_id {
+                                    overlay.plan_digest = Some(result.plan_digest.clone());
+                                    overlay.plan = Some(result.clone());
+                                }
+                            } else {
+                                recovery_notice_job = Some(result.job_id.clone());
+                            }
+                        }
+                        protocol::ServerEvent::RecoveryOutcome(result) => {
+                            if let Some(overlay) = recovery_overlay.as_mut() {
+                                if overlay.job_id == result.job_id {
+                                    overlay.in_flight = false;
+                                    overlay.outcome = Some(result.clone());
+                                }
+                            }
+                        }
+                        protocol::ServerEvent::RecoveryStatusResult(result) => {
+                            if let Some(overlay) = recovery_overlay.as_mut() {
+                                if overlay.job_id == result.job_id {
+                                    overlay.status = Some(result.clone());
+                                }
+                            }
+                        }
                         protocol::ServerEvent::ExportResult(result) => {
                             // Held until the matching acceptance consumes
                             // it — the result carries no idempotency key.
@@ -651,6 +700,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 && undo_accept_key.as_deref() == Some(key.as_str())
                             {
                                 undo_overlay = None;
+                                recovery_overlay = None;
                                 undo_accept_key = None;
                                 notice = Some(
                                     "undo completed and signed — history is preserved".to_string(),
@@ -665,6 +715,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     "settings patch applied — the panel echoes the resolved value"
                                         .to_string(),
                                 );
+                            }
+                            if let Some(job) = recovery_pending.remove(key.as_str()) {
+                                // The applied state echoes through the overlay
+                                // events themselves; acceptance needs no notice
+                                // beyond clearing in-flight on a missing outcome.
+                                let _ = job;
+                                recovery_notice_job = recovery_overlay
+                                    .as_ref()
+                                    .map(|overlay| overlay.job_id.clone())
+                                    .or(recovery_notice_job);
                             }
                             if export_pending.as_deref() == Some(key.as_str()) {
                                 export_pending = None;
@@ -725,6 +785,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // operator must re-preview because the
                                 // confirmed transition is gone.
                                 undo_overlay = None;
+                                recovery_overlay = None;
                                 undo_accept_key = None;
                                 notice = Some(format!("undo refused: {message}"));
                             }
@@ -740,6 +801,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         SessionPatchKind::Archive => "archive",
                                     };
                                     notice = Some(format!("{what} refused: {message}"));
+                                }
+                                if let Some(_job) = recovery_pending.remove(key) {
+                                    if let Some(overlay) = recovery_overlay.as_mut() {
+                                        overlay.in_flight = false;
+                                    }
+                                    notice = Some(format!("recovery refused: {message}"));
                                 }
                                 if export_pending.as_deref() == Some(key) {
                                     export_pending = None;
@@ -836,6 +903,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // session change invalidates the confirmed transition, so the
             // overlay can never survive into another workspace.
             undo_overlay = None;
+            recovery_overlay = None;
             undo_accept_key = None;
             undo_preview_pending = None;
         } else if !tail_rows.is_empty() {
@@ -1060,8 +1128,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
-            // The undo confirmation paints last: it is a mutation decision,
-            // and nothing may cover it while it is open.
+            // Recovery and undo confirmations paint last: they are mutation
+            // decisions, and nothing may cover them while open.
+            if let Some(overlay) = recovery_overlay.as_ref() {
+                let recovery_rows = render::recovery_overlay_lines(
+                    &overlay.job_id,
+                    overlay.plan.as_ref(),
+                    overlay.outcome.as_ref(),
+                    overlay.status.as_ref(),
+                    overlay.in_flight,
+                    overlay.read_only,
+                );
+                render::overlay_recovery_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &recovery_rows,
+                    &symbols,
+                );
+            }
             if let Some(overlay) = undo_overlay.as_ref() {
                 overlay_undo_panel(
                     &mut lines,
@@ -1276,7 +1361,53 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The undo confirmation captures every key while open — it
+                // The recovery overlay captures every key while open: it is the
+        // operator's review of a signed mutation plan, and nothing else
+        // may act through it. Esc closes (never applies); y confirms only
+        // a fully-loaded plan in review mode.
+        if recovery_overlay.is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    recovery_overlay = None;
+                }
+                KeyCode::Char('y') => {
+                    let overlay = recovery_overlay.as_ref().expect("checked");
+                    if !overlay.read_only && !overlay.in_flight && overlay.outcome.is_none() {
+                        if let Some(digest) = overlay.plan_digest.clone() {
+                            let key_out = next_idempotency_key();
+                            match crate::protocol::recovery_apply_intent(
+                                &overlay.session_id,
+                                &overlay.job_id,
+                                &digest,
+                                &key_out,
+                            ) {
+                                Some(line) => {
+                                    protocol_out.write_all(line.as_bytes())?;
+                                    protocol_out.write_all(b"\n")?;
+                                    protocol_out.flush()?;
+                                    recovery_pending.insert(key_out, overlay.job_id.clone());
+                                    recovery_overlay.as_mut().expect("checked").in_flight = true;
+                                }
+                                None => {
+                                    notice = Some(
+                                        "the recovery apply intent would not validate".to_string(),
+                                    );
+                                }
+                            }
+                        } else {
+                            notice = Some(
+                                "the plan preview has not arrived yet".to_string(),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            redraw = true;
+            continue;
+        }
+
+        // The undo confirmation captures every key while open — it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
                     // Keys decide an action first so no borrow of the
@@ -1319,6 +1450,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // no intent and an explanation, not a fake.
                                 None => {
                                     undo_overlay = None;
+                                recovery_overlay = None;
                                     undo_accept_key = None;
                                     notice = Some(
                                         "undo intent would not validate — nothing sent".to_string(),
@@ -1328,6 +1460,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         UndoKey::Cancel => {
                             undo_overlay = None;
+            recovery_overlay = None;
                             undo_accept_key = None;
                             notice = Some("undo cancelled — nothing sent".to_string());
                         }
@@ -2403,6 +2536,107 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                             ))
                                                         }
                                                         Err(error) => return Err(error),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::RewindOperations { operation_ids } => {
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some(
+                                                "no active session to rewind".to_string(),
+                                            );
+                                        } else if app.status == "running" || app.status == "queued" {
+                                            // The workbench refuses recovery
+                                            // while a run is live — the honest
+                                            // client mirrors it before sending.
+                                            notice = Some(
+                                                "wait for the agent to stop before recovery".to_string(),
+                                            );
+                                        } else {
+                                            let job_id = format!("job-{}", next_idempotency_key());
+                                            let key_out = next_idempotency_key();
+                                            match crate::protocol::recovery_plan_intent(
+                                                &app.session_id.clone(),
+                                                &job_id,
+                                                &operation_ids,
+                                                &key_out,
+                                            ) {
+                                                Some(line) => {
+                                                    if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.write_all(b"\n") {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.flush() {
+                                                        return Err(error.into());
+                                                    }
+                                                    recovery_pending.insert(key_out, job_id.clone());
+                                                    recovery_overlay = Some(RecoveryState {
+                                                        session_id: app.session_id.clone(),
+                                                        job_id,
+                                                        plan_digest: None,
+                                                        plan: None,
+                                                        outcome: None,
+                                                        status: None,
+                                                        in_flight: false,
+                                                        read_only: false,
+                                                    });
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the recovery plan intent would not validate — nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::RecoveryStatus { job_id } => {
+                                        let resolved = job_id.clone().or_else(|| recovery_notice_job.clone());
+                                        match resolved {
+                                            None => {
+                                                notice = Some(
+                                                    "select a conversation and use /recovery job-ID".to_string(),
+                                                );
+                                            }
+                                            Some(job) => {
+                                                if app.session_id.is_empty() || !app.has_active_session() {
+                                                    notice = Some(
+                                                        "no active session".to_string(),
+                                                    );
+                                                } else {
+                                                    match crate::protocol::recovery_status_intent(
+                                                        &app.session_id.clone(),
+                                                        &job,
+                                                    ) {
+                                                        Some(line) => {
+                                                            if let Err(error) = protocol_out.write_all(line.as_bytes()) {
+                                                                return Err(error.into());
+                                                            }
+                                                            if let Err(error) = protocol_out.write_all(b"\n") {
+                                                                return Err(error.into());
+                                                            }
+                                                            if let Err(error) = protocol_out.flush() {
+                                                                return Err(error.into());
+                                                            }
+                                                            recovery_overlay = Some(RecoveryState {
+                                                                session_id: app.session_id.clone(),
+                                                                job_id: job,
+                                                                plan_digest: None,
+                                                                plan: None,
+                                                                outcome: None,
+                                                                status: None,
+                                                                in_flight: false,
+                                                                read_only: true,
+                                                            });
+                                                        }
+                                                        None => {
+                                                            notice = Some(
+                                                                "the recovery status intent would not validate".to_string(),
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }

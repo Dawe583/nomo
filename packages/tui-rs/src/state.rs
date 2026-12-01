@@ -291,6 +291,12 @@ impl ClientState {
                 // preview answer is transient — the documents surface is
                 // the durable truth and it republishes on its own channel.
             }
+            ServerEvent::RecoveryPlanResult(_)
+            | ServerEvent::RecoveryOutcome(_)
+            | ServerEvent::RecoveryStatusResult(_) => {
+                // Recovery surfaces are transient interaction state owned by
+                // the event loop — overlays there consume them.
+            }
             ServerEvent::ExportResult(_) => {
                 // Export outcomes are transient UI state owned by the event
                 // loop — the notice there consumes path and bytes.

@@ -415,6 +415,9 @@ pub enum ServerEvent {
     CompactResult(WireCompactResult),
     /// The export outcome: path and bytes for the notice.
     ExportResult(WireExportResult),
+    RecoveryPlanResult(WireRecoveryPlan),
+    RecoveryOutcome(WireRecoveryOutcome),
+    RecoveryStatusResult(WireRecoveryStatus),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -538,7 +541,31 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             };
             ServerLine::Event(ServerEvent::ExportResult(result))
         }
-        "session.compact-result" => {
+            "workspace.recovery-plan-result" => {
+            let Ok(result) =
+                serde_json::from_value::<WireRecoveryPlan>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::RecoveryPlanResult(result))
+        }
+        "workspace.recovery-outcome" => {
+            let Ok(result) =
+                serde_json::from_value::<WireRecoveryOutcome>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::RecoveryOutcome(result))
+        }
+        "workspace.recovery-status-result" => {
+            let Ok(result) =
+                serde_json::from_value::<WireRecoveryStatus>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::RecoveryStatusResult(result))
+        }
+    "session.compact-result" => {
             let Ok(result) = serde_json::from_value::<WireCompactResult>(
                 event["result"].clone(),
             ) else {
@@ -890,4 +917,135 @@ pub fn session_export_intent(
         intent["documentPath"] = serde_json::Value::String(path.to_string());
     }
     Some(envelope(intent))
+}
+
+// ---------------------------------------------------------------------------
+// r27 rewind/recovery wire shapes
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)] // the wire carries it, the display reads what it needs
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRecoveryStep {
+    pub operation_id: String,
+    pub sequence: u64,
+    pub scope: String,
+    pub resources: Vec<String>,
+}
+
+#[allow(dead_code)] // the wire carries it, the display reads what it needs
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRecoveryPlan {
+    pub job_id: String,
+    pub plan_digest: String,
+    pub selection_kind: String,
+    pub boundary_sequence: u64,
+    pub boundary_digest: String,
+    pub steps: Vec<WireRecoveryStep>,
+    pub step_count: u64,
+    pub steps_truncated: bool,
+    pub residuals: Vec<serde_json::Value>,
+    pub residual_count: u64,
+    pub residuals_truncated: bool,
+}
+
+#[allow(dead_code)] // the wire carries it, the display reads what it needs
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRecoveryOutcome {
+    pub job_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub unconfirmed: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub outcomes: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub residuals: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub pause: Option<serde_json::Value>,
+}
+
+#[allow(dead_code)] // the wire carries it, the display reads what it needs
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRecoveryStatus {
+    pub job_id: String,
+    pub shape: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
+    pub detail_json: String,
+}
+
+/// workspace.recovery-plan — the client mints the job id (TS parity: the TS
+/// surface passes randomUUID()); replanning the same job converges.
+pub fn recovery_plan_intent(
+    session_id: &str,
+    job_id: &str,
+    operation_ids: &[String],
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || session_id.len() > 160
+        || job_id.trim().is_empty()
+        || job_id.len() > 160
+        || operation_ids.is_empty()
+        || operation_ids.len() > 1000
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    if operation_ids.iter().any(|id| id.trim().is_empty() || id.len() > 120) {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.recovery-plan",
+        "sessionId": session_id,
+        "jobId": job_id,
+        "selection": { "kind": "operations", "operationIds": operation_ids },
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+/// workspace.recovery-apply — the digest is the operator-confirmed plan's
+/// identity; the server reloads the signed plan and compares, which IS the
+/// drift gate. The approval is inherent in the intent: sending it is the
+/// operator's confirmation (input.approved !== true throws server-side).
+pub fn recovery_apply_intent(
+    session_id: &str,
+    job_id: &str,
+    confirmed_plan_digest: &str,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || job_id.trim().is_empty()
+        || confirmed_plan_digest.len() != 64
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.recovery-apply",
+        "sessionId": session_id,
+        "jobId": job_id,
+        "confirmedPlanDigest": confirmed_plan_digest,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
+/// workspace.recovery-status — the read-only refresh. No key: a read mutates
+/// nothing.
+pub fn recovery_status_intent(session_id: &str, job_id: &str) -> Option<String> {
+    if session_id.trim().is_empty() || job_id.trim().is_empty() {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.recovery-status",
+        "sessionId": session_id,
+        "jobId": job_id,
+    })))
 }

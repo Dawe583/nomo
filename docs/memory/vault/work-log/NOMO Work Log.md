@@ -10259,3 +10259,30 @@ exactly-once per key. Caught during verification: the fixture PTY initially
 polluted the real repo root via the ./nomo-exports default (child cwd IS the
 repo) — fixed by pinning NOMO_EXPORT_DIR into the harness isolated tempdir,
 which also proved the server honors its own env resolution.
+
+### 2026-12-01 r27 rewind/recovery over the wire (omp session)
+
+The heaviest mutation surface, landed as ONE wave (split rejected: the plan
+machinery is a prerequisite of apply, so the only seam is artificial). Server:
+three intents — recovery-plan (client-minted jobId, TS parity with randomUUID),
+recovery-apply (approved:true inherent in the intent), recovery-status (read,
+no key). The planDigest drift gate is server-validated already — the wire
+passes it through untouched; the stale-digest test proves the server's reload
++ compare is the authority. Apply errors are outcome events with
+unconfirmed:true, NEVER intent.rejected — TS parity exactly: a thrown apply
+may have partially applied and the only honest surface is reconciliation.
+Payload-identity completion cache, no eviction (recovery applies are rare,
+operator-paced). Plan steps/residuals bounded at 100 with honest truncation
+flags — the digest covers the FULL canonical plan regardless. Audit catches:
+unknown operation ids plan HONESTLY as zero steps + missing residual (the
+wire mirrors; no invented rejection); recoveryRequests ARE persisted, so
+jobs survive restarts. Client: /rewind IDS → plan overlay → y applies the
+operator-confirmed digest; Esc cancels; /recovery [job] read-only status
+overlay; the documents panel selected row now carries the FULL operation id
+(a real product gap — rewind needs exact ids). Client UX caveat honestly
+noted: rewinding while a run is live mirrors the workbench's refusal copy
+before sending. Gates: tsc exit 0, node 51/51, cargo 193/193 0 warnings,
+PTY 21/21 PASS + all regression drivers green. Driver bug worth recording:
+the driver's state() helper swallowed a missing json import for every read —
+a bare except hiding a NameError made the probe read as empty while the file
+was fine; found by instrumenting, not by trusting.

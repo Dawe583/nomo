@@ -4019,3 +4019,118 @@ fn documents_footer_guides_the_export_key() {
     ))));
     assert!(lines.iter().any(|line| line.contains("x export document")), "{:?}", lines);
 }
+
+// ---------------------------------------------------------------------------
+// r27 rewind/recovery over the wire
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{recovery_plan_intent, recovery_apply_intent, recovery_status_intent};
+
+#[test]
+fn recovery_intent_shapes_and_guards() {
+    let ids = vec!["b33c57e0-3c1e-43f1-b3a5-5bd736e314d0".to_string()];
+    let line = recovery_plan_intent("sess-1", "job-abc", &ids, "recovery-key-0001").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "workspace.recovery-plan");
+    assert_eq!(value["intent"]["jobId"], "job-abc");
+    assert_eq!(value["intent"]["selection"]["kind"], "operations");
+    assert_eq!(value["intent"]["selection"]["operationIds"][0], ids[0]);
+    // Guards: empty selections and bad keys never emit.
+    assert!(recovery_plan_intent("sess-1", "job-abc", &[], "recovery-key-0002").is_none());
+    assert!(recovery_plan_intent("", "job-abc", &ids, "recovery-key-0003").is_none());
+    assert!(recovery_plan_intent("sess-1", "job-abc", &ids, "short").is_none());
+    // The apply intent binds the digest exactly.
+    let apply = recovery_apply_intent("sess-1", "job-abc", &"a".repeat(64), "recovery-key-0004").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&apply).unwrap();
+    assert_eq!(value["intent"]["type"], "workspace.recovery-apply");
+    assert_eq!(value["intent"]["confirmedPlanDigest"], "a".repeat(64));
+    // A malformed digest never emits — the server's drift check is not a
+    // substitute for a shape check.
+    assert!(recovery_apply_intent("sess-1", "job-abc", "not-a-digest", "recovery-key-0005").is_none());
+    // Status: read-only, no key.
+    let status = recovery_status_intent("sess-1", "job-abc").expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(value["intent"]["type"], "workspace.recovery-status");
+    assert!(value["intent"].get("idempotencyKey").is_none(), "a read carries no key");
+}
+
+#[test]
+fn recovery_result_events_parse() {
+    let plan_line = concat!(
+        r#"{"version":1,"event":{"type":"workspace.recovery-plan-result","result":{"#,
+        r#""jobId":"job-1","planDigest":""#,
+        r#"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#,
+        r#""selectionKind":"operations","boundarySequence":5,"#,
+        r#""boundaryDigest":"bd","steps":[{"operationId":"op-1","sequence":10,"scope":"document","resources":["probe.md"]}],"#,
+        r#""stepCount":1,"stepsTruncated":false,"residuals":[],"residualCount":0,"residualsTruncated":false}}}"#
+    );
+    match crate::protocol::parse_server_line(plan_line) {
+        ServerLine::Event(ServerEvent::RecoveryPlanResult(plan)) => {
+            assert_eq!(plan.job_id, "job-1");
+            assert_eq!(plan.steps.len(), 1);
+            assert_eq!(plan.steps[0].sequence, 10);
+            assert!(!plan.steps_truncated);
+        }
+        other => panic!("plan result parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    let outcome_line = concat!(
+        r#"{"version":1,"event":{"type":"workspace.recovery-outcome","result":{"#,
+        r#""jobId":"job-1","status":"unknown","unconfirmed":true,"message":"boom"}}}"#
+    );
+    match crate::protocol::parse_server_line(outcome_line) {
+        ServerLine::Event(ServerEvent::RecoveryOutcome(outcome)) => {
+            assert_eq!(outcome.status, "unknown");
+            assert_eq!(outcome.unconfirmed, Some(true));
+            assert_eq!(outcome.message.as_deref(), Some("boom"));
+        }
+        other => panic!("outcome parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn slash_rewind_parses_ids_and_guides_when_bare() {
+    let state = fixture_state();
+    match crate::slash::interpret("/rewind", &state, false) {
+        crate::slash::SlashAction::Notice(text) => {
+            assert!(text.contains("explicit operation ids"), "{text}");
+        }
+        other => panic!("bare rewind is guidance, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/rewind op-a op-b", &state, false) {
+        crate::slash::SlashAction::RewindOperations { operation_ids } => {
+            assert_eq!(operation_ids, vec!["op-a".to_string(), "op-b".to_string()]);
+        }
+        other => panic!("ids parse, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/recovery job-xyz", &state, false) {
+        crate::slash::SlashAction::RecoveryStatus { job_id } => {
+            assert_eq!(job_id, Some("job-xyz".to_string()));
+        }
+        other => panic!("recovery parses, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn recovery_overlay_copy_carries_the_contract_verbatim() {
+    // The honesty copy: the TS contract sentences survive verbatim.
+    let lines = crate::render::recovery_overlay_lines("job-1", None, None, None, false, false);
+    assert!(lines.iter().any(|line| line.contains("No automatic retry or historical tool replay")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("y confirms")), "{:?}", lines);
+    // The unconfirmed outcome gets its crash-honest surface.
+    let outcome = crate::protocol::WireRecoveryOutcome {
+        job_id: "job-1".to_string(),
+        status: "unknown".to_string(),
+        unconfirmed: Some(true),
+        message: Some("in flight crash".to_string()),
+        outcomes: None,
+        residuals: None,
+        pause: None,
+    };
+    let lines = crate::render::recovery_overlay_lines("job-1", None, Some(&outcome), None, false, false);
+    assert!(lines.iter().any(|line| line.contains("RECOVERY OUTCOME UNCONFIRMED")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("reconcile")), "{:?}", lines);
+    // Read-only mode has no apply keys.
+    let lines = crate::render::recovery_overlay_lines("job-1", None, None, None, false, true);
+    assert!(!lines.iter().any(|line| line.contains("y confirms")), "read-only never offers apply: {:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("Read-only refresh")), "{:?}", lines);
+}

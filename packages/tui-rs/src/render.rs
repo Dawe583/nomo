@@ -2627,3 +2627,193 @@ pub fn overlay_usage_panel(
     panel_lines.push(format!("+{}+", foot_inner));
     splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
 }
+
+// ---------------------------------------------------------------------------
+// Recovery overlay — plan review, outcome, and the read-only status surface
+// ---------------------------------------------------------------------------
+
+/// Content rows for the recovery overlay: plan steps, residuals, outcome —
+/// the TS detail panel's information exactly, in overlay form. Pure for
+/// testing. The copy carries the contract verbatim where TS does.
+pub fn recovery_overlay_lines(
+    job_id: &str,
+    plan: Option<&crate::protocol::WireRecoveryPlan>,
+    outcome: Option<&crate::protocol::WireRecoveryOutcome>,
+    status: Option<&crate::protocol::WireRecoveryStatus>,
+    in_flight: bool,
+    read_only: bool,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    if read_only {
+        rows.push("RECOVERY STATUS".to_string());
+    } else if outcome.is_some() {
+        rows.push("RECOVERY RESULT".to_string());
+    } else {
+        rows.push("RECOVERY PREVIEW".to_string());
+    }
+    rows.push(format!("Job: {job_id}"));
+    if let Some(plan) = plan {
+        rows.push(format!("Plan digest: {}", plan.plan_digest));
+        rows.push(format!("Boundary sequence: {}", plan.boundary_sequence));
+        rows.push(String::new());
+        rows.push("Server-verified recovery order:".to_string());
+        for step in &plan.steps {
+            rows.push(format!("#{} {}", step.sequence, step.operation_id));
+            rows.push(format!("  scope: {}", step.scope));
+            for resource in &step.resources {
+                rows.push(format!("  resource: {resource}"));
+            }
+        }
+        if plan.steps_truncated {
+            rows.push(format!(
+                "  ... {} steps total; showing {} — the rest stay server-side, the digest covers the full plan",
+                plan.step_count,
+                plan.steps.len()
+            ));
+        }
+        if !plan.residuals.is_empty() {
+            rows.push(String::new());
+            rows.push("Residuals:".to_string());
+            for item in &plan.residuals {
+                rows.push(format!("  {}", compact_json(item)));
+            }
+            if plan.residuals_truncated {
+                rows.push(format!(
+                    "  ... {} residuals total; showing {}",
+                    plan.residual_count,
+                    plan.residuals.len()
+                ));
+            }
+        }
+    } else if let Some(status) = status {
+        rows.push(format!(
+            "shape: {}{}",
+            status.shape,
+            status
+                .status
+                .as_ref()
+                .map(|verdict| format!(" · status {verdict}"))
+                .unwrap_or_default()
+        ));
+        // The detail JSON is the full server-side shape — the operator reads
+        // truth, never a client-side summary of it.
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&status.detail_json) {
+            rows.push(String::new());
+            for line in serde_json::to_string_pretty(&value)
+                .unwrap_or_default()
+                .lines()
+                .take(40)
+            {
+                rows.push(format!("  {line}"));
+            }
+        }
+    } else {
+        rows.push(String::new());
+        rows.push("waiting for the plan preview...".to_string());
+    }
+    if let Some(outcome) = outcome {
+        rows.push(String::new());
+        if outcome.unconfirmed == Some(true) {
+            rows.push("RECOVERY OUTCOME UNCONFIRMED".to_string());
+            if let Some(message) = outcome.message.as_ref() {
+                rows.push(format!("  {message}"));
+            }
+            rows.push(String::new());
+            rows.push("Refresh status and reconcile before any further action.".to_string());
+        } else {
+            rows.push(format!("status: {}", outcome.status));
+            if let Some(outcomes) = outcome.outcomes.as_ref() {
+                for item in outcomes {
+                    rows.push(format!("  {}", compact_json(item)));
+                }
+            }
+            if let Some(residuals) = outcome.residuals.as_ref() {
+                if !residuals.is_empty() {
+                    rows.push("residuals:".to_string());
+                    for item in residuals {
+                        rows.push(format!("  {}", compact_json(item)));
+                    }
+                }
+            }
+        }
+    }
+    rows.push(String::new());
+    if read_only {
+        rows.push("Read-only refresh. No automatic retry. Unknown outcomes require reconciliation.".to_string());
+        rows.push("Esc closes.".to_string());
+    } else if in_flight {
+        rows.push("applying — every key is captured until the outcome lands".to_string());
+    } else if outcome.is_some() {
+        rows.push("No automatic retry. Unknown outcomes require reconciliation.".to_string());
+        rows.push(format!("/recovery {job_id} refreshes status only."));
+        rows.push("Esc closes.".to_string());
+    } else {
+        rows.push("Changed resources pause recovery.".to_string());
+        rows.push("No automatic retry or historical tool replay.".to_string());
+        rows.push("y confirms the recovery · Esc cancels".to_string());
+    }
+    rows
+}
+
+fn compact_json(value: &serde_json::Value) -> String {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "?".to_string());
+    if text.len() > 100 {
+        format!("{}...", &text[..100])
+    } else {
+        text
+    }
+}
+
+/// Paint the recovery overlay centered, mirroring the compact overlay chrome.
+pub fn overlay_recovery_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    lines: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    // Recovery rows carry long contract sentences — the overlay takes the
+    // width it needs rather than clipping the operator's only copy of the
+    // mutation contract.
+    let inner_width = 110usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    // The overlay caps its height: long plans scroll off honestly rather
+    // than swallowing the screen — the digest is what the confirmation binds.
+    let max_rows = rows_count.saturating_sub(4).max(6);
+    let mut content: Vec<String> = Vec::new();
+    for row in lines {
+        if row.is_empty() {
+            content.push(String::new());
+        } else {
+            for piece in wrap_cells(row, content_width, symbols) {
+                content.push(piece);
+            }
+        }
+    }
+    if content.len() > max_rows {
+        let kept = max_rows.saturating_sub(1);
+        content.truncate(kept);
+        content.push(format!("... {} more rows stay server-side", lines.len()));
+    }
+    for piece in content {
+        if piece.is_empty() {
+            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
+        } else {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!(" {}", piece), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}

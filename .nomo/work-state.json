@@ -8589,6 +8589,48 @@
     "PTY: file contents verified inside isolated HOME, 0600 mode, byte count honest, exactly-once per key"
    ],
    "updatedAt": "2026-12-01T14:38:33.089353"
+  },
+  {
+   "id": "r27-rewind-recovery-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Rewind/recovery over the wire, single wave: recovery-plan/apply/status intents, server-side planDigest drift gate passed through, unconfirmed-never-refused apply errors, payload-identity cache no eviction.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "/tmp/r27-rewind-brief.md",
+    "/tmp/r27-rewind-recovery-analysis.md"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r27_verify.py"
+   ],
+   "actions": [
+    "three intents + three result events with wire validation; selection shapes closed (operations ids / run id)",
+    "server handlers: plan bounding with honest truncation flags (digest covers FULL plan), apply with payload-identity cache and no eviction, status reads plan-or-result shape with detail JSON",
+    "apply errors are workspace.recovery-outcome unconfirmed:true \u2014 TS parity exactly, never clean rejections",
+    "client: /rewind IDS plan overlay, y applies with confirmed digest, Esc cancels, /recovery read-only status overlay, full operation id on selected documents row"
+   ],
+   "acceptance": [
+    "tsc exit 0 (direct); node --test 51/51 (4 new recovery tests incl. in-process probe verification of residual semantics)",
+    "cargo test 193/193, 0 warnings (4 new crate tests)",
+    "PTY r27_verify.py PASS 21 checks; regressions r23a/r23cd/r25 all PASS same run"
+   ],
+   "evidence": [
+    "Recovery semantics probed in-process before writing assertions: unknown operation ids plan honestly as missing residuals (the wire mirrors, never invents a rejection); applying both seeded writes returns the document to content:null exactly",
+    "applyRecoveryJob validates planDigest server-side by reloading the signed plan \u2014 verified in source and exercised by the stale-digest test"
+   ],
+   "dependsOn": [
+    "r25-export-over-wire"
+   ],
+   "updatedAt": "2026-12-01T20:42:58.499208"
   }
  ]
 }

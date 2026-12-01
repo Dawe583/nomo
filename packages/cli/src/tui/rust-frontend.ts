@@ -61,6 +61,8 @@ const RUST_PALETTE = [
   ["archive", "Archive the active session"],
   ["compact", "Compact conversation context"],
   ["export", "Export session ledger, chat or document"],
+  ["rewind", "Plan recovery for operation ids"],
+  ["recovery", "Read recovery job status"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

@@ -391,6 +391,18 @@ export type TuiServerEvent =
   | {
       readonly type: "session.export-result";
       readonly result: TuiExportResult;
+    }
+  | {
+      readonly type: "workspace.recovery-plan-result";
+      readonly result: TuiRecoveryPlan;
+    }
+  | {
+      readonly type: "workspace.recovery-outcome";
+      readonly result: TuiRecoveryOutcome;
+    }
+  | {
+      readonly type: "workspace.recovery-status-result";
+      readonly result: TuiRecoveryStatus;
     };
 
 export type TuiProtocolMessage = {
@@ -461,6 +473,27 @@ export type TuiIntent =
       readonly idempotencyKey: string;
     }
   | {
+      readonly type: "workspace.recovery-plan";
+      readonly sessionId: string;
+      readonly selection:
+       | { readonly kind: "operations"; readonly operationIds: readonly string[] }
+       | { readonly kind: "run"; readonly runId: string };
+      readonly jobId: string;
+      readonly idempotencyKey: string;
+    }
+  | {
+      readonly type: "workspace.recovery-apply";
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly confirmedPlanDigest: string;
+      readonly idempotencyKey: string;
+    }
+  | {
+      readonly type: "workspace.recovery-status";
+      readonly sessionId: string;
+      readonly jobId: string;
+    }
+  | {
       readonly type: "session.export";
       readonly kind: "ledger" | "chat" | "document";
       readonly sessionId: string;
@@ -520,6 +553,55 @@ export type TuiExportResult = {
   readonly path: string;
   readonly bytes: number;
   readonly entriesCount?: number;
+};
+
+/** Recovery plan preview: the steps and residuals the operator reviews,
+ * bounded like diffs. `planDigest` covers the FULL canonical plan regardless
+ * of bounding — the server validates it at apply time, so the truncated
+ * display never weakens the drift check. Absent counts are never invented:
+ * truncation flags tell the operator exactly what the wire carried. */
+export type TuiRecoveryPlan = {
+ readonly jobId: string;
+ readonly planDigest: string;
+ readonly selectionKind: "operations" | "run";
+ readonly boundarySequence: number;
+ readonly boundaryDigest: string;
+ readonly steps: readonly {
+  readonly operationId: string;
+  readonly sequence: number;
+  readonly scope: string;
+  readonly resources: readonly string[];
+ }[];
+ readonly stepCount: number;
+ readonly stepsTruncated: boolean;
+ readonly residuals: readonly unknown[];
+ readonly residualCount: number;
+ readonly residualsTruncated: boolean;
+};
+/** Recovery outcome: status exactly as the runtime reports. `unconfirmed`
+ * is the crash-honest shape — an apply error means the recovery may have
+ * partially applied; it is never reported as a clean refusal. TS parity:
+ * the TS surface treats every apply throw as unconfirmed. */
+export type TuiRecoveryOutcome = {
+ readonly jobId: string;
+ readonly status: string;
+ readonly unconfirmed?: true;
+ readonly message?: string;
+ readonly outcomes?: readonly unknown[];
+ readonly residuals?: readonly unknown[];
+ readonly pause?: { readonly code: string; readonly operationId: string };
+};
+/** Recovery status read: whichever shape the runtime currently holds —
+ * a plan-shaped digest status or a terminal result. */
+export type TuiRecoveryStatus = {
+ readonly jobId: string;
+ readonly shape: "plan" | "result";
+ readonly status?: string;
+ readonly planDigest?: string;
+ readonly steps?: readonly unknown[];
+ readonly outcomes?: readonly unknown[];
+ readonly residuals?: readonly unknown[];
+ readonly detailJson: string;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -716,6 +798,51 @@ export function parseTuiIntent(
       confirmedTailSeq: value.confirmedTailSeq,
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
+  }
+  if (value.type === "workspace.recovery-plan") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      jobId = text(value.jobId, "jobId", 160),
+      key = idempotencyKey(value.idempotencyKey);
+    const selection = isRecord(value.selection) ? value.selection : invalid("selection");
+    if (selection.kind === "operations") {
+      const ids = wireArray(selection.operationIds, "selection.operationIds");
+      if (ids.length < 1 || ids.length > 1000) invalid("selection.operationIds length");
+      const operationIds = ids.map((entry) => {
+        if (typeof entry !== "string" || !/^[\w-]{1,120}$/.test(entry)) invalid("selection.operationIds entry");
+        return entry;
+      });
+      if (new Set(operationIds).size !== operationIds.length) invalid("selection.operationIds duplicates");
+      return {
+        type: "workspace.recovery-plan",
+        sessionId, jobId, idempotencyKey: key,
+        selection: { kind: "operations", operationIds },
+      };
+    }
+    if (selection.kind === "run") {
+      if (typeof selection.runId !== "string" || !/^[\w:-]{1,120}$/.test(selection.runId))
+        invalid("selection.runId");
+      return {
+        type: "workspace.recovery-plan",
+        sessionId, jobId, idempotencyKey: key,
+        selection: { kind: "run", runId: selection.runId },
+      };
+    }
+    invalid("selection.kind");
+  }
+  if (value.type === "workspace.recovery-apply") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      jobId = text(value.jobId, "jobId", 160),
+      confirmedPlanDigest = text(value.confirmedPlanDigest, "confirmedPlanDigest", 160),
+      key = idempotencyKey(value.idempotencyKey);
+    return {
+      type: "workspace.recovery-apply",
+      sessionId, jobId, confirmedPlanDigest, idempotencyKey: key,
+    };
+  }
+  if (value.type === "workspace.recovery-status") {
+    const sessionId = text(value.sessionId, "sessionId", 160),
+      jobId = text(value.jobId, "jobId", 160);
+    return { type: "workspace.recovery-status", sessionId, jobId };
   }
   if (value.type === "session.export") {
     const sessionId = text(value.sessionId, "sessionId", 160);
@@ -1229,6 +1356,31 @@ function wireServerEvent(event: Record<string, unknown>): void {
       invalidProtocolMessage("event.result.summary must be a string of at most 2000 characters");
     if (typeof result.summaryTruncated !== "boolean")
       invalidProtocolMessage("event.result.summaryTruncated must be a boolean");
+    return;
+  }
+  if (type === "workspace.recovery-plan-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.jobId, "event.result.jobId", 160);
+    wireText(result.planDigest, "event.result.planDigest", 160);
+    wireInteger(result.boundarySequence, "event.result.boundarySequence");
+    wireInteger(result.stepCount, "event.result.stepCount");
+    wireInteger(result.residualCount, "event.result.residualCount");
+    if (typeof result.stepsTruncated !== "boolean" || typeof result.residualsTruncated !== "boolean")
+      invalidProtocolMessage("event.result truncation flags must be boolean");
+    return;
+  }
+  if (type === "workspace.recovery-outcome") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.jobId, "event.result.jobId", 160);
+    wireText(result.status, "event.result.status", 80);
+    return;
+  }
+  if (type === "workspace.recovery-status-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.jobId, "event.result.jobId", 160);
+    if (result.shape !== "plan" && result.shape !== "result")
+      invalidProtocolMessage("event.result.shape is not plan or result");
+    wireText(result.detailJson, "event.result.detailJson", 262144);
     return;
   }
   if (type === "session.export-result") {

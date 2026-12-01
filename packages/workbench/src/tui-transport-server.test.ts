@@ -2979,3 +2979,322 @@ test("an unverifiable chain refuses with the TS wording; unknown sessions reject
   assert.equal(ghost.accepted, false);
   assert.match(ghost.message ?? "", /unknown session/);
 });
+
+
+// --- r27 rewind/recovery over the wire --------------------------------------
+// The heaviest mutation surface: planDigest is server-validated (the wire
+// carries it through), apply errors are UNCONFIRMED never refusals, and the
+// completion cache is payload-bound with no eviction.
+
+const planKey = (suffix: string) => `recovery-plan-${suffix}`.padEnd(20, "0");
+const applyKey = (suffix: string) => `recovery-appl-${suffix}`.padEnd(20, "0");
+
+const planRecovery = async (
+  peer: Harness,
+  sessionId: string,
+  operationIds: readonly string[],
+  key: string,
+) => {
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-plan",
+    sessionId,
+    selection: { kind: "operations", operationIds: operationIds },
+    jobId: `job-${key}`,
+    idempotencyKey: key,
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "workspace.recovery-plan-result",
+      ),
+    "the recovery plan result",
+  );
+  const envelope = peer.envelopes
+    .slice(before)
+    .find((candidate) => candidate.event.type === "workspace.recovery-plan-result");
+  return envelope!.event.type === "workspace.recovery-plan-result"
+    ? envelope!.event.result
+    : undefined;
+};
+
+test("recovery-plan returns steps and the full-plan digest; bounding flags honest", async (t) => {
+  const { fixture, session, first, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id], planKey("000001"));
+  assert.ok(plan, "the plan result rides the wire");
+  assert.equal(plan!.jobId.length > 0, true);
+  assert.match(plan!.planDigest, /^[0-9a-f]{64}$/, "the plan digest is a sha256");
+  assert.equal(plan!.selectionKind, "operations");
+  assert.ok(plan!.stepCount >= 1, "at least one recoverable step");
+  assert.equal(plan!.steps.length, plan!.stepCount, "no truncation at this size");
+  assert.equal(plan!.stepsTruncated, false);
+  assert.equal(plan!.residualsTruncated, false);
+  assert.ok(
+    plan!.steps.some((step) => step.operationId === first.id),
+    "the step names the EXTERNAL operation id, never the internal digest",
+  );
+
+  // A two-operation selection plans both in server-verified order.
+  const wider = await planRecovery(peer, session.id, [first.id, second.id], planKey("000002"));
+  assert.ok(wider!.stepCount >= 2, "both operations plan");
+  // Unknown operation ids: the DOMAIN plans honestly with zero steps and a
+  // "missing" residual — the wire mirrors that truth rather than inventing
+  // a rejection the domain does not have (validation never stricter).
+  const unknownPlan = await planRecovery(peer, session.id, ["op-never-existed"], planKey("000003"));
+  assert.ok(unknownPlan, "the unknown plan rides");
+  assert.equal(unknownPlan!.stepCount, 0, "no steps for an unknown operation");
+  const residuals = unknownPlan!.residuals as readonly Record<string, unknown>[];
+  assert.ok(
+    residuals.some((item) => item.status === "missing"),
+    `the residual names the missing operation: ${JSON.stringify(unknownPlan!.residuals).slice(0, 160)}`,
+  );
+});
+
+test("recovery-apply restores the workspace; retry accepts without double-applying; cross-payload reuse rejects", async (t) => {
+  const { fixture, session, first, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000101"));
+  assert.ok(plan, "plan rides");
+  const contentBefore = await fixture.app.document(session.id, "undo-target.md");
+  assert.ok(contentBefore.content!.includes("version two"), "precondition: the second write stands");
+
+  // Apply with the confirmed digest.
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: applyKey("000101"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "workspace.recovery-outcome",
+      ),
+    "the recovery outcome",
+  );
+  const outcomeEnvelope = peer.envelopes.slice(before).find(
+    (candidate) => candidate.event.type === "workspace.recovery-outcome",
+  );
+  assert.ok(outcomeEnvelope, "the outcome event rides");
+  const outcome = outcomeEnvelope!.event.type === "workspace.recovery-outcome"
+    ? outcomeEnvelope!.event.result
+    : undefined;
+  assert.notEqual(outcome!.unconfirmed, true, "a clean apply is never unconfirmed");
+  assert.ok(
+    ["restored", "partial", "conflict", "paused"].includes(outcome!.status),
+    `the status is a real runtime verdict, got ${outcome!.status}`,
+  );
+  // The acceptance follows the outcome on the wire.
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
+      ),
+    "the apply acceptance",
+  );
+  // The workspace reflects the reversal through the REAL probe.
+  const contentAfter = await fixture.app.document(session.id, "undo-target.md");
+  // Recovery rewinds the selected operations through their signed inverses:
+  // both writes reversed means the file returns to its pre-existence state —
+  // content null, exactly what documentView reports for an absent document.
+  assert.equal(
+    contentAfter.content,
+    null,
+    "the reversal applied: both writes undone, the document is gone",
+  );
+
+  // Retry the same key + same payload: accepts without double-applying.
+  const retryBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: applyKey("000101"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(retryBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
+      ),
+    "the retry acceptance",
+  );
+  assert.equal(
+    peer.envelopes.slice(retryBefore).filter(
+      (envelope) => envelope.event.type === "workspace.recovery-outcome",
+    ).length,
+    0,
+    "no second outcome — the retry never re-executes",
+  );
+
+  // Same key, different payload: idempotency-key-reuse rejection.
+  const reuseBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: "job-different-payload",
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: applyKey("000101"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(reuseBefore).some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
+      ),
+    "the reuse rejection",
+  );
+  const reuse = peer.envelopes.slice(reuseBefore).find(
+    (candidate) =>
+      candidate.event.type === "intent.rejected" &&
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
+  );
+  assert.match(
+    (reuse!.event as { error?: { message?: string } }).error?.message ?? "",
+    /idempotency key reuse/,
+    "the reuse rejection names the discipline",
+  );
+});
+
+test("a stale plan digest refuses at apply time with the server drift wording", async (t) => {
+  const { fixture, session, first } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id], planKey("000201"));
+  assert.ok(plan, "plan rides");
+
+  // A fabricated digest: the server reloads the signed plan and compares —
+  // this IS the wire drift gate, and the refusal is an unconfirmed outcome
+  // per TS parity (apply throws are never clean rejections).
+  const before = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: "0".repeat(64),
+    idempotencyKey: applyKey("000201"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) => envelope.event.type === "workspace.recovery-outcome",
+      ),
+    "the drift outcome",
+  );
+  const outcomeEnvelope = peer.envelopes.slice(before).find(
+    (candidate) => candidate.event.type === "workspace.recovery-outcome",
+  );
+  const outcome = outcomeEnvelope!.event.type === "workspace.recovery-outcome"
+    ? outcomeEnvelope!.event.result
+    : undefined;
+  assert.equal(outcome!.unconfirmed, true, "an apply error is unconfirmed, never a refusal");
+  assert.match(
+    outcome!.message ?? "",
+    /digest changed/i,
+    "the server-side digest validation is the authority",
+  );
+  // Nothing applied: the workspace stands.
+  const doc = await fixture.app.document(session.id, "undo-target.md");
+  assert.ok(doc.content!.includes("version two"), "nothing was reversed");
+});
+
+test("recovery-status reads plan then result shapes; unknown jobs reject", async (t) => {
+  const { fixture, session, first } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id], planKey("000301"));
+  assert.ok(plan, "plan rides");
+
+  // Before apply: the status is plan-shaped.
+  peer.intent({
+    type: "workspace.recovery-status",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+  } as never);
+  const statusBefore = peer.envelopes.length;
+  await waitFor(
+    () =>
+      peer.envelopes.slice(statusBefore).some(
+        (envelope) => envelope.event.type === "workspace.recovery-status-result",
+      ),
+    "the plan-shaped status",
+  );
+  const statusEnv = peer.envelopes.slice(statusBefore).find(
+    (candidate) => candidate.event.type === "workspace.recovery-status-result",
+  );
+  const status = statusEnv!.event.type === "workspace.recovery-status-result"
+    ? statusEnv!.event.result
+    : undefined;
+  assert.equal(status!.shape, "plan", "an unapplied job reports plan shape");
+  assert.equal(status!.planDigest, plan!.planDigest, "the digest round-trips");
+  const detail = JSON.parse(status!.detailJson) as Record<string, unknown>;
+  assert.ok("steps" in detail || "digest" in detail || "planDigest" in detail,
+    "the detail JSON is the full server-side shape for the reader");
+
+  // Apply, then re-read: the shape becomes a result.
+  const applyBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: applyKey("000301"),
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(applyBefore).some(
+        (envelope) => envelope.event.type === "workspace.recovery-outcome",
+      ),
+    "the outcome for the status flow",
+  );
+  const readBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-status",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(readBefore).some(
+        (envelope) => envelope.event.type === "workspace.recovery-status-result",
+      ),
+    "the result-shaped status",
+  );
+  const afterEnv = peer.envelopes.slice(readBefore).find(
+    (candidate) => candidate.event.type === "workspace.recovery-status-result",
+  );
+  const after = afterEnv!.event.type === "workspace.recovery-status-result"
+    ? afterEnv!.event.result
+    : undefined;
+  assert.equal(after!.shape, "result", "an applied job reports result shape");
+  assert.ok(after!.status, "the runtime verdict rides");
+
+  // Unknown job: rejection.
+  const unknownBefore = peer.envelopes.length;
+  peer.intent({
+    type: "workspace.recovery-status",
+    sessionId: session.id,
+    jobId: "job-never-existed",
+  } as never);
+  await waitFor(
+    () =>
+      peer.envelopes.slice(unknownBefore).some(
+        (envelope) => envelope.event.type === "intent.rejected",
+      ),
+    "the unknown-job rejection",
+  );
+});

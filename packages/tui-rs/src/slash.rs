@@ -66,6 +66,11 @@ pub enum SlashAction {
     /// panel (the selection survives panel close, mirroring the TS
     /// editTarget flow); no selection means an honest notice, no intent.
     ExportDocument,
+    /// /rewind ID [ID...] — recovery planning over explicit operation ids
+    /// (TS parity exactly). The plan preview overlay reviews before apply.
+    RewindOperations { operation_ids: Vec<String> },
+    /// /recovery [JOB-ID] — the read-only status refresh surface.
+    RecoveryStatus { job_id: Option<String> },
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -137,6 +142,27 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "archive" => SlashAction::ArchiveSession,
         "compact" => SlashAction::CompactSession,
+        "rewind" => {
+            let ids: Vec<String> = text
+                .split_whitespace()
+                .skip(1)
+                .map(|token| token.to_string())
+                .collect();
+            if ids.is_empty() {
+                // TS bare-/rewind parity: the TS surface guides the operator
+                // into its recovery surface rather than planning nothing.
+                SlashAction::Notice(
+                    "rewind needs explicit operation ids — the documents panel (D) lists operations with their digests; /rewind ID [ID...] plans a review"
+                        .to_string(),
+                )
+            } else {
+                SlashAction::RewindOperations { operation_ids: ids }
+            }
+        }
+        "recovery" => {
+            let job_id = text.split_whitespace().nth(1).map(|token| token.to_string());
+            SlashAction::RecoveryStatus { job_id }
+        }
         "export" => {
             // /export with no argument defaults to ledger — the TS surface
             // does exactly this (`arg || "ledger"`).
@@ -569,6 +595,12 @@ pub fn documents_panel_render(
                 operation.digest_short,
                 undoes
             ));
+            if selected_row {
+                // The full operation id rides the selected row — /rewind ID
+                // needs it verbatim, and a shortened digest can never serve
+                // as the exact identity a signed mutation requires.
+                rows.push(format!("    id {} — /rewind {} plans a recovery review", operation.id, operation.id));
+            }
             match operation.diff.as_ref() {
                 Some(diff) => {
                     for line in diff {

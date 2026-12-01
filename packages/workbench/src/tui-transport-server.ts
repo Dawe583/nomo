@@ -149,6 +149,20 @@ export type TuiTransportWorkbench = {
    * through sessionPatch — throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
   patchSession?(id: string, body: Record<string, unknown>): unknown;
+  planRecoveryJob?(
+    id: string,
+    input: { readonly jobId: string; readonly selection: unknown },
+  ): Promise<unknown>;
+  recoveryJobStatus?(id: string, jobId: string): Promise<unknown>;
+  applyRecoveryJob?(
+    id: string,
+    input: {
+      readonly jobId: string;
+      readonly planDigest: string;
+      readonly approved: boolean;
+    },
+    operator: "tui-operator",
+  ): Promise<unknown>;
   /** Strict ledger verification read: THROWS when the chain fails
    * verification — that throw IS the export gate's refusal. Returns
    * verified entries plus the verification report. Undefined when the
@@ -691,6 +705,12 @@ export function createTuiTransportServer(
   // operation count — an append or an undo invalidates exactly, and a
   // session switch drops the whole surface rather than showing the previous
   // workspace's documents.
+  // Recovery bounding: plans can carry many steps; the wire carries a
+  // bounded window with honest truncation flags — the planDigest covers the
+  // FULL canonical plan regardless, so the drift check never weakens.
+  const RECOVERY_STEPS_WIRE_CAP = 100;
+  const RECOVERY_RESIDUALS_WIRE_CAP = 100;
+  const RECOVERY_DETAIL_MAX_BYTES = 256_000;
   const DOCUMENTS_DIFF_PREVIEW_COUNT = 10;
   const DOCUMENTS_DIFF_MAX_LINES = 200;
   const DOCUMENTS_DIFF_MAX_BYTES = 16_384;
@@ -1199,6 +1219,14 @@ export function createTuiTransportServer(
       readonly confirmedTailSeq: number;
     }
   >();
+  // Recovery apply completion cache: payload identity bound, NO eviction —
+  // recovery applies are rare, operator-paced events and the apply is NOT
+  // convergent underneath (the runtime tracks job execution state).
+  const recoveryCompleted = new Map<string, {
+    readonly sessionId: string;
+    readonly jobId: string;
+    readonly confirmedPlanDigest: string;
+  }>();
   // session.export completion cache: payload identity bound (F2 discipline)
   // and NO eviction within the connection lifetime — a retried key must
   // never write a second file (wx means a duplicate artifact is real), and
@@ -1611,6 +1639,196 @@ export function createTuiTransportServer(
         },
       });
       emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "workspace.recovery-plan") {
+      if (
+        typeof app.planRecoveryJob !== "function" ||
+        typeof app.recoveryJobStatus !== "function" ||
+        typeof app.applyRecoveryJob !== "function"
+      )
+        throw new Error("this workbench cannot run recovery mutations");
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      // Replanning with the same jobId converges: the job record keyed
+      // `${sessionId}:${jobId}` is overwritten with the identical
+      // request, and the runtime recomputes the same signed plan. The
+      // key discipline is still payload-bound below via the apply cache —
+      // for plans the jobId itself is the identity.
+      const plan = await app.planRecoveryJob(intent.sessionId, {
+        jobId: intent.jobId,
+        selection: intent.selection.kind === "operations"
+          ? { kind: "operations", operationIds: [...intent.selection.operationIds] }
+          : { kind: "run", runId: intent.selection.runId },
+      });
+      const shaped = plan as {
+        jobId: string;
+        planDigest: string;
+        selection: { kind: string };
+        boundary: { sequence: number; digest: string };
+        steps: readonly {
+          operationId: string;
+          sequence: number;
+          scope: string;
+          resources: readonly string[];
+        }[];
+        residuals: readonly unknown[];
+      };
+      // The digest is the FULL canonical plan's identity — bounding the
+      // display never weakens what the operator confirms.
+      const stepsTruncated = shaped.steps.length > RECOVERY_STEPS_WIRE_CAP;
+      const steps = shaped.steps
+        .slice(0, RECOVERY_STEPS_WIRE_CAP)
+        .map((step) => ({
+          operationId: step.operationId,
+          sequence: step.sequence,
+          scope: step.scope,
+          resources: step.resources,
+        }));
+      const residualsTruncated = shaped.residuals.length > RECOVERY_RESIDUALS_WIRE_CAP;
+      const residuals = shaped.residuals.slice(0, RECOVERY_RESIDUALS_WIRE_CAP);
+      emit({
+        type: "workspace.recovery-plan-result",
+        result: {
+          jobId: shaped.jobId,
+          planDigest: shaped.planDigest,
+          selectionKind: shaped.selection.kind as "operations" | "run",
+          boundarySequence: shaped.boundary.sequence,
+          boundaryDigest: shaped.boundary.digest,
+          steps,
+          stepCount: shaped.steps.length,
+          stepsTruncated,
+          residuals,
+          residualCount: shaped.residuals.length,
+          residualsTruncated,
+        },
+      });
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "workspace.recovery-apply") {
+      if (
+        typeof app.applyRecoveryJob !== "function" ||
+        typeof app.recoveryJobStatus !== "function"
+      )
+        throw new Error("this workbench cannot run recovery mutations");
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      // Payload identity binding (r26 F2 discipline): a reused key with
+      // a different job or digest is idempotency-key-reuse rejection.
+      const stored = recoveryCompleted.get(intent.idempotencyKey);
+      if (
+        stored &&
+        (stored.sessionId !== intent.sessionId ||
+          stored.jobId !== intent.jobId ||
+          stored.confirmedPlanDigest !== intent.confirmedPlanDigest)
+      )
+        throw new Error(
+          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different recovery apply - a key names one mutation, never two`,
+        );
+      if (stored) {
+        // The retry of an already-applied mutation accepts honestly:
+        // the stored completion IS the proof the workbench saw it once.
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+      try {
+        const result = await app.applyRecoveryJob(
+          intent.sessionId,
+          {
+            jobId: intent.jobId,
+            planDigest: intent.confirmedPlanDigest,
+            approved: true,
+          },
+          "tui-operator",
+        );
+        recoveryCompleted.set(intent.idempotencyKey, {
+          sessionId: intent.sessionId,
+          jobId: intent.jobId,
+          confirmedPlanDigest: intent.confirmedPlanDigest,
+        });
+        const shapedResult = result as {
+          jobId: string;
+          status: string;
+          outcomes?: readonly unknown[];
+          residuals?: readonly unknown[];
+          pause?: { code: string; operationId: string };
+        };
+        publish(); // the session status changes with the outcome
+        emit({
+          type: "workspace.recovery-outcome",
+          result: {
+            jobId: shapedResult.jobId,
+            status: shapedResult.status,
+            ...(shapedResult.outcomes === undefined
+              ? {}
+              : { outcomes: shapedResult.outcomes }),
+            ...(shapedResult.residuals === undefined
+              ? {}
+              : { residuals: shapedResult.residuals }),
+            ...(shapedResult.pause === undefined
+              ? {}
+              : { pause: shapedResult.pause }),
+          },
+        });
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      } catch (error) {
+        // TS parity exactly: an apply ERROR is UNCONFIRMED, never a
+        // refusal — the recovery may have partially applied, and the
+        // only honest surface is reconciliation. The intent was
+        // processed; acceptance is correct, the outcome carries the
+        // uncertainty.
+        const message = error instanceof Error ? error.message : String(error);
+        publish();
+        emit({
+          type: "workspace.recovery-outcome",
+          result: {
+            jobId: intent.jobId,
+            status: "unknown",
+            unconfirmed: true,
+            message,
+          },
+        });
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      }
+      return;
+    }
+    if (intent.type === "workspace.recovery-status") {
+      if (typeof app.recoveryJobStatus !== "function")
+        throw new Error("this workbench cannot run recovery mutations");
+      if (!app.allViews().some((view) => view.id === intent.sessionId))
+        throw new Error(`unknown session ${intent.sessionId}`);
+      const status = await app.recoveryJobStatus(intent.sessionId, intent.jobId);
+      const shaped = status as Record<string, unknown>;
+      const isPlan = "planDigest" in shaped || "digest" in shaped;
+      const detailJson = JSON.stringify(shaped);
+      if (detailJson.length > RECOVERY_DETAIL_MAX_BYTES)
+        throw new Error(
+          "the recovery detail exceeds the wire bound — read it in the TS surface",
+        );
+      emit({
+        type: "workspace.recovery-status-result",
+        result: {
+          jobId: intent.jobId,
+          shape: isPlan ? "plan" : "result",
+          ...(typeof shaped.status === "string"
+            ? { status: shaped.status }
+            : {}),
+          ...(typeof shaped.planDigest === "string"
+            ? { planDigest: shaped.planDigest }
+            : {}),
+          ...(Array.isArray(shaped.steps)
+            ? { steps: shaped.steps as readonly unknown[] }
+            : {}),
+          ...(Array.isArray(shaped.outcomes)
+            ? { outcomes: shaped.outcomes as readonly unknown[] }
+            : {}),
+          ...(Array.isArray(shaped.residuals)
+            ? { residuals: shaped.residuals as readonly unknown[] }
+            : {}),
+          detailJson,
+        },
+      });
       return;
     }
     if (intent.type === "settings.patch") {
