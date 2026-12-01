@@ -26,7 +26,12 @@
 //!   D               documents panel — managed workspace documents and
 //!                   operation history with diff previews; session-scoped,
 //!                   resets on session change. Uppercase because lowercase d
-//!                   denies approval holds
+//!                   denies approval holds. Inside the panel: j/k move an
+//!                   operation selection cursor (Up/Down/PgUp/PgDn still
+//!                   scroll), u requests an undo preview for the selected
+//!                   operation, and the confirmation overlay's y applies it
+//!                   — the server re-verifies the preview digest before
+//!                   anything mutates
 //!   S               settings panel — harness run limits and selections,
 //!                   read-only; workbench-scoped, survives session switches.
 //!                   Uppercase because lowercase s stops the active run
@@ -65,6 +70,8 @@
 //!   /status       status detail overlay     /cost /usage  usage overlay
 //!   /ledger       ledger evidence overlay (same surface as the l key)
 //!   /documents    documents overlay (same surface as the D key)
+//!   /undo         documents overlay plus guidance — select an operation
+//!                 with j/k, then u for its undo preview
 //!   /settings     settings overlay (same surface as the S key)
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
@@ -126,14 +133,15 @@ use std::time::Duration;
 use protocol::{
     approval_decide_intent, next_idempotency_key, parse_server_line, project_decide_intent,
     prompt_submit_intent, run_stop_intent, session_create_intent, session_select_intent,
-    transcript_page_intent, ServerLine,
+    transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
     anchored_scroll, approval_row, body_budget, draw_lines,
     help_rows, history_active, history_down, history_up, overlay_approvals_panel,
     overlay_detail_panel, overlay_help_panel, overlay_palette_panel, overlay_session_panel,
-    status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer, FrameOptions,
-    line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel, SessionPicker,
+    overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    FrameOptions, line_index_of_seq, overlay_model_panel, overlay_project_panel, PalettePanel,
+    SessionPicker, UndoConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -393,6 +401,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the session workspace, so a session change closes and resets it.
     // `D` opens (lowercase d is the approval-deny binding), Esc or `D` closes.
     let mut documents_panel_scroll: Option<usize> = None;
+    // The operation selection cursor inside the documents panel: an index
+    // into the wire operations order (newest last). j/k move it, u previews
+    // an undo of the selected operation; scroll keys still scroll. Session-
+    // scoped exactly like the panel itself.
+    let mut documents_selected: Option<usize> = None;
+    // The undo confirmation overlay: the server's preview answer plus
+    // in-flight latching. Opens only for a canApply preview — a refused
+    // preview is an honest notice, not a dead-end overlay. Captures every
+    // key while open.
+    let mut undo_overlay: Option<UndoConfirmation> = None;
+    // The operation id a workspace.undo-preview intent is in flight for.
+    // Client-side single-flight: one preview at a time, because the
+    // preview-result event carries no correlation key.
+    let mut undo_preview_pending: Option<String> = None;
+    // The idempotency key of the in-flight workspace.undo intent, captured
+    // when y emits it so the matching acceptance/rejection can be told
+    // apart from unrelated intent traffic.
+    let mut undo_accept_key: Option<String> = None;
     // The settings panel is workbench-scoped: harness limits govern every
     // run regardless of the projected session, so a session change neither
     // closes it nor resets its scroll. `S` opens (lowercase s stops the
@@ -435,6 +461,81 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         while let Ok(input) = rx.try_recv() {
             match input {
                 Input::Event(event) => {
+                    // Undo wire events are consumed by the mutation flow
+                    // before the generic state application: the preview
+                    // answer opens the confirmation overlay, the acceptance
+                    // closes it, and a rejection surfaces as an operator-
+                    // visible notice — all in addition to the diagnostics
+                    // the state layer keeps.
+                    match &event {
+                        protocol::ServerEvent::UndoPreviewResult(result) => {
+                            undo_preview_pending = None;
+                            let operation_known = app
+                                .documents_panel
+                                .as_ref()
+                                .map(|panel| {
+                                    panel
+                                        .operations
+                                        .iter()
+                                        .any(|operation| operation.id == result.operation_id)
+                                })
+                                .unwrap_or(false);
+                            if !operation_known {
+                                // The answer belongs to no operation the
+                                // panel renders — a session switch or a stale
+                                // wire order. No fabricated overlay.
+                                notice = Some(
+                                    "undo preview arrived for an operation no longer in the panel"
+                                        .to_string(),
+                                );
+                            } else if result.can_apply {
+                                undo_overlay = Some(UndoConfirmation::new(result.clone()));
+                            } else {
+                                notice = Some(format!(
+                                    "cannot undo: {}",
+                                    result
+                                        .reason
+                                        .clone()
+                                        .unwrap_or_else(|| "no reason reported".to_string())
+                                ));
+                            }
+                        }
+                        protocol::ServerEvent::IntentAccepted(key) => {
+                            if undo_overlay
+                                .as_ref()
+                                .map(|overlay| overlay.in_flight)
+                                .unwrap_or(false)
+                                && undo_accept_key.as_deref() == Some(key.as_str())
+                            {
+                                undo_overlay = None;
+                                undo_accept_key = None;
+                                notice = Some(
+                                    "undo completed and signed — history is preserved".to_string(),
+                                );
+                            }
+                        }
+                        protocol::ServerEvent::IntentRejected {
+                            idempotency_key,
+                            message,
+                            ..
+                        } => {
+                            if undo_overlay
+                                .as_ref()
+                                .map(|overlay| overlay.in_flight)
+                                .unwrap_or(false)
+                                && undo_accept_key.as_deref() == idempotency_key.as_deref()
+                            {
+                                // The server refused the apply — drift
+                                // wording included. The overlay closes: the
+                                // operator must re-preview because the
+                                // confirmed transition is gone.
+                                undo_overlay = None;
+                                undo_accept_key = None;
+                                notice = Some(format!("undo refused: {message}"));
+                            }
+                        }
+                        _ => {}
+                    }
                     if app.apply(event) {
                         session_changed = true;
                     }
@@ -472,7 +573,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || search_input.is_some()
-                || composer.is_some();
+                || composer.is_some()
+                || undo_overlay.is_some();
             if !project_panel_open && !anything_open && !project_dismissed.contains(&offer.root) {
                 project_panel_open = true;
                 redraw = true;
@@ -502,6 +604,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The documents panel is session-scoped like usage: switching
             // sessions closes it and drops its scroll position.
             documents_panel_scroll = None;
+            documents_selected = None;
+            // An undo confirmation belongs to one session workspace: a
+            // session change invalidates the confirmed transition, so the
+            // overlay can never survive into another workspace.
+            undo_overlay = None;
+            undo_accept_key = None;
+            undo_preview_pending = None;
         } else if !tail_rows.is_empty() {
             let growth = tail_growth(&tail_rows, body_width, &symbols);
             scroll = anchored_scroll(0, growth, scroll, max_scroll);
@@ -620,7 +729,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(documents_at) = documents_panel_scroll {
-                let content = slash::documents_panel_lines(&app);
+                // An unset cursor means the newest operation — the row an
+                // undo most often aims at. A cursor past a shrunken
+                // operation list clamps rather than pointing at nothing.
+                let count = app
+                    .documents_panel
+                    .as_ref()
+                    .map(|panel| panel.operations.len())
+                    .unwrap_or(0);
+                let effective = if count == 0 {
+                    None
+                } else {
+                    Some(documents_selected.unwrap_or(count - 1).min(count - 1))
+                };
+                let (content, _) = slash::documents_panel_render(&app, effective);
                 render::overlay_documents_panel(
                     &mut lines,
                     size.0 as usize,
@@ -672,6 +794,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     panel,
                     &session_rows,
+                    &symbols,
+                );
+            }
+            // The undo confirmation paints last: it is a mutation decision,
+            // and nothing may cover it while it is open.
+            if let Some(overlay) = undo_overlay.as_ref() {
+                overlay_undo_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    overlay,
                     &symbols,
                 );
             }
@@ -819,6 +952,66 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // The undo confirmation captures every key while open — it
+                // is a mutation decision, nothing leaks through.
+                if undo_overlay.is_some() {
+                    // Keys decide an action first so no borrow of the
+                    // overlay is live while it is closed or mutated.
+                    enum UndoKey {
+                        Confirm,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = {
+                        let overlay = undo_overlay.as_ref().expect("checked");
+                        match key.code {
+                            KeyCode::Char('y')
+                                if !overlay.in_flight && overlay.result.can_apply =>
+                            {
+                                UndoKey::Confirm
+                            }
+                            KeyCode::Esc if !overlay.in_flight => UndoKey::Cancel,
+                            _ => UndoKey::Ignored,
+                        }
+                    };
+                    match action {
+                        UndoKey::Confirm => {
+                            let overlay = undo_overlay.as_mut().expect("checked");
+                            let key_out = next_idempotency_key();
+                            let line = undo_intent(
+                                &app.session_id,
+                                &overlay.result.operation_id,
+                                &overlay.result.preview_digest,
+                                &key_out,
+                            );
+                            match line {
+                                Some(line) => {
+                                    overlay.in_flight = true;
+                                    undo_accept_key = Some(key_out);
+                                    emit(&mut protocol_out, Some(line))?;
+                                }
+                                // A None line means the wire would reject
+                                // the shape anyway — the honest outcome is
+                                // no intent and an explanation, not a fake.
+                                None => {
+                                    undo_overlay = None;
+                                    undo_accept_key = None;
+                                    notice = Some(
+                                        "undo intent would not validate — nothing sent".to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        UndoKey::Cancel => {
+                            undo_overlay = None;
+                            undo_accept_key = None;
+                            notice = Some("undo cancelled — nothing sent".to_string());
+                        }
+                        UndoKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 // The project-access confirmation captures every key while
                 // open — it is a security decision, nothing leaks through.
                 if project_panel_open {
@@ -887,24 +1080,139 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             redraw = true;
             continue;
         }
-        if let Some(at) = documents_panel_scroll.as_mut() {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('D') => documents_panel_scroll = None,
-                KeyCode::Up => {
-                    *at = at.saturating_sub(1);
+        if documents_panel_scroll.is_some() {
+            // j/k move the operation selection cursor (and the scroll
+            // follows so the cursor is never off-screen); Up/Down/PgUp/PgDn
+            // keep their plain scrolling semantics. `u` previews an undo of
+            // the selected operation — the first mutation the wire carries.
+            enum DocumentsKey {
+                Close,
+                Scroll(isize),
+                Select(isize),
+                Preview,
+                Ignored,
+            }
+            let action = match key.code {
+                KeyCode::Esc | KeyCode::Char('D') => DocumentsKey::Close,
+                KeyCode::Up => DocumentsKey::Scroll(-1),
+                KeyCode::Down => DocumentsKey::Scroll(1),
+                KeyCode::PageUp => DocumentsKey::Scroll(-8),
+                KeyCode::PageDown => DocumentsKey::Scroll(8),
+                KeyCode::Char('j') => DocumentsKey::Select(1),
+                KeyCode::Char('k') => DocumentsKey::Select(-1),
+                KeyCode::Char('u') => DocumentsKey::Preview,
+                _ => DocumentsKey::Ignored,
+            };
+            let operation_count = app
+                .documents_panel
+                .as_ref()
+                .map(|panel| panel.operations.len())
+                .unwrap_or(0);
+            match action {
+                DocumentsKey::Close => {
+                    documents_panel_scroll = None;
+                    documents_selected = None;
                 }
-                KeyCode::Down => {
+                DocumentsKey::Scroll(delta) => {
                     let rows = slash::documents_panel_lines(&app).len();
-                    *at = (*at + 1).min(rows.saturating_sub(1));
+                    let at = documents_panel_scroll.as_mut().expect("checked");
+                    if delta < 0 {
+                        *at = at.saturating_sub((-delta) as usize);
+                    } else {
+                        *at = (*at + delta as usize).min(rows.saturating_sub(1));
+                    }
                 }
-                KeyCode::PageUp => {
-                    *at = at.saturating_sub(8);
+                DocumentsKey::Select(delta) => {
+                    if operation_count > 0 {
+                        // Default selection when none exists yet: the newest
+                        // operation — the row an operator most likely aims
+                        // an undo at. The order is the panel order (newest
+                        // last), so the newest is the highest index.
+                        let current =
+                            documents_selected.unwrap_or(operation_count - 1);
+                        let next = if delta < 0 {
+                            current.saturating_sub((-delta) as usize)
+                        } else {
+                            (current + delta as usize).min(operation_count - 1)
+                        };
+                        documents_selected = Some(next);
+                        // The scroll follows the cursor: the operation's
+                        // first content row must sit inside the visible
+                        // window. The overlay chrome is the usage-panel
+                        // shape, whose visible window is rows_count - 8.
+                        let (_, operation_lines) =
+                            slash::documents_panel_render(&app, documents_selected);
+                        if let Some(start) = operation_lines.get(next) {
+                            let visible =
+                                (size.1 as usize).saturating_sub(8).max(1);
+                            let at = documents_panel_scroll.as_mut().expect("checked");
+                            if *start < *at {
+                                *at = *start;
+                            } else if *start >= *at + visible {
+                                *at = start.saturating_sub(visible - 1);
+                            }
+                        }
+                    }
                 }
-                KeyCode::PageDown => {
-                    let rows = slash::documents_panel_lines(&app).len();
-                    *at = (*at + 8).min(rows.saturating_sub(1));
+                DocumentsKey::Preview => {
+                    let effective = if operation_count == 0 {
+                        None
+                    } else {
+                        Some(
+                            documents_selected
+                                .unwrap_or(operation_count - 1)
+                                .min(operation_count - 1),
+                        )
+                    };
+                    let operation = effective.and_then(|selected| {
+                        app.documents_panel
+                            .as_ref()
+                            .and_then(|panel| panel.operations.get(selected))
+                    });
+                    match operation {
+                        None => {
+                            notice = Some(
+                                "no operation selected — the panel carries no operations"
+                                    .to_string(),
+                            );
+                        }
+                        Some(operation) if undo_preview_pending.is_some() => {
+                            let _ = operation;
+                            notice = Some(
+                                "an undo preview is already in flight".to_string(),
+                            );
+                        }
+                        Some(operation) if operation.recoverable != "recoverable" => {
+                            // Never send an intent the evidence refuses:
+                            // the honest answer is the settled state itself.
+                            let recovery = operation.recoverable.clone();
+                            notice = Some(match recovery.as_str() {
+                                "kept" => "already settled — nothing to undo".to_string(),
+                                "already-undone" => {
+                                    "undo operations cannot themselves be undone".to_string()
+                                }
+                                _ => format!("not recoverable — nothing to undo ({recovery})"),
+                            });
+                        }
+                        Some(operation) => {
+                            let line = undo_preview_intent(&app.session_id, &operation.id);
+                            if line.is_some() {
+                                undo_preview_pending = Some(operation.id.clone());
+                                notice = Some(format!(
+                                    "undo preview requested for {}",
+                                    operation.path
+                                ));
+                            } else {
+                                notice = Some(
+                                    "undo preview intent would not validate — nothing sent"
+                                        .to_string(),
+                                );
+                            }
+                            emit(&mut protocol_out, line)?;
+                        }
+                    }
                 }
-                _ => {}
+                DocumentsKey::Ignored => {}
             }
             redraw = true;
             continue;
@@ -1326,6 +1634,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         model_picker = None;
                                         project_panel_open = false;
                                         documents_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::OpenUndo => {
+                                        // /undo in this wave opens the
+                                        // documents panel where the undo
+                                        // flow lives — no separate flow.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        documents_panel_scroll = Some(0);
+                                        notice = Some(
+                                            "select an operation with j/k, then u for its undo preview"
+                                                .to_string(),
+                                        );
                                     }
                                     SlashAction::OpenSettings => {
                                         picker = None;

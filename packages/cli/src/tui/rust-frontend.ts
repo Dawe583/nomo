@@ -56,6 +56,7 @@ const RUST_PALETTE = [
   ["ledger", "Ledger chain evidence"],
   ["documents", "Workspace documents and operations"],
   ["settings", "Harness settings"],
+  ["undo", "Undo a workspace operation"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

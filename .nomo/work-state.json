@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-11-30T23:04:57Z",
+ "updatedAt": "2026-12-01T00:00:00Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -8339,6 +8339,54 @@
     "Client change: exit_stderr_lines extracted as a testable pure function; after terminal restore, stdin EOF (server close) prints 'nomo-tui: server closed the connection' to stderr \u2014 never stdout, the protocol stream stays clean NDJSON. Exit code 0 preserved: a server shutdown is not a client failure.",
     "PTY python3 /tmp/nomo-r18-pty/r22b_verify.py production chain: 4/4 PASS \u2014 boot, clean quit rc 0, alternate screen restored. python3 /tmp/nomo-r18-pty/r22b_eof_verify.py direct stdin-EOF verification: 5/5 PASS \u2014 client exits rc 0, message present, restore precedes message.",
     "HARNESS-LIMIT FINDING (also a production-relevant note): the full chain cannot drive the server-death path because in every arrangement where node is the posix session leader (pty.fork makes the first process the leader, and sh -c execs through), node's death delivers SIGHUP to the foreground process group before stdin EOF propagates \u2014 the client dies by signal without running its exit path. In real production the operator's shell is the leader so EOF is the true signal; but for any wrapper that makes node the leader, the message never prints. No fix built in this wave (out of scope); candidate would be the client ignoring SIGHUP or node spawning the client outside the foreground group."
+   ]
+  },
+  {
+   "id": "r23a-undo-over-wire",
+   "status": "done",
+   "owner": "UndoWireWave",
+   "goal": "Workspace undo over the wire \u2014 the first mutation wave (R26): drift-checked undo-preview/undo intents with exactly-once idempotency, confirmation overlay in the Rust client.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md R26 mutation-wave design",
+    "/tmp/r23a-brief.md implementation brief"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs",
+    "/tmp/nomo-r18-pty/r23a_verify.py",
+    "scripts/rust-tui-pty/r23a_verify.py"
+   ],
+   "actions": [
+    "workspace.undo-preview/workspace.undo intents plus workspace.undo-preview-result event with closed wire validation",
+    "server-owned drift gate: recompute preview, sha256 over canonicalJson, drift wording mirrors the TS surface copy",
+    "already-undone converges to accepted before the digest check \u2014 audit divergence correction, see evidence",
+    "exactly-once cache: in-flight join plus bounded completed retention",
+    "client: j/k operation selection cursor in the documents panel, u preview, y/Esc confirmation overlay, in-flight latch, /undo guidance"
+   ],
+   "acceptance": [
+    "pnpm exec tsc exit 0",
+    "node --test transport server green",
+    "cargo test offline green",
+    "PTY production chain end-to-end undo flow",
+    "graph-check exit 0"
+   ],
+   "dependsOn": [
+    "r22b-bounded-write-queue"
+   ],
+   "evidence": [
+    "Audit divergence from the brief, correctness-critical: the brief claimed completed undos are 'naturally idempotent server-side because a second undo of the same operation fails preview honestly'. False on both halves. previewWorkspaceUndo never fails for already-undone \u2014 it RETURNS {canApply:false, reason:'Operation has already been undone.'} \u2014 and app.undo does not throw either: the undoes exemption plus duplicate() replay make it a silent no-op success. Worse, the digest gate fires first: after a successful undo the recomputed preview can never match the confirmed digest, so a legitimate retry would hit the drift rejection claiming 'no change applied' about a change the server itself applied. Resolution implemented in executeUndo: (1) already-undone converges to accepted BEFORE the digest check \u2014 the outcome is settled truth signed in evidence, and this is also the crash-recovery path; (2) digest mismatch otherwise rejects with drift wording; (3) digest-matched but non-applicable rejects with the preview reason \u2014 never the silent no-op acceptance app.undo would produce. The completed-keys cache is a fast path over this truth, not a correctness dependency.",
+    "Second divergence: brief said the preview result shape is '{canApply, reason, before, after, path, ...}' \u2014 actual WorkspaceUndoPreview is {operationId, path, canApply, reason?, before, after} where before=CURRENT content and after=restored content. The reversal diff is computed previewDiff(before, after) i.e. current\u2192restored, bounded with the same helper as documents previews.",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 24/24 pass \u2014 new tests: preview returns bounded reversal diff + 64-hex digest with no raw content fields, unknown operation rejects with evidence-mismatch wording, unknown session rejects; correct digest accepted + operation log grows the undo row + republished snapshot carries it with kept/already-undone markings; stale digest rejects with exact drift wording and appends nothing (operations AND ledger counts verified); superseded operation preview answers canApply:false and its undo rejects with the preview reason; four retries of one key accept four times with exactly one undo row.",
+    "cargo test --offline: 170/170 pass, 0 warnings \u2014 new tests: undo-preview-result parsing incl. malformed digest/empty operationId rejection, undo intent shape (digest+key, no content fields, invalid shapes never emit), overlay lines capture the transition without rendering the digest, in-flight latch footer, refusal rows, truncation honesty, /undo slash interception, selection cursor marking without row widening, footer guidance.",
+    "PTY python3 /tmp/nomo-r18-pty/r23a_verify.py production chain: 33/33 PASS, and identical count in the repo copy scripts/rust-tui-pty/r23a_verify.py \u2014 seeded writes through real editDocument, D panel with selection cursor, superseded-write preview refuses with server reason (no dead-end overlay), u/y applies: undo row grows the log, undoes targets the newest write, after-content restored to seeded write one, workspace truth reports kept; acceptance notice; republished panel carries undo row and kept marking; undo row itself refuses 'cannot themselves be undone' with no overlay and no mutation; Esc cancel mutates nothing; /undo opens documents with guidance; q exits rc 0; alternate screen restored.",
+    "graph-check exit 0. Honest limits: (1) the drift-rejection wire path is transport-test verified but not triggerable in the single-client PTY chain \u2014 the client wires no other workspace mutation, so nothing can drift a confirmed preview; server-side coverage is exact. (2) Esc during in-flight undo is a no-op by design \u2014 a signed mutation never cancels. (3) The undo-preview-result event carries no correlation key; the client enforces single-flight. (4) LEFT FOR PARENT: RUST_PALETTE in packages/cli/src/tui/rust-frontend.ts needs a /undo entry (file outside wave ownership)."
    ]
   }
  ]

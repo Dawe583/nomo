@@ -1321,3 +1321,400 @@ test("a stream that drains late loses nothing: order and completeness under back
     "the queued snapshot survived the backpressure window",
   );
 });
+
+// --- r23a workspace undo over the wire ----------------------------------------
+// The mutation wave: undoPreview/undo ride intents, the drift gate is
+// server-owned, and retries converge honestly. The workspace seed uses the
+// real editDocument mutation path so every undo is verified against signed
+// evidence, exactly like production.
+
+const seedUndoFixture = async (
+  t: Parameters<typeof isolatedWorkbench>[0],
+) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("undo seed answer");
+  });
+  const session = await fixture.app.start("seed undo operations", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "undo-target.md",
+    content: "version one\nshared line",
+    expectedRevision: null,
+  });
+  const first = fixture.app.workspace(session.id).operations.at(-1)!;
+  const doc = await fixture.app.document(session.id, "undo-target.md");
+  await fixture.app.editDocument(session.id, {
+    path: "undo-target.md",
+    content: "version two\nshared line",
+    expectedRevision: doc.revision,
+  });
+  const second = fixture.app.workspace(session.id).operations.at(-1)!;
+  return { fixture, session, first, second };
+};
+
+const previewResult = async (
+  peer: Harness,
+  sessionId: string,
+  operationId: string,
+) => {
+  peer.intent({ type: "workspace.undo-preview", sessionId, operationId });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "workspace.undo-preview-result").some(
+        (envelope) =>
+          envelope.event.type === "workspace.undo-preview-result" &&
+          envelope.event.result.operationId === operationId,
+      ),
+    "the undo preview result",
+  );
+  const envelope = eventsOf(peer.envelopes, "workspace.undo-preview-result")
+    .filter(
+      (candidate) =>
+        candidate.event.type === "workspace.undo-preview-result" &&
+        candidate.event.result.operationId === operationId,
+    )
+    .at(-1)!;
+  if (envelope.event.type !== "workspace.undo-preview-result")
+    throw new Error("unreachable");
+  return envelope.event.result;
+};
+
+test("undo-preview returns a bounded diff and digest; unknown operations reject honestly", async (t) => {
+  const { fixture, session, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const result = await previewResult(peer, session.id, second.id);
+  assert.equal(result.operationId, second.id);
+  assert.equal(result.path, "undo-target.md");
+  assert.equal(result.canApply, true, "the newest write is recoverable");
+  assert.equal(result.reason, undefined);
+  assert.match(
+    result.previewDigest,
+    /^[0-9a-f]{64}$/,
+    "the digest is a full sha256 hex",
+  );
+  // The reversal transition rides as bounded diff rows: restoring version
+  // one removes version two, never raw before/after fields.
+  assert.ok(
+    result.diff.some((line) => line.startsWith("-version two")),
+    "the reversal diff removes the current content",
+  );
+  assert.ok(
+    result.diff.some((line) => line.startsWith("+version one")),
+    "the reversal diff restores the captured content",
+  );
+  assert.ok(
+    result.diff.length <= 201,
+    "the diff is bounded like the documents previews",
+  );
+  assert.equal("before" in result, false);
+  assert.equal("after" in result, false);
+  assert.equal(
+    JSON.stringify(result).includes("version one\nshared line"),
+    false,
+    "no raw document content beyond the bounded diff rows",
+  );
+
+  // An unknown operation id cannot match signed evidence: the workbench's
+  // undoPreview throws, and the wire answer is a rejection, not a crash.
+  peer.intent({
+    type: "workspace.undo-preview",
+    sessionId: session.id,
+    operationId: "operation-that-never-existed",
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some((envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        /inverse does not match signed evidence/i.test(envelope.event.error.message),
+      ),
+    "the unknown-operation rejection",
+  );
+  assert.equal(
+    eventsOf(peer.envelopes, "workspace.undo-preview-result").filter(
+      (envelope) =>
+        envelope.event.type === "workspace.undo-preview-result" &&
+        envelope.event.result.operationId === "operation-that-never-existed",
+    ).length,
+    0,
+    "no fabricated preview for an unknown operation",
+  );
+
+  // An unknown session rejects honestly too.
+  peer.intent({
+    type: "workspace.undo-preview",
+    sessionId: "no-such-session",
+    operationId: second.id,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some((envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.error.message.includes("unknown session"),
+      ),
+    "the unknown-session rejection",
+  );
+});
+
+test("undo with the confirmed digest is accepted and the operation log grows the undo row", async (t) => {
+  const { fixture, session, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const result = await previewResult(peer, session.id, second.id);
+  const key = "undo-wire-accept-01";
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: second.id,
+    confirmedPreviewDigest: result.previewDigest,
+    idempotencyKey: key,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === key,
+      ),
+    "the undo acceptance",
+  );
+
+  // The workspace really mutated: an undo row appended, the write is kept,
+  // and the document content is restored — verified against workbench truth.
+  const operations = fixture.app.workspace(session.id).operations;
+  assert.equal(operations.length, 3, "two writes plus one undo row");
+  const undoRow = operations.at(-1)!;
+  assert.equal(undoRow.kind, "undo");
+  assert.equal(undoRow.undoes, second.id);
+  assert.equal(
+    fixture.app.workspace(session.id).files["undo-target.md"],
+    "version one\nshared line",
+    "the document content is genuinely restored",
+  );
+
+  // The republished documents snapshot carries the undo row: the undo
+  // completion triggers the existing operation-log republish discipline.
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.documents?.operations.some(
+            (operation) => operation.kind === "undo" && operation.undoes === second.id,
+          ) ??
+            false),
+      ),
+    "a republished snapshot carrying the undo row",
+  );
+  const carrier = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        (envelope.event.snapshot.documents?.operations.some(
+          (operation) => operation.kind === "undo",
+        ) ??
+          false),
+    )
+    .at(-1)!;
+  if (carrier.event.type !== "snapshot") return;
+  const rows = carrier.event.snapshot.documents!.operations;
+  const undoneWrite = rows.find((operation) => operation.id === second.id)!;
+  assert.equal(
+    undoneWrite.recoverable,
+    "kept",
+    "the undone write is honestly settled",
+  );
+  const undoWire = rows.find((operation) => operation.kind === "undo")!;
+  assert.equal(undoWire.recoverable, "already-undone");
+});
+
+test("undo with a stale digest rejects with drift wording and appends nothing", async (t) => {
+  const { fixture, session, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const result = await previewResult(peer, session.id, second.id);
+  // Mutate the workspace between preview and undo: the operator confirmed a
+  // transition that no longer exists.
+  const doc = await fixture.app.document(session.id, "undo-target.md");
+  await fixture.app.editDocument(session.id, {
+    path: "undo-target.md",
+    content: "version three — drifted",
+    expectedRevision: doc.revision,
+  });
+  const operationsBefore = fixture.app.workspace(session.id).operations.length;
+  const ledgerBefore = (
+    await fixture.app.ledgerStatus(session.workspace)
+  )!.records.length;
+
+  const key = "undo-wire-drift-001";
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: second.id,
+    confirmedPreviewDigest: result.previewDigest,
+    idempotencyKey: key,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === key,
+      ),
+    "the drift rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.idempotencyKey === key,
+    )
+    .at(-1)!;
+  if (rejection.event.type !== "intent.rejected") return;
+  assert.match(
+    rejection.event.error.message,
+    /the preview changed — refresh and request again, no change applied/,
+    "the drift wording mirrors the TS surface copy",
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    operationsBefore,
+    "no operation was appended",
+  );
+  assert.equal(
+    (await fixture.app.ledgerStatus(session.workspace))!.records.length,
+    ledgerBefore,
+    "no ledger entry was appended",
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).files["undo-target.md"],
+    "version three — drifted",
+    "the drifted content stands untouched",
+  );
+});
+
+test("undo of a non-recoverable operation rejects honestly with the preview reason", async (t) => {
+  const { fixture, session, first } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  // The first write is superseded by the second: previewWorkspaceUndo
+  // answers canApply false with the newer-changes reason, and the wire
+  // carries that answer truthfully.
+  const result = await previewResult(peer, session.id, first.id);
+  assert.equal(result.canApply, false);
+  assert.equal(
+    result.reason,
+    "Document changed after this operation. Undo refused to preserve newer changes.",
+  );
+  // A hostile or buggy client confirming a non-applicable preview with its
+  // correct digest must still be rejected: the server never applies an undo
+  // the evidence refuses, and never silently no-ops an acceptance.
+  const key = "undo-wire-refuse-01";
+  peer.intent({
+    type: "workspace.undo",
+    sessionId: session.id,
+    operationId: first.id,
+    confirmedPreviewDigest: result.previewDigest,
+    idempotencyKey: key,
+  });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.idempotencyKey === key,
+      ),
+    "the non-recoverable rejection",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.idempotencyKey === key,
+    )
+    .at(-1)!;
+  if (rejection.event.type !== "intent.rejected") return;
+  assert.ok(
+    rejection.event.error.message.includes("Undo refused to preserve newer changes"),
+    `the preview reason is the honest answer: ${rejection.event.error.message}`,
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    2,
+    "nothing was appended",
+  );
+  // The rejected key is never cached as an outcome: a later correction is a
+  // real attempt, not a replayed rejection.
+  assert.equal(
+    eventsOf(peer.envelopes, "intent.accepted").some(
+      (envelope) =>
+        envelope.event.type === "intent.accepted" &&
+        envelope.event.idempotencyKey === key,
+    ),
+    false,
+    "no false acceptance rides the rejected key",
+  );
+});
+
+test("undo retries with one idempotency key apply exactly once", async (t) => {
+  const { fixture, session, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const result = await previewResult(peer, session.id, second.id);
+  const key = "undo-wire-retry-001";
+  const intent = {
+    type: "workspace.undo" as const,
+    sessionId: session.id,
+    operationId: second.id,
+    confirmedPreviewDigest: result.previewDigest,
+    idempotencyKey: key,
+  };
+  // Back-to-back retries in flight, then more after completion: the
+  // in-flight join and the completed cache both hold.
+  peer.intent(intent);
+  peer.intent(intent);
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").some(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === key,
+      ),
+    "the first acceptance",
+  );
+  peer.intent(intent);
+  peer.intent(intent);
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "intent.accepted").filter(
+        (envelope) =>
+          envelope.event.type === "intent.accepted" &&
+          envelope.event.idempotencyKey === key,
+      ).length === 4,
+    "all four acceptances",
+  );
+  const undoRows = fixture.app
+    .workspace(session.id)
+    .operations.filter((operation) => operation.kind === "undo");
+  assert.equal(
+    undoRows.length,
+    1,
+    "four retries apply exactly one undo row",
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    3,
+    "the operation log is exactly two writes plus one undo",
+  );
+});

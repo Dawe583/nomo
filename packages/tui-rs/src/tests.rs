@@ -3166,7 +3166,7 @@ fn documents_rows_render_real_metadata_and_recovery() {
     // metadata-only older operation gets the honest no-preview note
     assert!(lines.iter().any(|line| line.contains("no diff preview")), "{:?}", lines);
     // read-only footer
-    assert!(lines.iter().any(|line| line.contains("read-only panel")), "{:?}", lines);
+    assert!(lines.iter().any(|line| line.contains("j/k select operation") && line.contains("u undo preview")), "{:?}", lines);
 }
 
 #[test]
@@ -3369,4 +3369,212 @@ fn exit_stderr_lines_error_and_close_both_surface() {
     assert_eq!(lines.len(), 2);
     assert!(lines[0].contains("server closed the connection"));
     assert!(lines[1].contains("protocol version"), "the error rides after the close notice");
+}
+
+// ---------------------------------------------------------------------------
+// r23a workspace undo over the wire
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{
+    undo_intent, undo_preview_intent, WireUndoPreviewResult,
+};
+use crate::render::{undo_overlay_lines, UndoConfirmation};
+
+fn preview_result_json(can_apply: bool, reason: Option<&str>) -> String {
+    let reason_field = match reason {
+        Some(text) => format!(r#","reason":"{text}""#),
+        None => String::new(),
+    };
+    format!(
+        r#"{{"version":1,"event":{{"type":"workspace.undo-preview-result","result":{{"operationId":"op-42","path":"notes.md","canApply":{can_apply}{reason_field},"diff":["-version two","+version one"],"previewDigest":"{}"}}}}}}"#,
+        "a".repeat(64)
+    )
+}
+
+fn confirmation(can_apply: bool, reason: Option<&str>) -> UndoConfirmation {
+    UndoConfirmation::new(WireUndoPreviewResult {
+        operation_id: "op-42".to_string(),
+        path: "notes.md".to_string(),
+        can_apply,
+        reason: reason.map(str::to_string),
+        diff: vec!["-version two".to_string(), "+version one".to_string()],
+        diff_truncated: None,
+        preview_digest: "a".repeat(64),
+    })
+}
+
+#[test]
+fn undo_preview_result_parses_full_answer() {
+    let line = preview_result_json(true, None);
+    match parse_server_line(&line) {
+        ServerLine::Event(ServerEvent::UndoPreviewResult(result)) => {
+            assert_eq!(result.operation_id, "op-42");
+            assert_eq!(result.path, "notes.md");
+            assert!(result.can_apply);
+            assert_eq!(result.reason, None);
+            assert_eq!(result.diff, vec!["-version two", "+version one"]);
+            assert_eq!(result.preview_digest, "a".repeat(64));
+        }
+        other => panic!("expected undo preview event, got {}", line_kind_name(&other)),
+    }
+}
+
+#[test]
+fn undo_preview_result_malformed_digest_is_rejected() {
+    // Uppercase hex is not the canonical sha256 shape the server validates.
+    let bad = preview_result_json(true, None).replace(&"a".repeat(64), &"A".repeat(64));
+    assert!(matches!(parse_server_line(&bad), ServerLine::Malformed));
+    let short = preview_result_json(true, None).replace(&"a".repeat(64), "abc123");
+    assert!(matches!(parse_server_line(&short), ServerLine::Malformed));
+    // A missing operation id is malformed, never a fabricated overlay.
+    let no_op = preview_result_json(true, None).replace(r#""operationId":"op-42""#, r#""operationId":"""#);
+    assert!(matches!(parse_server_line(&no_op), ServerLine::Malformed));
+}
+
+#[test]
+fn undo_preview_result_refusal_parses_with_reason() {
+    let line = preview_result_json(false, Some("Document changed after this operation."));
+    match parse_server_line(&line) {
+        ServerLine::Event(ServerEvent::UndoPreviewResult(result)) => {
+            assert!(!result.can_apply);
+            assert_eq!(result.reason.as_deref(), Some("Document changed after this operation."));
+        }
+        other => panic!("expected undo preview event, got {}", line_kind_name(&other)),
+    }
+}
+
+#[test]
+fn undo_intent_shape_carries_digest_and_key() {
+    let digest = "b".repeat(64);
+    let line = undo_intent("sess-1", "op-42", &digest, "undo-key-0001").expect("valid intent");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["intent"]["type"], "workspace.undo");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["operationId"], "op-42");
+    assert_eq!(value["intent"]["confirmedPreviewDigest"], digest);
+    assert_eq!(value["intent"]["idempotencyKey"], "undo-key-0001");
+    // No content ever rides the mutation intent: the digest is the only
+    // reference to the confirmed transition.
+    let keys: Vec<&str> = value["intent"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for forbidden in ["before", "after", "content", "diff", "path"] {
+        assert!(!keys.contains(&forbidden), "no {forbidden} on the mutation intent");
+    }
+    // Invalid shapes never emit.
+    assert!(undo_intent("sess-1", "op-42", "not-a-digest", "undo-key-0001").is_none());
+    assert!(undo_intent("sess-1", "op-42", &digest, "short").is_none());
+    assert!(undo_intent("", "op-42", &digest, "undo-key-0001").is_none());
+}
+
+#[test]
+fn undo_preview_intent_shape_carries_no_key() {
+    let line = undo_preview_intent("sess-1", "op-42").expect("valid intent");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "workspace.undo-preview");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["operationId"], "op-42");
+    assert!(value["intent"].get("idempotencyKey").is_none(),
+        "a preview is a read — no idempotency key");
+    assert!(undo_preview_intent("sess-1", "").is_none());
+}
+
+#[test]
+fn undo_overlay_lines_capture_digest_and_transition() {
+    let overlay = confirmation(true, None);
+    let rows = undo_overlay_lines(&overlay);
+    assert!(rows.iter().any(|row| row.contains("UNDO notes.md?")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row.contains("operation op-42")), "{:?}", rows);
+    // The reversal diff rows are the content the operator confirms.
+    assert!(rows.iter().any(|row| row.contains("-version two")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row.contains("+version one")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row == "y confirm undo · Esc cancel"), "{:?}", rows);
+    // The digest never renders — it is the confirmation's identity on the
+    // wire, not display content.
+    let digest = "a".repeat(64);
+    assert!(!rows.iter().any(|row| row.contains(&digest)), "digest never renders");
+}
+
+#[test]
+fn undo_overlay_in_flight_latches_footer() {
+    let mut overlay = confirmation(true, None);
+    overlay.in_flight = true;
+    let rows = undo_overlay_lines(&overlay);
+    assert!(rows.iter().any(|row| row.contains("undo in flight")), "{:?}", rows);
+    assert!(!rows.iter().any(|row| row == "y confirm undo · Esc cancel"),
+        "no double-emit footer while in flight");
+}
+
+#[test]
+fn undo_overlay_refusal_shows_reason_and_no_confirm() {
+    let overlay = confirmation(false, Some("Document changed after this operation."));
+    let rows = undo_overlay_lines(&overlay);
+    assert!(rows.iter().any(|row| row.contains("cannot apply: Document changed")), "{:?}", rows);
+    assert!(!rows.iter().any(|row| row.contains("y confirm")), "{:?}", rows);
+    assert!(rows.iter().any(|row| row == "Esc close"), "{:?}", rows);
+}
+
+#[test]
+fn undo_overlay_truncation_marker_renders_honestly() {
+    let mut overlay = confirmation(true, None);
+    overlay.result.diff_truncated = Some(true);
+    let rows = undo_overlay_lines(&overlay);
+    assert!(rows.iter().any(|row| row.contains("truncated at the wire bound")), "{:?}", rows);
+}
+
+#[test]
+fn undo_slash_opens_documents_with_guidance() {
+    let state = fixture_state();
+    match crate::slash::interpret("/undo", &state, false) {
+        crate::slash::SlashAction::OpenUndo => {}
+        other => panic!("/undo must open the documents flow, got {:?}", std::mem::discriminant(&other)),
+    }
+    // The command is intercepted, never passed through to the model.
+    match crate::slash::interpret("/undo op-1", &state, false) {
+        crate::slash::SlashAction::OpenUndo => {}
+        other => panic!("arguments are honestly ignored, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+#[test]
+fn documents_selection_cursor_marks_without_widening() {
+    use crate::slash::documents_panel_render;
+    let panel = sample_panel(
+        vec![],
+        vec![
+            doc_operation("op-1", "write", "notes.md", "kept", None, false),
+            doc_operation("op-2", "write", "notes.md", "recoverable", None, false),
+        ],
+    );
+    let state = documents_state(Some(panel));
+    let (plain_rows, plain_lines) = documents_panel_render(&state, None);
+    let (marked_rows, marked_lines) = documents_panel_render(&state, Some(1));
+    assert_eq!(plain_lines.len(), 2, "both operations record their start line");
+    assert_eq!(marked_lines, plain_lines, "selection does not move rows");
+    // The marker row replaces leading whitespace: same width, visible cursor.
+    let selected_row = &marked_rows[marked_lines[1]];
+    assert!(selected_row.starts_with('▸'), "cursor row carries the marker: {selected_row:?}");
+    let unselected_row = &plain_rows[plain_lines[1]];
+    assert_eq!(
+        crate::render::visible_len(selected_row),
+        crate::render::visible_len(unselected_row),
+        "selection never widens the row"
+    );
+    // Row content survives the marker: the operation metadata still reads.
+    assert!(selected_row.contains("recoverable"), "{selected_row}");
+    // Operation line indexes are ordered like the operations.
+    assert!(marked_lines[0] < marked_lines[1]);
+}
+
+#[test]
+fn documents_footer_guides_the_undo_flow() {
+    let panel = sample_panel(vec![], vec![]);
+    let lines = documents_panel_lines(&documents_state(Some(panel)));
+    assert!(lines.iter().any(|line| line.contains("u undo preview")), "{:?}", lines);
+    assert!(!lines.iter().any(|line| line.contains("read-only")),
+        "the read-only claim is gone — the wave is a mutation wave");
 }

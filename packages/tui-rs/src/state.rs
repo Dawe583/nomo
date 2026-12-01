@@ -282,6 +282,12 @@ impl ClientState {
                     self.server_diagnostics.drain(..drop);
                 }
             }
+            ServerEvent::UndoPreviewResult(_) => {
+                // The undo overlay is UI state owned by the event loop; the
+                // client model deliberately carries no copy of it. The
+                // preview answer is transient — the documents surface is
+                // the durable truth and it republishes on its own channel.
+            }
             ServerEvent::Diagnostic(message) => {
                 self.server_diagnostics.push(message);
                 if self.server_diagnostics.len() > 20 {

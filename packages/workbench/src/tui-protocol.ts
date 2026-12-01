@@ -372,7 +372,11 @@ export type TuiServerEvent =
       readonly idempotencyKey?: string;
       readonly error: TuiProtocolError;
     }
-  | { readonly type: "diagnostic"; readonly message: string };
+  | { readonly type: "diagnostic"; readonly message: string }
+  | {
+      readonly type: "workspace.undo-preview-result";
+      readonly result: TuiUndoPreviewResult;
+    };
 
 export type TuiProtocolMessage = {
   readonly version: typeof TUI_PROTOCOL_VERSION;
@@ -417,7 +421,36 @@ export type TuiIntent =
       readonly type: "project.decide";
       readonly decision: "confirmed" | "refused";
     }
+  | {
+      readonly type: "workspace.undo-preview";
+      readonly sessionId: string;
+      readonly operationId: string;
+    }
+  | {
+      readonly type: "workspace.undo";
+      readonly sessionId: string;
+      readonly operationId: string;
+      readonly confirmedPreviewDigest: string;
+      readonly idempotencyKey: string;
+    }
   | { readonly type: "view.select"; readonly view: TuiViewName };
+
+/** The operator undo-preview answer: one workspace operation's reversal
+ * exactly as the server recomputed it at answer time. `diff` carries the
+ * reversal transition (current content → restored content) bounded exactly
+ * like the documents panel previews; `previewDigest` is sha256 over the
+ * canonical JSON of the full preview result, so the operator confirms a
+ * particular transition, not whatever state exists when the apply intent
+ * arrives. Content never crosses raw — only through the bounded diff rows. */
+export type TuiUndoPreviewResult = {
+  readonly operationId: string;
+  readonly path: string;
+  readonly canApply: boolean;
+  readonly reason?: string;
+  readonly diff: readonly string[];
+  readonly diffTruncated?: boolean;
+  readonly previewDigest: string;
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -542,6 +575,27 @@ export function parseTuiIntent(
     if (value.decision !== "confirmed" && value.decision !== "refused")
       invalid("project.decide decision is not confirmed or refused");
     return { type: "project.decide", decision: value.decision };
+  }
+  if (value.type === "workspace.undo-preview") {
+    return {
+      type: "workspace.undo-preview",
+      sessionId: text(value.sessionId, "sessionId", 160),
+      operationId: text(value.operationId, "operationId", 240),
+    };
+  }
+  if (value.type === "workspace.undo") {
+    return {
+      type: "workspace.undo",
+      sessionId: text(value.sessionId, "sessionId", 160),
+      operationId: text(value.operationId, "operationId", 240),
+      confirmedPreviewDigest: text(
+        value.confirmedPreviewDigest,
+        "confirmedPreviewDigest",
+        64,
+        { pattern: /^[0-9a-f]{64}$/ },
+      ),
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
   }
   if (value.type === "view.select") {
     const view = TUI_VIEWS.find((candidate) => candidate === value.view);
@@ -934,6 +988,30 @@ function wireServerEvent(event: Record<string, unknown>): void {
   }
   if (type === "diagnostic") {
     wireText(event.message, "event.message", 1000);
+    return;
+  }
+  if (type === "workspace.undo-preview-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.operationId, "event.result.operationId", 240);
+    wireText(result.path, "event.result.path", 400);
+    if (typeof result.canApply !== "boolean")
+      invalidProtocolMessage("event.result.canApply must be a boolean");
+    if (result.reason !== undefined)
+      wireText(result.reason, "event.result.reason", 500);
+    wireArray(result.diff, "event.result.diff").forEach((line, index) => {
+      if (typeof line !== "string")
+        invalidProtocolMessage(`event.result.diff.${index} must be a string`);
+    });
+    if (
+      result.diffTruncated !== undefined &&
+      typeof result.diffTruncated !== "boolean"
+    )
+      invalidProtocolMessage("event.result.diffTruncated must be a boolean");
+    const digest = result.previewDigest;
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
+      invalidProtocolMessage(
+        "event.result.previewDigest must be a 64-character lowercase hex sha256",
+      );
     return;
   }
   invalidProtocolMessage(`unknown event type ${type}`);

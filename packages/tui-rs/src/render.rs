@@ -1234,6 +1234,11 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "project", keys: "y", action: "confirm project access (exactly once)" },
     KeyHelp { context: "project", keys: "n", action: "refuse project access (exactly once)" },
     KeyHelp { context: "project", keys: "Esc", action: "dismiss without deciding; P reopens" },
+    KeyHelp { context: "documents", keys: "j / k", action: "move the operation selection cursor (scroll follows)" },
+    KeyHelp { context: "documents", keys: "u", action: "request an undo preview for the selected operation" },
+    KeyHelp { context: "documents", keys: "Esc / D", action: "close the panel" },
+    KeyHelp { context: "undo", keys: "y", action: "confirm the undo — the server re-verifies the preview digest before applying" },
+    KeyHelp { context: "undo", keys: "Esc", action: "cancel without sending" },
     KeyHelp { context: "help", keys: "Esc / ?", action: "close this panel" },
 ];
 
@@ -1759,6 +1764,119 @@ pub fn overlay_project_panel(
     }
     panel_lines.push(border);
 
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(frame, columns, panel_lines, panel_width, left_pad, top, symbols);
+}
+
+// ---------------------------------------------------------------------------
+// Undo confirmation overlay
+// ---------------------------------------------------------------------------
+//
+// The first mutation the wire carries: the operator confirms one operation's
+// reversal transition exactly as the server previewed it. The digest never
+// renders — it is the confirmation's identity on the wire, not display
+// content — but it is captured client-side at overlay open and rides the
+// workspace.undo intent verbatim.
+
+use crate::protocol::WireUndoPreviewResult;
+
+/// One open undo confirmation: the server's preview answer plus the in-flight
+/// state. `in_flight` latches after `y` so a second keypress never double-
+/// emits; the overlay closes on the server's acceptance.
+#[derive(Clone, Debug)]
+pub struct UndoConfirmation {
+    pub result: WireUndoPreviewResult,
+    pub in_flight: bool,
+}
+
+impl UndoConfirmation {
+    pub fn new(result: WireUndoPreviewResult) -> Self {
+        Self {
+            result,
+            in_flight: false,
+        }
+    }
+}
+
+/// Overlay content rows: operation identity, recoverability, the bounded
+/// reversal diff, truncation honesty and the footer. Pure for testing.
+pub fn undo_overlay_lines(confirmation: &UndoConfirmation) -> Vec<String> {
+    let result = &confirmation.result;
+    let mut rows = vec![
+        format!("UNDO {}?", result.path),
+        format!("operation {}", result.operation_id),
+    ];
+    if result.can_apply {
+        rows.push("recoverable — the drift check re-runs server-side before anything applies".to_string());
+    } else {
+        rows.push(format!(
+            "cannot apply: {}",
+            result.reason.as_deref().unwrap_or("no reason reported")
+        ));
+    }
+    rows.push(String::new());
+    rows.push("reversal preview (bounded)".to_string());
+    if result.diff.is_empty() {
+        // Absent diff rows are honest emptiness, never a fabricated claim:
+        // the server validates diff as an array, so an empty one is what
+        // the server sent.
+        rows.push("  (no diff rows in the preview answer)".to_string());
+    } else {
+        for line in &result.diff {
+            rows.push(format!("  {line}"));
+        }
+    }
+    if result.diff_truncated == Some(true)
+        && !result
+            .diff
+            .iter()
+            .any(|line| line.contains("truncated at the wire bound"))
+    {
+        rows.push("  ... diff preview truncated at the wire bound".to_string());
+    }
+    rows.push(String::new());
+    if confirmation.in_flight {
+        rows.push("undo in flight — waiting for the server".to_string());
+    } else if result.can_apply {
+        rows.push("y confirm undo · Esc cancel".to_string());
+    } else {
+        rows.push("Esc close".to_string());
+    }
+    rows
+}
+
+/// Modal overlay for the undo confirmation: same chrome discipline as the
+/// project panel — content hard-wraps inside the panel width and the panel
+/// grows downward but never past the frame.
+pub fn overlay_undo_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    confirmation: &UndoConfirmation,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 66usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in undo_overlay_lines(confirmation) {
+        // Diff rows keep their leading +/- glyph but are not re-wrapped
+        // mid-token beyond the panel width: wrapping is the renderer's
+        // honest answer to long rows, same as the project panel.
+        for piece in wrap_cells(&row, content_width, symbols) {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!(" {}", piece), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
     let panel_width = inner_width + 2;
     let left_pad = (columns - panel_width) / 2;
     let total_rows = panel_lines.len();

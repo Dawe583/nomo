@@ -322,6 +322,24 @@ pub struct WireSnapshot {
     pub settings: Option<WireSettingsPanel>,
 }
 
+/// The undo-preview answer as the wire carries it: one operation's
+/// reversal transition as bounded diff rows plus the digest the operator
+/// confirms against. before/after content never crosses raw — only
+/// through the bounded diff rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireUndoPreviewResult {
+    pub operation_id: String,
+    pub path: String,
+    pub can_apply: bool,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub diff: Vec<String>,
+    pub diff_truncated: Option<bool>,
+    pub preview_digest: String,
+}
+
 // ---------------------------------------------------------------------------
 // Server line codec
 // ---------------------------------------------------------------------------
@@ -357,6 +375,8 @@ pub enum ServerEvent {
         message: String,
     },
     Diagnostic(String),
+    /// The server's undo-preview answer: opens the confirmation overlay.
+    UndoPreviewResult(WireUndoPreviewResult),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -471,6 +491,24 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::Diagnostic(message.to_string()))
+        }
+        "workspace.undo-preview-result" => {
+            let Ok(result) = serde_json::from_value::<WireUndoPreviewResult>(
+                event["result"].clone(),
+            ) else {
+                return ServerLine::Malformed;
+            };
+            // The digest is the confirmation's identity: a malformed digest
+            // is a malformed answer, never something the overlay may carry.
+            let valid_digest = result.preview_digest.len() == 64
+                && result
+                    .preview_digest
+                    .chars()
+                    .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase());
+            if result.operation_id.trim().is_empty() || !valid_digest {
+                return ServerLine::Malformed;
+            }
+            ServerLine::Event(ServerEvent::UndoPreviewResult(result))
         }
         _ => ServerLine::Ignored,
     }
@@ -633,4 +671,53 @@ pub fn approval_decide_intent(
         intent["reason"] = serde_json::Value::String(reason.to_string());
     }
     Some(envelope(intent))
+}
+
+/// workspace.undo-preview — asks the server to recompute one operation's
+/// reversal. No idempotency key: a preview is a read, and the answer event
+/// is not keyed. `sessionId`/`operationId` validate against the wire's
+/// bounds exactly like the other intents.
+pub fn undo_preview_intent(session_id: &str, operation_id: &str) -> Option<String> {
+    if !valid_session_id(session_id)
+        || operation_id.trim().is_empty()
+        || operation_id.len() > 240
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.undo-preview",
+        "sessionId": session_id,
+        "operationId": operation_id,
+    })))
+}
+
+/// workspace.undo — the mutation intent. Carries the digest the operator
+/// confirmed plus a fresh idempotency key: the server recomputes the
+/// preview, rejects drift rather than applying blindly, and a retried key
+/// returns the same accepted outcome.
+pub fn undo_intent(
+    session_id: &str,
+    operation_id: &str,
+    confirmed_preview_digest: &str,
+    idempotency_key: &str,
+) -> Option<String> {
+    let valid_digest = confirmed_preview_digest.len() == 64
+        && confirmed_preview_digest
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase());
+    if !valid_session_id(session_id)
+        || operation_id.trim().is_empty()
+        || operation_id.len() > 240
+        || !valid_digest
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "workspace.undo",
+        "sessionId": session_id,
+        "operationId": operation_id,
+        "confirmedPreviewDigest": confirmed_preview_digest,
+        "idempotencyKey": idempotency_key,
+    })))
 }

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "../../ledger/src/canonical.ts";
+import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
   HARNESS_TEXT_SETTINGS,
   harnessSettingsView,
@@ -128,6 +130,30 @@ export type TuiTransportWorkbench = {
       }
     | undefined
   >;
+  /** The undo preview the operator surfaces confirm against, exactly the
+   * read the TypeScript surface runs before `/undo`. Async because it
+   * verifies signed evidence; throws on evidence mismatch. Absent on a
+   * workbench that cannot run workspace mutations — undo intents are then
+   * rejected honestly rather than pretending a mutation path exists. */
+  undoPreview?(
+    sessionId: string,
+    operationId: string,
+  ): Promise<{
+    readonly operationId: string;
+    readonly path: string;
+    readonly canApply: boolean;
+    readonly reason?: string;
+    readonly before: string | null;
+    readonly after: string | null;
+  }>;
+  /** The signed workspace undo itself. Serialized inside the workbench,
+   * re-previews itself and appends signed evidence; the transport never
+   * weakens that discipline. Absent under the same rule as undoPreview. */
+  undo?(
+    sessionId: string,
+    operationId: string,
+    operator?: "web-operator" | "tui-operator",
+  ): Promise<unknown>;
 };
 
 export type TuiTransportServerOptions = {
@@ -1055,6 +1081,102 @@ export function createTuiTransportServer(
   // result, so a terminal retry during startup cannot double-start a run.
   const creations = new Map<string, Promise<SessionView>>();
 
+  // workspace.undo exactly-once cache: same in-flight join discipline as
+  // session.create, one key joins one execution promise. Completed entries
+  // are retained (bounded, oldest-first) because the R26 contract is that
+  // a retried key returns the same accepted outcome. Retention is a fast
+  // path, not a correctness dependency: executeUndo converges already-
+  // undone operations to accepted from workspace truth, so an evicted
+  // key's retry still answers honestly. See the executeUndo docstring for
+  // the audit that forces this design.
+  const UNDO_CACHE_LIMIT = 64;
+  const undoInflight = new Map<string, Promise<void>>();
+  const undoCompleted = new Map<string, true>();
+
+  /** Execute one undo intent exactly once under its idempotency key.
+   *
+   * The order of checks is the honesty spine of the mutation wave, and it
+   * diverges deliberately from the wave brief's claim that "a second undo
+   * of the same operation fails preview honestly". Audited truth in
+   * workspace.ts: previewWorkspaceUndo for an already-undone operation
+   * RETURNS {canApply: false, reason: 'Operation has already been undone.'}
+   * rather than throwing, and app.undo does not throw for it either — the
+   * `undoes` exemption plus duplicate() replay makes it a silent no-op
+   * success. Meanwhile the digest gate fires before any of that, because
+   * the recomputed preview after a successful undo can never match the
+   * confirmed digest (the operator confirmed a canApply=true transition;
+   * the settled truth is canApply=false with a different before/after
+   * pair). A bare gate would therefore answer a legitimate retry with
+   * "no change applied" about a change the server itself applied — a lie
+   * on the wire. The resolution:
+   *
+   *   1. Already-undone converges to accepted BEFORE the digest check.
+   *      The undo outcome already holds in the workspace regardless of
+   *      which key or digest arrives; the signed evidence says so. This is
+   *      also the crash-recovery path — an undo that committed but whose
+   *      acceptance never reached the client retries into exactly this.
+   *   2. Digest mismatch otherwise rejects with drift wording: the
+   *      operator confirmed a particular transition, not whatever state
+   *      exists when the intent arrives.
+   *   3. A digest-matched but non-applicable preview rejects with the
+   *      preview's own reason — never the silent no-op acceptance
+   *      app.undo's duplicate replay would produce, because a client
+   *      confirming a canApply=false transition must hear the truth.
+   */
+  const executeUndo = (
+    sessionId: string,
+    operationId: string,
+    confirmedPreviewDigest: string,
+    idempotencyKey: string,
+  ): Promise<void> => {
+    const execution = (async () => {
+      if (typeof app.undo !== "function" || typeof app.undoPreview !== "function")
+        throw new Error(
+          "this workbench cannot run workspace undo — no mutation path exists to execute honestly",
+        );
+      if (!app.allViews().some((view) => view.id === sessionId))
+        throw new Error(`unknown session ${sessionId}`);
+      if (
+        typeof app.workspace === "function" &&
+        app
+          .workspace(sessionId)
+          .operations.some((operation) => operation.undoes === operationId)
+      )
+        // Already undone: the outcome the intent asks for is the settled
+        // truth, signed in evidence. Converge to accepted.
+        return;
+      const preview = await app.undoPreview(sessionId, operationId);
+      const digest = await sha256Hex(canonicalJson(preview));
+      if (digest !== confirmedPreviewDigest)
+        throw new Error(
+          "the preview changed — refresh and request again, no change applied",
+        );
+      if (!preview.canApply)
+        throw new Error(preview.reason ?? "undo cannot be applied");
+      await app.undo(sessionId, operationId, "tui-operator");
+    })();
+    undoInflight.set(idempotencyKey, execution);
+    execution.then(
+      () => {
+        undoInflight.delete(idempotencyKey);
+        undoCompleted.set(idempotencyKey, true);
+        // Bounded retention: only completed keys evict, and only the
+        // oldest. An in-flight key is never evicted — dropping it would
+        // break the exactly-once join the cache exists to provide. Evicted
+        // completed keys stay correct anyway because the already-undone
+        // convergence above is workspace truth, not cache memory.
+        while (undoCompleted.size > UNDO_CACHE_LIMIT)
+          undoCompleted.delete(undoCompleted.keys().next().value!);
+      },
+      () => {
+        // A rejected execution never joins later retries: the operator
+        // correcting drift and confirming again deserves a real attempt.
+        undoInflight.delete(idempotencyKey);
+      },
+    );
+    return execution;
+  };
+
   const handleIntent = async (line: string) => {
     let message;
     try {
@@ -1168,6 +1290,64 @@ export function createTuiTransportServer(
           }
         }
         publish();
+        return;
+      }
+      if (intent.type === "workspace.undo-preview") {
+        if (typeof app.undoPreview !== "function")
+          throw new Error(
+            "this workbench cannot preview workspace undo — no mutation path exists to answer honestly",
+          );
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        // A thrown preview (evidence mismatch, missing journal) is a
+        // rejection, not a crash: the evidence verdict is exactly what the
+        // operator must read before deciding anything.
+        const preview = await app.undoPreview(
+          intent.sessionId,
+          intent.operationId,
+        );
+        // The digest is sha256 over the canonical JSON of the full preview
+        // result, mirroring the TypeScript surface's canonicalJson compare:
+        // the operator confirms this exact transition, and the apply path
+        // recomputes the same digest to detect drift.
+        const previewDigest = await sha256Hex(canonicalJson(preview));
+        // The reversal transition diffed the way the confirmation reads it:
+        // current content (preview.before) toward restored content
+        // (preview.after), bounded exactly like the documents previews —
+        // content never crosses raw, only through the bounded rows.
+        const boundedDiff = previewDiff(preview.before, preview.after);
+        emit({
+          type: "workspace.undo-preview-result",
+          result: {
+            operationId: preview.operationId,
+            path: preview.path,
+            canApply: preview.canApply,
+            ...(preview.reason === undefined ? {} : { reason: preview.reason }),
+            diff: boundedDiff.diff,
+            ...(boundedDiff.truncated ? { diffTruncated: true } : {}),
+            previewDigest,
+          },
+        });
+        return;
+      }
+      if (intent.type === "workspace.undo") {
+        let execution = undoInflight.get(intent.idempotencyKey);
+        if (execution === undefined && undoCompleted.has(intent.idempotencyKey)) {
+          // The completed join: a retried key returns the same accepted
+          // outcome without re-executing anything.
+          emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+          return;
+        }
+        if (execution === undefined)
+          execution = executeUndo(
+            intent.sessionId,
+            intent.operationId,
+            intent.confirmedPreviewDigest,
+            intent.idempotencyKey,
+          );
+        await execution;
+        publish();
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
       if (intent.type === "palette.execute")

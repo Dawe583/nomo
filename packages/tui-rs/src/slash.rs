@@ -44,6 +44,9 @@ pub enum SlashAction {
     OpenLedger,
     /// Open the documents/operations overlay.
     OpenDocuments,
+    /// /undo — opens the documents panel with guidance to select an
+    /// operation; the undo flow itself lives there in this wave.
+    OpenUndo,
     /// Open the settings overlay.
     OpenSettings,
 }
@@ -129,6 +132,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
         "documents" => SlashAction::OpenDocuments,
+        "undo" => SlashAction::OpenUndo,
         "settings" => SlashAction::OpenSettings,
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
@@ -426,16 +430,26 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
 
 // ---------------------------------------------------------------------------
 // Documents overlay: managed workspace documents plus operation history.
-// Read-only in this wave — recovery state is rendered, undo actions are a
-// later mutation wave, and the footer says so rather than implying one.
-pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
+// The mutation wave surface: j/k move an operation selection cursor (never
+// the scroll — Up/Down/PgUp/PgDn still scroll), u asks the server for an
+// undo preview on the selected operation, and the footer says so.
+/// The full rendering: content rows plus, for every operation, the content
+/// line index where its row starts. `selected` is the operation index the
+/// cursor sits on — the row gains the selection marker in place of the two
+/// leading spaces, never shifting the table. Selection indexes follow the
+/// panel order (newest last), so the newest operation is the highest index.
+pub fn documents_panel_render(
+    state: &ClientState,
+    selected: Option<usize>,
+) -> (Vec<String>, Vec<usize>) {
     let mut rows = vec!["DOCUMENTS & OPERATIONS".to_string(), String::new()];
+    let mut operation_lines: Vec<usize> = Vec::new();
     let Some(panel) = state.documents_panel.as_ref() else {
         rows.push("No documents surface on the wire.".to_string());
         rows.push(
             "The panel appears once the server projects the session workspace.".to_string(),
         );
-        return rows;
+        return (rows, operation_lines);
     };
     rows.push(format!("workspace {}", panel.workspace));
     rows.push(String::new());
@@ -458,7 +472,8 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
         rows.push("  no workspace operations recorded".to_string());
     } else {
         let mut previous_date = String::new();
-        for operation in &panel.operations {
+        for (index, operation) in panel.operations.iter().enumerate() {
+            let selected_row = selected == Some(index);
             let clock = short_clock(&operation.at);
             let date: String = operation.at.chars().take(10).collect();
             if date != previous_date {
@@ -478,8 +493,12 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
                 .as_ref()
                 .map(|target| format!(" undoes {}", &target.chars().take(8).collect::<String>()))
                 .unwrap_or_default();
+            operation_lines.push(rows.len());
+            // The cursor marker replaces the leading whitespace, so a
+            // selected row is exactly as wide as an unselected one.
             rows.push(format!(
-                "  {:<5} {:<7} {:<24} {:<13} {}{}",
+                "{}{:<5} {:<7} {:<24} {:<13} {}{}",
+                if selected_row { "▸ " } else { "  " },
                 clock,
                 operation.kind,
                 operation.path,
@@ -510,9 +529,14 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
     }
     rows.push(String::new());
     rows.push(
-        "read-only panel — undo actions are not wired in this client yet".to_string(),
+        "j/k select operation · u undo preview · Up/Down scroll".to_string(),
     );
-    rows
+    (rows, operation_lines)
+}
+
+/// Content rows without selection tracking — the plain surface.
+pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
+    documents_panel_render(state, None).0
 }
 
 // ---------------------------------------------------------------------------
