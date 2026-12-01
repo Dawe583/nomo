@@ -8767,22 +8767,39 @@
         "bash scripts/rust-tui-pty/final_battery.sh -> BATTERY PASS: all drivers and gates green (15 drivers incl. r18 usage through r32 client-local + narrow-terminal; transport 55/55; graph-check 0/0/0)",
         "pnpm exec tsc -p packages/workbench/tsconfig.json -> exit 0; pnpm exec tsc -p packages/cli/tsconfig.json -> exit 0",
         "git diff --check -> clean (no output)",
-        "python compile check of 6 repaired drivers -> all compile; r20/r21 PASS after footer assertion repair"
+        "python compile check of 6 repaired drivers -> all compile; r20/r21 PASS after footer assertion repair",
+        "2026-12-02 handoff verification pass: 4 read-only subagents (sub-graph-owner/sub-rust-static/sub-ts-static/sub-battery-map) - graph CLEAN, pi evidence intact, no ownership conflicts",
+        "P1 fixed: compact_json/approval_row/short_clock UTF-8 byte-slice panics - boundary-safe truncation in render.rs:2936+, render.rs:1372+, slash.rs:470+ (crash on non-ASCII recovery outcomes/approval ids/wire timestamps)",
+        "P2-1 fixed: StringDecoder utf8 in tui-transport-server.ts input path - chunk-boundary multibyte corruption of operator text eliminated; flush on end",
+        "P1 battery harness fixed: final_battery.sh gate semantics - every gate (cargo/transport/graph/diff-check) now flips FAIL via exit codes; hardcoded /Users paths in 8 drivers + r22b_eof binary made repo-relative; r23cd label typo",
+        "serial verifier 1-10 all exit 0: graph-check 0/0/0, git diff --check clean x2, tsc cli+workbench exit 0, cargo fmt --check exit 0, cargo check --locked exit 0, cargo test 206/206, final_battery.sh BATTERY PASS 15/15 drivers with quoted output"
       ],
       "changedPaths": [
+        "scripts/rust-tui-pty/r22b_eof_verify.py",
         "packages/tui-rs/src/tests.rs (perf test redesign)",
-        "packages/tui-rs/src/*.rs (cargo fmt + em dash repairs in added lines)",
-        "packages/workbench/src/tui-transport-server.ts, tui-protocol.ts, tui-transport-server.test.ts (em dash repairs in added lines)",
-        "scripts/rust-tui-pty/{r23cd,r25,r27,r28,r31,r32}_verify.py (docstring headers + Checks from real assertions)",
-        "scripts/rust-tui-pty/{r20,r21}_verify.py (footer assertions updated to post-r23 truth)",
+        "scripts/rust-tui-pty/r25_verify.py",
+        "scripts/rust-tui-pty/r31_verify.py",
+        "packages/tui-rs/src/render.rs",
         "scripts/rust-tui-pty/final_battery.sh (new, persistent parity battery)",
-        "packages/cli/src/tui/rust-frontend.ts (palette: edit/filter/verify/document)"
+        "scripts/rust-tui-pty/r23b_verify.py",
+        "scripts/rust-tui-pty/{r23cd,r25,r27,r28,r31,r32}_verify.py (docstring headers + Checks from real assertions)",
+        "scripts/rust-tui-pty/final_battery.sh",
+        "scripts/rust-tui-pty/r32_verify.py",
+        "packages/tui-rs/src/slash.rs",
+        "packages/cli/src/tui/rust-frontend.ts (palette: edit/filter/verify/document)",
+        "scripts/rust-tui-pty/r27_verify.py",
+        "packages/workbench/src/tui-transport-server.ts",
+        "packages/workbench/src/tui-transport-server.ts, tui-protocol.ts, tui-transport-server.test.ts (em dash repairs in added lines)",
+        "scripts/rust-tui-pty/r28_verify.py",
+        "scripts/rust-tui-pty/{r20,r21}_verify.py (footer assertions updated to post-r23 truth)",
+        "scripts/rust-tui-pty/r23cd_verify.py",
+        "packages/tui-rs/src/*.rs (cargo fmt + em dash repairs in added lines)",
+        "scripts/rust-tui-pty/r23a_verify.py"
       ],
       "limitations": [
-        "UNCOMMITTED: user instruction 6 withholds commit/push authorization; the entire r31+r32+hardening state waits in the worktree",
-        "pre-existing em/en dashes in committed history untouched (mandate covered added lines only)",
-        "cargo fmt reformatted main.rs broadly (968+/522- churn) - required for fmt cleanliness, inflates the pending diff",
-        "pi node pi-cli-rust-frontend-flag-documentation handed off in /tmp/nomo-omp-pi-handoff.json, not started by pi yet"
+        "UNCOMMITTED per current instruction: all handoff-pass repairs wait in the worktree; user authorization required for any commit",
+        "not fixed (recorded, no concrete blocker): P2-2 no in-flight join for export/document-edit/recovery-apply concurrent same-key intents (trigger requires transport-level retry duplication the client never produces - undo has the join, others cache-after-await); P2 MarkdownCache content-free key (requires server contract violation); P2 search index staleness across cap drops (self-correcting); P3 UTF-16-vs-byte cap semantics (memory-safe, generous direction); P3 recovery-plan-result element-shape validation gap (server-trusted); P3 SettingsRowInfo unused import warning",
+        "nomo-web submodule dirty state preserved untouched"
       ]
     },
     {

@@ -25,7 +25,7 @@ import termios
 import time
 from pathlib import Path
 
-BASE = Path("/Users/dawe/Developer/Claude-Projects/NOMO/scripts/rust-tui-pty/base.py")
+BASE = Path(__file__).resolve().parent / "base.py"
 spec = importlib.util.spec_from_file_location("nomo_r18_base", BASE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

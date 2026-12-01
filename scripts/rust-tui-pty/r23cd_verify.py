@@ -23,7 +23,7 @@ import importlib.util
 import time
 from pathlib import Path
 
-BASE = Path("/Users/dawe/Developer/Claude-Projects/NOMO/scripts/rust-tui-pty/base.py")
+BASE = Path(__file__).resolve().parent / "base.py"
 spec = importlib.util.spec_from_file_location("nomo_r18_base", BASE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -352,5 +352,5 @@ finally:
 if failures:
     print("FAILED: %d checks: %s" % (len(failures), ", ".join(failures)), flush=True)
     sys.exit(1)
-print("PASS: r23c+r24 session metadata and compact over the wire, production chain PTY", flush=True)
+print("PASS: r23cd session metadata and compact over the wire, production chain PTY", flush=True)
 sys.exit(0)
