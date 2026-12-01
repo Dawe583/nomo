@@ -3345,3 +3345,28 @@ fn settings_slash_command_opens_panel() {
         other => panic!("/settings must open the panel, got {:?}", std::mem::discriminant(&other)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Exit stderr lines (r22b honest disconnect)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn exit_stderr_lines_name_server_close() {
+    let lines = crate::exit_stderr_lines(true, None);
+    assert_eq!(lines, vec!["nomo-tui: server closed the connection".to_string()],
+        "a server close is never silent");
+}
+
+#[test]
+fn exit_stderr_lines_quiet_on_clean_quit() {
+    let lines = crate::exit_stderr_lines(false, None);
+    assert!(lines.is_empty(), "a clean quit prints nothing: {:?}", lines);
+}
+
+#[test]
+fn exit_stderr_lines_error_and_close_both_surface() {
+    let lines = crate::exit_stderr_lines(true, Some("unsupported TUI protocol version 9 (client speaks 1)"));
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("server closed the connection"));
+    assert!(lines[1].contains("protocol version"), "the error rides after the close notice");
+}

@@ -217,6 +217,13 @@ const bounded = (error: unknown): string =>
  * render, does not own palette execution or view selection (client render
  * context), does not probe providers, and never polls: every projection
  * event originates in a Workbench invalidation or an executed intent. */
+/** Maximum queued wire bytes before the server drops a client that cannot
+ * keep up (R25): the alternative is memory growing invisibly for the length
+ * of a stuck client, and dropping superseded events is not available — the
+ * streaming invariant requires either a full snapshot or every granular
+ * event. Exported so tests can pump to the cap without magic numbers. */
+export const TUI_WIRE_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+
 export function createTuiTransportServer(
   app: TuiTransportWorkbench,
   io: TuiTransportIo,
@@ -227,9 +234,16 @@ export function createTuiTransportServer(
 
   let closed = false;
   const pendingWrites: string[] = [];
+  // Bytes handed to the stream since its last drain. Node streams consume a
+  // chunk even when write() returns false, so the queue above only ever
+  // holds lines a single flush could not start; the real exposure R25 named
+  // is everything the stream itself buffers for a client that stopped
+  // reading. Drain is the reader's proof of catching up: it resets the debt.
+  let streamDebt = 0;
   const flushWrites = () => {
     if (closed) {
       pendingWrites.length = 0;
+      streamDebt = 0;
       return;
     }
     while (pendingWrites.length) {
@@ -242,12 +256,41 @@ export function createTuiTransportServer(
         return;
       }
       pendingWrites.shift();
+      streamDebt += Buffer.byteLength(line);
       // Backpressure honesty: when the stream is full the remaining lines
       // stay queued and resume on drain; nothing is silently dropped.
       if (!accept) return;
     }
   };
-  output.on("drain", flushWrites);
+  output.on("drain", () => {
+    streamDebt = 0;
+    flushWrites();
+  });
+
+  // The queue is bounded (R25): a client that cannot keep up is dropped
+  // explicitly rather than buffered without bound. 8 MiB of queued wire
+  // bytes is two orders of magnitude above anything an interactive session
+  // produces — only the pathological case (a stopped or stalled client)
+  // ever hits it. Nothing is dropped under the cap: the drain discipline
+  // above stands unchanged.
+  const closeForOverflow = () => {
+    // One final best-effort direct write, bypassing the queue: a client
+    // that is merely slow may still read the reason before the close; a
+    // client that is truly stuck never reads it, and the write failing
+    // changes nothing — close either way.
+    try {
+      const line = serializeTuiProtocolMessage({
+        type: "diagnostic",
+        message: "wire queue overflow — client not keeping up, connection closed",
+      });
+      parseTuiProtocolMessage(line);
+      output.write(`${line}
+`);
+    } catch {
+      // The stream is already untrustworthy; the close carries the signal.
+    }
+    close();
+  };
 
   // Encode every outgoing event through the versioned codec and validate the
   // line before it crosses the boundary: a server bug that produced a malformed
@@ -258,6 +301,7 @@ export function createTuiTransportServer(
     parseTuiProtocolMessage(line);
     pendingWrites.push(`${line}\n`);
     flushWrites();
+    if (!closed && streamDebt > TUI_WIRE_QUEUE_MAX_BYTES) closeForOverflow();
   };
 
   const reject = (

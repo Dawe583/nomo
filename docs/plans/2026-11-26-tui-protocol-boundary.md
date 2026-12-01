@@ -351,6 +351,19 @@ only the pathological case ever hits it. Implementation is a wave-sized
 change to the transport server's flush path plus a server test and a client
 exit-path check; scheduled after the read surfaces close.
 
+**Correction, r22b implementation, 2026-12-01**: the implementation
+discovered the exposure's true shape — node streams consume chunks even when
+`write()` returns false, so the write queue itself can never grow without
+bound. What grows is the stream debt: bytes handed to the stream that never
+drain. The cap therefore tracks debt-since-last-drain rather than queue
+length; the decision and its honesty shape stand, the accounting changed.
+A second discovery: in process arrangements where the node parent is the
+posix session leader, its death delivers SIGHUP to the foreground group
+before stdin EOF propagates, so the client dies by signal without running
+its exit path. In real production the operator's shell leads the session
+and EOF is the true signal; the wrapper scenario is a genuine remaining
+product gap, recorded for a later decision.
+
 ## R26 mutation-wave design, 2026-12-01
 
 Read surfaces close with settings (r21). What remains unwired in the Rust

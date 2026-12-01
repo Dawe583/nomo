@@ -10172,3 +10172,13 @@ Harness settings over the wire, fourth panel wave. Simplest wave so far structur
 Verified: tsc exit 0; node --test 17/17; cargo test 155/155; PTY 16/16 — real default rows against the compiled table, no changed marking on defaults, selections reached by scrolling (the table is longer than the viewport; the driver initially asserted off-screen rows and was fixed honestly), scroll frame-clean, q exits rc 0, terminal restored.
 
 Left for parent: RUST_PALETTE needs `/settings` (plus `/documents` and `/ledger` from r20/r19).
+
+## 2026-12-01 r22b bounded write queue + honest disconnect (omp session)
+
+R25 implemented. **Accounting discovery**: Node streams consume a chunk even when `write()` returns false, so `pendingWrites` itself never grows unboundedly — the exposure is bytes handed to the stream that never drain. The cap (`TUI_WIRE_QUEUE_MAX_BYTES = 8 MiB`) therefore tracks `streamDebt` — bytes written since the last drain; drain is the reader's proof of catching up and resets it. The first implementation counted queue bytes and its test never fired; the failure was the evidence. At the cap the server attempts one final best-effort direct diagnostic ("wire queue overflow — client not keeping up, connection closed") bypassing the queue, then closes. Under the cap nothing is dropped — drain discipline unchanged.
+
+**Client**: `exit_stderr_lines` extracted as a pure testable function; after terminal restore, a server EOF prints `nomo-tui: server closed the connection` to stderr (never stdout), exit code 0 preserved — a server shutdown is not a client failure.
+
+**Harness-limit finding** (production-relevant): in any arrangement where node is the posix session leader — and `pty.fork` plus `sh -c` both produce that — node's death delivers SIGHUP to the foreground process group before stdin EOF propagates, so the client dies by signal without running its exit path. In real production the operator's shell leads the session and EOF is the true signal. No fix in this wave; candidate: ignore SIGHUP in the client or spawn it outside the foreground group.
+
+Verified: tsc exit 0; node --test 19/19 (overflow closes with honest final diagnostic + bounded totals; drain loses nothing, order preserved); cargo test 158/158; PTY chain 4/4 boot/quit; direct EOF verification 5/5 — restore precedes message, rc 0.

@@ -1640,11 +1640,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Restore the terminal before printing anything: the guard owns restore.
     drop(guard);
 
-    if let Some(error) = exit_error {
-        // stderr, never stdout: the protocol stream stays clean NDJSON.
-        eprintln!("nomo-tui: {error}");
+    for line in exit_stderr_lines(server_gone, exit_error.as_deref()) {
+        eprintln!("{line}");
     }
     Ok(())
+}
+
+/// The stderr lines the process prints after the terminal is restored.
+/// Extracted so the message path is testable without a PTY: the operator
+/// must never see the TUI vanish unexplained, and the composition is the
+/// whole contract. stderr, never stdout — the protocol stream stays clean
+/// NDJSON. Exit code stays 0 for a server close: a server shutdown is not a
+/// client failure.
+pub fn exit_stderr_lines(server_gone: bool, exit_error: Option<&str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    if server_gone {
+        lines.push("nomo-tui: server closed the connection".to_string());
+    }
+    if let Some(error) = exit_error {
+        lines.push(format!("nomo-tui: {error}"));
+    }
+    lines
 }
 
 fn main() {

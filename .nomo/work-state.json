@@ -8303,6 +8303,43 @@
     "Key binding: 'S' uppercase \u2014 lowercase s stops the active run. Documented in the crate header. Esc or S closes.",
     "Honest limits: (1) read-only wave \u2014 recovery of write intents is a later mutation wave, the footer says so. (2) workbench-scoped: no session-change reset. (3) client-owned settings (terminal/theme/chat render context) are out of scope entirely \u2014 not wire. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /settings entry \u2014 outside this wave's ownership."
    ]
+  },
+  {
+   "id": "r22b-bounded-write-queue",
+   "status": "done",
+   "owner": "LedgerWireWave",
+   "goal": "Bounded write queue with honest disconnect (R25): cap queued wire bytes, close explicitly, surface the server close to the operator.",
+   "inputs": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md R25 analysis",
+    "/tmp/r22b-brief.md implementation brief"
+   ],
+   "scope": [
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "actions": [
+    "TUI_WIRE_QUEUE_MAX_BYTES 8 MiB cap with best-effort final diagnostic then close",
+    "client stderr line after terminal restore on server EOF, exit code 0 preserved"
+   ],
+   "acceptance": [
+    "pnpm exec tsc exit 0",
+    "node --test transport server green",
+    "cargo test offline green",
+    "PTY chain boot/quit plus direct EOF verification"
+   ],
+   "dependsOn": [
+    "r21-settings-wire-panel"
+   ],
+   "evidence": [
+    "Accounting discovery worth keeping: Node streams consume a chunk even when write() returns false, so the pendingWrites array itself can never grow unboundedly \u2014 the R25 exposure is bytes handed to the stream that never drain. The cap therefore tracks streamDebt (bytes written since the last drain event; drain is the reader's proof of catching up and resets the debt), not the pendingWrites content. First implementation counted pendingWrites bytes and its test never fired \u2014 the failure was evidence, not noise.",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 19/19 pass \u2014 new tests: a write() that never accepts pumps transcript.page republishes to the cap, the connection closes (end() called), the final direct write carries 'wire queue overflow \u2014 client not keeping up, connection closed', total bytes stay bounded; a stream written-while-full then drained loses nothing, order preserved, every line parses as a valid envelope.",
+    "cargo test --offline 158/158 pass \u2014 3 new tests on exit_stderr_lines: server close is never silent, clean quit prints nothing, error+close both surface with ordering.",
+    "Client change: exit_stderr_lines extracted as a testable pure function; after terminal restore, stdin EOF (server close) prints 'nomo-tui: server closed the connection' to stderr \u2014 never stdout, the protocol stream stays clean NDJSON. Exit code 0 preserved: a server shutdown is not a client failure.",
+    "PTY python3 /tmp/nomo-r18-pty/r22b_verify.py production chain: 4/4 PASS \u2014 boot, clean quit rc 0, alternate screen restored. python3 /tmp/nomo-r18-pty/r22b_eof_verify.py direct stdin-EOF verification: 5/5 PASS \u2014 client exits rc 0, message present, restore precedes message.",
+    "HARNESS-LIMIT FINDING (also a production-relevant note): the full chain cannot drive the server-death path because in every arrangement where node is the posix session leader (pty.fork makes the first process the leader, and sh -c execs through), node's death delivers SIGHUP to the foreground process group before stdin EOF propagates \u2014 the client dies by signal without running its exit path. In real production the operator's shell is the leader so EOF is the true signal; but for any wrapper that makes node the leader, the message never prints. No fix built in this wave (out of scope); candidate would be the client ignoring SIGHUP or node spawning the client outside the foreground group."
+   ]
   }
  ]
 }

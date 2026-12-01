@@ -1191,3 +1191,133 @@ test("a workbench without settings access sends no settings field", async (t) =>
     "absent means no access — never fabricated rows",
   );
 });
+
+test("the write queue is bounded: a client that never drains is closed at the byte cap", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("overflow answer");
+  });
+  const session = await fixture.app.start("overflow seed", "fixture");
+  await fixture.app.settled();
+
+  const input = new PassThrough();
+  let closedFired = false;
+  const written: string[] = [];
+  const listeners = new Map<string, () => void>();
+  const fakeOutput = {
+    write(chunk: string) {
+      written.push(chunk);
+      return false; // never accepts — a client that cannot keep up
+    },
+    end() {
+      closedFired = true;
+    },
+    on(event: string, listener: () => void) {
+      listeners.set(event, listener);
+    },
+  };
+  const { TUI_WIRE_QUEUE_MAX_BYTES } = await import(
+    "./tui-transport-server.ts"
+  );
+  const server = createTuiTransportServer(fixture.app, {
+    input,
+    output: fakeOutput,
+  });
+  t.after(() => server.close());
+
+  // Pump cheap republish triggers: each transcript.page intent emits without
+  // any provider round-trip, and each emits into the queue. Snapshot-sized
+  // lines plus transcript pages reach 8 MiB in well under a thousand pumps.
+  const pageIntent = `${serializeTuiClientMessage({
+    type: "transcript.page",
+    sessionId: session.id,
+  })}\n`;
+  let pumps = 0;
+  const deadline = Date.now() + 15000;
+  while (!closedFired && pumps < 20000 && Date.now() < deadline) {
+    for (let batch = 0; batch < 50; batch += 1) input.write(pageIntent);
+    pumps += 50;
+    await delay(2);
+  }
+  await waitFor(
+    () => closedFired,
+    "the server to close the connection at the cap",
+    15000,
+  );
+  assert.ok(closedFired, "the connection was closed");
+  const last = written.at(-1)!;
+  assert.ok(
+    last.includes("wire queue overflow"),
+    "the final write names the reason honestly",
+  );
+  // Boundedness: everything the server ever wrote stays within cap plus one
+  // final direct write — nothing buffered without bound.
+  const total = written.reduce((sum, chunk) => sum + chunk.length, 0);
+  assert.ok(
+    total < TUI_WIRE_QUEUE_MAX_BYTES + 4 * 1024 * 1024,
+    `buffered bytes stayed bounded: ${total}`,
+  );
+});
+
+test("a stream that drains late loses nothing: order and completeness under backpressure", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("drain test answer");
+  });
+  const session = await fixture.app.start("drain test", "fixture");
+  await fixture.app.settled();
+
+  // Honest stream semantics: write() consumes the chunk into internal
+  // buffering even when it reports full (exactly like a Node stream), so
+  // nothing is lost — delivery happens when the reader catches up and the
+  // drain event fires.
+  const input = new PassThrough();
+  const buffering: string[] = [];
+  const delivered: string[] = [];
+  const listeners = new Map<string, () => void>();
+  const fakeOutput = {
+    write(chunk: string) {
+      buffering.push(chunk);
+      return false; // full — the reader is behind
+    },
+    end() {},
+    on(event: string, listener: () => void) {
+      listeners.set(event, listener);
+    },
+  };
+  const server = createTuiTransportServer(fixture.app, {
+    input,
+    output: fakeOutput,
+  });
+  t.after(() => server.close());
+
+  input.write(
+    `${serializeTuiClientMessage({
+      type: "session.select",
+      sessionId: session.id,
+    })}\n`,
+  );
+  await delay(50);
+  assert.ok(buffering.length > 0, "lines sit in stream buffering while backpressured");
+
+  // The reader catches up: drain delivers everything written, in order,
+  // nothing dropped.
+  delivered.push(...buffering);
+  buffering.length = 0;
+  listeners.get("drain")?.();
+  await delay(50);
+  const all = delivered.join("");
+  const lines = all.split("\n").filter((line) => line.trim());
+  assert.ok(lines.length >= 2, "snapshot plus republish both survive");
+  for (const line of lines) {
+    parseTuiProtocolMessage(line);
+  }
+  assert.ok(
+    lines[0]!.includes('"snapshot"'),
+    "the first line is the initial snapshot — order preserved",
+  );
+  assert.ok(
+    lines.some((line) => line.includes('"snapshot"')),
+    "the queued snapshot survived the backpressure window",
+  );
+});
