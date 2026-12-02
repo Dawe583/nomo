@@ -1430,7 +1430,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 // The compaction result overlay: read-only, Esc or q closes.
-                if matches!(key.code, KeyCode::Enter) {}
+                matches!(key.code, KeyCode::Enter);
                 if compact_result_overlay.is_some() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('q') => {
@@ -1865,7 +1865,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if documents_panel_scroll.is_some() && !(editing.is_some() && composer.is_some()) {
-                    if matches!(key.code, KeyCode::Enter) {}
+                    matches!(key.code, KeyCode::Enter);
                     // (While the composer IS the editing surface, keys route there -
                     // the TS runner's editingInput takeover exactly.)
                     // j/k move the operation selection cursor (and the scroll
@@ -2348,10 +2348,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     emit(&mut protocol_out, line)?;
                                 }
                             }
-                            KeyCode::Char('r') => {
-                                if count > 0 {
-                                    panel.reason = Some(Composer::new());
-                                }
+                            KeyCode::Char('r') if count > 0 => {
+                                panel.reason = Some(Composer::new());
                             }
                             _ => {}
                         }
@@ -2433,7 +2431,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(buffer) = composer.as_mut() {
-                    if matches!(key.code, KeyCode::Enter) {}
+                    matches!(key.code, KeyCode::Enter);
                     let nav_active = history_active(buffer, &history);
                     match key.code {
                         KeyCode::Esc => {

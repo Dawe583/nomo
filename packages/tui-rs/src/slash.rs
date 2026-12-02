@@ -631,14 +631,7 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
                     continue;
                 }
                 let hash_short: String = record.hash.chars().take(14).collect();
-                let verdict = match record.status.as_str() {
-                    "verified" => "verified",
-                    "corrupt" => "corrupt",
-                    "unverified" => "unverified",
-                    // A status outside the protocol contract is reported as
-                    // itself, never rounded up to verified or down to corrupt.
-                    other => other,
-                };
+                let verdict = record.status.as_str();
                 let reason = record.reason.clone().unwrap_or_default();
                 rows.push(format!(
                     "  {:<5}  {:<14}…  {:<11}  {}",
@@ -720,18 +713,11 @@ pub fn documents_panel_render(
                 rows.push(format!("  ── {date}"));
                 previous_date = date;
             }
-            let recovery = match operation.recoverable.as_str() {
-                "recoverable" => "recoverable",
-                "kept" => "kept",
-                "already-undone" => "already-undone",
-                // A value outside the contract renders as itself, never
-                // rounded into a claim it does not make.
-                other => other,
-            };
+            let recovery = operation.recoverable.as_str();
             let undoes = operation
                 .undoes
                 .as_ref()
-                .map(|target| format!(" undoes {}", &target.chars().take(8).collect::<String>()))
+                .map(|target| format!(" undoes {}", target.chars().take(8).collect::<String>()))
                 .unwrap_or_default();
             operation_lines.push(rows.len());
             // The cursor marker replaces the leading whitespace, so a

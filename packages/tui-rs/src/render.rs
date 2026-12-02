@@ -434,11 +434,9 @@ pub fn scrollbar_window(total: usize, budget: usize, scroll: usize) -> Option<(u
     let clamped_scroll = scroll.min(max_scroll);
     let thumb = ((budget * budget) / total).max(1).min(budget);
     let travel = budget - thumb;
-    let position = if max_scroll == 0 {
-        0
-    } else {
-        travel - (clamped_scroll * travel) / max_scroll
-    };
+    let position = (clamped_scroll * travel)
+        .checked_div(max_scroll)
+        .map_or(0, |offset| travel - offset);
     Some((position, thumb))
 }
 
@@ -476,9 +474,9 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
             if pending == 1 { "" } else { "s" }
         ));
     }
-    match state.usage_tokens {
-        Some(tokens) => parts.push(format!("{tokens} tokens")),
-        None => {} // honestly blank: the wire carried no usage object
+    // honestly blank when the wire carries no usage object
+    if let Some(tokens) = state.usage_tokens {
+        parts.push(format!("{tokens} tokens"));
     }
     if let Some(next) = &state.pending_model {
         // Only shown when it differs from the active session's model — the
@@ -1693,8 +1691,13 @@ pub fn overlay_palette_panel(
             pad(" no commands match the filter", inner_width, symbols)
         ));
     } else {
-        for index in start..(start + max_visible).min(filtered.len()) {
-            let command = filtered[index];
+        for (index, command) in filtered
+            .iter()
+            .enumerate()
+            .take((start + max_visible).min(filtered.len()))
+            .skip(start)
+        {
+            let command = *command;
             let marker = if index == panel.selected {
                 symbols.select_marker
             } else {
@@ -1917,6 +1920,7 @@ pub fn settings_edit_lines(
 
 /// Small modal overlay for the settings edit prompt. Same chrome discipline
 /// as the undo confirmation: hard-wrapped inside the panel width.
+#[allow(clippy::too_many_arguments)]
 pub fn overlay_settings_edit(
     frame: &mut [FrameRow],
     columns: usize,
@@ -1927,6 +1931,9 @@ pub fn overlay_settings_edit(
     buffer: &Composer,
     symbols: &Symbols,
 ) {
+    // arity note: the overlay genuinely needs every one of these - chrome
+    // geometry, the row copy, edit behavior and render symbols; collapsing
+    // them into a struct would only rename the tuple.
     if columns < 30 || rows_count < 10 {
         return;
     }
@@ -2425,13 +2432,9 @@ pub fn overlay_model_panel(
         pad(&format!(" model /{}", picker.filter), inner_width, symbols)
     ));
     match catalog {
-        None => {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(" no model catalog on the wire", inner_width, symbols)
-            ));
-        }
-        Some(catalog) if catalog.is_empty() => {
+        // Absent and empty collapse to one honest row: either way there is
+        // no catalog to render and the wire never pretends otherwise.
+        None | Some([]) => {
             panel_lines.push(format!(
                 "|{}|",
                 pad(" no model catalog on the wire", inner_width, symbols)
@@ -2445,8 +2448,13 @@ pub fn overlay_model_panel(
         }
         Some(_) => {
             let mut last_provider: Option<&str> = None;
-            for index in start..(start + max_visible).min(filtered.len()) {
-                let row = filtered[index];
+            for (index, row) in filtered
+                .iter()
+                .enumerate()
+                .take((start + max_visible).min(filtered.len()))
+                .skip(start)
+            {
+                let row = *row;
                 if row.model_id.is_none() {
                     // Unattached providers are single honest rows — no group
                     // header, no selectable marker, never pretend attach.
