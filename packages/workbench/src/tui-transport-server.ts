@@ -3,6 +3,10 @@ import { StringDecoder } from "node:string_decoder";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../../ledger/src/canonical.ts";
+import {
+  buildShareDocument,
+  serializeShareDocument,
+} from "./share-redaction.ts";
 import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
   HARNESS_SETTINGS,
@@ -2242,6 +2246,7 @@ export function createTuiTransportServer(
       readonly kind: string;
       readonly sessionId: string;
       readonly documentPath?: string;
+      readonly confirmedShareDigest?: string;
       readonly path: string;
       readonly bytes: number;
       readonly entriesCount?: number;
@@ -2268,6 +2273,7 @@ export function createTuiTransportServer(
     readonly kind: string;
     readonly sessionId: string;
     readonly documentPath?: string;
+    readonly confirmedShareDigest?: string;
   }>();
   // The recovery outcome shape one execution resolves to: the wire payload
   // verbatim, success or unconfirmed-error alike, a joiner must receive
@@ -2395,9 +2401,10 @@ export function createTuiTransportServer(
    * failed export (unverified chain, missing document) deserves a real
    * attempt, exactly like undo. */
   const executeExport = (
-    kind: "ledger" | "chat" | "document",
+    kind: "ledger" | "chat" | "document" | "share",
     sessionId: string,
     documentPath: string | undefined,
+    confirmedShareDigest: string | undefined,
     idempotencyKey: string,
   ) => {
     const execution = (async () => {
@@ -2408,7 +2415,14 @@ export function createTuiTransportServer(
       // configured it, and a client can never steer the path.
       const folder = resolve(process.env.NOMO_EXPORT_DIR ?? "nomo-exports");
       await mkdir(folder, { recursive: true, mode: 0o700 });
-      const name = `${kind}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+      // The share filename carries the TS prepareShare shape verbatim,
+      // session-share-<ts>-<uuid8>.json; the generic kinds keep theirs.
+      const stamp = Date.now();
+      const uuid8 = randomUUID().slice(0, 8);
+      const name =
+        kind === "share"
+          ? `session-share-${stamp}-${uuid8}`
+          : `${kind}-${stamp}-${uuid8}`;
 
       let content: string;
       let suffix: string;
@@ -2445,6 +2459,30 @@ export function createTuiTransportServer(
         const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
         content = JSON.stringify(view, null, 2);
         suffix = ".json";
+      } else if (kind === "share") {
+        // The share document is built server-side over the SAME trimmed
+        // view.events the client paged in, redacted through the vector-
+        // pinned pipeline, then digest-compared against what the operator
+        // confirmed. A drifted digest is an honest refusal mirroring the
+        // undo drift discipline: the preview changed, refresh and confirm
+        // again, nothing is written.
+        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        const document = buildShareDocument(
+          view.title,
+          view.events.map((event) => ({
+            at: event.at,
+            kind: event.kind,
+            ...(event.type === undefined ? {} : { type: event.type }),
+            text: event.text,
+          })),
+        );
+        content = serializeShareDocument(document);
+        const digest = createHash("sha256").update(content).digest("hex");
+        if (digest !== confirmedShareDigest)
+          throw new Error(
+            "the preview changed, refresh and request again, no change applied",
+          );
+        suffix = ".json";
       } else {
         if (typeof app.document !== "function")
           throw new Error(
@@ -2466,6 +2504,7 @@ export function createTuiTransportServer(
         kind,
         sessionId,
         ...(documentPath === undefined ? {} : { documentPath }),
+        ...(confirmedShareDigest === undefined ? {} : { confirmedShareDigest }),
         path: filePath,
         bytes,
         ...(entriesCount === undefined ? {} : { entriesCount }),
@@ -2481,6 +2520,7 @@ export function createTuiTransportServer(
       kind,
       sessionId,
       ...(documentPath === undefined ? {} : { documentPath }),
+      ...(confirmedShareDigest === undefined ? {} : { confirmedShareDigest }),
     };
     exportInflight.set(idempotencyKey, execution);
     exportInflightPayloads.set(idempotencyKey, payloadIdentity);
@@ -2842,11 +2882,13 @@ export function createTuiTransportServer(
         (inflightPayload !== undefined &&
           (inflightPayload.kind !== intent.kind ||
             inflightPayload.sessionId !== intent.sessionId ||
-            inflightPayload.documentPath !== intent.documentPath)) ||
+            inflightPayload.documentPath !== intent.documentPath ||
+            inflightPayload.confirmedShareDigest !== intent.confirmedShareDigest)) ||
         (completed !== undefined &&
           (completed.kind !== intent.kind ||
             completed.sessionId !== intent.sessionId ||
-            completed.documentPath !== intent.documentPath))
+            completed.documentPath !== intent.documentPath ||
+            completed.confirmedShareDigest !== intent.confirmedShareDigest))
       )
         throw new Error(
           `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export, a key names one mutation, never two`,
@@ -2858,7 +2900,7 @@ export function createTuiTransportServer(
         emit({
           type: "session.export-result",
           result: {
-            kind: completed.kind as "ledger" | "chat" | "document",
+            kind: completed.kind as "ledger" | "chat" | "document" | "share",
             path: completed.path,
             bytes: completed.bytes,
             ...(completed.entriesCount === undefined
@@ -2874,6 +2916,7 @@ export function createTuiTransportServer(
           intent.kind,
           intent.sessionId,
           intent.documentPath,
+          intent.confirmedShareDigest,
           intent.idempotencyKey,
         );
       // The in-flight join: executor and joiner alike emit the outcome the
@@ -2883,7 +2926,7 @@ export function createTuiTransportServer(
       emit({
         type: "session.export-result",
         result: {
-          kind: outcome.kind as "ledger" | "chat" | "document",
+          kind: outcome.kind as "ledger" | "chat" | "document" | "share",
           path: outcome.path,
           bytes: outcome.bytes,
           ...(outcome.entriesCount === undefined

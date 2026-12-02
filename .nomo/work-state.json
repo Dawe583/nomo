@@ -8966,6 +8966,23 @@
         "verify worktree cargo build: exit 0, zero warnings",
         "verify worktree python3 scripts/rust-tui-pty/r39_verify.py: 21/21 PASS, production chain PTY; /diff opens DIFF 1 of 2 with Myers @@ hunks and the verbatim footer hints, space toggles [x] to [ ], a clears when all staged and sets when not, /diff-next advances to DIFF 2 of 2 then wraps to DIFF 1 of 2 re-querying the lazy payload, Esc closes, q exits 0, alternate screen restored"
       ]
+    },
+    {
+      "id": "r40-share-export-variant",
+      "title": "/share export variant: complete-transcript paging, vector-pinned redaction, byte-exact preview and digest-confirmed server export",
+      "status": "done",
+      "owner": "ShareWave",
+      "dependsOn": [
+        "r39-diff-viewer-wire-surface"
+      ],
+      "acceptance": "session.export accepts kind share only with confirmedShareDigest; the server builds format nomo-session-share version 1 over the same trimmed view.events, filters usage-kind and message.delta rows, sanitizes types, redacts title/text through the exact prepareShare pipeline, serializes with pinned key order format/version/title/events and at/kind/type-when-present/text using JSON.stringify two-space indentation and no trailing newline, writes session-share-<ts>-<uuid8>.json under NOMO_EXPORT_DIR with recursive 0700 mkdir and wx/0600, and rejects digest drift with the undo-family refusal wording; payload identity, inflight join and completed retry behavior include the digest. The rust client pages the complete transcript through transcript.page before previewing, honestly refuses broken/refused/timed-out paging or a session switch, shows the TS preview copy plus the deliberate retained-window honesty line when hasMore, and y submits the sha256 digest of the byte-identical client-built document while n/Esc cancel. Both suites consume scripts/rust-tui-pty/redaction-vectors.json (34 redaction vectors including the 14 executable seeds, plus 2 full-document byte vectors).",
+      "evidence": [
+        "verify worktree cd packages/tui-rs && cargo test --offline: 297 passed, 0 failed (14 r40 share tests including all 34 redaction vectors, both byte-exact document vectors, digest shape, pinned key order, filtering, sanitize behavior, slash parsing, share intent guards, TS preview copy, retained-window line, 180-character excerpt and overlay paint)",
+        "verify worktree node --test packages/workbench/src/tui-transport-server.test.ts: 92 pass, 0 fail (5 new r40 tests: shared vector consumption, share export byte and key-order verification with wx/0600 and filename shape, drifted digest refusal writing nothing, retry convergence plus cross-digest reuse rejection, missing-digest validation rejection)",
+        "verify worktree pnpm exec tsc -p packages/workbench/tsconfig.json: exit 0",
+        "verify worktree cd packages/tui-rs && cargo build --offline: exit 0, zero warnings",
+        "verify worktree python3 scripts/rust-tui-pty/r40_verify.py: 27/27 PASS, production chain PTY with 95 genuine fast seeded turns and over 500 raw transcript events, forcing multi-page transcript assembly; preview overlay names the retained window and redacts the fake secret, n writes nothing, y writes exactly one session-share artifact with no secret bytes, no usage rows and no trailing newline, export notice surfaces, q exits 0 and alternate screen restores"
+      ]
     }
   ]
 }

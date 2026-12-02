@@ -1,0 +1,228 @@
+{
+  "redaction": [
+    {
+      "name": "authorization header",
+      "input": "-H \"Authorization: sk-live-abc123\"",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "authorization bare",
+      "input": "Authorization: eyJhbGci token here",
+      "expected": "[redacted] token here"
+    },
+    {
+      "name": "bearer token",
+      "input": "use Bearer abcdef123456 in curl",
+      "expected": "use [redacted] in curl"
+    },
+    {
+      "name": "bearer lowercase",
+      "input": "bearer AbC-dEf_123",
+      "expected": "Bearer [redacted]"
+    },
+    {
+      "name": "api key assignment",
+      "input": "OPENAI_API_KEY=sk-proj-xyz789",
+      "expected": "OPENAI_API_KEY=[redacted]"
+    },
+    {
+      "name": "token colon",
+      "input": "token: ghp_secretvalue123",
+      "expected": "token=[redacted]"
+    },
+    {
+      "name": "password quoted",
+      "input": "password=\"hunter2 rabbit\"",
+      "expected": "[redacted] rabbit\""
+    },
+    {
+      "name": "secret spaced eq",
+      "input": "client_secret = abcdef",
+      "expected": "client_secret=[redacted]"
+    },
+    {
+      "name": "near miss: keyboard",
+      "input": "the keyboard is fine",
+      "expected": "the keyboard is fine"
+    },
+    {
+      "name": "near miss: tokenizer",
+      "input": "the tokenizer splits words",
+      "expected": "the tokenizer splits words"
+    },
+    {
+      "name": "near miss: no assignment",
+      "input": "the password field is empty",
+      "expected": "the password field is empty"
+    },
+    {
+      "name": "unicode content",
+      "input": "zpráva s klíčem token=abc123 a češtinou",
+      "expected": "zpráva s klíčem [redacted] a češtinou"
+    },
+    {
+      "name": "multiline",
+      "input": "line one\nAuthorization: Bearer xyz\nline three",
+      "expected": "line one\n[redacted] xyz\nline three"
+    },
+    {
+      "name": "json-shaped",
+      "input": "{\"api_key\": \"sk-abc\", \"safe\": true}",
+      "expected": "{\"api_key\": \"sk-abc\", \"safe\": true}"
+    },
+    {
+      "name": "key bare assignment",
+      "input": "key=abc123",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "api key bare",
+      "input": "api_key=zzz999",
+      "expected": "api_key=[redacted]"
+    },
+    {
+      "name": "password bare assignment",
+      "input": "password=hunter2",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "bearer uppercase",
+      "input": "BEARER abc123",
+      "expected": "Bearer [redacted]"
+    },
+    {
+      "name": "aws secret access key",
+      "input": "aws_secret_access_key=AKIAEXAMPLE123",
+      "expected": "aws_secret_access_key=AKIAEXAMPLE123"
+    },
+    {
+      "name": "hyphenated api key",
+      "input": "my-api-key=abcdef123456",
+      "expected": "my-api-[redacted]"
+    },
+    {
+      "name": "token suffix identifier",
+      "input": "refresh_token: xyzuvw123",
+      "expected": "refresh_token=[redacted]"
+    },
+    {
+      "name": "assignment comma terminator",
+      "input": "password=abc123, user=bob",
+      "expected": "[redacted] user=bob"
+    },
+    {
+      "name": "assignment semicolon terminator",
+      "input": "api_key=abc123; next",
+      "expected": "api_key=[redacted]; next"
+    },
+    {
+      "name": "bearer in prose capitalized",
+      "input": "Bearer TOKEN-XYZ plus more",
+      "expected": "[redacted] plus more"
+    },
+    {
+      "name": "multiline password",
+      "input": "first line\npassword: secret99\nthird line",
+      "expected": "first line\npassword=[redacted]\nthird line"
+    },
+    {
+      "name": "unicode bare token",
+      "input": "tökén=abc123 stays",
+      "expected": "tökén=abc123 stays"
+    },
+    {
+      "name": "capitalized bearer in prose redacts",
+      "input": "the Bearer of bad news",
+      "expected": "the [redacted] bad news"
+    },
+    {
+      "name": "lowercase authorization redacts",
+      "input": "authorization: abc123",
+      "expected": "[redacted]"
+    },
+    {
+      "name": "near miss: key in JSON quoted",
+      "input": "{\"token\":\"abc\"}",
+      "expected": "{\"token\":\"abc\"}"
+    },
+    {
+      "name": "near miss: monkey",
+      "input": "the monkey ate bananas",
+      "expected": "the monkey ate bananas"
+    },
+    {
+      "name": "near miss: passphrase not password",
+      "input": "passphrase=abc123",
+      "expected": "passphrase=abc123"
+    },
+    {
+      "name": "secret key phrase no assign",
+      "input": "my secret key is elsewhere",
+      "expected": "my secret key is elsewhere"
+    },
+    {
+      "name": "empty value after equals",
+      "input": "password= nothing",
+      "expected": "password=[redacted]"
+    },
+    {
+      "name": "authorization with extra space",
+      "input": "Authorization:  abc123 end",
+      "expected": "[redacted] end"
+    }
+  ],
+  "documents": [
+    {
+      "name": "full document: filtering and redaction",
+      "title": "Export probe bearer token=abc123",
+      "events": [
+        {
+          "at": "2026-12-02T10:00:00.000Z",
+          "kind": "user",
+          "text": "hello share review api_key=fixture-secret-123"
+        },
+        {
+          "at": "2026-12-02T10:00:01.000Z",
+          "kind": "assistant",
+          "type": "message.delta",
+          "text": "streamed chunk that must drop"
+        },
+        {
+          "at": "2026-12-02T10:00:02.000Z",
+          "kind": "assistant",
+          "type": "message.completed",
+          "text": "Streamed answer arrived."
+        },
+        {
+          "at": "2026-12-02T10:00:03.000Z",
+          "kind": "usage",
+          "text": "399 tokens",
+          "type": "usage.report"
+        },
+        {
+          "at": "2026-12-02T10:00:04.000Z",
+          "kind": "system",
+          "text": "run finished"
+        }
+      ],
+      "expected": "{\n  \"format\": \"nomo-session-share\",\n  \"version\": 1,\n  \"title\": \"Export probe Bearer [redacted]\",\n  \"events\": [\n    {\n      \"at\": \"2026-12-02T10:00:00.000Z\",\n      \"kind\": \"user\",\n      \"text\": \"hello share review api_key=[redacted]\"\n    },\n    {\n      \"at\": \"2026-12-02T10:00:02.000Z\",\n      \"kind\": \"assistant\",\n      \"type\": \"message.completed\",\n      \"text\": \"Streamed answer arrived.\"\n    },\n    {\n      \"at\": \"2026-12-02T10:00:04.000Z\",\n      \"kind\": \"system\",\n      \"text\": \"run finished\"\n    }\n  ]\n}"
+    },
+    {
+      "name": "full document: unicode and sanitize",
+      "title": "unicode čistý export",
+      "events": [
+        {
+          "at": "2026-12-02T11:00:00.000Z",
+          "kind": "user",
+          "text": "příliš žluťoučký kůň\ts token=hunter2 a newline\ninside"
+        },
+        {
+          "at": "2026-12-02T11:00:01.000Z",
+          "kind": "assistant",
+          "text": "answer with Bearer xyz789 inline"
+        }
+      ],
+      "expected": "{\n  \"format\": \"nomo-session-share\",\n  \"version\": 1,\n  \"title\": \"unicode čistý export\",\n  \"events\": [\n    {\n      \"at\": \"2026-12-02T11:00:00.000Z\",\n      \"kind\": \"user\",\n      \"text\": \"příliš žluťoučký kůň?s [redacted] a newline?inside\"\n    },\n    {\n      \"at\": \"2026-12-02T11:00:01.000Z\",\n      \"kind\": \"assistant\",\n      \"text\": \"answer with [redacted] inline\"\n    }\n  ]\n}"
+    }
+  ]
+}

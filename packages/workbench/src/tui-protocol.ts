@@ -772,9 +772,14 @@ export type TuiIntent =
     }
   | {
       readonly type: "session.export";
-      readonly kind: "ledger" | "chat" | "document";
+      readonly kind: "ledger" | "chat" | "document" | "share";
       readonly sessionId: string;
       readonly documentPath?: string;
+      /** The digest of the client-built share document the operator
+       * confirmed: sha256 over the exact JSON serialization the server
+       * would write. Present only on share exports; the server recomputes
+       * the document and refuses drift honestly. */
+      readonly confirmedShareDigest?: string;
       readonly idempotencyKey: string;
     }
   | {
@@ -826,7 +831,7 @@ export type TuiCompactResult = {
  * the wire: it was written host-side with wx/0600 exactly as the TS
  * surface writes it. */
 export type TuiExportResult = {
-  readonly kind: "ledger" | "chat" | "document";
+  readonly kind: "ledger" | "chat" | "document" | "share";
   readonly path: string;
   readonly bytes: number;
   readonly entriesCount?: number;
@@ -1217,19 +1222,32 @@ export function parseTuiIntent(
     if (
       value.kind !== "ledger" &&
       value.kind !== "chat" &&
-      value.kind !== "document"
+      value.kind !== "document" &&
+      value.kind !== "share"
     )
-      invalid("kind must be ledger, chat or document");
+      invalid("kind must be ledger, chat, document or share");
     const documentPath = optionalText(value.documentPath, "documentPath", 400);
     if (value.kind === "document" && documentPath === undefined)
       invalid("document exports carry the document path, the server never guesses which document");
     if (value.kind !== "document" && documentPath !== undefined)
       invalid("documentPath only rides document exports");
+    const confirmedShareDigest = optionalText(
+      value.confirmedShareDigest,
+      "confirmedShareDigest",
+      160,
+    );
+    if (value.kind === "share" && confirmedShareDigest === undefined)
+      invalid("share exports carry the confirmed share digest, the server never exports an unconfirmed preview");
+    if (value.kind !== "share" && confirmedShareDigest !== undefined)
+      invalid("confirmedShareDigest only rides share exports");
     return {
       type: "session.export",
       kind: value.kind,
       sessionId,
       ...(documentPath === undefined ? {} : { documentPath }),
+      ...(confirmedShareDigest === undefined
+        ? {}
+        : { confirmedShareDigest }),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -1890,9 +1908,10 @@ function wireServerEvent(event: Record<string, unknown>): void {
     if (
       result.kind !== "ledger" &&
       result.kind !== "chat" &&
-      result.kind !== "document"
+      result.kind !== "document" &&
+      result.kind !== "share"
     )
-      invalidProtocolMessage("event.result.kind must be ledger, chat or document");
+      invalidProtocolMessage("event.result.kind must be ledger, chat, document or share");
     wireText(result.path, "event.result.path", 1024);
     wireInteger(result.bytes, "event.result.bytes");
     if (result.entriesCount !== undefined)

@@ -2067,6 +2067,92 @@ pub fn overlay_settings_edit(
 // The TS copy is the contract, verbatim: token savings unknown, no
 // provider summarization promised, transcript/documents/ledger unchanged.
 
+/// Content rows for the share confirmation overlay: the TS prepareShare
+/// copy verbatim (title, exclusion sentence, destination line, network
+/// line, Preview: and the last-4-events tail with 180-char excerpts),
+/// plus the honest retained-window line the wire overlay gains when the
+/// initial transcript window was partial. TS never names the trimming at
+/// all; the wire does. Pure for testing.
+pub fn share_preview_lines(
+    title: &str,
+    event_count: usize,
+    destination: &str,
+    tail: &[(String, String)],
+    retained_window: bool,
+) -> Vec<String> {
+    let mut rows = vec![
+        "PREVIEW REDACTED SESSION SHARE".to_string(),
+        format!("Conversation: {title}"),
+        format!("Events: {event_count}"),
+        "Includes timestamps, roles and redacted text; excludes IDs, provider settings, tool payloads, usage and decision tokens.".to_string(),
+        format!("Destination: local file only ({destination})"),
+        "No network request is made.".to_string(),
+    ];
+    if retained_window {
+        rows.push(
+            "Preview covers the retained transcript window; anything already trimmed never rides."
+                .to_string(),
+        );
+    }
+    rows.push(String::new());
+    rows.push("Preview:".to_string());
+    for (kind, text) in tail {
+        let excerpt: String = if text.chars().count() > 180 {
+            format!("{}…", text.chars().take(180).collect::<String>())
+        } else {
+            text.clone()
+        };
+        rows.push(format!("{}: {}", kind.to_uppercase(), excerpt));
+    }
+    rows.push(String::new());
+    rows.push("y confirm · n or Esc cancel".to_string());
+    rows
+}
+
+/// The share confirmation overlay: same chrome as the compact
+/// confirmation, content rows from share_preview_lines.
+pub fn overlay_share_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    lines: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in lines {
+        if row.is_empty() {
+            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
+        } else {
+            for piece in wrap_cells(row, content_width, symbols) {
+                panel_lines.push(format!(
+                    "|{}|",
+                    pad(&format!(" {}", piece), inner_width, symbols)
+                ));
+            }
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
+}
+
 /// Content rows for the compact confirmation overlay. Pure for testing.
 pub fn compact_confirm_lines(label: &str) -> Vec<String> {
     vec![

@@ -1229,13 +1229,16 @@ pub fn session_compact_intent(
 /// the server resolves the directory, generates the filename, writes wx/0600.
 /// The client never supplies a host path. Document exports carry the path of
 /// the document selected in the documents panel, the server never guesses.
+/// Share exports carry confirmedShareDigest, sha256 over the exact bytes the
+/// operator previewed; the server recomputes the document and refuses drift.
 pub fn session_export_intent(
     kind: &str,
     session_id: &str,
     document_path: Option<&str>,
+    confirmed_share_digest: Option<&str>,
     idempotency_key: &str,
 ) -> Option<String> {
-    if !matches!(kind, "ledger" | "chat" | "document")
+    if !matches!(kind, "ledger" | "chat" | "document" | "share")
         || session_id.trim().is_empty()
         || session_id.len() > 160
         || !valid_idempotency_key(idempotency_key)
@@ -1250,6 +1253,15 @@ pub fn session_export_intent(
     } else if document_path.is_some() {
         return None;
     }
+    // The digest rides share exports only: hex sha256, never absent there.
+    match confirmed_share_digest {
+        Some(digest)
+            if kind == "share"
+                && digest.len() == 64
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) => {}
+        None if kind != "share" => {}
+        _ => return None,
+    }
     let mut intent = serde_json::json!({
         "type": "session.export",
         "kind": kind,
@@ -1258,6 +1270,9 @@ pub fn session_export_intent(
     });
     if let Some(path) = document_path {
         intent["documentPath"] = serde_json::Value::String(path.to_string());
+    }
+    if let Some(digest) = confirmed_share_digest {
+        intent["confirmedShareDigest"] = serde_json::Value::String(digest.to_string());
     }
     Some(envelope(intent))
 }

@@ -68,6 +68,11 @@ pub enum SlashAction {
     /// /compact, opens the compaction confirmation overlay for the active
     /// session, capturing the tail seq the operator last saw.
     CompactSession,
+    /// /share, opens the redacted share preview flow: the client pages the
+    /// complete transcript in first (the digest must cover everything the
+    /// server would export), then the confirmation overlay reviews the
+    /// redacted document before anything is written.
+    ShareSession,
     /// /export ledger|chat, direct export intents.
     ExportSession { kind: String },
     /// /export document, exports the document selected in the documents
@@ -209,6 +214,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "archive" => SlashAction::ArchiveSession,
         "compact" => SlashAction::CompactSession,
+        "share" => SlashAction::ShareSession,
         "rewind" => {
             let ids: Vec<String> = text
                 .split_whitespace()

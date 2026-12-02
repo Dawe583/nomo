@@ -488,6 +488,14 @@ impl ClientState {
         }
     }
 
+    /// The R31 wire-carried title override for a session, when present.
+    /// Absence means the workbench title is the first-user-prompt
+    /// derivation (or cannot be distinguished from it), not that no title
+    /// exists.
+    pub fn wire_title<'a>(&'a self, session_id: &str) -> Option<&'a str> {
+        self.session_titles.get(session_id).map(String::as_str)
+    }
+
     /// Display label for a session: the wire title when the server carried
     /// one (R31, present means operator-chosen), then the derived
     /// first-prompt label, otherwise the honest bare id.

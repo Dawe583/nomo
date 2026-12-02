@@ -125,6 +125,9 @@
 //!   /compact      compact the active session's context: confirmation with
 //!                 the drift-checked tail seq, y applies, anything else
 //!                 cancels
+//!   /share        page in the complete transcript, preview the redacted
+//!                 share document, then y applies the digest-confirmed
+//!                 server-side export and n or Esc cancels
 //!   /retry [SEQ]  branch at the target seq (bare: the newest user event)
 //!                 then confirm the retry prompt against the child: y
 //!                 sends the fixed TS prompt with a fresh key, n or Esc
@@ -180,6 +183,7 @@ mod markdown;
 mod protocol;
 mod render;
 mod search;
+mod share;
 mod slash;
 mod state;
 #[cfg(test)]
@@ -339,6 +343,39 @@ struct CompactState {
     in_flight: bool,
 }
 
+/// The /share flow's lifecycle: paging reads the complete transcript in
+/// through the transcript.page wire pair before anything is built (the
+/// digest must cover everything the server would export, and the client's
+/// retained 2000-row window may be smaller than the server's trimmed
+/// view), the confirmation then reviews the byte-exact redacted document.
+/// One session owns it; a session switch invalidates the assembly. Events
+/// arriving mid-share drift the digest: the server refuses honestly.
+enum SharePhase {
+    /// Paging the complete transcript in: events are the raw wire rows,
+    /// deduplicated by seq because overlapping pages can repeat rows.
+    Paging {
+        events: Vec<crate::protocol::WireTranscriptEvent>,
+        next_before: Option<u64>,
+        deadline_ms: u64,
+        /// The initial retained window was partial (hasMore): the overlay
+        /// gains the honest retained-window line.
+        retained_window: bool,
+    },
+    /// The assembled document under review: document bytes are the exact
+    /// serialization the server would write, the digest sha256 over them.
+    Confirm {
+        document: crate::share::ShareDocument,
+        digest: String,
+        retained_window: bool,
+        in_flight: bool,
+    },
+}
+
+struct ShareState {
+    session_id: String,
+    phase: SharePhase,
+}
+
 /// The retry confirmation overlay's lifecycle: the child session it
 /// confirms against and the send key minted when the overlay appeared.
 /// The key never outlives the overlay, exactly like the TS randomUUID
@@ -413,12 +450,13 @@ fn emit_export(
     kind: &str,
     session_id: &str,
     document_path: Option<&str>,
+    confirmed_share_digest: Option<&str>,
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     if pending.is_some() {
         return Ok(Some("an export is already in flight".to_string()));
     }
     let key_out = next_idempotency_key();
-    match session_export_intent(kind, session_id, document_path, &key_out) {
+    match session_export_intent(kind, session_id, document_path, confirmed_share_digest, &key_out) {
         Some(line) => {
             out.write_all(line.as_bytes())?;
             out.write_all(b"\n")?;
@@ -692,6 +730,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // later are ones they never reviewed). `in_flight` latches at confirm
     // until the outcome event or rejection closes it.
     let mut compact_overlay: Option<CompactState> = None;
+    // The /share flow: paging assembly or the confirmation overlay, one
+    // session owns it exactly like the undo confirmation.
+    let mut share_state: Option<ShareState> = None;
     let mut recovery_overlay: Option<RecoveryState> = None;
     // In-flight plan/apply idempotency keys for correlation, exactly-once
     // client-side, like every other mutation intent.
@@ -941,6 +982,113 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        protocol::ServerEvent::TranscriptPaged(page) => {
+                            // Share assembly consumes every page for its
+                            // session while paging is live: rows merge
+                            // deduplicated by seq (overlapping pages can
+                            // repeat rows), the chain follows the page's
+                            // own hasMore/nextBeforeSeq until the retained
+                            // window is fully assembled. Any failure is an
+                            // honest refusal, never a partial transcript
+                            // presented as complete.
+                            enum ShareStep {
+                                Continue(u64),
+                                Complete,
+                                Refuse(String),
+                            }
+                            let mut step: Option<ShareStep> = None;
+                            if let Some(state) = share_state.as_mut() {
+                                if state.session_id == page.session_id {
+                                    if let SharePhase::Paging {
+                                        events,
+                                        next_before,
+                                        ..
+                                    } = &mut state.phase
+                                    {
+                                        for event in &page.events {
+                                            if !events.iter().any(|row| row.seq == event.seq) {
+                                                events.push(event.clone());
+                                            }
+                                        }
+                                        step = Some(if page.has_more {
+                                            match page.next_before_seq {
+                                                Some(before) => {
+                                                    *next_before = Some(before);
+                                                    ShareStep::Continue(before)
+                                                }
+                                                None => ShareStep::Refuse(
+                                                    "share cancelled: the transcript page chain broke, nothing shared"
+                                                        .to_string(),
+                                                ),
+                                            }
+                                        } else {
+                                            ShareStep::Complete
+                                        });
+                                    }
+                                }
+                            }
+                            match step {
+                                Some(ShareStep::Continue(before)) => {
+                                    let line = transcript_page_intent(
+                                        &app.session_id,
+                                        Some(before),
+                                        Some(500),
+                                    );
+                                    emit(&mut protocol_out, line)?;
+                                }
+                                Some(ShareStep::Complete) => {
+                                    if let Some(state) = share_state.as_mut() {
+                                        let session_id = state.session_id.clone();
+                                        if let SharePhase::Paging {
+                                            events,
+                                            retained_window,
+                                            ..
+                                        } = &mut state.phase
+                                        {
+                                            let mut assembled = events.clone();
+                                            assembled.sort_by_key(|row| row.seq);
+                                            let sources: Vec<crate::share::ShareSourceEvent> =
+                                                assembled
+                                                    .iter()
+                                                    .map(|event| crate::share::ShareSourceEvent {
+                                                        at: event.at.clone(),
+                                                        kind: event.kind.clone(),
+                                                        event_type: event.event_type.clone(),
+                                                        text: event.text.clone(),
+                                                    })
+                                                    .collect();
+                                            let title = crate::share::derive_share_title(
+                                                app.wire_title(&session_id),
+                                                &sources,
+                                            );
+                                            let document = crate::share::build_share_document(
+                                                Some(&title),
+                                                &sources,
+                                            );
+                                            let bytes =
+                                                crate::share::serialize_share_document(&document);
+                                            let digest = crate::share::share_digest(&bytes);
+                                            let retained = *retained_window;
+                                            state.phase = SharePhase::Confirm {
+                                                document,
+                                                digest,
+                                                retained_window: retained,
+                                                in_flight: false,
+                                            };
+                                            notice = Some(
+                                                "Review the local share preview; nothing is written until you confirm."
+                                                    .to_string(),
+                                            );
+                                        }
+                                    }
+                                }
+                                Some(ShareStep::Refuse(message)) => {
+                                    share_state = None;
+                                    notice = Some(message);
+                                }
+                                None => {}
+                            }
+                        }
                         protocol::ServerEvent::ExportResult(result) => {
                             // Held until the matching acceptance consumes
                             // it, the result carries no idempotency key.
@@ -1030,6 +1178,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             if export_pending.as_deref() == Some(key.as_str()) {
                                 export_pending = None;
+                                if matches!(
+                                    share_state.as_ref().map(|state| &state.phase),
+                                    Some(SharePhase::Confirm { in_flight: true, .. })
+                                ) {
+                                    share_state = None;
+                                }
                                 match export_last_result.take() {
                                     Some(result) => {
                                         let detail = match result.entries_count {
@@ -1120,6 +1274,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 if export_pending.as_deref() == Some(key) {
                                     export_pending = None;
                                     export_last_result = None;
+                                    if matches!(
+                                        share_state.as_ref().map(|state| &state.phase),
+                                        Some(SharePhase::Confirm { in_flight: true, .. })
+                                    ) {
+                                        share_state = None;
+                                    }
                                     notice = Some(format!("export refused: {message}"));
                                 }
                                 if compact_overlay
@@ -1145,6 +1305,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         viewer.view = None;
                     }
                     notice = Some(format!("diff refused: {message}"));
+                } else if idempotency_key.is_none()
+                    && matches!(
+                        share_state.as_ref().map(|state| &state.phase),
+                        Some(SharePhase::Paging { .. })
+                    )
+                {
+                    // Same keyless correlation for share paging: a failed
+                    // page is an honest refusal, never a partial transcript
+                    // presented as complete.
+                    share_state = None;
+                    notice = Some(format!("share cancelled: transcript paging refused: {message}"));
                 }
                             }
                         }
@@ -1270,6 +1441,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             redraw = true;
         }
 
+        // The share paging deadline: a chain that never completes inside
+        // its window is an honest refusal, never a silent hang.
+        if let Some(state) = share_state.as_ref() {
+            if let SharePhase::Paging { deadline_ms, .. } = &state.phase {
+                if now_millis() > *deadline_ms {
+                    share_state = None;
+                    notice = Some(
+                        "share cancelled: transcript paging timed out, nothing shared".to_string(),
+                    );
+                    redraw = true;
+                }
+            }
+        }
+
         if exit_error.is_some() || server_gone || quit {
             break;
         }
@@ -1311,6 +1496,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // session change invalidates the confirmed transition, so the
             // overlay can never survive into another workspace.
             undo_overlay = None;
+            // /share is session-scoped like the undo confirmation: a
+            // switch invalidates the assembly and the digest, sharing a
+            // partial transcript presented as complete is the failure this
+            // wave exists to prevent.
+            share_state = None;
             // The retry overlay is owned by the child session it confirms
             // against: a switch AWAY from that child drops it; the switch
             // INTO the child the branch itself triggered leaves it intact.
@@ -1331,7 +1521,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         // Scrollback paging: hitting the oldest retained row with more
         // history available requests exactly one older page.
-        if scroll >= max_scroll {
+        if scroll >= max_scroll
+            && !matches!(
+                share_state.as_ref().map(|state| &state.phase),
+                Some(SharePhase::Paging { .. })
+            )
+        {
             if let Some(before) = app.page_request_needed() {
                 let line = transcript_page_intent(&app.session_id, Some(before), None);
                 emit(&mut protocol_out, line)?;
@@ -1684,6 +1879,54 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     row_key,
                     *numeric,
                     buffer,
+                    &symbols,
+                );
+            }
+            if let Some(state) = share_state.as_ref() {
+                let share_lines: Vec<String> = match &state.phase {
+                    SharePhase::Paging { .. } => vec![
+                        "READING THE FULL TRANSCRIPT".to_string(),
+                        String::new(),
+                        "reading the full transcript".to_string(),
+                        "Nothing is shared from a partial transcript.".to_string(),
+                        String::new(),
+                        "Esc cancel".to_string(),
+                    ],
+                    SharePhase::Confirm {
+                        document,
+                        retained_window,
+                        ..
+                    } => {
+                        // The destination line is the honest adaptation of
+                        // the TS copy: the filename is generated server-side
+                        // at apply time, so the client names the folder and
+                        // the generation truth rather than inventing a path.
+                        let folder = std::env::var("NOMO_EXPORT_DIR")
+                            .unwrap_or_else(|_| "nomo-exports".to_string());
+                        let destination =
+                            format!("{folder}/session-share-<generated server-side>.json");
+                        let tail: Vec<(String, String)> = document
+                            .events
+                            .iter()
+                            .rev()
+                            .take(4)
+                            .rev()
+                            .map(|event| (event.kind.clone(), event.text.clone()))
+                            .collect();
+                        render::share_preview_lines(
+                            &document.title,
+                            document.events.len(),
+                            &destination,
+                            &tail,
+                            *retained_window,
+                        )
+                    }
+                };
+                render::overlay_share_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &share_lines,
                     &symbols,
                 );
             }
@@ -2199,6 +2442,82 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
 
+                // The share overlay captures every key while open: paging
+                // is a loading state Esc cancels, the confirmation is a
+                // mutation decision exactly like the undo overlay.
+                if share_state.is_some() {
+                    enum ShareKey {
+                        Confirm,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = {
+                        let state = share_state.as_ref().expect("checked");
+                        match (&state.phase, key.code) {
+                            (SharePhase::Paging { .. }, KeyCode::Esc) => ShareKey::Cancel,
+                            (SharePhase::Paging { .. }, _) => ShareKey::Ignored,
+                            (SharePhase::Confirm { in_flight, .. }, KeyCode::Char('y'))
+                                if !in_flight =>
+                            {
+                                ShareKey::Confirm
+                            }
+                            (SharePhase::Confirm { in_flight, .. }, KeyCode::Esc)
+                                if !in_flight =>
+                            {
+                                ShareKey::Cancel
+                            }
+                            (SharePhase::Confirm { in_flight, .. }, KeyCode::Char('n'))
+                                if !in_flight =>
+                            {
+                                ShareKey::Cancel
+                            }
+                            _ => ShareKey::Ignored,
+                        }
+                    };
+                    match action {
+                        ShareKey::Confirm => {
+                            let (digest, session_id) = {
+                                let state = share_state.as_ref().expect("checked");
+                                match &state.phase {
+                                    SharePhase::Confirm { digest, .. } => {
+                                        (digest.clone(), state.session_id.clone())
+                                    }
+                                    SharePhase::Paging { .. } => unreachable!("checked"),
+                                }
+                            };
+                            match emit_export(
+                                &mut protocol_out,
+                                &mut export_pending,
+                                "share",
+                                &session_id,
+                                None,
+                                Some(&digest),
+                            ) {
+                                Ok(Some(problem)) => {
+                                    share_state = None;
+                                    notice = Some(problem);
+                                }
+                                Ok(None) => {
+                                    if let Some(state) = share_state.as_mut() {
+                                        if let SharePhase::Confirm { in_flight, .. } =
+                                            &mut state.phase
+                                        {
+                                            *in_flight = true;
+                                        }
+                                    }
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        ShareKey::Cancel => {
+                            share_state = None;
+                            notice = Some("share cancelled, nothing written".to_string());
+                        }
+                        ShareKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 // The undo confirmation captures every key while open, it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
@@ -2622,6 +2941,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 "document",
                                                 &app.session_id.clone(),
                                                 Some(&path),
+                                                None,
                                             ) {
                                                 Ok(Some(problem)) => notice = Some(problem),
                                                 Ok(None) => {
@@ -4030,6 +4350,62 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             }
                                         }
                                     }
+                                    SlashAction::ShareSession => {
+                                        // TS verbatim refusal when no
+                                        // session is active. Otherwise the
+                                        // complete transcript pages in
+                                        // first: the digest must cover
+                                        // everything the server would
+                                        // export, and the client's retained
+                                        // window may be smaller than the
+                                        // server's trimmed view. A scrollback
+                                        // page already in flight must answer
+                                        // first: page responses carry no
+                                        // request identity, so overlapping
+                                        // chains could interleave.
+                                        if app.session_id.is_empty() || !app.has_active_session() {
+                                            notice = Some("Select a conversation.".to_string());
+                                        } else if share_state.is_some() {
+                                            notice = Some(
+                                                "a share preview is already open".to_string(),
+                                            );
+                                        } else if app.paging_in_flight.is_some() {
+                                            notice = Some(
+                                                "transcript paging is in flight, try again in a moment"
+                                                    .to_string(),
+                                            );
+                                        } else {
+                                            let line = transcript_page_intent(
+                                                &app.session_id,
+                                                None,
+                                                Some(500),
+                                            );
+                                            match line {
+                                                Some(_) => {
+                                                    emit(&mut protocol_out, line)?;
+                                                    share_state = Some(ShareState {
+                                                        session_id: app.session_id.clone(),
+                                                        phase: SharePhase::Paging {
+                                                            events: Vec::new(),
+                                                            next_before: None,
+                                                            deadline_ms: now_millis() + 45_000,
+                                                            retained_window: app.has_more,
+                                                        },
+                                                    });
+                                                    notice = Some(
+                                                        "reading the full transcript before sharing"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the transcript page intent would not validate, nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     SlashAction::CompactSession => {
                                         // The tail seq the operator last
                                         // saw is the honest drift anchor:
@@ -4225,6 +4601,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                         "document",
                                                         &app.session_id.clone(),
                                                         Some(&path),
+                                                        None,
                                                     ) {
                                                         Ok(Some(problem)) => notice = Some(problem),
                                                         Ok(None) => {
@@ -4628,6 +5005,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 &mut export_pending,
                                                 &kind,
                                                 &app.session_id.clone(),
+                                                None,
                                                 None,
                                             ) {
                                                 Ok(Some(problem)) => notice = Some(problem),
