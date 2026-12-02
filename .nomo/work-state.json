@@ -8781,7 +8781,17 @@
         "2026-12-02 continuation pass: clippy-clean rust client (0 warnings, dead empty-if removed, honest catalog row merge, iterator idioms; commit a3bf4e030a), cargo 209/209 fmt exit 0",
         "2026-12-02 desktop closeouts: keychain Windows helpers gated cfg(any(windows, test)) - zero dead-code warnings, 23/23 lib tests (7d33a38e0b); runtime.mjs dev backend resolution fixed for the copied resources layout - runtime_exit_smoke integration test now PASSES end to end (child readiness, monitor observes forced exit, rc 1, honest stderr) after dev resources prepared locally; commit d850a1da89",
         "2026-12-02 documentation: SESSION-HANDOFF migration completion section incl. shared-tree multi-agent coordination rules (7f95ac20ca), operator rust frontend guide in TUI-WORKSPACE.md (7e6e432c5a), TUI-WIRE-PROTOCOL.md orientation doc (d1837ce552)",
-        "2026-12-02 pi-agent concurrent refactor hazard documented: pi (pid 83106) rewrote workbench index.ts/workspace.ts (-5449/-10620 lines) mid-flight in the shared worktree, deleting Workbench.subscribe - wire reactivity spine adaptation will be needed when pi lands; HEAD stays green, the dirty tree does not typecheck (378 errors) - transport test failures in the dirty tree are pi-inflicted, never migration defects"
+        "2026-12-02 pi-agent concurrent refactor hazard documented: pi (pid 83106) rewrote workbench index.ts/workspace.ts (-5449/-10620 lines) mid-flight in the shared worktree, deleting Workbench.subscribe - wire reactivity spine adaptation will be needed when pi lands; HEAD stays green, the dirty tree does not typecheck (378 errors) - transport test failures in the dirty tree are pi-inflicted, never migration defects",
+        "2026-12-02 gates repair: 9 commits on origin/main. doc-truth pin 9/9,",
+        "release matrix 8/8 (P04.01 witnessed, P04.02-05 honest Open), handbook",
+        "14/14 (/role, /image), release runbook 29/29 (publishing identity),",
+        "no-dash purge 764 violations (subagent DashCleanupWave), spike retired",
+        "with decision record, cdp headless-shell path fixed (ui-layout 30/30",
+        "first browser pass on this machine), r22 reconnect analysis closes as",
+        "analyzed-not-implemented in the protocol boundary document.",
+        "Remaining failures are owned by the concurrent workbench surgery",
+        "(pi deletes subscribe/recordHarnessReward/ledgerStatus mid-flight):",
+        "harness-e2e x3, module-inventory, env-var truth, transport 61 fails."
       ],
       "changedPaths": [
         "scripts/rust-tui-pty/r22b_eof_verify.py",
