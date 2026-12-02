@@ -719,3 +719,67 @@ needs to match is maintenance of dead code; the honest resolution is removal.
 The experiment's evidence stays in this document and the work log. What the
 spike proved, ratatui and crossterm can reproduce the layout exactly, carried
 into the production client decision and does not need a live gate to remain true.
+
+
+## R22 reconnect and backpressure analysis, 2026-12-02
+
+**Verdict: there is no reconnect surface to build. The problem decomposes and every part already has an owner.**
+
+### Process topology decides everything
+
+The production chain is one process pair: `rust-frontend.ts` spawns the rust
+client as a child and runs the transport server in its own process, wired to
+the child's stdio. Server and client lifetimes are therefore joined by
+construction: if the client dies, the pipes close and the server closes; if
+the server dies, stdin EOF is the client's death signal (the client reads EOF,
+restores the terminal, prints `server closed the connection` to stderr, exits
+0). There is no third party and no long-lived endpoint a client could
+reconnect to.
+
+True reconnect semantics would require a detached server that outlives any one
+client. That is a different architecture: the workbench would host a session
+daemon, clients would attach and detach, and the protocol would need snapshot
+catch-up on attach (it already has it: the full snapshot is the join state).
+Designing that daemon is a product decision about multi-attach and session
+sharing, not a wire-surface gap. Until that product decision exists, adding
+client-side reconnect code would manufacture an endpoint nothing provides.
+
+### What survives a server death today
+
+Workbench state is durable (ledger, documents, session records on disk), so a
+fresh `nomo tui` invocation resumes the same workspace and session history.
+What is lost: in-flight run streaming position and the operator's scroll
+context. Both are honest losses, not corruption: runs reconcile through the
+existing run-state machinery on the next start. No extra recovery wire is
+needed for correctness.
+
+### Backpressure is already honest at both ends
+
+The server queues outbound lines when the pipe reports full and resumes on
+`drain`; nothing is dropped silently (`streamDebt` accounting in the transport
+server). The client consumes line by line with no unbounded buffering because
+the server bounds every page and panel before serializing. The one direction
+with no flow control is client-to-server intents, which are operator-paced
+keystrokes: a human cannot out-type a pipe. Machine-generated intent floods
+(the batch confirmation paths) are bounded by the wire input byte cap
+(`TUI_WIRE_INPUT_MAX_BYTES`, 1 MiB per client line) and fail closed, which is
+correct behavior for a flood, not a backpressure defect. The outbound queue is
+likewise capped (`TUI_WIRE_QUEUE_MAX_BYTES`, 8 MiB of undrained stream debt)
+with an explicit close on overflow rather than unbounded memory growth.
+
+### What remains genuinely open
+
+- Client death while a run streams: the server closes cleanly today, and the
+  run continues inside the workbench until the workbench host itself exits.
+  Whether the host should keep headless runs alive after the last client
+  detaches is again the daemon product decision above, not a wire fix.
+- A hung client (no reads, no exit) keeps the server's outbound queue growing
+  within the pipe's capacity and then parks writes. The server does not need
+  a liveness probe of its own child: the kernel closes the pipe when the
+  client process dies, which covers every death mode except a live-but-stuck
+  client, and a stuck client is the operator's visible problem already.
+
+**Conclusion.** r22 closes as analyzed-not-implemented: no wire surface is
+missing. The only honest future work is the multi-attach daemon product
+decision, which belongs to product planning, not to this migration. Recorded
+so the question stops re-opening per wave.
