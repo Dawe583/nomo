@@ -65,3 +65,22 @@ machinery, attest (R38: no operator use case, deferred).
    Does not block the wave pipeline; blocks the final R32 criterion-1
    claim only if criterion evaluation requires the TS frontend alive.
 2. Default-flip decision (R32 criterion 5): human gate, not mine.
+
+## R32 criterion status (verified 2026-12-02 evening)
+
+1. Operator-surface waves landed: in progress - r18-r40 complete and
+   pushed; r41 (client-local batch) in flight; r42 (session model
+   select), r43 (client cleanup), r44 (revoke-agent, reclassified by
+   R47) queued behind it.
+2. TS-only flag refusals: VERIFIED IMPLEMENTED in the committed tree.
+   workspace-runner.ts (~line 1322) throws "--import-provider/--once is
+   not supported by the experimental Rust frontend yet; use --frontend
+   ts for this flag." --project and --skill are supported over the wire
+   project offer. --help still needs the explicit direction line: audit
+   at endgame finalization.
+3. Deprecation window: not started - both frontends alive, the rust
+   surface still experimental.
+4. Wire version discipline: R0 protocol with wireSnapshot validation;
+   mixed-version chains fail loudly through invalidProtocolMessage
+   rejections. Satisfied by construction since r0.
+5. Human flip decision: open, not mine.
