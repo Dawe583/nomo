@@ -1077,3 +1077,98 @@ refuses while the session is running/queued/recovery-blocked). That makes
 the model wave small: one session.model.select intent with the settle
 discipline, honest refusals mirroring the TS verbatim errors, plus the
 picker gaining session scope when opened inside an active session.
+
+# R44 expand-mode audit (for the r41 wave agent, verified 2026-12-02)
+
+TS `/expand` sets toolActivityMode to "expanded" (one direction only: no
+collapse command exists; the mode cycles compact/details/expanded through
+Ctrl+O per the status hint "Activity {mode} · Ctrl+O cycle"). The mode
+changes rendering in exactly these places (workspace.ts):
+1. reasoning blocks: expanded means unbounded reasoning rows, otherwise
+   bounded (expandedReasoning at ~12221).
+2. tool rows: compact renders compactToolText (one line), details/expanded
+   render the detail record via activityMode-parametrized renderBlock
+   (~12347-12356).
+3. non-error truncation depth: compact caps non-error rows at 4 lines
+   (~12347), details/expanded uncapped.
+
+Rust state today: render.rs colors tool rows but has NO mode machinery at
+all - tool rows render at one fixed depth. The r41 implementation therefore
+needs the three-mode state machine itself (client-local, cycling key +
+/expand setting expanded exactly like TS), not just a command. Verify
+whether the rust transcript currently matches TS-details depth most closely
+(it should, details is the TS default) and mirror that as the default.
+
+# R45 server-side transcript trimming discovery, 2026-12-02
+
+WORKBENCH_VIEW_MAX_EVENT_BYTES = 1 MiB (workbench/src/index.ts:462): the
+workbench trims session events by cumulative serialized bytes, oldest
+first, always keeping at least the latest event. Consequences the
+migration must internalize:
+
+1. The TS TUI's own data is trimmed: /share, /find, and every client-side
+   derivation in TS already operate on a window, and no TS surface names
+   that fact. Where the rust client surfaces the window honestly (the
+   r40 share overlay line, the r41 search-count honesty), that is a
+   deliberate improvement, recorded here so the final report does not
+   mistake it for a parity break.
+2. The wire transcript and server-side exports read the same trimmed
+   view, so digest-confirmed payloads cohere automatically - the wire did
+   not introduce a new retention boundary, it inherited one.
+3. The rust client's additional 2000-row display window is a second,
+   smaller boundary, honest through hasMore/nextBeforeSeq. Surfaces that
+   need the full trimmed view page it in deliberately (share assembly,
+   search correctness), never silently.
+
+# R46 plan/accept mode inventory, 2026-12-02
+
+/plan and the mode cycle are client-local ergonomics verified against TS:
+- Three modes (normal/accept/plan, TUI_MODES ~674), persisted in the local
+  draft, toggled through a configurable "toggle-plan" shortcut or /plan.
+- Plan mode's ONLY behavioral effect is a prompt prefix composed
+  client-side before send: "Plan only. Describe the steps and the
+  documents that would change. Do not request state changing tools yet."
+- Accept mode is currently NOTICE-ONLY in TS: "Shorter edit keys" is
+  announced but no consumer of this.mode === "accept" exists beyond the
+  notices themselves (verified by exhaustive grep 2026-12-02). It is a
+  stub mode advertising a future feature.
+Classification: client-local, belongs in the r43 cleanup wave scope if at
+all. Honest implementation: /plan plus the prefixing machinery exactly;
+the accept mode either implements the same notice-only stub (parity of
+inertia) or is omitted with the divergence recorded. Recommend
+implementing normal/plan only and recording accept as a TS stub not
+worth mirroring - a notice advertising behavior nothing performs is a
+lie in both directions.
+- `/revoke-agent` agent security surface: revokes a local agent identity
+  across workspaces with confirmation. The health wave (r35) already
+  surfaces revoked agents as fail rows; the revocation ACTION is the
+  operator's response path to a compromised identity - security-critical
+  operator surface, not administration. MISSING from the wave queue:
+  needs wire mutation support (workbench revocation state lives
+  server-side). NEW WAVE candidate after r42, small: intent + refusal
+  strings + confirmation overlay, mirroring the undo/retry mutation
+  pattern exactly.
+
+# R47 revoke-agent reclassification, superseding the R32 line, 2026-12-02
+
+R32 listed revoke-agent among TS-only administration surfaces. Evidence
+gathered during the health wave (r35) supersedes that line:
+
+1. The r35 health surface renders revoked agents as genuine fail rows in
+   the operator's health panel - the revocation state is OPERATOR-visible
+   security truth, and the operator looking at a compromised identity has
+   no response path if revocation stays TS-only. A read surface showing a
+   fire alarm with no extinguisher is half a surface.
+2. The revocation is local-workbench-scoped by design ("This does not
+   revoke the agent on any other node"), not fleet administration: it is
+   the same operational scope as undo or settings writes, which the wire
+   already carries. The administration boundary (R27) covers cross-node
+   and configuration machinery, not per-workbench operator responses.
+3. The mutation machinery is small and precedented: one intent, the
+   settled-refusal discipline, signed workspace evidence appended through
+   the existing commit path. Nothing about it requires the TS frontend's
+   in-process position.
+
+revoke-agent is therefore wave r44, queued after r42. Fleet-wide revoke
+remains impossible for the reason TS states (no node inventory or
+acknowledgement barrier) and stays out of scope permanently.
