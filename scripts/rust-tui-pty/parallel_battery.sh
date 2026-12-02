@@ -27,14 +27,25 @@ spawn_driver() {
   driver="$1"
   name=$(basename "$driver" .py)
   (
+    # One retry per driver: the failure mode under parallel load is the
+    # PTY master dying mid-write (EIO) when the machine saturates, a
+    # harness-level flake rather than an assertion failure - measured
+    # 2026-12-02 with the r38 driver, which passed serially three times
+    # in a row while flaking once in four parallel runs. A failed first
+    # attempt reruns once; a driver that fails BOTH attempts reports
+    # FAIL honestly. Serial execution stays the authority on real
+    # defects; this only keeps load flakes from drowning the signal.
     if timeout 180 python3 "$driver" >/tmp/battery-"$name".log 2>&1; then
       echo "PASS $name" > /tmp/battery-"$name".verdict
+    elif timeout 180 python3 "$driver" >/tmp/battery-"$name"-retry.log 2>&1; then
+      echo "PASS $name (second attempt)" > /tmp/battery-"$name".verdict
     else
-      echo "FAIL $name (see /tmp/battery-$name.log)" > /tmp/battery-"$name".verdict
+      echo "FAIL $name (see /tmp/battery-$name.log and -retry.log)" > /tmp/battery-"$name".verdict
     fi
   ) &
   PIDS="$PIDS $!"
 }
+
 
 ACTIVE=0
 for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
