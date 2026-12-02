@@ -256,47 +256,46 @@ are shown.
 
 ## Experimental Rust frontend
 
-`nomo tui --frontend rust` renders through the experimental Rust client
-(`packages/tui-rs`) instead of the TypeScript workspace. The Node process
-keeps owning the workbench and runs the production transport server; the
-client speaks the versioned R0 protocol over its stdin/stdout pipes and owns
-the terminal itself through `/dev/tty`. The binary resolves from
-`NOMO_TUI_RS_BIN` when set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui`
-(build it with `cd packages/tui-rs && cargo build --offline`). Flags that only
-the TypeScript workspace implements, `--project`, `--skill`,
-`--import-provider`, `--once`, are refused rather than silently
-dropped; `--session ID` is supported and projects that conversation from the
-start, falling back to the newest session when the id no longer exists.
-`--project PATH` and `--skill ID` are supported: the project-access offer
-arrives over the wire and the client renders the confirmation panel mirroring
-the workspace decision surface, `y` confirms, `n` refuses, Esc dismisses
-without deciding and `P` reopens while the offer is pending. The
-transcript pages back through the retained in-memory window only, and the
-wire does not carry ledger, documents, diff or settings surfaces, the
-TypeScript workspace remains the full operator surface. Assistant rows render a narrow markdown subset
-(fenced code blocks, inline bold/italic/code, ATX headers, links flattened to
-text (url)); user and tool rows render verbatim. Composer input starting with
-`/` is intercepted as a command and never reaches the model: `/new` `/clear`
-arm a fresh conversation, `/stop` stops an active run, `/sessions` `/approvals`
-`/help` open their panels, `/bottom` follows the tail, `/chat` closes panels,
-`/exit` `/quit` save and quit, `/status` `/cost` `/usage` open a read-only
-detail overlay, and any other command is refused with an honest notice pointing
-at the TypeScript frontend. Ctrl+P opens the command palette over the wire
-palette metadata: type to filter, Enter injects the command into the composer
-for confirmation, Esc closes. Keys outside the composer: `q` quits, `i`
-opens the composer, `o` opens the session picker (arrows or `k`/`j` move,
-Enter selects, Esc closes; the picker captures every key while open), `s`
-stops the run, `[`/`]` cycles sessions, `a`/`d` decide the first pending
-approval, arrows and `g`/`G` scroll, and scrolling past the top pages older
-transcript rows in. `A` opens the approvals panel over every pending hold
-(arrows or `k`/`j` move, `a`/`d` decide the highlighted hold, `r` opens the
-reason line where Enter approves with the typed reason and Ctrl+D denies with
-it), and `?` opens the help panel generated from the client's own key catalog.
-A one-row footer carries session status, model, pending-approval count, usage
-tokens when the wire reports them, and the malformed-line count. Inside the
-composer Enter submits, Alt+Enter inserts a newline, Esc closes, Alt+Left/Right
-move by whitespace-delimited words, Ctrl+K kills to the end of the line, and
-Up/Down on an unedited buffer walk the in-memory prompt history.
+`nomo tui --frontend rust` renders through the Rust client (`packages/tui-rs`)
+instead of the TypeScript workspace. The Node process keeps owning the
+workbench and runs the production transport server; the client speaks the
+versioned R0 protocol over its stdin/stdout pipes and owns the terminal
+itself through `/dev/tty`. The binary resolves from `NOMO_TUI_RS_BIN` when
+set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui` (build it
+with `cd packages/tui-rs && cargo build --offline`).
+
+Flags: `--project PATH` and `--skill ID` are supported (the project-access
+offer arrives over the wire and the client renders the confirmation panel).
+`--import-provider` and `--once` are refused with an explicit error directing
+the operator to `--frontend ts`. `--session ID` projects that conversation
+from the start, falling back to the newest session when the id no longer
+exists. The full key, panel and slash-command surface is documented in the
+crate header of `packages/tui-rs/src/main.rs` - kept canonical there because
+it ships with the binary.
+
+Wire surfaces carried by the Rust client (waves r0-r40, verified per wave by
+cargo tests, transport tests and the PTY battery in `scripts/rust-tui-pty/`):
+transcript with incremental patching and backward paging, approvals with
+reason lines, session management (create/select/rename/archive/delete/resume/
+queue/compact/open/branch/retry), model catalog and default-model picker,
+project-access offers, token usage, health, tools catalog, runs, memory,
+context, policy, projects, ledger evidence, documents with bounded diff
+previews and digest-confirmed undo, settings read+write, the unified diff
+viewer (`/diff`, `/diff-next` navigation), `/export` of ledger/chat/document
+artifacts, rewind/recovery, and `/share` - the redacted session-share export
+that pages the complete transcript client-side, applies the shared
+secret-redaction vectors byte-exactly, previews the document with a sha256
+digest, and writes only after operator confirmation against the server digest.
+
+Permanently client-local (no wire by design): `terminal.*`, `theme.*` and
+`chat.*` render settings, keybindings, clipboard copy (OS clipboard with
+OSC52 fallback). Permanently TS-only: provider/harness administration
+surfaces (mcp, conformance, agent-file, policy-file, hook-file,
+connector-file, project-file, role, subagent, harness cloud); hitting them
+in the Rust client surfaces an honest refusal pointing at `--frontend ts`.
+The operator-facing parity report lives in
+`docs/plans/2026-12-02-rust-tui-parity-report.md`; the migration decision
+log in `docs/plans/2026-11-26-tui-protocol-boundary.md`.
 
 ### Shortcut legend
 
