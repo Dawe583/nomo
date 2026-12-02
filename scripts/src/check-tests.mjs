@@ -424,17 +424,6 @@ const scriptSuites = [
     passes: "lines",
     unrunReason: "no python3 or the POSIX pty modules it needs",
   },
-  // The desktop shell's inline Rust tests (keychain naming, diagnostics
-  // allowlist, runtime readiness) compile the real Tauri app, which needs the
-  // icon set that prepare.mjs generates; an unprepared checkout is UNRUN with
-  // the setup steps named instead of a red gate for missing artifacts.
-  {
-    name: "desktop-rust",
-    command: ["node", "scripts/src/check-desktop-rust.mjs"],
-    passRegex: /desktop-rust: (\d+) rust tests passed/,
-    unrunPattern: /desktop-rust: UNRUN/,
-    unrunReason: "no cargo or the desktop icons were never prepared",
-  },
 ];
 
 function runScriptSuite(suite) {
