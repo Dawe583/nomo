@@ -61,6 +61,7 @@ impl Drop for Runtime {
     }
 }
 
+#[cfg(test)]
 fn resolve_env(nomo_key: &str, void_key: &str) -> Option<String> {
     match std::env::var(nomo_key) {
         Ok(val) => Some(val),
