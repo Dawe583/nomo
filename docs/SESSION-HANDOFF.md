@@ -20,6 +20,45 @@
 - `.agents/skills/`, `.devin/skills/` - the full local skill set, copied for cloud parity
 - `docs/CONTEXT.md`, `docs/DECISIONS.md`, `docs/STANDARDS.md` - authoritative repository contracts
 
+## Wave pipeline runbook (2026-12-02, for sessions continuing the migration)
+
+The strangler migration runs as serialized waves because every wave owns
+the same file set (tui-transport-server.ts, tui-protocol.ts, the rust crate,
+one PTY driver). Parallel agents on the same files collide; do not attempt
+parallel wave implementation. The cycle per wave:
+
+1. Brief at /tmp/rNN-brief.md written by the integrating session against
+   the decision log (docs/plans/2026-11-26-tui-protocol-boundary.md) -
+   every surface classification and mutation analysis lives there in the
+   R-numbered sections. Read them BEFORE designing anything new.
+2. Implementation delegated to a task agent owning the wave file set.
+   Verification MUST happen in /tmp/nomo-verify (clean worktree at
+   origin/main): the main tree is mid-surgery by the pi agent and
+   transport tests + workbench tsc fail there for foreign reasons. Mirror
+   every touched file at the same path in both trees.
+3. Integration by the main session: review the diff for the honesty
+   contracts (absent never zero, totals honest, truncation visible),
+   add the RUST_PALETTE entry in rust-frontend.ts, run the full PTY
+   battery once per wave in the worktree, commit with exact gate outputs
+   in the body, push.
+4. Graph node per wave in .nomo/work-state.json with evidence; work log
+   milestone appended.
+
+Current queue (briefs written, in dependency order): r35 health,
+r36 tools, r37 memory/context/policy/projects batch, r38 /retry,
+r39 /diff viewer (lazy pair per R39), r40 /share export variant (R40),
+r41 client-local todos/expand, r42 sessions browser + /status rows +
+approval risk badges. After those: operator-surface parity per R32
+criterion 1 is complete; the flip itself is a human decision (criterion 5).
+
+Coordination: .nomo/TUI-OWNERSHIP.md is the standing file-boundary
+contract with the concurrent pi agent. Read it before editing anything
+in packages/cli/src/tui/ or packages/workbench/src/index.ts - those are
+pi-owned while her surgery runs. CR-1 there tracks the reactivity-surface
+dependency (subscribe/ledgerStatus/ledgerRevision/providerModelsProjection)
+that the wire server needs preserved or replaced in the surgery's target
+architecture.
+
 ## Verified state at migration completion (2026-12-02)
 
 The Rust TUI migration is complete. The production client is
