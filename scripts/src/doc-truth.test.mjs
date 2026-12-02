@@ -89,6 +89,16 @@ const INVENTORY = {
   "api/_registry.ts":
     "pre-split site tree, marked as history in STANDARDS 5/11 and DECISIONS 6b",
 
+  // Retired with the Rust help spike on 2026-12-02; the retirement is recorded
+  // in docs/plans/2026-11-26-tui-protocol-boundary.md and DECISIONS (same date),
+  // and the plan document quotes the file paths as evidence of what was removed.
+  "scripts/src/tui-rs-parity.test.mjs":
+    "retired spike parity gate, removal recorded in the 2026-12-02 decisions section",
+  "scripts/src/verify-rust-spike-pty.py":
+    "retired spike PTY verifier, removal recorded in the 2026-12-02 decisions section",
+  "scripts/src/verify-rust-spike-transport.py":
+    "retired spike transport verifier, removal recorded in the 2026-12-02 decisions section",
+
   "api/_core.ts":
     "pre-split site tree, the truncated-digest prior art in DECISIONS 3",
   "api/_store.ts":
@@ -668,7 +678,7 @@ const INTERFACE_WORDS = [
 
 /** The newest decision in the pack. Renaming that heading renames this. */
 const NEWEST_DECISION =
-  "## GitHub Packages CLI identity, 2026-11-30";
+  "## Rust client closeout: spike retirement and no reconnect surface, 2026-12-02";
 
 const MONO_FOR_INTERFACE = /\bmono\w*/i;
 const NAMES_INTERFACE_WORD = new RegExp(

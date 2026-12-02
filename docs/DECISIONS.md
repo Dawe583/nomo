@@ -1790,3 +1790,33 @@ distribution is intended.
 **Compatibility.** This does not claim or reserve the `@nomo` GitHub namespace,
 rename internal workspace packages, or publish to npmjs.org. Moving to a future
 `@nomo` package name requires a separate, explicit package migration.
+
+## Rust client closeout: spike retirement and no reconnect surface, 2026-12-02
+
+**Decision.** What happens to the byte-parity spike and the per-wave reconnect
+question now that the migration's parity proof is complete.
+
+**Choice.** Retire `scripts/tui-rs-spike` with its parity gate and both spike
+PTY verifiers, and close r22 as analyzed-not-implemented. The spike answered
+its experiment: ratatui and crossterm reproduce the layout exactly, and the
+production client in packages/tui-rs grew directly out of it. Byte-for-byte
+parity with the TypeScript renderer was the experiment's entry condition,
+never an adoption invariant; the production client deliberately diverges from
+the TypeScript surface, so maintaining a frozen experiment against a moving
+target is dead-code upkeep and its red gate is false signal.
+
+Reconnect semantics get no wire surface. The transport server and the rust
+client are one process pair with joined lifetimes: neither endpoint outlives
+the other, so nothing exists to reconnect to. True reconnect requires a
+detached multi-attach daemon, which is a product decision about session
+sharing, not a wire gap. Backpressure is already honest in both directions:
+the server queues within a bounded byte budget and closes on overflow rather
+than dropping silently; client-to-server intents are operator-paced.
+
+**Compatibility.** No behavior change: the production client, its cargo suite
+and the PTY battery are untouched by the removal. Operators never ran the
+spike. The final_battery PASS at commit 06d7dc54 (15 PTY drivers plus narrow,
+cargo 209/209, transport 61/61) is the migration's parity proof artifact and
+supersedes the spike's narrow evidence. Should a multi-attach daemon become a
+product requirement, this decision is revisited through product planning with
+a fresh design, not resurrected piecemeal.
