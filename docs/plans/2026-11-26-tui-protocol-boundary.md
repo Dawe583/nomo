@@ -1185,3 +1185,19 @@ wave is small: one intent, settled-refusal discipline, evidence append
 through the existing commit path. Until then the TS surface remains the
 only path, exactly like the administration boundary surfaces, and the
 rust client refuses it with the standard honest notice.
+
+# R49 learned-rules wire decision, 2026-12-02
+
+The r43 implementation wave verified the mining premise against the wire:
+TuiLedgerRecord carries {id, seq, hash, status, reason} and the transport
+tests pin that record bodies never cross the wire, while mineLearnedRules
+and measureBoard read decision/tool/klass/attribution out of the signed
+body. Client-side mining is therefore impossible without duplicating chain
+semantics the wire deliberately withholds, and the R43 inventory already
+leaned wire for exactly this reason. DECISION: /learned and /harness scores
+are deferred out of r43; the correct shape is a small server-mined wire
+surface (rules/scores computed server-side over the verified chain, riding
+the snapshot with revision-keyed caching like every other expensive
+surface, unmeasured rows printing unmeasured). Queued as a future briefed
+wave after r44. The /harness-scores row surface shares the proofs input
+and dies with the same decision.

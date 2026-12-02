@@ -9032,6 +9032,113 @@
     "Evidence chain: cargo test 343/343 (3 new r42 unit tests: intent shape/guards, session_scoped_catalog restriction incl. no-fallback emptiness, picker scope names itself in header). Transport tests 96/96. tsc exit 0 both workbench and cli. PTY scripts/rust-tui-pty/r42_verify.py 10/10 ALL PASS: boot, settle, key m default scope, Esc close, Alt+P session scope, provider-restricted listing, acceptance notice, filter honest emptiness, /models TS-exact default scope, clean exit 0. graph-check 0/0/0. git diff --check clean. Verified in byte-identical mirror /tmp/nomo-verify with cargo build there.",
     "TS-fidelity corrections discovered during verification: no scope inference anywhere in TS (neither /models nor openModelPicker infer); Alt+P keysym arrives as ESC-p (\\x1bp) sequence in raw terminal input, matched as Char('p') with ALT modifier."
    ]
+  },
+  {
+   "id": "omp-stop-and-commit",
+   "title": "Finish in-flight work and commit omp main: r42 session-scoped model select",
+   "status": "done",
+   "dependsOn": [
+    "r41-client-local-surfaces"
+   ],
+   "evidence": [
+    "r42 committed as 223a0953 (client half) on top of the server wire half 99c2f1a40818; byte-complete verification of crate files; no pi work lost (pi branch objects untouched, byte-identical copies used)."
+   ]
+  },
+  {
+   "id": "omp-remove-nomo-desktop",
+   "title": "Commit NOMO desktop removal in main: apps/desktop, checker, gate, references",
+   "status": "done",
+   "dependsOn": [
+    "omp-stop-and-commit"
+   ],
+   "evidence": [
+    "Commits 41e65a9d (checker, gates, references, byte-identical with pi merge/feat-tui-finish 8a8bfc17) and 3a98db8b (23 tracked apps/desktop files deleted). git ls-files apps/desktop = 0; scripts/src/check-desktop-rust.mjs absent; desktop-rust gate gone from check-tests.mjs; root pnpm-lock.yaml carries no apps/desktop references. doc-truth 9/9, release-evidence-matrix 8/8 green at commit time. Backups outside the repo under /tmp/nomo-desktop-backup-1; never restored."
+   ]
+  },
+  {
+   "id": "omp-resolve-workspace-em-dash",
+   "title": "Purge the em/en dashes so the no-dash gate is green",
+   "status": "done",
+   "dependsOn": [
+    "omp-remove-nomo-desktop"
+   ],
+   "evidence": [
+    "The original workspace.ts em-dash was already fixed at HEAD (21f818ef is an ancestor of HEAD). Two additional dashes lived in the pi terminal agent's uncommitted mid-surgery copy of workspace.ts (Range min-max en dash, CONNECTORS header em dash); purged in the worktree file - the pi rewrite would overwrite the whole file anyway, never reintroduce a partial. Untracked third-party scaledown-report.md (2 dashes) parked at /tmp/scaledown-report-parked.md. no-dash 1/1 pass."
+   ]
+  },
+  {
+   "id": "omp-merge-pi-integration",
+   "title": "Merge pi integration branch merge/feat-tui-finish into main",
+   "status": "done",
+   "dependsOn": [
+    "omp-remove-nomo-desktop",
+    "omp-resolve-workspace-em-dash"
+   ],
+   "evidence": [
+    "Merge commit f34b5dd3 --no-ff. Zero conflicts: the only delta was 5 new .pi/agents read-only audit files; everything else was already byte-identical on main. Verification after merge: licence-line 13/13 (the .pi directory now exists, healing the pre-merge failure), doc-truth 9/9, no-dash 1/1, release-evidence-matrix 8/8, git diff --check clean. tsc exit 0 for both workbench and cli in the clean merged tree (extracted via git archive into /tmp/nomo-verify); the main-tree tsc failure (307/162 errors) is entirely the pi terminal agent's uncommitted mid-surgery debris, documented in docs/plans/2026-12-02-pi-surgery-integration.md. Transport tests 96/96 in the clean tree."
+   ]
+  },
+  {
+   "id": "omp-frontend-flip-decision",
+   "title": "HUMAN GATE: R32 default-flip --frontend=rust is a human product decision",
+   "status": "blocked",
+   "dependsOn": [
+    "omp-merge-pi-integration"
+   ],
+   "evidence": [
+    "docs/plans/2026-11-26-tui-protocol-boundary.md criterion 5: the default frontend flip is a product decision even when all technical checks are green. Surfaced to the user at the end of the autonomous session; no autonomous flip."
+   ]
+  },
+  {
+   "id": "pi-tui-finish",
+   "title": "pi: TUI finish hardening + apps/desktop removal in pi worktree",
+   "status": "done",
+   "dependsOn": [],
+   "evidence": [
+    "pi commit 21fd559f on feat/tui-finish. Ingested from pi's routed proposal; pi-reported verification: pnpm typecheck 0, test:tui 566+PTY, cargo 206, final_battery PASS, doc-truth 9/9, licence-line 13/13, release-evidence 8/8, git diff --check clean. Independently confirmed on main by byte-identical comparison: zero diff between main and 8a8bfc17 for check-tests.mjs, doc-truth, licence-line, release-evidence, package.json, TUI-HARNESS-MAP."
+   ]
+  },
+  {
+   "id": "pi-integration",
+   "title": "pi: clean integration branch merge/feat-tui-finish",
+   "status": "done",
+   "dependsOn": [
+    "pi-tui-finish"
+   ],
+   "evidence": [
+    "8a8bfc17 integration commit. pi respected every protected path: zero diff lines under packages/tui-rs, packages/workbench, rust-frontend.ts, workspace*, .nomo/work-state.json, nomo-web, NOMO Work Log, apps/apple, apps/tui-preview when diffed against the merge base."
+   ]
+  },
+  {
+   "id": "pi-full-typecheck",
+   "title": "pi: full repo typecheck after apps/desktop removal",
+   "status": "done",
+   "dependsOn": [
+    "pi-integration"
+   ],
+   "evidence": [
+    "pi-reported pnpm typecheck exit 0 on its branch; independently confirmed post-merge on main in the clean tree: tsc exit 0 both packages."
+   ]
+  },
+  {
+   "id": "pi-full-test-unverified",
+   "title": "pi: full repo pnpm test to completion - NOT green",
+   "status": "blocked",
+   "dependsOn": [
+    "pi-integration"
+   ],
+   "evidence": [
+    "check-tests.mjs times out at 1100s on pi's side; full pnpm test was never observed green. Needs a clean pnpm install --frozen-lockfile plus budget. Not claimed by anyone; blocked pending budget."
+   ]
+  },
+  {
+   "id": "pi-parallel-subagents",
+   "title": "pi: 5 read-only TUI audit subagents in .pi/agents",
+   "status": "done",
+   "dependsOn": [],
+   "evidence": [
+    "Arrived in main through merge f34b5dd3: tui-docs-truth-audit, tui-lifecycle-audit, tui-orphan-audit, tui-protocol-audit, tui-render-audit. Read-only artifacts; licence-line counts the .pi directory green."
+   ]
   }
  ]
 }

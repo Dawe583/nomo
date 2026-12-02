@@ -64,19 +64,23 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (briefs written and pre-verified, in dependency order):
-r35 health (LANDED 226eb0e6), r36 tools (LANDED 1385740e), r37 batch
-(LANDED 854b6f65), r38 retry (LANDED 0c5a4449), r39 diff viewer (LANDED,
-see git log), r40 /share export variant (deep-prepared: digest coherence
-resolution plus verified redaction vectors), r41 client-local batch
-(todos/expand/sessions browser/status rows/risk badges/sparkline/activity
-strip/run inspector - wire-scope limit recorded), r42 session-scoped
-model select (small wire wave; picker exists, scope inference verified),
-r43 client cleanup (/find /approve /deny /history /keybindings /theme
-/pet /vim refusals /learned /harness scores /discover). After those:
-operator-surface parity per R32 criterion 1; the flip itself is a human
-decision (criterion 5). The R43 inventory in the protocol-boundary plan
-is the authoritative gap list.
+Current queue (updated 2026-12-02 late evening, HEAD post-merge):
+LANDED r18-r42 plus r45: every wire surface in the parity report table,
+plus r41 client-local batch (surfaces 1-3), r45 sessions browser +
+run-detail inspector, r42 session-scoped model select. IN FLIGHT: r43
+client cleanup (/find /approve /deny /history /keybindings /theme /pet
+/vim refusals /learned /harness scores /discover /plan - delegated, the
+largest client-local wave). QUEUED NEXT: r44 revoke-agent mutation wave
+(brief at /tmp/r44-brief.md, spawn context at /tmp/r44-spawn-context.txt).
+After r43+r44: operator-surface parity per R32 criterion 1; the flip
+itself is a human decision (criterion 5), documented in
+docs/plans/2026-12-02-frontend-flip.md. The R43 inventory in the
+protocol-boundary plan is the authoritative gap list.
+
+2026-12-02 collaboration state: pi integration merged (f34b5dd3), no
+NOMO desktop anywhere (apps/desktop untracked, never restored), collab
+nodes recorded in the graph. Commits stay local tonight per user
+instruction - nothing pushed.
 
 Coordination: .nomo/TUI-OWNERSHIP.md is the standing file-boundary
 contract with the concurrent pi agent. Read it before editing anything
