@@ -75,3 +75,26 @@ For current TUI work, use the assigned TUI worktree, its current task graph, the
 - Use Graphify for source navigation. Its index lives in `Graphify-Index/graphify-out/` inside the vault. Check `.graphify_root`, the active worktree and current source before trusting the graph.
 - Store durable NOMO decisions, status, risks and project knowledge in the vault. Do not duplicate project facts in ChatGPT, Codex or agent memory. Do not store full transcripts, secrets or credentials.
 - Keep new project status and decision history out of this file. Repository contracts in `docs/CONTEXT.md`, `docs/DECISIONS.md` and `docs/STANDARDS.md` remain authoritative for code.
+
+## Parallel agent tree discipline, 2026-12-02
+
+Two agents working in this repository at once share one worktree. 2026-12-02
+showed the cost: a long-running refactor agent rewrote packages/cli/src/tui
+and packages/workbench/src mid-flight, the tree stopped typechecking for
+hours, and every other agent lost the ability to verify TypeScript work.
+Rules that prevent a repeat:
+
+- An agent starting a multi-hour rewrite of shared surfaces works in its own
+  `git worktree add` checkout, not in the operator's main tree. Name it under
+  `/tmp` or `.worktrees/`, never inside `nomo-web`.
+- A verification worktree on clean HEAD needs three things the main tree has
+  and a fresh checkout does not: symlinks for every package-level
+  `node_modules`, `cargo build --offline` inside `packages/tui-rs` for the
+  rust binary, and `dist/web` if browser gates run. Without the binary every
+  PTY driver fails with EIO after the first keystroke, which reads as a
+  client bug and is not one.
+- Never commit, stash, or clean another agent's uncommitted work without the
+  operator's explicit instruction, no matter how broken the tree looks.
+- The transport server tests and both typechecks are the fastest probe of
+  whether the shared tree is currently operable; run them before assuming a
+  failure is yours.
