@@ -696,3 +696,26 @@ Cost accounted: one cosmetic divergence, TS shows "Queued prompt is
 paused after recovery" at restore time, rust shows nothing until submit.
 Accepted deliberately: the divergence is a notice-timing difference, never
 a state-truth difference.
+
+
+## Spike retirement, 2026-12-02
+
+`scripts/tui-rs-spike`, `scripts/src/tui-rs-parity.test.mjs`,
+`scripts/src/verify-rust-spike-pty.py` and `scripts/src/verify-rust-spike-transport.py`
+are removed. The experiment they served is answered: the production client in
+`packages/tui-rs` grew out of this spike and is verified by its own contract
+tests plus the PTY battery in `scripts/rust-tui-pty/` against the real
+production chain.
+
+The parity gate failed on 2026-12-01 because the canonical TypeScript Help
+surface legitimately evolved (waves r0-r18 regenerated
+`visual-snapshots.json`) while the spike hardcoded the old frame. That failure
+is false signal: byte-for-byte parity with the TypeScript renderer was an
+experiment entry condition, never an adoption invariant, and the production
+client deliberately diverges from the TypeScript surface (own keymap, own
+panels). Updating a frozen experiment to chase a moving surface it no longer
+needs to match is maintenance of dead code; the honest resolution is removal.
+
+The experiment's evidence stays in this document and the work log. What the
+spike proved, ratatui and crossterm can reproduce the layout exactly, carried
+into the production client decision and does not need a live gate to remain true.
