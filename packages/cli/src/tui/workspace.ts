@@ -10120,7 +10120,7 @@ ${(doc.content ?? "").slice(0, 2000)}`;
   /** Previewed, redacted, local-only export of the selected conversation.
    * Nothing is written or sent before the operator confirms the exact
    * preview; the share format carries timestamps, roles and redacted text
-   * only — never IDs, provider settings, tool payloads, usage frames or
+   * only - never IDs, provider settings, tool payloads, usage frames or
    * decision tokens. */
   private prepareShare() {
     const session = this.session();
