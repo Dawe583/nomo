@@ -9018,6 +9018,20 @@
     "Deviations recorded in slash.rs and the wave report: (1) wire TuiSessionSummary carries no createdAt/updatedAt so within-section order is pinned-first then verbatim wire order, elapsed never renders, created reads unknown; (2) wire usage records carry no runId so reported tokens is always the honest not-reported absence; (3) the wire carries no legacy flag so untagged events are never attributed to a run; (4) timeline motion is static (reduced-motion frame) because the client runs with NOMO_TUI_MOTION=0 discipline; (5) protocol.rs gained only the additive parent_id decode field, backward-compatible.",
     "Wire-scope limit implemented honestly: the client transcript covers only the active conversation's retained window, so runs of other sessions state \"the transcript window covers the active conversation only\" and paged-out runs state the retained-window absence, never a fabricated empty timeline."
    ]
+  },
+  {
+   "id": "r42-session-model-select",
+   "title": "Session-scoped model select: wire intent, server handler, picker two-scope design, Alt+P entry",
+   "status": "done",
+   "dependsOn": [
+    "r41-client-local-surfaces"
+   ],
+   "evidence": [
+    "Server wire half (committed e2ffe43e, reset sweep, recommitted 99c2f1a40818): session.model.select intent in tui-protocol.ts with validation, async handler in tui-transport-server.ts mirroring selectSessionModel exactly (capability error for blind workbenches, TS-verbatim refusal messages settle/queued/running/recoveryBlock/unknown/conversation-not-found/provider-identity/catalog-membership), publish-before-accept ordering, natural idempotency. Interface method documented absent-on-blind-workbench. Transport tests: success mutation echoed in snapshot, unknown catalog model TS-verbatim refusal with zero mutation, settle refusal while running.",
+    "Client half: protocol constructor session_model_select_intent in protocol.rs (guards empty/oversize ids, valid idempotency key); ModelPicker gains scope (Default/Session) exactly as TS workspace-runner.ts:2591 - no toggle anywhere, separate chords; key m opens default scope, Alt+P (KeyModifiers::ALT) opens session scope with TS-verbatim refusal when no active session; session scope restricts catalog through render::session_scoped_catalog to the session provider (wire provider id verified live same-namespace as catalog), no matching provider is honest emptiness never fallback; /models opens DEFAULT scope exactly like TS workspace.ts:8733 (no slash inference exists in TS - deviating inference in first implementation caught by PTY and corrected); /model bare is the TS-verbatim refusal 'Select a current connected-provider model ID from /models.'; Enter emits the intent with minted key, acceptance notice names the model, rejection surfaces the server verbatim message through model_select_pending correlation.",
+    "Evidence chain: cargo test 343/343 (3 new r42 unit tests: intent shape/guards, session_scoped_catalog restriction incl. no-fallback emptiness, picker scope names itself in header). Transport tests 96/96. tsc exit 0 both workbench and cli. PTY scripts/rust-tui-pty/r42_verify.py 10/10 ALL PASS: boot, settle, key m default scope, Esc close, Alt+P session scope, provider-restricted listing, acceptance notice, filter honest emptiness, /models TS-exact default scope, clean exit 0. graph-check 0/0/0. git diff --check clean. Verified in byte-identical mirror /tmp/nomo-verify with cargo build there.",
+    "TS-fidelity corrections discovered during verification: no scope inference anywhere in TS (neither /models nor openModelPicker infer); Alt+P keysym arrives as ESC-p (\\x1bp) sequence in raw terminal input, matched as Char('p') with ALT modifier."
+   ]
   }
  ]
 }

@@ -849,6 +849,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // /settings can send while an edit prompt patch is already away.
     let mut settings_patches_pending: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // In-flight session.model.select keys: key -> the model id requested,
+    // so the acceptance notice can name what actually applied and the
+    // rejection surfaces the server's verbatim refusal text.
+    let mut model_select_pending: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     // Fresh-start flag armed by /new or /clear: the next plain prompt
     // creates a new session instead of submitting to the current one.
     let mut fresh_start_armed = false;
@@ -1179,6 +1184,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .to_string(),
                                 );
                             }
+                            if let Some(model_id) = model_select_pending.remove(key.as_str()) {
+                                // The session row echoes the new model on the
+                                // republished snapshot; the notice names what
+                                // the operator asked for, never a guess.
+                                notice = Some(format!(
+                                    "this conversation now uses model {model_id}"
+                                ));
+                            }
                             if edit_pending.as_deref() == Some(key.as_str()) {
                                 edit_pending = None;
                                 // TS parity: the announcement copy verbatim -
@@ -1269,6 +1282,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // The validation message is the server
                                     // truth, bounds and key names included.
                                     notice = Some(format!("settings patch refused: {message}"));
+                                }
+                                if model_select_pending.remove(key).is_some() {
+                                    // The server owns the refusal reason
+                                    // verbatim: settle state, provider
+                                    // identity or catalog membership.
+                                    notice = Some(message.clone());
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
                                     let what = match kind {
@@ -3465,7 +3484,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The model browser captures every key while it is open.
                 if let Some(panel) = model_picker.as_mut() {
-                    let rows = render::model_rows(app.model_catalog.as_deref().unwrap_or(&[]));
+                    // Session scope restricts the catalog to the provider
+                    // that created the session (TS workspace-runner.ts:2591);
+                    // the wire carries the provider id on the session row and
+                    // the projection uses the same namespace (verified live).
+                    // No matching provider is honest emptiness, never a
+                    // fallback to the full catalog.
+                    let scoped_catalog: Vec<crate::protocol::WireProviderCatalog>;
+                    let catalog_source: &[crate::protocol::WireProviderCatalog] =
+                        if panel.scope == render::ModelPickerScope::Session {
+                            let provider_id = app
+                                .sessions
+                                .iter()
+                                .find(|row| row.id == app.session_id)
+                                .and_then(|row| row.provider.as_deref());
+                            scoped_catalog = render::session_scoped_catalog(
+                                app.model_catalog.as_deref().unwrap_or(&[]),
+                                provider_id,
+                            );
+                            &scoped_catalog
+                        } else {
+                            app.model_catalog.as_deref().unwrap_or(&[])
+                        };
+                    let rows = render::model_rows(catalog_source);
                     // Selection always lands on a selectable row even when
                     // filtering pushed it onto a provider-only row.
                     panel.clamp(&panel.filtered(&rows));
@@ -3487,8 +3528,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // choices.
                             if let Some(model) = panel.chosen_model(&filtered) {
                                 let id = model.to_string();
-                                app.pending_model = Some(id.clone());
-                                notice = Some(format!("next sessions will use model {id}"));
+                                if panel.scope == render::ModelPickerScope::Session {
+                                    // The server owns every refusal: settle
+                                    // state, provider identity, catalog
+                                    // membership. The client correlates the
+                                    // outcome through the in-flight key.
+                                    let key_out = next_idempotency_key();
+                                    let line = protocol::session_model_select_intent(
+                                        &app.session_id,
+                                        &id,
+                                        &key_out,
+                                    );
+                                    if line.is_some() {
+                                        model_select_pending.insert(key_out.clone(), id.clone());
+                                    } else {
+                                        notice = Some(
+                                            "cannot select a model: no active session".to_string(),
+                                        );
+                                    }
+                                    emit(&mut protocol_out, line)?;
+                                } else {
+                                    app.pending_model = Some(id.clone());
+                                    notice = Some(format!("next sessions will use model {id}"));
+                                }
                             }
                             model_picker = None;
                         }
@@ -4026,7 +4088,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::Quit => quit = true,
                                     SlashAction::OpenModels => {
-                                        model_picker = Some(render::ModelPicker::new());
+                                        // /models opens the picker in DEFAULT
+                                        // scope exactly like TS (workspace.ts:8733
+                                        // -> openModelPicker() defaults the
+                                        // selection). The session scope has no
+                                        // slash path in TS at all, Alt+P is the
+                                        // only entry.
+                                        model_picker = Some(render::ModelPicker::new(
+                                            render::ModelPickerScope::Default,
+                                        ));
                                         browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
@@ -5544,7 +5614,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('m') => {
-                        model_picker = Some(render::ModelPicker::new());
+                        // Key m is the default-scope entry exactly like TS
+                        // Alt+M ("the future default"). The session-scope
+                        // entry is Alt+P below, mirroring TS Alt+P.
+                        model_picker = Some(render::ModelPicker::new(
+                            render::ModelPickerScope::Default,
+                        ));
                         browser = None;
                         approvals_panel = None;
                         help_scroll = None;
@@ -5554,6 +5629,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         composer = None;
                         search_input = None;
+                        redraw = true;
+                    }
+                    KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
+                        // TS Alt+P: the session-scoped picker, restricted to
+                        // the provider that created the session. Without an
+                        // active session the refusal is the TS verbatim one.
+                        if app.has_active_session() {
+                            model_picker = Some(render::ModelPicker::new(
+                                render::ModelPickerScope::Session,
+                            ));
+                            browser = None;
+                            approvals_panel = None;
+                            help_scroll = None;
+                            usage_panel_scroll = None;
+                            palette_panel = None;
+                            detail_panel = None;
+                            project_panel_open = false;
+                            composer = None;
+                            search_input = None;
+                        } else {
+                            notice = Some(
+                                "Start or resume a conversation before choosing its model."
+                                    .to_string(),
+                            );
+                        }
                         redraw = true;
                     }
                     KeyCode::Char('P') => {

@@ -2596,7 +2596,7 @@ fn picker_navigation_skips_unselectable_rows() {
     let mut state = ClientState::new();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
     let rows = model_rows(state.model_catalog.as_deref().unwrap());
-    let mut picker = ModelPicker::new();
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
     let filtered = picker.filtered(&rows);
     // moving down past the unattached row is impossible: it is never selected
     picker.move_down(&filtered);
@@ -2619,7 +2619,7 @@ fn picker_filter_matches_ids_names_and_providers() {
     let mut state = ClientState::new();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
     let rows = model_rows(state.model_catalog.as_deref().unwrap());
-    let mut picker = ModelPicker::new();
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
     for ch in "llama".chars() {
         picker.type_char(ch);
     }
@@ -2627,7 +2627,7 @@ fn picker_filter_matches_ids_names_and_providers() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].model_id.as_deref(), Some("nvidia/llama-3"));
     // provider name matches too
-    let mut picker = ModelPicker::new();
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
     for ch in "openrouter".chars() {
         picker.type_char(ch);
     }
@@ -2635,7 +2635,7 @@ fn picker_filter_matches_ids_names_and_providers() {
     assert_eq!(filtered.len(), 1);
     assert!(filtered[0].model_id.is_none());
     // model NAME matches when distinct from id
-    let mut picker = ModelPicker::new();
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
     for ch in "Llama 3".chars() {
         picker.type_char(ch);
     }
@@ -2659,9 +2659,18 @@ fn slash_model_command_validation() {
     use crate::slash::{interpret, SlashAction};
     let mut state = fixture_state();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
-    // bare /model opens the picker
+    // bare /model is the TS refusal verbatim: the picker path is /models,
+    // never /model without an argument (workspace.ts cmd==="model").
+    match interpret("/model", &state, false) {
+        SlashAction::Notice(note) => assert!(
+            note.contains("Select a current connected-provider model ID"),
+            "{note}"
+        ),
+        _ => panic!("bare /model must refuse exactly like TS"),
+    }
+    // /models opens the picker.
     assert!(matches!(
-        interpret("/model", &state, false),
+        interpret("/models", &state, false),
         SlashAction::OpenModels
     ));
     // exact id sets directly
@@ -2696,7 +2705,7 @@ fn slash_model_command_validation() {
 fn model_panel_overlay_honest_states_and_exact_width() {
     let mut state = ClientState::new();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
-    let picker = ModelPicker::new();
+    let picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
     let rows = model_rows(state.model_catalog.as_deref().unwrap());
     let filtered = picker.filtered(&rows);
     let frame = frame_of(&state, 90, 26, 0);
@@ -5071,7 +5080,7 @@ fn emit_settings_patch_numeric_conversion() {
 // r23c session metadata + r24 compaction over the wire
 // ---------------------------------------------------------------------------
 
-use crate::protocol::{session_compact_intent, session_patch_intent, WireCompactResult};
+use crate::protocol::{session_compact_intent, session_model_select_intent, session_patch_intent, WireCompactResult};
 use crate::render::{compact_confirm_lines, compact_result_lines};
 
 #[test]
@@ -5091,6 +5100,82 @@ fn session_patch_intent_shape_and_guards() {
     assert!(session_patch_intent("sess-1", &serde_json::Map::new(), "patch-key-0001").is_none());
     assert!(session_patch_intent("", &patch, "patch-key-0001").is_none());
     assert!(session_patch_intent("sess-1", &patch, "short").is_none());
+}
+
+#[test]
+fn session_model_select_intent_shape_and_guards() {
+    let line = session_model_select_intent("sess-1", "fixture-alt", "model-key-00001")
+        .expect("valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["type"], "session.model.select");
+    assert_eq!(value["intent"]["sessionId"], "sess-1");
+    assert_eq!(value["intent"]["modelId"], "fixture-alt");
+    assert_eq!(value["intent"]["idempotencyKey"], "model-key-00001");
+    // Empty identifiers are client error, never wire traffic.
+    assert!(session_model_select_intent("", "fixture", "model-key-00001").is_none());
+    assert!(session_model_select_intent("sess-1", "", "model-key-00001").is_none());
+    assert!(session_model_select_intent("sess-1", "fixture", "short").is_none());
+}
+
+#[test]
+fn session_scoped_catalog_restricts_to_the_session_provider() {
+    let catalog = vec![
+        crate::protocol::WireProviderCatalog {
+            id: "provider-a".to_string(),
+            name: "Provider A".to_string(),
+            attached: true,
+            catalog_status: "ready".to_string(),
+            models: vec![],
+        },
+        crate::protocol::WireProviderCatalog {
+            id: "provider-b".to_string(),
+            name: "Provider B".to_string(),
+            attached: true,
+            catalog_status: "ready".to_string(),
+            models: vec![],
+        },
+    ];
+    let scoped = crate::render::session_scoped_catalog(&catalog, Some("provider-a"));
+    assert_eq!(scoped.len(), 1, "only the session provider survives");
+    assert_eq!(scoped[0].id, "provider-a");
+    // Unknown provider is honest emptiness, never a fallback.
+    let empty = crate::render::session_scoped_catalog(&catalog, Some("provider-gone"));
+    assert!(empty.is_empty(), "no fallback to the full catalog");
+    // Absent provider identity is emptiness too: the session-scope
+    // contract cannot even name its provider.
+    let absent = crate::render::session_scoped_catalog(&catalog, None);
+    assert!(absent.is_empty(), "no provider id, no catalog rows");
+}
+
+#[test]
+fn model_picker_scope_names_the_target_in_the_header() {
+    use crate::render::{overlay_model_panel, ModelPicker, ModelPickerScope, model_rows};
+    use crate::render::ASCII_SYMBOLS;
+    let catalog = vec![crate::protocol::WireProviderCatalog {
+        id: "provider-a".to_string(),
+        name: "Provider A".to_string(),
+        attached: true,
+        catalog_status: "ready".to_string(),
+        models: vec![],
+    }];
+    let rows = model_rows(&catalog);
+    for (scope, needle) in [
+        (ModelPickerScope::Default, "model (new sessions)"),
+        (ModelPickerScope::Session, "model (this conversation)"),
+    ] {
+        let picker = ModelPicker::new(scope);
+        let filtered: Vec<&crate::render::ModelRow> = rows.iter().collect();
+        let mut frame: Vec<crate::render::FrameRow> = (0..30)
+            .map(|_| crate::render::FrameRow::plain(" ".repeat(90)))
+            .collect();
+        overlay_model_panel(&mut frame, 90, 30, &picker, &filtered, Some(&catalog), &ASCII_SYMBOLS);
+        let painted: String = frame
+            .iter()
+            .map(|row| row.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(painted.contains(needle), "scope {scope:?} names itself: {painted}");
+    }
 }
 
 #[test]

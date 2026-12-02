@@ -1218,6 +1218,31 @@ pub fn session_patch_intent(
     })))
 }
 
+/// session.model.select, the TS session-scoped model override. Naturally
+/// convergent like settings.patch: applying the same model twice converges,
+/// so the key dedupes retries only; settle-state and catalog refusals are
+/// the server's, the client never pre-validates them.
+pub fn session_model_select_intent(
+    session_id: &str,
+    model_id: &str,
+    idempotency_key: &str,
+) -> Option<String> {
+    if session_id.trim().is_empty()
+        || session_id.len() > 160
+        || model_id.trim().is_empty()
+        || model_id.len() > 240
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "session.model.select",
+        "sessionId": session_id,
+        "modelId": model_id,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
 /// session.compact, context compaction drift-checked by tail seq. The seq
 /// is the newest transcript row the client has SEEN, not the server's
 /// truth: drift means events arrived the operator never reviewed. The

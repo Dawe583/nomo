@@ -39,9 +39,10 @@ waves land; the endgame assessment happens when the queue empties.
   rows, risk badges, sparkline, activity strip, todos, expand done;
   sessions browser + run-detail inspector deferred per the brief's
   partial-delivery clause and re-scoped as wave r45 (in flight).
-- r42 session-scoped model select: SERVER WIRE LANDED (same commit,
-  session.model.select intent + four transport tests); client picker
-  half queued.
+- r42 session-scoped model select: DONE both halves (this commit).
+  TS-fidelity corrections: no scope inference anywhere in TS, Alt+P is
+  the only session entry, /models opens default scope, /model bare is
+  the TS-verbatim refusal.
 - r43 client cleanup: /find /approve /deny /history /keybindings /theme
   /pet /vim refusals /learned /harness scores /discover /plan - brief
   complete with verified classification inventory.

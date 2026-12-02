@@ -2884,18 +2884,46 @@ pub fn model_rows(catalog: &[WireProviderCatalog]) -> Vec<ModelRow> {
     rows
 }
 
+/// The session-scope catalog restriction exactly as TS applies it: only
+/// the provider that created the session contributes rows. No matching
+/// provider is honest emptiness, never a fallback to the full catalog -
+/// offering other providers' models would violate the session-scope
+/// contract the server enforces through its own catalog chain.
+pub fn session_scoped_catalog(
+    catalog: &[WireProviderCatalog],
+    provider_id: Option<&str>,
+) -> Vec<WireProviderCatalog> {
+    catalog
+        .iter()
+        .filter(|provider| Some(provider.id.as_str()) == provider_id)
+        .cloned()
+        .collect()
+}
+
+/// The picker scope exactly as TS models it (workspace-runner.ts:2591):
+/// Alt+M/the default path edits the future default for NEW sessions,
+/// Alt+P/the session path overrides only the current conversation. No
+/// toggle exists anywhere in TS, the two entries are separate chords.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModelPickerScope {
+    Default,
+    Session,
+}
+
 pub struct ModelPicker {
     pub filter: String,
     /// Index into the FILTERED row list, counting only rows as displayed ,
     /// navigation skips non-selectable rows (see move helpers).
     pub selected: usize,
+    pub scope: ModelPickerScope,
 }
 
 impl ModelPicker {
-    pub fn new() -> Self {
+    pub fn new(scope: ModelPickerScope) -> Self {
         Self {
             filter: String::new(),
             selected: 0,
+            scope,
         }
     }
 
@@ -3009,9 +3037,15 @@ pub fn overlay_model_panel(
 
     let border = format!("+{}+", "-".repeat(inner_width));
     let mut panel_lines: Vec<String> = vec![border.clone()];
+    // The scope is named honestly in the header: the two entries apply to
+    // different targets and the operator must never guess which one is open.
+    let scope_label = match picker.scope {
+        ModelPickerScope::Default => "model (new sessions)",
+        ModelPickerScope::Session => "model (this conversation)",
+    };
     panel_lines.push(format!(
         "|{}|",
-        pad(&format!(" model /{}", picker.filter), inner_width, symbols)
+        pad(&format!(" {} /{}", scope_label, picker.filter), inner_width, symbols)
     ));
     match catalog {
         // Absent and empty collapse to one honest row: either way there is

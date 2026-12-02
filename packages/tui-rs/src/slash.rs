@@ -180,11 +180,22 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 ))
             }
         }
+        "models" => {
+            // TS opens the picker in DEFAULT scope here (workspace.ts:8733
+            // calls openModelPicker() which defaults selection to default);
+            // session scope is Alt+P only, no slash inference exists in TS.
+            SlashAction::OpenModels
+        }
         "model" => {
             // First whitespace-delimited argument after the command word.
             let argument = text.split_whitespace().nth(1).unwrap_or("");
             if argument.is_empty() {
-                SlashAction::OpenModels
+                // TS /model bare never opens the picker: it falls through
+                // to the catalog lookup and throws this verbatim error
+                // (workspace.ts cmd==="model"). /models is the picker path.
+                SlashAction::Notice(
+                    "Select a current connected-provider model ID from /models.".to_string(),
+                )
             } else if crate::state::model_exists(&state.model_catalog, argument) {
                 SlashAction::SetModel {
                     id: argument.to_string(),
