@@ -47,6 +47,14 @@ pub enum SlashAction {
     /// /undo, opens the documents panel with guidance to select an
     /// operation; the undo flow itself lives there in this wave.
     OpenUndo,
+    /// /diff, opens the interactive diff review at the first outstanding
+    /// operation (TS: newest-last ordering, index 0 of the client-derived
+    /// open list). Empty means the TS verbatim lines, never a blank screen.
+    OpenDiff,
+    /// /diff-next, advances to the next outstanding operation modulo the
+    /// open list length exactly like TS; a different operation drops the
+    /// cursor and staged flags because they belong to the old document.
+    DiffNext,
     /// /settings key value, a direct settings patch without opening the
     /// panel (TS parity). `raw` is the unconverted value text; numeric
     /// rows parse at send time.
@@ -379,6 +387,8 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
+        "diff" => SlashAction::OpenDiff,
+        "diff-next" => SlashAction::DiffNext,
         "settings" => {
             // Whitespace-delimited tokens: key is the first argument, the
             // value the second, a value with spaces is never a valid model

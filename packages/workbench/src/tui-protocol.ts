@@ -647,6 +647,10 @@ export type TuiServerEvent =
   | {
       readonly type: "workspace.document-content";
       readonly result: TuiDocumentContent;
+    }
+  | {
+      readonly type: "documents.diff-result";
+      readonly result: TuiDocumentsDiffResult;
     };
 
 export type TuiProtocolMessage = {
@@ -747,6 +751,10 @@ export type TuiIntent =
       readonly type: "workspace.document-read";
       readonly sessionId: string;
       readonly path: string;
+    }
+  | {
+      readonly type: "documents.diff";
+      readonly operationId: string;
     }
   | {
       readonly type: "workspace.document-edit";
@@ -881,6 +889,24 @@ export type TuiDocumentContent = {
  readonly path: string;
  readonly content: string;
  readonly revision: string;
+};
+
+/** The lazy diff-review answer: one workspace operation's full before and
+ * after content exactly as the workspace operation record holds them, with
+ * the TS verbatim fallback "[does not exist]" for missing sides (creation
+ * carries no before, deletion carries no after), plus path/kind for the
+ * viewer header. The one sanctioned revision of r20's no-lazy-pair decision
+ * (docs/plans/2026-11-26-tui-protocol-boundary.md, R39): the operation list
+ * still rides the r20 documents projection, only the expanded viewer payload
+ * is lazy. Content never truncates: an operation whose combined sides
+ * exceed the review cap refuses honestly with the size named, because
+ * truncation of a review surface is a lie and refusal is honest. */
+export type TuiDocumentsDiffResult = {
+  readonly operationId: string;
+  readonly path: string;
+  readonly kind: "write" | "delete" | "undo";
+  readonly before: string;
+  readonly after: string;
 };
 
 /** The branch outcome: parent and child identities. The child session
@@ -1142,6 +1168,15 @@ export function parseTuiIntent(
     const sessionId = text(value.sessionId, "sessionId", 160),
       path = text(value.path, "path", 240);
     return { type: "workspace.document-read", sessionId, path };
+  }
+  if (value.type === "documents.diff") {
+    // A read-only point query exactly like transcript.page: no mutation,
+    // no idempotency key. The server resolves the caller's projected
+    // session workspace; the intent carries only the operation id.
+    return {
+      type: "documents.diff",
+      operationId: text(value.operationId, "operationId", 240),
+    };
   }
   if (value.type === "workspace.document-edit") {
     const sessionId = text(value.sessionId, "sessionId", 160),
@@ -1826,6 +1861,21 @@ function wireServerEvent(event: Record<string, unknown>): void {
     if (typeof result.content !== "string" || (result.content as string).length > 256_000)
       invalidProtocolMessage("event.result.content must be a string within the workspace file bound");
     wireText(result.revision, "event.result.revision", 160);
+    return;
+  }
+  if (type === "documents.diff-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.operationId, "event.result.operationId", 240);
+    wireText(result.path, "event.result.path", 400);
+    if (result.kind !== "write" && result.kind !== "delete" && result.kind !== "undo")
+      invalidProtocolMessage("event.result.kind must be write, delete or undo");
+    // Both sides ride within the workspace's own 256 kB per-side file
+    // bound exactly like document-content; combined oversize refuses at
+    // the source, so anything crossing the wire is complete.
+    if (typeof result.before !== "string" || (result.before as string).length > 256_000)
+      invalidProtocolMessage("event.result.before must be a string within the workspace file bound");
+    if (typeof result.after !== "string" || (result.after as string).length > 256_000)
+      invalidProtocolMessage("event.result.after must be a string within the workspace file bound");
     return;
   }
   if (type === "session.branched") {

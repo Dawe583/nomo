@@ -64,12 +64,19 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (briefs written, in dependency order): r35 health (LANDED 226eb0e6),
-r36 tools, r37 memory/context/policy/projects batch, r38 /retry,
-r39 /diff viewer (lazy pair per R39), r40 /share export variant (R40),
-r41 client-local todos/expand, r42 sessions browser + /status rows +
-approval risk badges. After those: operator-surface parity per R32
-criterion 1 is complete; the flip itself is a human decision (criterion 5).
+Current queue (briefs written and pre-verified, in dependency order):
+r35 health (LANDED 226eb0e6), r36 tools (LANDED 1385740e), r37 batch
+(LANDED 854b6f65), r38 retry (LANDED 0c5a4449), r39 diff viewer (LANDED,
+see git log), r40 /share export variant (deep-prepared: digest coherence
+resolution plus verified redaction vectors), r41 client-local batch
+(todos/expand/sessions browser/status rows/risk badges/sparkline/activity
+strip/run inspector - wire-scope limit recorded), r42 session-scoped
+model select (small wire wave; picker exists, scope inference verified),
+r43 client cleanup (/find /approve /deny /history /keybindings /theme
+/pet /vim refusals /learned /harness scores /discover). After those:
+operator-surface parity per R32 criterion 1; the flip itself is a human
+decision (criterion 5). The R43 inventory in the protocol-boundary plan
+is the authoritative gap list.
 
 Coordination: .nomo/TUI-OWNERSHIP.md is the standing file-boundary
 contract with the concurrent pi agent. Read it before editing anything

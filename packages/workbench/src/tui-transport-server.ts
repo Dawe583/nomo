@@ -3078,6 +3078,55 @@ export function createTuiTransportServer(
       });
       return;
     }
+    if (intent.type === "documents.diff") {
+      // The one lazy pair r20's no-lazy decision sanctions (R39): a
+      // read-only point query against the caller's projected session
+      // workspace. No republish machinery: the answer is point-queried,
+      // the operation list itself rides the existing r20 projection.
+      if (typeof app.workspace !== "function")
+        throw new Error("this workbench cannot report workspace operations");
+      const sessionId = projectedSessionId();
+      if (sessionId === undefined)
+        throw new Error("no session is projected for this client");
+      let workspace: WorkspaceRead;
+      try {
+        workspace = app.workspace(sessionId);
+      } catch {
+        throw new Error(`unknown session workspace ${sessionId}`);
+      }
+      const operation = workspace.operations.find(
+        (candidate) => candidate.id === intent.operationId,
+      );
+      if (!operation)
+        throw new Error(
+          `unknown operation ${intent.operationId} in the projected session workspace - the operation list rides the documents projection, nothing is fabricated`,
+        );
+      const before = operation.before ?? "[does not exist]";
+      const after = operation.after ?? "[does not exist]";
+      // Content truncation of a review surface is a lie: before/after are
+      // bounded by the wire caps, and a single operation whose combined
+      // content would exceed the review cap refuses honestly with the size
+      // named rather than truncating silently. 256000 is the workspace's
+      // own per-file bound, the same scale document-content validates.
+      const DIFF_REVIEW_MAX_BYTES = 256_000;
+      const combinedBytes =
+        Buffer.byteLength(before, "utf8") + Buffer.byteLength(after, "utf8");
+      if (combinedBytes > DIFF_REVIEW_MAX_BYTES)
+        throw new Error(
+          `operation ${intent.operationId} carries ${combinedBytes} bytes of before/after content, over the ${DIFF_REVIEW_MAX_BYTES} byte diff-review cap - review it in the workspace directly, the viewer refuses to truncate a review surface`,
+        );
+      emit({
+        type: "documents.diff-result",
+        result: {
+          operationId: operation.id,
+          path: operation.path,
+          kind: operation.kind,
+          before,
+          after,
+        },
+      });
+      return;
+    }
     if (intent.type === "workspace.document-edit") {
       if (typeof app.editDocument !== "function")
         throw new Error("this workbench cannot edit documents");

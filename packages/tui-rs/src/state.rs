@@ -333,6 +333,12 @@ impl ClientState {
             ServerEvent::DocumentContent(_) => {
                 // Editor input for the event loop's editing surface.
             }
+            ServerEvent::DocumentsDiffResult(_) => {
+                // The diff review is transient interaction state owned by
+                // the event loop exactly like the undo overlay: the
+                // documents surface is the durable truth, the lazy answer
+                // feeds the viewer directly.
+            }
             ServerEvent::Branched(_) => {
                 // The branched event is correlation input for the event
                 // loop's auto-switch, the child session itself arrives
@@ -539,6 +545,25 @@ impl ClientState {
         let target = self.sessions[next].id.clone();
         (target != self.session_id).then_some(target)
     }
+}
+
+/// Outstanding operations, newest last, mirroring the TS workspace.ts
+/// openOperations() exactly (verified 2026-12-02): open = kind != undo AND
+/// not undone by a later undo op. The recoverable flag is display/undo
+/// semantics, NOT part of the openness predicate; the rust workspace-wide
+/// variant carries no documentPath focus because that TS variant is out of
+/// scope for the rust wave.
+pub fn open_operations(
+    operations: &[crate::protocol::WireDocumentOperation],
+) -> Vec<&crate::protocol::WireDocumentOperation> {
+    let undone: HashSet<&str> = operations
+        .iter()
+        .filter_map(|operation| operation.undoes.as_deref())
+        .collect();
+    operations
+        .iter()
+        .filter(|operation| operation.kind != "undo" && !undone.contains(operation.id.as_str()))
+        .collect()
 }
 
 /// True when `id` is a model of an ATTACHED provider in the catalog ,

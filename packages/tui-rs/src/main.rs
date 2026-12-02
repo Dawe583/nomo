@@ -746,6 +746,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // when y emits it so the matching acceptance/rejection can be told
     // apart from unrelated intent traffic.
     let mut undo_accept_key: Option<String> = None;
+    // The interactive diff review (/diff, /diff-next): session-scoped like
+    // the documents panel it derives from. `index` is the position in the
+    // client-derived open-operations list (newest last, index 0 = first
+    // open exactly like TS); `id`/`path`/`kind` ride the header line while
+    // the lazy payload is in flight, `view` is None until the
+    // documents.diff-result lands. `empty` is the TS verbatim no-changes
+    // surface: the overlay is open but there is nothing to review.
+    struct DiffViewer {
+        index: usize,
+        id: String,
+        path: String,
+        kind: String,
+        view: Option<render::DiffViewState>,
+        empty: bool,
+    }
+    let mut diff_viewer: Option<DiffViewer> = None;
+    // The operation id a documents.diff intent is in flight for. Client-side
+    // single-flight exactly like transcript paging and undo previews: the
+    // result event carries the operation id itself, but an in-flight slot
+    // keeps keys from flooding the wire while the viewer waits.
+    let mut diff_pending: Option<String> = None;
     // The settings panel is workbench-scoped: harness limits govern every
     // run regardless of the projected session, so a session change neither
     // closes it nor resets its scroll. `S` opens (lowercase s stops the
@@ -844,6 +865,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     notice = Some(format!(
                                         "editing {} - Enter adds a newline, Ctrl+S saves, Esc cancels",
                                         result.path
+                                    ));
+                                }
+                            }
+                        }
+                        protocol::ServerEvent::DocumentsDiffResult(result) => {
+                            // The lazy answer feeds the viewer only when it
+                            // answers the in-flight request for the operation
+                            // the viewer currently shows. A stale answer (the
+                            // operator already stepped to another operation)
+                            // is consumed without touching the current view.
+                            if diff_pending.as_deref() == Some(result.operation_id.as_str()) {
+                                diff_pending = None;
+                            }
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if viewer.id == result.operation_id {
+                                    viewer.view = Some(render::build_diff_view(
+                                        &result.before,
+                                        &result.after,
                                     ));
                                 }
                             }
@@ -1093,6 +1132,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     compact_overlay = None;
                                     notice = Some(format!("compact refused: {message}"));
                                 }
+                if idempotency_key.is_none() && diff_pending.is_some() {
+                    // Keyless refusal correlation: documents.diff
+                    // is the only keyless intent this client emits
+                    // that the server can refuse, so a keyless
+                    // rejection while a diff is in flight is the
+                    // diff's refusal. The honest end of the loading
+                    // row is the server's own wording, never a
+                    // fabricated empty review.
+                    diff_pending = None;
+                    if let Some(viewer) = diff_viewer.as_mut() {
+                        viewer.view = None;
+                    }
+                    notice = Some(format!("diff refused: {message}"));
+                }
                             }
                         }
                         _ => {}
@@ -1195,6 +1248,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || policy_panel_scroll.is_some()
                 || projects_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
+                || diff_viewer.is_some()
                 || settings_panel_scroll.is_some()
                 || palette_panel.is_some()
                 || detail_panel.is_some()
@@ -1235,6 +1289,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // sessions closes it and drops its scroll position.
             documents_panel_scroll = None;
             documents_selected = None;
+            // The diff review is session-scoped like the documents panel it
+            // derives from: a session change closes it and cancels any
+            // in-flight lazy request, the answer for the old workspace can
+            // never land in the new one.
+            diff_viewer = None;
+            diff_pending = None;
             // The tools panel is session-scoped like usage and documents:
             // the catalog belongs to the focused session, so switching
             // closes it and drops the selection, expansion and filter.
@@ -1355,6 +1415,67 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     title,
                     content,
+                    &symbols,
+                );
+            }
+            if let Some(viewer) = diff_viewer.as_mut() {
+                // The diff review paints like the TS detail surface: the
+                // DIFF header line, the hunk panel, the verbatim footer
+                // hints. The count re-derives from the current open list at
+                // paint time; the loading row is honest while the lazy
+                // payload is in flight, never fabricated content.
+                let inner = (size.0 as usize).saturating_sub(8).max(24);
+                let body_rows = (size.1 as usize).saturating_sub(8).max(1);
+                let rows: Vec<String> = if viewer.empty {
+                    vec![
+                        "No outstanding changes. Every edit is undone or kept.".to_string(),
+                        String::new(),
+                        "Esc closes diff review.".to_string(),
+                    ]
+                } else {
+                    match viewer.view.as_mut() {
+                        Some(view) => {
+                            let count = app
+                                .documents_panel
+                                .as_ref()
+                                .map(|panel| state::open_operations(&panel.operations).len())
+                                .unwrap_or(1)
+                                .max(1);
+                            // renderDiffPanel windows its body internally
+                            // against the panel height; the rust panel fits
+                            // the overlay body minus the surrounding rows.
+                            render::diff_detail_lines(
+                                view,
+                                viewer.index,
+                                count,
+                                &viewer.path,
+                                &viewer.kind,
+                                &viewer.id,
+                                inner,
+                                body_rows.saturating_sub(8).max(8),
+                            )
+                        }
+                        None => vec![
+                            format!(
+                                "DIFF {} of ...: {} ({} {})",
+                                viewer.index + 1,
+                                viewer.path,
+                                viewer.kind,
+                                viewer.id.chars().take(8).collect::<String>()
+                            ),
+                            String::new(),
+                            "loading diff - one request in flight".to_string(),
+                            String::new(),
+                            "Esc closes diff review.".to_string(),
+                            "/diff-next steps to the next outstanding operation.".to_string(),
+                        ],
+                    }
+                };
+                render::overlay_diff_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &rows,
                     &symbols,
                 );
             }
@@ -1785,6 +1906,105 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     redraw = true;
                     continue;
+                }
+                // The diff review captures every key while open, mirroring
+                // the TS workspace-runner diff-view takeover exactly: Esc
+                // closes back to the chat context, j/k and Up/Down move the
+                // hunk cursor with wraparound, space toggles the cursor
+                // hunk's staged flag, `a` sets all staged or clears when all
+                // staged, s/u switch the side. The staged flags are purely
+                // client-local review cosmetics (R39 finding: no mutation
+                // consumes them), exactly as TS.
+                if diff_viewer.is_some() {
+                    enum DiffKey {
+                        Close,
+                        Move(isize),
+                        Toggle,
+                        All,
+                        SideUnified,
+                        SideSplit,
+                        Ignored,
+                    }
+                    let action = match key.code {
+                        KeyCode::Esc => DiffKey::Close,
+                        KeyCode::Char('j') | KeyCode::Down => DiffKey::Move(1),
+                        KeyCode::Char('k') | KeyCode::Up => DiffKey::Move(-1),
+                        KeyCode::Char(' ') => DiffKey::Toggle,
+                        KeyCode::Char('a') => DiffKey::All,
+                        KeyCode::Char('u') => DiffKey::SideUnified,
+                        KeyCode::Char('s') => DiffKey::SideSplit,
+                        _ => DiffKey::Ignored,
+                    };
+                    if matches!(action, DiffKey::Ignored) {
+                        // TS parity exactly: the diff-view key block consumes
+                        // only the review keys; every other key falls through
+                        // to the normal handling, which is how /diff-next is
+                        // typed through the composer while the review is open.
+                    } else {
+                    match action {
+                        DiffKey::Close => {
+                            diff_viewer = None;
+                            diff_pending = None;
+                        }
+                        DiffKey::Move(delta) => {
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if let Some(view) = viewer.view.as_mut() {
+                                    render::move_hunk(view, delta);
+                                    // The scroll follows the cursor: the
+                                    // cursor hunk's header row stays inside
+                                    // the visible window. Hunk header rows
+                                    // are the sum of each hunk's row count
+                                    // in both unified and split bodies,
+                                    // matching render_diff_panel geometry.
+                                    let header_row: usize = view
+                                        .hunks
+                                        .iter()
+                                        .take(view.cursor)
+                                        .map(|hunk| hunk.rows.len())
+                                        .sum();
+                                    let visible = (size.1 as usize).saturating_sub(11).max(1);
+                                    if header_row < view.scroll {
+                                        view.scroll = header_row;
+                                    } else if header_row >= view.scroll + visible {
+                                        view.scroll = header_row + 1 - visible;
+                                    }
+                                }
+                            }
+                        }
+                        DiffKey::Toggle => {
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if let Some(view) = viewer.view.as_mut() {
+                                    let cursor = view.cursor;
+                                    render::toggle_hunk(view, cursor);
+                                }
+                            }
+                        }
+                        DiffKey::All => {
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if let Some(view) = viewer.view.as_mut() {
+                                    render::set_all_hunks(view);
+                                }
+                            }
+                        }
+                        DiffKey::SideUnified => {
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if let Some(view) = viewer.view.as_mut() {
+                                    view.side = render::DiffSide::Unified;
+                                }
+                            }
+                        }
+                        DiffKey::SideSplit => {
+                            if let Some(viewer) = diff_viewer.as_mut() {
+                                if let Some(view) = viewer.view.as_mut() {
+                                    view.side = render::DiffSide::Split;
+                                }
+                            }
+                        }
+                        DiffKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                    }
                 }
                 // The retry confirmation: y sends the fixed TS retry prompt
                 // to the child session with the overlay's own key, n or Esc
@@ -3516,6 +3736,147 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             "select an operation with j/k, then u for its undo preview"
                                                 .to_string(),
                                         );
+                                    }
+                                    action @ SlashAction::OpenDiff | action @ SlashAction::DiffNext => {
+                                        // The diff review mirrors the TS
+                                        // workspace.ts /diff + /diff-next
+                                        // exactly: the open-operation list
+                                        // derives client-side from the r20
+                                        // documents rows (open_operations,
+                                        // the same predicate workspace.ts
+                                        // openOperations uses), the first
+                                        // open operation is index 0, and the
+                                        // lazy payload re-queries per
+                                        // operation. The viewer closes other
+                                        // panels exactly like the documents
+                                        // panel does.
+                                        let is_next = matches!(action, SlashAction::DiffNext);
+                                        if app.session_id.is_empty() {
+                                            notice = Some("Select a conversation.".to_string());
+                                        } else {
+                                        let open: Vec<(String, String, String)> = app
+                                            .documents_panel
+                                            .as_ref()
+                                            .map(|panel| {
+                                                state::open_operations(&panel.operations)
+                                                    .iter()
+                                                    .map(|operation| {
+                                                        (
+                                                            operation.id.clone(),
+                                                            operation.path.clone(),
+                                                            operation.kind.clone(),
+                                                        )
+                                                    })
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if open.is_empty() && is_next {
+                                            // TS verbatim: diff-next with
+                                            // nothing outstanding is the
+                                            // thrown error text.
+                                            notice = Some(
+                                                "No outstanding changes to step through."
+                                                    .to_string(),
+                                            );
+                                        } else if open.is_empty() {
+                                            picker = None;
+                                            approvals_panel = None;
+                                            help_scroll = None;
+                                            usage_panel_scroll = None;
+                                            ledger_panel_scroll = None;
+                                            runs_panel_scroll = None;
+                                            health_panel_scroll = None;
+                                            tools_panel_scroll = None;
+                                            palette_panel = None;
+                                            detail_panel = None;
+                                            model_picker = None;
+                                            project_panel_open = false;
+                                            documents_panel_scroll = None;
+                                            diff_pending = None;
+                                            diff_viewer = Some(DiffViewer {
+                                                index: 0,
+                                                id: String::new(),
+                                                path: String::new(),
+                                                kind: String::new(),
+                                                view: None,
+                                                empty: true,
+                                            });
+                                        } else {
+                                            let count = open.len();
+                                            let index = if is_next {
+                                                // TS verbatim: diffIndex
+                                                // starts at 0 when no diff was
+                                                // open, then advances modulo
+                                                // the open list. The rust index
+                                                // carries in the viewer.
+                                                let current = diff_viewer
+                                                    .as_ref()
+                                                    .map(|viewer| viewer.index)
+                                                    .unwrap_or(0);
+                                                (current + 1) % count
+                                            } else {
+                                                0
+                                            };
+                                            picker = None;
+                                            approvals_panel = None;
+                                            help_scroll = None;
+                                            usage_panel_scroll = None;
+                                            ledger_panel_scroll = None;
+                                            runs_panel_scroll = None;
+                                            health_panel_scroll = None;
+                                            tools_panel_scroll = None;
+                                            palette_panel = None;
+                                            detail_panel = None;
+                                            model_picker = None;
+                                            project_panel_open = false;
+                                            documents_panel_scroll = None;
+                                            let (id, path, kind) = open[index].clone();
+                                            // A different operation is a
+                                            // different document: cursor and
+                                            // staged flags never carry over
+                                            // (TS resets diffView). The lazy
+                                            // payload re-queries per operation.
+                                            diff_pending = Some(id.clone());
+                                            diff_viewer = Some(DiffViewer {
+                                                index,
+                                                id: id.clone(),
+                                                path,
+                                                kind,
+                                                view: None,
+                                                empty: false,
+                                            });
+                                            match crate::protocol::documents_diff_intent(&id) {
+                                                Some(line) => {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(line.as_bytes())
+                                                    {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.write_all(b"\n") {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.flush() {
+                                                        return Err(error.into());
+                                                    }
+                                                }
+                                                None => {
+                                                    diff_pending = None;
+                                                    notice = Some(
+                                                        "the diff intent would not validate"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                            if is_next {
+                                                // TS parity notice, index 1-based.
+                                                notice = Some(format!(
+                                                    "Diff {} of {}.",
+                                                    index + 1,
+                                                    count
+                                                ));
+                                            }
+                                        }
+                                        }
                                     }
                                     SlashAction::OpenSettings => {
                                         picker = None;

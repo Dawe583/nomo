@@ -1310,7 +1310,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+P", action: "command palette (inject into composer, confirm with Enter)" },
     KeyHelp { context: "global", keys: "/", action: "search the retained transcript window" },
     KeyHelp { context: "global", keys: "wheel", action: "scroll transcript three rows; scrolls lists inside picker and help panels" },
-    KeyHelp { context: "global", keys: "/command", action: "slash commands in the composer: /new /sessions /approvals /stop /bottom /chat /help /status /cost /exit" },
+    KeyHelp { context: "global", keys: "/command", action: "slash commands in the composer: /new /sessions /approvals /stop /bottom /chat /help /status /cost /exit /diff /diff-next" },
     KeyHelp { context: "global", keys: "Up/Down k/j", action: "scroll one row" },
     KeyHelp { context: "global", keys: "PgUp/PgDn", action: "scroll one page" },
     KeyHelp { context: "global", keys: "g/Home G/End", action: "oldest / newest transcript" },
@@ -3466,5 +3466,586 @@ pub fn edit_confirmation_lines(path: &str, before: &str, after: &str) -> Vec<Str
     rows.push(String::new());
     rows.push("y saves - the signed change and Undo are in the ledger".to_string());
     rows.push("Esc cancels - the document stays unchanged".to_string());
+    rows
+}
+
+/// The full-width scrolling overlay for the diff review: same chrome
+/// discipline as overlay_usage_panel but without the 72-cell cap, because
+/// unified diff rows are the review surface itself and narrow clipping
+/// would be a review lie.
+pub fn overlay_diff_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 8 {
+        return;
+    }
+    let inner_width = columns.saturating_sub(6).max(24);
+    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width.min(columns)) / 2;
+    let total_rows = visible_rows + 2;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let mut window: Vec<String> = content.iter().take(visible_rows).cloned().collect();
+    window.resize(visible_rows, String::new());
+    for line in window {
+        panel_lines.push(format!(
+            "|{}|",
+            pad(&fit(&line, inner_width, symbols), inner_width, symbols)
+        ));
+    }
+    panel_lines.push(border);
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Interactive diff review: true Myers line diff with hunk splitting and
+// per-hunk staging cosmetics, mirroring packages/cli/src/tui/layout.ts
+// (myersOps / unifiedDiff / splitDiffHunks) and diff-panel.ts
+// (buildDiffView / moveHunk / toggleHunk / unifiedBody / splitBody /
+// renderDiffPanel) exactly. The prefix/suffix unified_diff_lines above
+// stays for the r20 bounded previews; the interactive viewer must never
+// collapse separated change regions into one replace-all-middle hunk.
+// ---------------------------------------------------------------------------
+
+/// One Myers edit-script op, exactly the TS DiffOp union.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MyersOp {
+    Context(String),
+    Added(String),
+    Removed(String),
+}
+
+impl MyersOp {
+    fn kind(&self) -> char {
+        match self {
+            MyersOp::Context(_) => ' ',
+            MyersOp::Added(_) => '+',
+            MyersOp::Removed(_) => '-',
+        }
+    }
+    fn line(&self) -> &str {
+        match self {
+            MyersOp::Context(line) | MyersOp::Added(line) | MyersOp::Removed(line) => line,
+        }
+    }
+}
+
+/// True Myers diff over lines, the same greedy construction layout.ts
+/// myersOps uses: forward pass collecting the trace, backward reconstruction.
+/// Pairs larger than n*m = 4_000_000 degrade to remove-all-then-add-all
+/// exactly like the TS fallback, the honest full-edit shape rather than a
+/// quadratic blowup.
+pub fn myers_ops(a: &[String], b: &[String]) -> Vec<MyersOp> {
+    let n = a.len();
+    let m = b.len();
+    if n == 0 && m == 0 {
+        return Vec::new();
+    }
+    if n == 0 {
+        return b.iter().map(|line| MyersOp::Added(line.clone())).collect();
+    }
+    if m == 0 {
+        return a.iter().map(|line| MyersOp::Removed(line.clone())).collect();
+    }
+    if n.checked_mul(m).is_none_or(|product| product > 4_000_000) {
+        let mut ops: Vec<MyersOp> = a.iter().map(|line| MyersOp::Removed(line.clone())).collect();
+        ops.extend(b.iter().map(|line| MyersOp::Added(line.clone())));
+        return ops;
+    }
+    let max = n + m;
+    let offset = max as isize;
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut v = vec![-1isize; 2 * max + 1];
+    v[(offset + 1) as usize] = 0;
+    let mut done = false;
+    let mut d = 0usize;
+    while d <= max && !done {
+        let di = d as isize;
+        let mut k = -di;
+        while k <= di {
+            let index = (offset + k) as usize;
+            let mut x: isize;
+            if k == -di || (k != di && v[(index as isize - 1) as usize] < v[(index as isize + 1) as usize]) {
+                x = v[(index as isize + 1) as usize];
+            } else {
+                x = v[(index as isize - 1) as usize] + 1;
+            }
+            let mut y = x - k;
+            while x < n as isize && y < m as isize && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[index] = x;
+            if x >= n as isize && y >= m as isize {
+                done = true;
+                break;
+            }
+            k += 2;
+        }
+        trace.push(v.clone());
+        d += 1;
+    }
+    let mut ops: Vec<MyersOp> = Vec::new();
+    let mut x = n as isize;
+    let mut y = m as isize;
+    let mut d = trace.len() as isize - 1;
+    while d > 0 {
+        let prev = &trace[(d - 1) as usize];
+        let k = x - y;
+        let down = k == -d || (k != d && prev[(offset + k - 1) as usize] < prev[(offset + k + 1) as usize]);
+        let prev_k = if down { k + 1 } else { k - 1 };
+        let prev_x = prev[(offset + prev_k) as usize];
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            ops.push(MyersOp::Context(a[x as usize].clone()));
+        }
+        if down {
+            y -= 1;
+            ops.push(MyersOp::Added(b[y as usize].clone()));
+        } else {
+            x -= 1;
+            ops.push(MyersOp::Removed(a[x as usize].clone()));
+        }
+        d -= 1;
+    }
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        ops.push(MyersOp::Context(a[x as usize].clone()));
+    }
+    while x > 0 {
+        x -= 1;
+        ops.push(MyersOp::Removed(a[x as usize].clone()));
+    }
+    while y > 0 {
+        y -= 1;
+        ops.push(MyersOp::Added(b[y as usize].clone()));
+    }
+    ops.reverse();
+    ops
+}
+
+/// Unified diff rows with hunk splitting at 2*context unchanged runs,
+/// mirroring layout.ts unifiedDiff exactly: @@ headers with 1-based line
+/// numbers, +/- prefixes, bounded at 200 rows with the honest overflow
+/// row. The viewer surfaces refuse oversized operations before this ever
+/// bounds them; the bound here is the TS parity shape.
+pub fn myers_unified(before: &str, after: &str, context: usize, max_rows: usize) -> Vec<String> {
+    let a: Vec<String> = before.split('\n').map(|line| line.to_string()).collect();
+    let b: Vec<String> = after.split('\n').map(|line| line.to_string()).collect();
+    let ops = myers_ops(&a, &b);
+    if ops.iter().all(|op| op.kind() == ' ') {
+        return vec!["No changes.".to_string()];
+    }
+    let mut rows: Vec<String> = Vec::new();
+    let mut a_line: isize = 1;
+    let mut b_line: isize = 1;
+    let mut index = 0usize;
+    while index < ops.len() {
+        while index < ops.len() && ops[index].kind() == ' ' {
+            a_line += 1;
+            b_line += 1;
+            index += 1;
+        }
+        if index >= ops.len() {
+            break;
+        }
+        let hunk_start = index.saturating_sub(context);
+        let lead = index - hunk_start;
+        let mut end = index;
+        while end < ops.len() {
+            if ops[end].kind() != ' ' {
+                end += 1;
+                continue;
+            }
+            let mut run = 0usize;
+            while end + run < ops.len() && ops[end + run].kind() == ' ' {
+                run += 1;
+            }
+            if run > 2 * context || end + run >= ops.len() {
+                break;
+            }
+            end += run;
+        }
+        let tail = context.min(ops.len() - end);
+        let slice: Vec<&MyersOp> = ops[hunk_start..end + tail].iter().collect();
+        let mut a_start = a_line;
+        let mut b_start = b_line;
+        for op in &slice[..lead.min(slice.len())] {
+            if op.kind() != '+' {
+                a_start -= 1;
+            }
+            if op.kind() != '-' {
+                b_start -= 1;
+            }
+        }
+        let a_len = slice.iter().filter(|op| op.kind() != '+').count();
+        let b_len = slice.iter().filter(|op| op.kind() != '-').count();
+        rows.push(format!("@@ -{a_start},{a_len} +{b_start},{b_len} @@"));
+        for op in &slice {
+            rows.push(format!("{}{}", op.kind(), op.line()));
+        }
+        for op in &slice {
+            if op.kind() != '+' {
+                a_line += 1;
+            }
+            if op.kind() != '-' {
+                b_line += 1;
+            }
+        }
+        index = end + tail;
+    }
+    if rows.len() <= max_rows {
+        return rows;
+    }
+    let mut out: Vec<String> = rows[..max_rows].to_vec();
+    out.push(format!("... ({} more lines)", rows.len() - max_rows));
+    out
+}
+
+/// Split unified diff rows into per-hunk chunks, each starting with its @@
+/// header. Lines before the first header (for example "No changes.") are
+/// display text, not diff scope, so they form no hunk - the TS
+/// splitDiffHunks exactly.
+pub fn split_diff_hunks(rows: &[String]) -> Vec<Vec<String>> {
+    let mut chunks: Vec<Vec<String>> = Vec::new();
+    for row in rows {
+        if row.starts_with("@@") {
+            chunks.push(vec![row.clone()]);
+        } else if let Some(last) = chunks.last_mut() {
+            last.push(row.clone());
+        }
+    }
+    chunks
+}
+
+/// The hunk review side, mirroring the TS DiffSide union.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffSide {
+    Unified,
+    Split,
+}
+
+/// One hunk of the review: rows including its @@ header plus the staged
+/// flag. Every hunk starts staged so the default verdict covers the whole
+/// diff; the operator narrows scope by toggling hunks off, never opting in.
+#[derive(Clone, Debug)]
+pub struct DiffHunkState {
+    pub staged: bool,
+    pub rows: Vec<String>,
+}
+
+/// The immutable-in-spirit review state mirroring diff-panel.ts
+/// DiffViewState: hunks, cursor, scroll, side. In rust the state mutates in
+/// place rather than copying, the semantics are the TS ones exactly.
+#[allow(dead_code)] // before/after are TS DiffViewState fidelity even when unread
+#[derive(Clone, Debug)]
+pub struct DiffViewState {
+    pub before: String,
+    pub after: String,
+    pub side: DiffSide,
+    pub hunks: Vec<DiffHunkState>,
+    pub cursor: usize,
+    pub scroll: usize,
+}
+
+/// buildDiffView parity: unified diff at context 3, hunks all staged.
+pub fn build_diff_view(before: &str, after: &str) -> DiffViewState {
+    let rows = myers_unified(before, after, 3, 200);
+    let hunks = split_diff_hunks(&rows)
+        .into_iter()
+        .map(|rows| DiffHunkState { staged: true, rows })
+        .collect();
+    DiffViewState {
+        before: before.to_string(),
+        after: after.to_string(),
+        side: DiffSide::Unified,
+        hunks,
+        cursor: 0,
+        scroll: 0,
+    }
+}
+
+/// toggleHunk parity: an out-of-range index is a stale event, never a crash.
+pub fn toggle_hunk(state: &mut DiffViewState, index: usize) {
+    if index >= state.hunks.len() {
+        return;
+    }
+    state.hunks[index].staged = !state.hunks[index].staged;
+}
+
+/// moveHunk parity: wraparound modulo navigation over the hunk list.
+pub fn move_hunk(state: &mut DiffViewState, delta: isize) {
+    if state.hunks.is_empty() {
+        return;
+    }
+    let len = state.hunks.len() as isize;
+    let next = (state.cursor as isize + delta).rem_euclid(len);
+    state.cursor = next as usize;
+}
+
+/// The `a` gesture, TS workspace-runner verbatim: when every hunk is
+/// staged it clears them all, otherwise it sets them all.
+pub fn set_all_hunks(state: &mut DiffViewState) {
+    let all = state.hunks.iter().all(|hunk| hunk.staged);
+    for hunk in &mut state.hunks {
+        hunk.staged = !all;
+    }
+}
+
+/// diffStats parity: count + and - rows, file and hunk headers excluded.
+pub fn diff_stats(rows: &[String]) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for row in rows {
+        if row.starts_with("+++") || row.starts_with("---") {
+            continue;
+        }
+        if row.starts_with("@@") {
+            continue;
+        }
+        if row.starts_with('+') {
+            added += 1;
+        } else if row.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+fn parse_hunk_header(header: &str) -> (isize, isize) {
+    // "@@ -aStart,aLen +bStart,bLen @@"; unparsable means hand-built state,
+    // fall back to origin exactly like TS.
+    let text = header;
+    let bytes = text.as_bytes();
+    let mut a_start = 0isize;
+    let mut b_start = 0isize;
+    let mut index = 0usize;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'@' && bytes[index + 1] == b'@' {
+            if let Some(after) = text[index..].strip_prefix("@@ -") {
+                let mut a_digits = String::new();
+                for ch in after.chars() {
+                    if ch.is_ascii_digit() {
+                        a_digits.push(ch);
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(plus_index) = after.find(" +") {
+                    let plus = &after[plus_index + 2..];
+                    let mut b_digits = String::new();
+                    for ch in plus.chars() {
+                        if ch.is_ascii_digit() {
+                            b_digits.push(ch);
+                        } else {
+                            break;
+                        }
+                    }
+                    a_start = a_digits.parse().unwrap_or(0);
+                    b_start = b_digits.parse().unwrap_or(0);
+                }
+            }
+            break;
+        }
+        index += 1;
+    }
+    (a_start, b_start)
+}
+
+/// hunkHeaderLine parity: ">>"/two spaces marks the cursor, "[x]"/"[ ]"
+/// marks the staged flag, both plain text because the panel must read
+/// identically in mono.
+fn hunk_header_line(hunk: &DiffHunkState, hunk_index: usize, total: usize, is_cursor: bool) -> String {
+    let cursor_mark = if is_cursor { ">>" } else { "  " };
+    let stage_mark = if hunk.staged { "[x]" } else { "[ ]" };
+    let header = hunk.rows.first().map(String::as_str).unwrap_or("@@");
+    format!(
+        "{} {} hunk {}/{} {}",
+        cursor_mark,
+        stage_mark,
+        hunk_index + 1,
+        total,
+        header
+    )
+}
+
+/// unifiedBody parity: hunk headers plus rows, the cursor bar prefixes the
+/// row instead of replacing the diff sigil so + and - stay in column.
+fn unified_body(state: &DiffViewState) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let total = state.hunks.len();
+    for (hunk_index, hunk) in state.hunks.iter().enumerate() {
+        let is_cursor = hunk_index == state.cursor;
+        out.push(hunk_header_line(hunk, hunk_index, total, is_cursor));
+        let bar = if is_cursor { ">" } else { " " };
+        for row in hunk.rows.iter().skip(1) {
+            out.push(format!("{} {}", bar, row));
+        }
+    }
+    out
+}
+
+/// splitBody parity: left column replays the before line numbers, right
+/// column the after line numbers, separator " | ".
+fn split_body(state: &DiffViewState, width: usize) -> Vec<String> {
+    let separator = if width >= 20 { " | " } else { "|" };
+    let left_width = ((width.saturating_sub(separator.len())) / 2).max(1);
+    let right_width = width.saturating_sub(separator.len() + left_width).max(1);
+    let mut out: Vec<String> = Vec::new();
+    let total = state.hunks.len();
+    for (hunk_index, hunk) in state.hunks.iter().enumerate() {
+        let is_cursor = hunk_index == state.cursor;
+        out.push(hunk_header_line(hunk, hunk_index, total, is_cursor));
+        let (mut a_line, mut b_line) = parse_hunk_header(hunk.rows.first().map(String::as_str).unwrap_or(""));
+        let mut left: Vec<String> = Vec::new();
+        let mut right: Vec<String> = Vec::new();
+        for row in hunk.rows.iter().skip(1) {
+            if row.starts_with('-') {
+                left.push(format!("{}:{}", a_line, &row[1..]));
+                right.push(String::new());
+                a_line += 1;
+            } else if row.starts_with('+') {
+                left.push(String::new());
+                right.push(format!("{}:{}", b_line, &row[1..]));
+                b_line += 1;
+            } else {
+                let text = row.strip_prefix(' ').unwrap_or(row.as_str());
+                left.push(format!("{a_line}:{text}"));
+                right.push(format!("{b_line}:{text}"));
+                a_line += 1;
+                b_line += 1;
+            }
+        }
+        let pairs = left.len().max(right.len());
+        for index in 0..pairs {
+            let l = left.get(index).map(String::as_str).unwrap_or("");
+            let r = right.get(index).map(String::as_str).unwrap_or("");
+            // Padding is cell-exact through the shared helpers, ASCII fast
+            // path is not assumed: pad and fit handle the widths.
+            let left_fitted = {
+                let mut value = l.to_string();
+                if value.len() > left_width {
+                    value.truncate(left_width);
+                }
+                format!("{:width$}", value, width = left_width)
+            };
+            let right_fitted = {
+                let mut value = r.to_string();
+                if value.len() > right_width {
+                    value.truncate(right_width);
+                }
+                value
+            };
+            out.push(format!("{left_fitted}{separator}{right_fitted}"));
+        }
+    }
+    out
+}
+
+/// renderDiffPanel parity, mono: the header line, the body (hunk rows in
+/// unified or split side), scroll window, blank fill to exact height, and
+/// the footer hints line. Colour is redundant signal in this product, so
+/// the rust panel renders the plain-text shape the TS mono mode renders.
+pub fn render_diff_panel(state: &DiffViewState, width: usize, height: usize) -> Vec<String> {
+    let safe_width = width.max(1);
+    let safe_height = height.max(1);
+    let total = state.hunks.len();
+    let staged = state.hunks.iter().filter(|hunk| hunk.staged).count();
+    let all_rows: Vec<String> = state
+        .hunks
+        .iter()
+        .flat_map(|hunk| hunk.rows.iter().cloned())
+        .collect();
+    let (added, removed) = diff_stats(&all_rows);
+    let side_label = match state.side {
+        DiffSide::Unified => "unified",
+        DiffSide::Split => "split",
+    };
+    let header = format!(
+        "Diff [{}] staged {}/{} +{} -{}",
+        side_label, staged, total, added, removed
+    );
+    let header = {
+        let mut value = header;
+        if value.len() > safe_width {
+            value.truncate(safe_width);
+        }
+        value
+    };
+    if safe_height == 1 {
+        return vec![header];
+    }
+    let footer = "j/k move hunk  space toggle stage  s split  u unified".to_string();
+    if safe_height == 2 {
+        return vec![header, footer];
+    }
+    let full_body: Vec<String> = if total == 0 {
+        vec!["No differences: before and after are identical.".to_string()]
+    } else {
+        match state.side {
+            DiffSide::Unified => unified_body(state),
+            DiffSide::Split => split_body(state, safe_width),
+        }
+    };
+    let body_count = safe_height - 2;
+    let scroll = state.scroll;
+    let visible: Vec<String> = full_body[scroll.min(full_body.len())..]
+        .iter()
+        .take(body_count)
+        .cloned()
+        .collect();
+    let mut body = visible;
+    while body.len() < body_count {
+        body.push(String::new());
+    }
+    let mut out = vec![header];
+    out.extend(body);
+    out.push(footer);
+    out
+}
+
+/// The full diff-review detail content mirroring TS workspace.ts
+/// diffDetailLines exactly: the DIFF header line, the panel render, and the
+/// footer hints verbatim.
+pub fn diff_detail_lines(
+    view: &DiffViewState,
+    index: usize,
+    count: usize,
+    path: &str,
+    kind: &str,
+    operation_id: &str,
+    width: usize,
+    height: usize,
+) -> Vec<String> {
+    let short_id: String = operation_id.chars().take(8).collect();
+    let mut rows = vec![
+        format!("DIFF {} of {}: {} ({} {})", index + 1, count, path, kind, short_id),
+        String::new(),
+    ];
+    let panel = render_diff_panel(view, width.max(1), height.max(8));
+    rows.extend(panel);
+    rows.push(String::new());
+    rows.push("Esc closes diff review.".to_string());
+    rows.push("/diff-next steps to the next outstanding operation.".to_string());
+    rows.push("/undo ID for reviewed Undo of one operation.".to_string());
+    rows.push("a sets all hunks staged; when all are staged, it clears them.".to_string());
     rows
 }

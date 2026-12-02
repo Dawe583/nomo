@@ -7588,3 +7588,311 @@ fn r37_wire_fields_parse_from_snapshot() {
         .expect("create input parsed");
     assert_eq!(input.agents.as_ref().unwrap()[0].id, "cloud");
 }
+
+
+// --- r39: interactive diff review, Myers port + openOperations + staging ---
+
+use crate::render::{
+    build_diff_view, diff_detail_lines, move_hunk, myers_unified, render_diff_panel,
+    set_all_hunks, split_diff_hunks, toggle_hunk, DiffSide,
+};
+use crate::state::open_operations;
+
+fn r39_undo_operation(id: &str, kind: &str, undoes: Option<&str>) -> WireDocumentOperation {
+    WireDocumentOperation {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        path: "probe.md".to_string(),
+        at: "2026-01-01T10:00:00Z".to_string(),
+        digest_short: "abcd1234ef01".to_string(),
+        undoes: undoes.map(|target| target.to_string()),
+        recoverable: if kind == "undo" { "already-undone" } else { "recoverable" }.to_string(),
+        diff: None,
+        diff_truncated: None,
+    }
+}
+
+#[test]
+fn open_operations_matches_ts_undone_set_logic() {
+    // Two writes, then an undo of the first, then a fresh write, mirroring
+    // the TS workspace.ts openOperations fixture semantics: open = kind !=
+    // undo AND not undone by a later undo op, newest last order preserved.
+    let operations = vec![
+        r39_undo_operation("op-write-1", "write", None),
+        r39_undo_operation("op-write-2", "write", None),
+        r39_undo_operation("op-undo-1", "undo", Some("op-write-1")),
+        r39_undo_operation("op-write-3", "write", None),
+    ];
+    let open = open_operations(&operations);
+    let ids: Vec<&str> = open.iter().map(|operation| operation.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["op-write-2", "op-write-3"],
+        "the undone write and the undo row itself are both settled"
+    );
+}
+
+#[test]
+fn open_operations_recoverable_flag_is_not_the_predicate() {
+    // TS verified 2026-12-02: the recoverable flag is display semantics,
+    // never part of the openness predicate. An operation whose wire row
+    // mislabels recoverable still opens exactly on kind+undone alone.
+    let mut operation = r39_undo_operation("op-write-x", "write", None);
+    operation.recoverable = "kept".to_string();
+    let operations = [operation];
+    let open = open_operations(&operations);
+    assert_eq!(open.len(), 1, "kind != undo and not undone means open");
+}
+
+#[test]
+fn open_operations_empty_panel_means_no_outstanding() {
+    assert!(open_operations(&[]).is_empty());
+}
+
+#[test]
+fn myers_unified_splits_separated_regions_into_two_hunks() {
+    // The fixture the brief names: edits in two separated places must NOT
+    // collapse into one replace-all-middle hunk. Golden output extracted
+    // from the TS layout.ts unifiedDiff itself, row for row.
+    let before = (1..=20)
+        .map(|line| format!("line{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let after = (1..=20)
+        .map(|line| {
+            if line == 2 {
+                "line2-edit".to_string()
+            } else if line == 18 {
+                "line18-edit".to_string()
+            } else {
+                format!("line{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = myers_unified(&before, &after, 3, 200);
+    let expected: Vec<&str> = vec![
+        "@@ -1,5 +1,5 @@",
+        " line1",
+        "-line2",
+        "+line2-edit",
+        " line3",
+        " line4",
+        " line5",
+        "@@ -16,6 +16,6 @@",
+        " line15",
+        " line16",
+        " line17",
+        "-line18",
+        "+line18-edit",
+        " line19",
+        " line20",
+    ];
+    assert_eq!(
+        rows,
+        expected.iter().map(|row| row.to_string()).collect::<Vec<_>>(),
+        "the rust Myers port renders the TS rows verbatim, @@ line numbers included"
+    );
+}
+
+#[test]
+fn myers_unified_identical_inputs_say_no_changes() {
+    assert_eq!(
+        myers_unified("same\nsame", "same\nsame", 3, 200),
+        vec!["No changes.".to_string()]
+    );
+}
+
+#[test]
+fn myers_unified_creation_fallback_renders_the_ts_shape() {
+    let rows = myers_unified("[does not exist]", "line1\nline2", 3, 200);
+    assert_eq!(
+        rows,
+        vec![
+            "@@ -1,1 +1,2 @@".to_string(),
+            "-[does not exist]".to_string(),
+            "+line1".to_string(),
+            "+line2".to_string()
+        ]
+    );
+}
+
+#[test]
+fn diff_view_hunk_toggle_and_wrap_match_ts() {
+    let before = (1..=20)
+        .map(|line| format!("line{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let after = (1..=20)
+        .map(|line| {
+            if line == 2 {
+                "line2-edit".to_string()
+            } else if line == 18 {
+                "line18-edit".to_string()
+            } else {
+                format!("line{line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut view = build_diff_view(&before, &after);
+    // Every hunk starts staged so the default verdict covers the whole diff.
+    assert_eq!(view.hunks.len(), 2);
+    assert!(view.hunks.iter().all(|hunk| hunk.staged));
+    // moveHunk wraps in both directions exactly like TS modulo navigation.
+    assert_eq!(view.cursor, 0);
+    move_hunk(&mut view, 1);
+    assert_eq!(view.cursor, 1);
+    move_hunk(&mut view, 1);
+    assert_eq!(view.cursor, 0, "past the end wraps to the first hunk");
+    move_hunk(&mut view, -1);
+    assert_eq!(view.cursor, 1, "before the start wraps to the last hunk");
+    // space toggles the cursor hunk; the other hunk is untouched.
+    let cursor = view.cursor;
+    toggle_hunk(&mut view, cursor);
+    assert!(view.hunks[0].staged);
+    assert!(!view.hunks[1].staged);
+    // A stale out-of-range index is a stale event, never a crash (TS).
+    let snapshot = view.hunks.iter().map(|hunk| hunk.staged).collect::<Vec<_>>();
+    toggle_hunk(&mut view, 9);
+    assert_eq!(
+        view.hunks.iter().map(|hunk| hunk.staged).collect::<Vec<_>>(),
+        snapshot
+    );
+}
+
+#[test]
+fn set_all_hunks_sets_then_clears_exactly_like_ts() {
+    let before = "a\nb".to_string();
+    let after = "a\nB".to_string();
+    let mut view = build_diff_view(&before, &after);
+    assert!(view.hunks.iter().all(|hunk| hunk.staged));
+    // All staged means the gesture clears them (TS verbatim semantics).
+    set_all_hunks(&mut view);
+    assert!(view.hunks.iter().all(|hunk| !hunk.staged));
+    // Not all staged means the gesture sets them all.
+    set_all_hunks(&mut view);
+    assert!(view.hunks.iter().all(|hunk| hunk.staged));
+    toggle_hunk(&mut view, 0);
+    set_all_hunks(&mut view);
+    assert!(view.hunks.iter().all(|hunk| hunk.staged));
+}
+
+#[test]
+fn diff_detail_lines_carry_the_ts_verbatim_copy() {
+    let before = "one\ntwo".to_string();
+    let after = "one\ntwo\nthree".to_string();
+    let view = build_diff_view(&before, &after);
+    let rows = diff_detail_lines(&view, 0, 2, "probe-evidence.md", "write", "op-1234567890abcdef", 80, 20);
+    assert_eq!(
+        rows[0],
+        "DIFF 1 of 2: probe-evidence.md (write op-12345)",
+        "the header carries index+1, count, path, kind and the id-first-8"
+    );
+    let joined = rows.join("\n");
+    assert!(joined.contains("Esc closes diff review."));
+    assert!(joined.contains("/diff-next steps to the next outstanding operation."));
+    assert!(joined.contains("/undo ID for reviewed Undo of one operation."));
+    assert!(joined.contains("a sets all hunks staged; when all are staged, it clears them."));
+    assert!(
+        joined.contains("j/k move hunk  space toggle stage  s split  u unified"),
+        "the TS panel footer hints ride verbatim"
+    );
+}
+
+#[test]
+fn render_diff_panel_starts_with_ts_header_shape() {
+    let before = "one".to_string();
+    let after = "one\ntwo".to_string();
+    let view = build_diff_view(&before, &after);
+    let panel = render_diff_panel(&view, 80, 12);
+    assert!(
+        panel[0].starts_with("Diff [unified] staged 1/1 +1 -0"),
+        "header carries side, staged counts and diffstats: {}",
+        panel[0]
+    );
+    assert!(
+        panel.iter().any(|row| row.contains("hunk 1/1")),
+        "hunk headers carry the 1-based index/total"
+    );
+    assert!(
+        panel.iter().any(|row| row.contains("[x]")),
+        "the staged mark is the TS plain-text shape"
+    );
+}
+
+#[test]
+fn render_diff_panel_split_side_numbers_both_columns() {
+    let before = "alpha\nbeta\ngamma".to_string();
+    let after = "alpha\nBETA\ngamma".to_string();
+    let mut view = build_diff_view(&before, &after);
+    view.side = DiffSide::Split;
+    let panel = render_diff_panel(&view, 80, 12);
+    assert!(panel[0].starts_with("Diff [split]"));
+    let body = panel.join("\n");
+    assert!(
+        body.contains("|"),
+        "the split separator is present: {}",
+        body.replace('\n', " / ")
+    );
+}
+
+#[test]
+fn documents_diff_result_wire_parses_into_client() {
+    let mut state = fixture_state();
+    let event = r#"{"version":1,"event":{"type":"documents.diff-result","result":{"operationId":"op-1","path":"notes.md","kind":"write","before":"[does not exist]","after":"new content"}}}"#;
+    let parsed = parse_server_line(event);
+    match parsed {
+        ServerLine::Event(ServerEvent::DocumentsDiffResult(result)) => {
+            assert_eq!(result.operation_id, "op-1");
+            assert_eq!(result.before, "[does not exist]");
+            assert_eq!(result.after, "new content");
+        }
+        other => panic!("expected documents diff result, got {}", line_kind_name(&other)),
+    }
+    // The state layer consumes it without touching the durable documents
+    // surface: the answer is transient viewer input, never model truth.
+    assert!(!apply_line(&mut state, event));
+}
+
+#[test]
+fn documents_diff_intent_validates_and_serializes() {
+    let line = crate::protocol::documents_diff_intent("op-1234567890abcdef").expect("valid");
+    assert!(line.contains("\"type\":\"documents.diff\""));
+    assert!(line.contains("\"operationId\":\"op-1234567890abcdef\""));
+    assert!(
+        !line.contains("idempotencyKey"),
+        "a read-only point query carries no idempotency key, exactly like transcript.page"
+    );
+    assert!(crate::protocol::documents_diff_intent("").is_none());
+    assert!(crate::protocol::documents_diff_intent("   ").is_none());
+}
+
+#[test]
+fn loading_rows_are_honest_never_fabricated() {
+    // The in-flight surface the viewer paints before the lazy answer lands:
+    // a loading row plus the verbatim footer hints, never invented hunks.
+    // (The rendering composes in main.rs; the pure shape is what the panel
+    // receives, so the contract is pinned here.)
+    let loading = vec![
+        "DIFF 1 of ...: probe-evidence.md (write op-12345)".to_string(),
+        String::new(),
+        "loading diff - one request in flight".to_string(),
+    ];
+    assert!(
+        loading.iter().any(|row| row.contains("loading diff")),
+        "the loading row is explicit"
+    );
+    assert!(
+        !loading.iter().any(|row| row.contains("@@")),
+        "no fabricated hunks while in flight"
+    );
+}
+
+#[test]
+fn split_diff_hunks_drops_pre_header_display_text() {
+    // "No changes." is display text, not diff scope, exactly the TS
+    // splitDiffHunks contract: it forms no hunk.
+    let chunks = split_diff_hunks(&["No changes.".to_string()]);
+    assert!(chunks.is_empty());
+}

@@ -710,6 +710,8 @@ pub enum ServerEvent {
     RecoveryStatusResult(WireRecoveryStatus),
     Branched(WireBranchResult),
     DocumentContent(WireDocumentContent),
+    /// The lazy diff-review answer: the viewer builds its hunks from it.
+    DocumentsDiffResult(WireDocumentsDiffResult),
 }
 
 /// Parse and validate one server NDJSON line. Never panics; every outcome is
@@ -886,6 +888,17 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             }
             ServerLine::Event(ServerEvent::UndoPreviewResult(result))
+        }
+        "documents.diff-result" => {
+            let Ok(result) =
+                serde_json::from_value::<WireDocumentsDiffResult>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            if result.operation_id.trim().is_empty() {
+                return ServerLine::Malformed;
+            }
+            ServerLine::Event(ServerEvent::DocumentsDiffResult(result))
         }
         _ => ServerLine::Ignored,
     }
@@ -1468,4 +1481,35 @@ pub struct WireDocumentContent {
     pub path: String,
     pub content: String,
     pub revision: String,
+}
+
+/// The lazy documents.diff answer: one workspace operation's full before
+/// and after content exactly as the workspace operation record holds them,
+/// with the TS verbatim fallback "[does not exist]" for missing sides
+/// (creation carries no before, deletion carries no after). Refusals are
+/// intent.rejected server-side; this event only ever carries content the
+/// operator can review end to end, never truncated content.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDocumentsDiffResult {
+    pub operation_id: String,
+    pub path: String,
+    pub kind: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// documents.diff - a read-only point query exactly like transcript.page,
+/// no mutation, no idempotency key. The intent carries only the operation
+/// id; the server resolves the caller's projected session workspace and
+/// refuses honestly when the operation is unknown or outside it.
+pub fn documents_diff_intent(operation_id: &str) -> Option<String> {
+    if operation_id.trim().is_empty() || operation_id.len() > 240 {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "documents.diff",
+        "operationId": operation_id,
+    })))
 }

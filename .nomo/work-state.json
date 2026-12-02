@@ -8949,6 +8949,23 @@
         "verify worktree cargo build: exit 0",
         "verify worktree python3 scripts/rust-tui-pty/r38_verify.py: 19/19 PASS, production chain PTY; the retry overlay appears with the verbatim TS title and lines, the fixed prompt lands in the fixture probe as a fresh prompt on the child session id and never on the parent, the child answers, a plain operator prompt after the retry lands on the child proving the auto-select, the second /retry declined with Esc submits nothing further, q exits 0, alternate screen restored"
       ]
+    },
+    {
+      "id": "r39-diff-viewer-wire-surface",
+      "title": "/diff interactive viewer: lazy documents.diff pair, true Myers hunks, hunk cursor and staging cosmetics, openOperations derived client-side",
+      "status": "done",
+      "owner": "DiffViewerWave",
+      "dependsOn": [
+        "r38-retry-mutation-surface"
+      ],
+      "acceptance": "documents.diff intent {operationId} (read-only point query, no idempotency key) answered by documents.diff-result carrying full before/after with the TS verbatim '[does not exist]' fallback plus path/kind for the header; unknown ids and outside-workspace ids reject honestly, operations over 256000 combined before+after bytes refuse with the size named, never truncated content; /diff opens at the first open operation (newest last, index 0), /diff-next advances modulo the open list re-querying per operation, the open list derives client-side from r20 rows mirroring TS workspace.ts openOperations exactly (kind != undo AND not undone, recoverable NOT part of the predicate); true Myers port in rust renders the TS hunk rows verbatim (golden-extracted @@ line numbers), j/k/Up/Down move the hunk cursor with wraparound, space toggles the staged flag, a sets or clears all, s/u switch sides, keys outside the review set fall through exactly like the TS workspace-runner diff block; PTY driver r39_verify.py 21/21.",
+      "evidence": [
+        "verify worktree cargo test --offline: 283 passed, 0 failed (15 new r39 tests: openOperations undone-set logic and recoverable-not-the-predicate, Myers golden output row-for-row against TS layout.ts unifiedDiff including two separated hunks with correct @@ line numbers, creation fallback shape, hunk toggle wrap behavior, set_all_hunks set-then-clear, TS verbatim detail copy and panel header, split side columns, wire parse of documents.diff-result, intent serialization carries no idempotency key, loading honesty)",
+        "verify worktree node --test packages/workbench/src/tui-transport-server.test.ts: 87 pass, 0 fail (4 new r39 tests: round-trip full before/after for a seeded operation, unknown id rejection, outside-workspace rejection, oversized refusal naming 400000 bytes over the 256000 byte diff-review cap)",
+        "verify worktree pnpm exec tsc -p packages/workbench/tsconfig.json: exit 0",
+        "verify worktree cargo build: exit 0, zero warnings",
+        "verify worktree python3 scripts/rust-tui-pty/r39_verify.py: 21/21 PASS, production chain PTY; /diff opens DIFF 1 of 2 with Myers @@ hunks and the verbatim footer hints, space toggles [x] to [ ], a clears when all staged and sets when not, /diff-next advances to DIFF 2 of 2 then wraps to DIFF 1 of 2 re-querying the lazy payload, Esc closes, q exits 0, alternate screen restored"
+      ]
     }
   ]
 }

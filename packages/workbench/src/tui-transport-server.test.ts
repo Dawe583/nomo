@@ -3668,6 +3668,158 @@ test("document-edit applies with the correct revision; stale revision rejects ve
   );
 });
 
+// --- r39 lazy documents.diff pair -----------------------------------------
+// The expanded viewer payload is the one sanctioned revision of r20's
+// no-lazy-pair decision: the operation list rides the r20 documents
+// projection, the full before/after content answers a point query. Honest
+// refusals cover the unknown id, the outside-workspace id and the oversized
+// operation, never fabricated or truncated content.
+
+const diffResult = async (
+  peer: Harness,
+  operationId: string,
+) => {
+  const before = peer.envelopes.length;
+  peer.intent({ type: "documents.diff", operationId });
+  await waitFor(
+    () =>
+      peer.envelopes.slice(before).some(
+        (envelope) =>
+          envelope.event.type === "documents.diff-result" ||
+          envelope.event.type === "intent.rejected",
+      ),
+    "the diff answer",
+  );
+  const answer = peer.envelopes
+    .slice(before)
+    .find(
+      (envelope) =>
+        envelope.event.type === "documents.diff-result" ||
+        envelope.event.type === "intent.rejected",
+    )!;
+  return answer;
+};
+
+test("documents.diff round-trips full before/after for a seeded operation", async (t) => {
+  const { fixture, session, second } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const answer = await diffResult(peer, second.id);
+  if (answer.event.type !== "documents.diff-result")
+    throw new Error(
+      `expected documents.diff-result, got ${answer.event.type}: ${JSON.stringify(answer.event).slice(0, 200)}`,
+    );
+  const result = answer.event.result;
+  assert.equal(result.operationId, second.id, "the answer correlates the operation id");
+  assert.equal(result.path, "undo-target.md");
+  assert.equal(result.kind, "write");
+  // The full content, never a bounded preview: the second operation's
+  // before is version one, its after is version two, exactly the workspace
+  // operation truth.
+  assert.equal(result.before, "version one\nshared line");
+  assert.equal(result.after, "version two\nshared line");
+
+  // The first operation was a creation: the TS verbatim fallback answers
+  // the missing side, never an empty string or an omission.
+  const firstAnswer = await diffResult(
+    peer,
+    fixture.app.workspace(session.id).operations[0]!.id,
+  );
+  if (firstAnswer.event.type !== "documents.diff-result")
+    throw new Error("expected the first operation's diff-result");
+  assert.equal(firstAnswer.event.result.before, "[does not exist]", "creation carries the TS verbatim fallback");
+  assert.equal(firstAnswer.event.result.after, "version one\nshared line");
+});
+
+test("documents.diff rejects an unknown operation id honestly", async (t) => {
+  const { fixture } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const answer = await diffResult(peer, "operation-that-never-existed");
+  assert.equal(answer.event.type, "intent.rejected", "the unknown id refuses, no fabrication");
+  if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
+  assert.match(answer.event.error.message, /unknown operation/);
+  assert.equal(
+    eventsOf(peer.envelopes, "documents.diff-result").filter(
+      (envelope) =>
+        envelope.event.type === "documents.diff-result" &&
+        envelope.event.result.operationId === "operation-that-never-existed",
+    ).length,
+    0,
+    "no fabricated diff for the unknown operation",
+  );
+});
+
+test("documents.diff rejects an operation outside the caller session workspace", async (t) => {
+  const { fixture, second } = await seedUndoFixture(t);
+  // A second session is the newest, and the projection follows the newest
+  // when no explicit selection lands; the first session's operations are
+  // then outside the caller's current workspace.
+  const other = await fixture.app.start("unrelated second session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const answer = await diffResult(peer, second.id);
+  assert.equal(answer.event.type, "intent.rejected");
+  if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
+  assert.match(
+    answer.event.error.message,
+    /unknown operation/,
+    `the foreign-workspace operation refuses: ${answer.event.error.message}`,
+  );
+  void other;
+});
+
+test("documents.diff refuses an oversized operation honestly with the size named", async (t) => {
+  const { fixture, session } = await seedUndoFixture(t);
+  // Two writes at 200k each: before and after combined carry ~400k bytes,
+  // over the 256000 byte review cap. Both writes land within the workspace
+  // per-file bound, so the cap the operation trips is exactly the
+  // combined-review bound.
+  const bigOne = "x".repeat(200_000);
+  const bigTwo = "y".repeat(200_000);
+  await fixture.app.editDocument(session.id, {
+    path: "big.md",
+    content: bigOne,
+    expectedRevision: null,
+  });
+  const rev = await fixture.app.document(session.id, "big.md");
+  await fixture.app.editDocument(session.id, {
+    path: "big.md",
+    content: bigTwo,
+    expectedRevision: rev.revision,
+  });
+  const big = fixture.app.workspace(session.id).operations.at(-1)!;
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const answer = await diffResult(peer, big.id);
+  assert.equal(answer.event.type, "intent.rejected", "the oversized operation refuses");
+  if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
+  assert.match(
+    answer.event.error.message,
+    /400000 bytes/,
+    `the refusal names the size honestly: ${answer.event.error.message.slice(0, 160)}`,
+  );
+  assert.match(answer.event.error.message, /256000 byte diff-review cap/);
+  assert.equal(
+    eventsOf(peer.envelopes, "documents.diff-result").filter(
+      (envelope) =>
+        envelope.event.type === "documents.diff-result" &&
+        envelope.event.result.operationId === big.id,
+    ).length,
+    0,
+    "no truncated content ever crosses for the oversized operation",
+  );
+});
+
 // --- P2-2 in-flight joins: concurrent same-key intents inside one drain -----
 // handleIntent is async, so the completed cache alone never covered the
 // window before the first execution's first await. Each test fires two
