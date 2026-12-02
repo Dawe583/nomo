@@ -6729,7 +6729,8 @@
         "swift test --package-path apps/apple/CompanionProtocolKit: blocked before tests; selected /Library/Developer/CommandLineTools cannot resolve XCTest. xcode-select reports CommandLineTools and no /Applications/Xcode*.app exists. No Xcode/tooling installed.",
         "docs/COMPANION-API-INVENTORY.md, docs/RELEASE-1.0.1-MATRIX.md, handoff, repo work-log snapshot, and actual Obsidian work log updated; no phone authority added.",
         "git diff --check after code and documentation edits: exit 0.",
-        "node scripts/src/work-graph-check.mjs after terminal-state update: duplicate ids 0 / dangling deps 0 / done without evidence 0."
+        "node scripts/src/work-graph-check.mjs after terminal-state update: duplicate ids 0 / dangling deps 0 / done without evidence 0.",
+        "2026-12-02 omp re-verification (read-only, node stays blocked): envelope fix present in HEAD via ab57acc7; TS verifiers run clean - node --test apps/control-plane/api/companion/envelope.test.ts 16/16 pass, node --test scripts/src/companion-fixtures.test.mjs 8/8 pass. swift test re-attempted: fails identically - unable to resolve module dependency XCTest (Command Line Tools only, no full Xcode). Environmental block confirmed unchanged; the only missing verifier is swift test --package-path apps/apple/CompanionProtocolKit."
       ],
       "stopCondition": "The source and TypeScript gates pass, but the required Swift package test cannot run in this environment: selected developer directory is /Library/Developer/CommandLineTools, XCTest is unavailable, and no Xcode app is installed. Resume this node only when an authorized compatible Xcode test toolchain is available; do not install tooling under this task authorization."
     },
