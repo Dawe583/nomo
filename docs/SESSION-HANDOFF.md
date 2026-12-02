@@ -44,7 +44,7 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (briefs written, in dependency order): r35 health,
+Current queue (briefs written, in dependency order): r35 health (LANDED 226eb0e6),
 r36 tools, r37 memory/context/policy/projects batch, r38 /retry,
 r39 /diff viewer (lazy pair per R39), r40 /share export variant (R40),
 r41 client-local todos/expand, r42 sessions browser + /status rows +
