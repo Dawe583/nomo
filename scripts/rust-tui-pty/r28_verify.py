@@ -347,6 +347,29 @@ try:
         tui.text()[-300:],
     )
 
+    # --- ctrl+q while idle is the TS no-op, never a hidden submit --------------
+    # The session is idle here: TS gates the binding on workbench.running(),
+    # so queueing must refuse with the honest notice and NOTHING may dispatch.
+    tui.type("i")
+    tui.pump(0.3)
+    tui.type("idle ctrl-q probe")
+    tui.send("\x11")  # Ctrl+Q
+    tui.pump(1.0)
+    check(
+        "ctrl+q while idle refuses with the honest notice",
+        "No run is active" in tui.text(),
+        tui.text()[-400:],
+    )
+    tui.pump(1.5)
+    leaked = "idle ctrl-q probe" in tui.text().split("prompt>")[0]
+    check(
+        "the idle ctrl+q draft never dispatches as a hidden submit",
+        not leaked,
+        "draft text appeared in the transcript",
+    )
+    tui.send("\x1b")
+    tui.pump(0.3)
+
     tui.assert_frame_fits()
 
     # clean quit

@@ -8843,6 +8843,22 @@
       "limitations": [
         "message text only; no behavior change"
       ]
+    },
+    {
+      "id": "r33-clipboard-copy-surface",
+      "title": "Ctrl+Y clipboard copy surface mirroring the TS ladder, plus review defect wave",
+      "status": "done",
+      "dependsOn": [
+        "r32-client-local-surfaces"
+      ],
+      "acceptance": "OS clipboard ladder then OSC52 fallback with exact TS notices; copy never blocks the UI loop; OSC52 write serialized with frames; r33 PTY driver green; cargo test green",
+      "evidence": [
+        "cargo test 229/229 offline green incl. clipboard unit tests (ladder order, timeout kill, base64 vectors, OSC52 cap honesty, utf16 unit caps, silent-drop reopen)",
+        "scripts/rust-tui-pty/final_battery.sh BATTERY PASS 16/16 drivers + gates green (r18,r19,r20,r21,r22b,r22b eof,r23a,r23b,r23c,r25,r27,r28,r31,r32,r33,narrow)",
+        "r33_verify.py PASS 16/16: system ladder copies exact bytes, OSC52 fallback sequence bytes reach terminal output when OS clipboard hidden via PATH scrub, empty/draft/oversize notices verbatim, pbpaste restoration verified",
+        "r28 extended: ctrl+q idle gate PASS (honest notice, no hidden submit) mirroring TS workbench.running() gate",
+        "review defect wave folded in: transcript width unified with scroll math, fit_rich span remap panic fixed, UTF-16 unit caps replace byte counts, /rename case-insensitive extraction, edit-overwrite guard, seq-stable search matches"
+      ]
     }
   ]
 }

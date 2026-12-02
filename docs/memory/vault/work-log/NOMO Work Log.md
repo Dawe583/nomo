@@ -10387,3 +10387,25 @@ Infrastructure notes: the verification worktree recipe is in AGENTS.local.md
 (symlinked node_modules, cargo build in the fresh checkout, dist/web for
 browser gates). PTY drivers now preflight the rust binary with a named cause
 instead of dying with a misleading EIO (851397e7).
+
+## 2026-12-02 r33 clipboard copy surface + review defect wave (omp session)
+
+Both spawned agents (clipboard wave implementation, rust client defect review) died on DNS infrastructure failure (server.codeium.com unreachable) after 3.5 hours of retries. Salvaged the review agent's transcript findings, implemented everything in-session.
+
+**r33 clipboard copy surface.** Ctrl+Y in the composer copies the draft through the TS ladder exactly: OS clipboard commands first (pbcopy -Prefer txt on macOS with en_US.UTF-8, wl-copy/xclip/xsel on linux, clip.exe on windows), 2-second timeout per attempt, no shell, stdin carries the text. OSC52 fallback sequence \x1b]52;c;<base64>\x1b\\ at most 64 KiB UTF-8, oversize refuses honestly, never truncates. Copy runs on a detached thread (UI never blocks), outcome arrives through mpsc polled in the event loop. The OSC52 write happens on the UI thread between frames through terminal.backend_mut(), serialized with rendering by construction. Exact TS notice wording pinned in unit tests.
+
+**Notice band layout change (required by async outcomes).** The footer composer-row precedence made every asynchronous notice structurally invisible while the composer was open - a pre-existing defect affecting undo/recovery outcomes too, exposed by the clipboard wave. Notices now ride their own band row (the TS chat notice band model: one transcript row paid whenever a notice exists, and since notices persist until replaced, the cost is steady-state). New helper body_budget_with_notice; every budget consumer (scroll math, minimap hit tests, page keys, resize, search jumps) uses it.
+
+**Review defect wave, verified findings fixed:**
+- Width mismatch (P2): frame wrapping used columns-4 while scroll math used transcript_width (columns-5 with the minimap rail). Every scroll clamp, anchor and jump drifted. Frame now wraps through transcript_width, the tested contract (minimap_transcript_width_costs_exactly_one_column).
+- Sanitization panic (P1, latent): fit_rich clipped raw-text span byte ranges against sanitized output without remapping; a newline in a server-sent kind label becomes the multi-byte newline marker, lands a span boundary mid-character, draw_lines panics. Spans now remap through the byte-offset map built during sanitization.
+- Prompt unit mismatch (P1/P2): validation counted bytes, the wire counts UTF-16 units (JavaScript string length). 32000 ASCII-only acceptance strangled multibyte input to a third of the wire allowance. Composer budget, queue caps and both intent validations now count UTF-16 units; take_utf16_units never splits a character.
+- Silent prompt drop (P1): an over-cap prompt (reachable through the queue-restore merge exceeding the composer budget) failed intent validation AFTER the composer closed - text vanished without a notice. The draft now reopens in the composer with an honest notice.
+- /Rename case bug: command matching is case-insensitive but strip_prefix is not, so /Rename lost its title. Extraction splits at the first whitespace.
+- Edit overwrite (P2): DocumentContent arriving while the operator re-opened the prompt composer overwrote their draft. The editor now refuses to open over a live composer with an honest re-issue notice.
+- Search staleness: matches carried volatile transcript indices; paging/cap shifts silently repointed jumps. Matches now carry stable seqs.
+- insert_str paste path optimized: one budget computation per paste instead of per-char rescans (suite time 38s -> 0.07s for the same coverage).
+
+Cosmetic findings (panel CJK alignment inside re-fitted padding, documents filter scroll-follow off-by-one) documented as known limits in the crate header, P3.
+
+cargo 229/229, fmt clean. PTY battery verdict pending in the verify worktree at time of writing.

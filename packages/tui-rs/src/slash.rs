@@ -152,8 +152,15 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "rename" => {
             // The TS surface takes everything after the command as the
-            // title verbatim, never whitespace-split.
-            let title = text.strip_prefix("/rename").unwrap_or("").trim();
+            // title verbatim, never whitespace-split. The extraction splits
+            // at the first whitespace rather than stripping a case-sensitive
+            // prefix: `canonical` is already lowercased, so a strip_prefix
+            // here would drop the title of /Rename typed in any other case.
+            let title = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
             if title.is_empty() {
                 SlashAction::Notice("/rename needs a title".to_string())
             } else {
