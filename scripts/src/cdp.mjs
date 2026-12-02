@@ -48,7 +48,10 @@ function chromiumCandidates() {
       .filter((d) => d.startsWith("chromium_headless_shell"))
       .sort()
       .reverse()
-      .map((d) => join(cache, d, "chrome-mac-arm64", "chrome-headless-shell")),
+      .flatMap((d) => [
+        join(cache, d, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
+        join(cache, d, "chrome-mac-arm64", "chrome-headless-shell"),
+      ]),
     ...dirs
       .filter((d) => d.startsWith("chromium-"))
       .sort()
