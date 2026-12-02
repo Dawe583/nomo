@@ -6,7 +6,7 @@
  * stdin/stdout pipes carry the versioned R0 NDJSON protocol between it and
  * the production transport server running here. Neither stream ever mixes
  * protocol bytes with terminal bytes because the child never writes escape
- * sequences to stdout — that is a documented crate invariant, and the
+ * sequences to stdout, that is a documented crate invariant, and the
  * integration proof in rs4 tests it from the outside.
  *
  * Trust boundary: the child is the operator's own process, so there is no
@@ -34,7 +34,7 @@ const crateRoot = join(
 
 /**
  * The command catalog the Rust client implements. The wire palette exists so
- * the client palette panel lists exactly what its slash interception can run —
+ * the client palette panel lists exactly what its slash interception can run,
  * passing the TypeScript TUI_COMMANDS registry here would advertise sixty
  * commands the client honestly refuses. Kept in lockstep with the client's
  * slash catalog by review, not by import: the crates cannot share source.
@@ -118,7 +118,7 @@ export function runRustFrontend(
   if (!binary) {
     const reason = env.NOMO_TUI_RS_BIN
       ? `NOMO_TUI_RS_BIN points at ${env.NOMO_TUI_RS_BIN}, which does not exist`
-      : `no nomo-tui binary under ${crateRoot}/target — build it with: cd packages/tui-rs && cargo build --offline`;
+      : `no nomo-tui binary under ${crateRoot}/target, build it with: cd packages/tui-rs && cargo build --offline`;
     throw new Error(`Rust frontend unavailable: ${reason}`);
   }
 
