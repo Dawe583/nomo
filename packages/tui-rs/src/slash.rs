@@ -737,7 +737,7 @@ pub fn documents_panel_render(
                 // needs it verbatim, and a shortened digest can never serve
                 // as the exact identity a signed mutation requires.
                 rows.push(format!(
-                    "    id {}, /rewind {} plans a recovery review",
+                    "    id {} : /rewind {} plans a recovery review",
                     operation.id, operation.id
                 ));
             }
