@@ -8772,7 +8772,11 @@
         "P1 fixed: compact_json/approval_row/short_clock UTF-8 byte-slice panics - boundary-safe truncation in render.rs:2936+, render.rs:1372+, slash.rs:470+ (crash on non-ASCII recovery outcomes/approval ids/wire timestamps)",
         "P2-1 fixed: StringDecoder utf8 in tui-transport-server.ts input path - chunk-boundary multibyte corruption of operator text eliminated; flush on end",
         "P1 battery harness fixed: final_battery.sh gate semantics - every gate (cargo/transport/graph/diff-check) now flips FAIL via exit codes; hardcoded /Users paths in 8 drivers + r22b_eof binary made repo-relative; r23cd label typo",
-        "serial verifier 1-10 all exit 0: graph-check 0/0/0, git diff --check clean x2, tsc cli+workbench exit 0, cargo fmt --check exit 0, cargo check --locked exit 0, cargo test 206/206, final_battery.sh BATTERY PASS 15/15 drivers with quoted output"
+        "serial verifier 1-10 all exit 0: graph-check 0/0/0, git diff --check clean x2, tsc cli+workbench exit 0, cargo fmt --check exit 0, cargo check --locked exit 0, cargo test 206/206, final_battery.sh BATTERY PASS 15/15 drivers with quoted output",
+        "2026-12-02 completion pass: P2-2 in-flight joins closed - export/recovery-apply/document-edit now mirror undo discipline (payload identity recorded before first await, matching concurrent joins one execution, mismatched rejects); transport tests 55->61/61 with six RED-verified concurrency proofs; commit e5e7f25e14",
+        "2026-12-02 queue restore parity: Alt+Up/Shift+Up composer restore mirroring TS blank-line join exactly; three pre-existing defects fixed (shadowed empty-composer arm, missing shift, spurious empty-queue notice); cargo 209/209; commit 67d72183de",
+        "2026-12-02 endgame decision records R33-R36 in protocol-boundary plan: no client reconnect (in-process workbench death = session death), provider ops vacuous (CLI-level permanently), clipboard deferred (unverifiable surface), queue-recovery no wire extension (workbench is authoritative gate)",
+        "2026-12-02 final battery after both waves: 15/15 drivers PASS, cargo 209/209, transport 61/61, graph 0/0/0 - pushed origin/main d02b136a..67d72183"
       ],
       "changedPaths": [
         "scripts/rust-tui-pty/r22b_eof_verify.py",
