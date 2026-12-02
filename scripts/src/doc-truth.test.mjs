@@ -668,7 +668,7 @@ const INTERFACE_WORDS = [
 
 /** The newest decision in the pack. Renaming that heading renames this. */
 const NEWEST_DECISION =
-  "## Composer slot ladder and no mode chip, 2026-11-25";
+  "## GitHub Packages CLI identity, 2026-11-30";
 
 const MONO_FOR_INTERFACE = /\bmono\w*/i;
 const NAMES_INTERFACE_WORD = new RegExp(
