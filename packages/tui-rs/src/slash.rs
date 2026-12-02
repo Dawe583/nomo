@@ -95,6 +95,8 @@ pub enum SlashAction {
     Verify,
     /// Open the settings overlay.
     OpenSettings,
+    /// Open the runs overlay: workspace-scoped run states.
+    OpenRuns,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -284,6 +286,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "status" => SlashAction::OpenStatus,
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
+        "runs" => SlashAction::OpenRuns,
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "settings" => {
@@ -647,6 +650,129 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
             }
         }
         rows.push(String::new());
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Runs overlay: workspace-scoped run states exactly as the server derives
+// them. The client never re-derives state, never flattens an unmeasured
+// progress or duration to zero, and unknown renders as unknown, never as
+// a completed-looking state. The reconcile-required flag is prominent
+// because it is the deriveRunState honesty contract surfacing: the outcome
+// was never confirmed and asks for reconciliation.
+
+/// One-cell state glyph per run state. Unicode preset first, ascii preset
+/// degrades cleanly through the ascii selector; unknown never borrows a
+/// completed-looking glyph.
+pub fn run_state_glyph(state: &str, ascii: bool) -> char {
+    match (state, ascii) {
+        ("running", false) => '\u{25cf}', // BLACK CIRCLE
+        ("running", true) => '*',
+        ("awaiting-approval", false) => '\u{25c6}', // BLACK DIAMOND
+        ("awaiting-approval", true) => '!',
+        ("paused", false) => '\u{2016}', // DOUBLE VERTICAL LINE
+        ("paused", true) => '|',
+        ("idle", false) => '\u{25cb}', // WHITE CIRCLE
+        ("idle", true) => 'o',
+        ("stopping", false) => '\u{25d0}', // CIRCLE LEFT HALF BLACK
+        ("stopping", true) => '~',
+        ("stopped", false) => '\u{2298}', // CIRCLED SLASH
+        ("stopped", true) => 'x',
+        ("failed", false) => '\u{2717}', // BALLOT X
+        ("failed", true) => 'X',
+        // unknown and every unrecognized wire state: a question mark in
+        // both presets, never a completed-looking glyph.
+        _ => '?',
+    }
+}
+
+fn duration_text(ms: f64) -> String {
+    if ms < 1000.0 {
+        format!("{:.0}ms", ms)
+    } else if ms < 60_000.0 {
+        format!("{:.1}s", ms / 1000.0)
+    } else {
+        format!(
+            "{}m{:02.0}s",
+            (ms / 60_000.0).floor(),
+            (ms % 60_000.0) / 1000.0
+        )
+    }
+}
+
+/// Panel rows: header counts, then one row per run newest first exactly as
+/// the wire carries them. Unmeasured progress and duration print as honest
+/// absence wording, never zero.
+pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
+    let mut rows = vec!["RUNS".to_string(), String::new()];
+    let Some(panel) = state.runs_panel.as_ref() else {
+        rows.push("No runs surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports workspace run state.".to_string());
+        return rows;
+    };
+    if panel.rows.is_empty() {
+        rows.push("No runs reported yet.".to_string());
+        rows.push("A run appears after the first conversation prompt.".to_string());
+        return rows;
+    }
+    if (panel.shown as u64) < panel.total {
+        rows.push(format!(
+            "showing {} of {} runs · newest first",
+            panel.shown, panel.total
+        ));
+    } else {
+        rows.push(format!("{} runs · newest first", panel.total));
+    }
+    let reconcile = panel
+        .rows
+        .iter()
+        .filter(|row| row.reconcile_required)
+        .count();
+    if reconcile > 0 {
+        rows.push(format!(
+            "RECONCILE REQUIRED on {} run{} · outcome unconfirmed, never assume completion",
+            reconcile,
+            if reconcile == 1 { "" } else { "s" }
+        ));
+    }
+    rows.push(String::new());
+    // One row per run: state glyph, derived state, short run identity,
+    // model, progress or honest absence, duration or honest absence, and
+    // the reconcile flag. Widths fit the 72-cell panel inner exactly like
+    // the other evidence tables; run identity truncates at nine characters
+    // because the table is the reading surface, not the copy surface.
+    rows.push("st state             run        model        progr  dur    reconcile".to_string());
+    rows.push("-- -----------------  ---------  -----------  -----  -----  ---------".to_string());
+    for row in &panel.rows {
+        let glyph = run_state_glyph(row.state.as_str(), ascii);
+        let progress = match row.progress {
+            Some(value) if value >= 0.0 && value <= 1.0 => format!("{:>4.0}%", value * 100.0),
+            // A measured value outside the wire contract or an absent one
+            // both read as unmeasured: absent is never zero.
+            _ => "    -".to_string(),
+        };
+        let duration = match row.duration_ms {
+            Some(ms) if ms >= 0.0 => format!("{:>5.5}", duration_text(ms)),
+            _ => "    -".to_string(),
+        };
+        let flag = if row.reconcile_required {
+            "RECONCILE"
+        } else {
+            "-"
+        };
+        let state_text = if crate::protocol::KNOWN_RUN_STATES.contains(&row.state.as_str()) {
+            row.state.clone()
+        } else {
+            // An unrecognized wire state renders as unknown, never as a
+            // completed-looking state (the deriveRunState contract).
+            format!("unknown ({})", row.state)
+        };
+        let short_run: String = row.run_id.chars().take(9).collect();
+        rows.push(format!(
+            "{}  {:<17.17}  {:<9}  {:<12.12}  {}  {}  {}",
+            glyph, state_text, short_run, row.model, progress, duration, flag
+        ));
     }
     rows
 }

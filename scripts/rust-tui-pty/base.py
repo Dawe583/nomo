@@ -375,6 +375,36 @@ const appendEventProbe = (app) => {
       }, 'tui-operator');
     } catch { seeded = false; }
   };
+  // Runs seeding through the genuine prompt path, gated so the existing
+  // battery drivers keep their old fixture behavior. Once the operator has
+  // created an idle session, one provider-failure run is driven to its real
+  // failed state, then one slow run is started and intentionally left
+  // running. The states are derived by the workbench itself, never invented
+  // fixture-side rows.
+  let runsSeedPhase = 0;
+  let runsSeedAt = 0;
+  const seedRuns = async () => {
+    if (!String(process.env.NOMO_FIXTURE_RUNS_SEED || '')) return;
+    const view = app.allViews().at(-1);
+    if (!view) return;
+    const now = Date.now();
+    try {
+      if (runsSeedPhase === 0 && view.status === 'idle' && view.events.some((event) => String(event.text || '').includes('hello fixture'))) {
+        app.send(view.id, 'FAILURE please');
+        runsSeedPhase = 1;
+        runsSeedAt = now;
+        return;
+      }
+      if (runsSeedPhase === 1 && view.status !== 'running' && now - runsSeedAt > 2500) {
+        app.send(view.id, 'SLOWRUN now');
+        runsSeedPhase = 2;
+        runsSeedAt = now;
+      }
+    } catch {
+      // A send can race the run lifecycle; the next probe tick retries the
+      // same phase rather than fabricating a state the workbench did not reach.
+    }
+  };
   const write = async () => {
     try {
       const views = app.allViews();
@@ -401,6 +431,27 @@ const appendEventProbe = (app) => {
           };
         } catch {}
       }
+      // Runs truth as the workbench itself derives it: the exact input the
+      // transport server aggregates into the wire runs panel. The probe is a
+      // readback, never a fabricated replacement for the workbench state.
+      let runs = [];
+      try {
+        runs = app.runs().map((row) => ({
+          runId: row.runId,
+          sessionId: row.sessionId,
+          model: row.model,
+          provider: row.provider === undefined ? null : row.provider,
+          status: row.status,
+          state: row.state,
+          progress: row.progress,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt === undefined ? null : row.updatedAt,
+          durationMs: row.durationMs,
+          steps: row.steps,
+          reconcileRequired: row.reconcileRequired,
+        }));
+      } catch {}
+
       // Documents truth: the workspace operations and files exactly as the
       // workbench holds them, including before/after so the driver can assert
       // the wire diff previews against the real mutation content.
@@ -424,12 +475,12 @@ const appendEventProbe = (app) => {
         } catch {}
       }
       const tmp = statePath + '.' + process.pid + '.tmp';
-      globalThis.__fsProbe.writeFileSync(tmp, JSON.stringify({ usage, sessions: rows, ledger, documents }));
+      globalThis.__fsProbe.writeFileSync(tmp, JSON.stringify({ usage, sessions: rows, ledger, documents, runs }));
       globalThis.__fsProbe.renameSync(tmp, statePath);
     } catch {}
   };
   write();
-  setInterval(() => { seedLedger().catch(() => {}); write().catch(() => {}); }, 150).unref();
+  setInterval(() => { seedLedger().catch(() => {}); seedRuns().catch(() => {}); write().catch(() => {}); }, 150).unref();
 };
 const realConstructor = WorkbenchClass.prototype.constructor;
 // Hook the constructor through a wrapping class replacement is fragile;

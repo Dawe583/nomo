@@ -6379,3 +6379,261 @@ fn frame_width_matches_scroll_width_at_minimap_terminals() {
     // is the single source.
     assert_eq!(crate::render::transcript_width(72), 67);
 }
+
+// ---------------------------------------------------------------------------
+// Runs panel
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{WireRunRow, WireRunsPanel};
+use crate::slash::{run_state_glyph, runs_panel_lines};
+
+fn run_row(
+    run_id: &str,
+    state: &str,
+    progress: Option<f64>,
+    duration: Option<f64>,
+    reconcile: bool,
+) -> WireRunRow {
+    WireRunRow {
+        run_id: run_id.to_string(),
+        session_id: "sess-1".to_string(),
+        model: "fixture-model".to_string(),
+        provider: Some("fixture".to_string()),
+        status: state.to_string(),
+        state: state.to_string(),
+        progress,
+        created_at: "2026-01-01T10:00:00Z".to_string(),
+        updated_at: Some("2026-01-01T10:00:30Z".to_string()),
+        duration_ms: duration,
+        steps: 2,
+        reconcile_required: reconcile,
+    }
+}
+
+fn direct_runs_state(panel: Option<WireRunsPanel>) -> ClientState {
+    let mut state = fixture_state();
+    state.runs_panel = panel;
+    state
+}
+
+#[test]
+fn runs_wire_parsing_full_panel() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"runs":{"total":3,"shown":2,"rows":[{"runId":"r-1","sessionId":"sess-1","model":"fixture-model","provider":"fixture","status":"running","state":"running","progress":0.5,"createdAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T10:00:30Z","durationMs":1200.0,"steps":2,"reconcileRequired":false},{"runId":"r-0","sessionId":"sess-1","model":"fixture-model","status":"failed","state":"failed","progress":null,"createdAt":"2026-01-01T09:00:00Z","durationMs":null,"steps":0,"reconcileRequired":true}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.runs_panel.as_ref().expect("runs panel parsed");
+    assert_eq!(panel.total, 3);
+    assert_eq!(panel.shown, 2);
+    assert_eq!(panel.rows.len(), 2);
+    let running = &panel.rows[0];
+    assert_eq!(running.run_id, "r-1");
+    assert_eq!(running.state, "running");
+    assert_eq!(running.progress, Some(0.5));
+    assert_eq!(running.duration_ms, Some(1200.0));
+    assert!(!running.reconcile_required);
+    let failed = &panel.rows[1];
+    assert_eq!(
+        failed.progress, None,
+        "null progress stays absent, never zero"
+    );
+    assert_eq!(
+        failed.duration_ms, None,
+        "null duration stays absent, never zero"
+    );
+    assert!(failed.reconcile_required);
+    assert_eq!(failed.provider, None, "absent provider stays absent");
+    // absence discipline: a snapshot without the runs field clears the surface
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(
+        state.runs_panel.is_none(),
+        "absent wire field clears the surface honestly"
+    );
+}
+
+#[test]
+fn runs_absent_states_are_honest() {
+    let state = fixture_state();
+    let lines = runs_panel_lines(&state, false);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No runs surface on the wire.")),
+        "{:?}",
+        lines
+    );
+    let empty = direct_runs_state(Some(WireRunsPanel {
+        rows: vec![],
+        total: 0,
+        shown: 0,
+    }));
+    let lines = runs_panel_lines(&empty, false);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No runs reported yet.")),
+        "{:?}",
+        lines
+    );
+    for lines in [
+        runs_panel_lines(&state, false),
+        runs_panel_lines(&empty, false),
+    ] {
+        assert!(
+            !lines.iter().any(|line| line.contains("0 runs ·")),
+            "absence never flattens to a zero count: {:?}",
+            lines
+        );
+    }
+}
+
+#[test]
+fn runs_panel_rows_render_state_progress_duration_honestly() {
+    let state = direct_runs_state(Some(WireRunsPanel {
+        total: 3,
+        shown: 2,
+        rows: vec![
+            run_row("r-1", "running", Some(0.5), Some(1200.0), false),
+            run_row("r-0", "failed", None, None, true),
+        ],
+    }));
+    let lines = runs_panel_lines(&state, false);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("showing 2 of 3 runs")),
+        "bounded surface carries the honest total: {:?}",
+        lines
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("RECONCILE REQUIRED on 1 run")),
+        "reconcile count is prominent in the header: {:?}",
+        lines
+    );
+    let running_row = lines
+        .iter()
+        .find(|line| line.contains("running"))
+        .expect("running row");
+    assert!(
+        running_row.contains("50%"),
+        "measured progress renders: {running_row}"
+    );
+    assert!(
+        running_row.contains("1.2s"),
+        "measured duration renders: {running_row}"
+    );
+    let failed_row = lines
+        .iter()
+        .find(|line| line.contains("failed"))
+        .expect("failed row");
+    assert!(
+        failed_row.contains("RECONCILE"),
+        "the flag rides the row: {failed_row}"
+    );
+    assert!(
+        !failed_row.contains('0') || !failed_row.contains("0%"),
+        "unmeasured progress never prints as zero: {failed_row}"
+    );
+    assert!(
+        !failed_row.contains("0ms"),
+        "unmeasured duration never prints as zero: {failed_row}"
+    );
+}
+
+#[test]
+fn run_state_glyphs_degrade_and_unknown_never_completes() {
+    // unicode preset distinctness
+    let states = [
+        "running",
+        "awaiting-approval",
+        "paused",
+        "idle",
+        "stopping",
+        "stopped",
+        "failed",
+        "unknown",
+    ];
+    let unicode: Vec<char> = states.iter().map(|s| run_state_glyph(s, false)).collect();
+    for (index, glyph) in unicode.iter().enumerate() {
+        for other in unicode.iter().skip(index + 1) {
+            assert_ne!(glyph, other, "unicode glyphs must be distinct per state");
+        }
+    }
+    // ascii preset renders without panic and keeps failed/unknown apart
+    assert_ne!(
+        run_state_glyph("failed", true),
+        run_state_glyph("unknown", true)
+    );
+    // an unrecognized wire state renders through the unknown glyph in both
+    // presets, never a completed-looking one
+    for ascii in [false, true] {
+        assert_eq!(
+            run_state_glyph("garbled-state", ascii),
+            run_state_glyph("unknown", ascii)
+        );
+        assert_ne!(
+            run_state_glyph("garbled-state", ascii),
+            run_state_glyph("idle", ascii)
+        );
+    }
+}
+
+#[test]
+fn runs_unknown_wire_state_renders_as_unknown() {
+    let mut row = run_row("r-x", "paused", None, None, false);
+    row.state = "teleported".to_string();
+    let state = direct_runs_state(Some(WireRunsPanel {
+        total: 1,
+        shown: 1,
+        rows: vec![row],
+    }));
+    let lines = runs_panel_lines(&state, false);
+    let rendered = lines
+        .iter()
+        .find(|line| line.contains("unknown ("))
+        .expect("row renders");
+    assert!(
+        rendered.contains("unknown ("),
+        "an unrecognized state never renders as a completed-looking state: {rendered}"
+    );
+}
+
+#[test]
+fn runs_panel_scroll_clamps_inside_overlay() {
+    let rows: Vec<WireRunRow> = (0..60)
+        .map(|index| run_row(&format!("r-{index}"), "idle", None, None, false))
+        .collect();
+    let state = direct_runs_state(Some(WireRunsPanel {
+        total: 60,
+        shown: 60,
+        rows,
+    }));
+    let content = runs_panel_lines(&state, false);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut frame_rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_runs_panel(
+        &mut frame_rows,
+        90,
+        24,
+        &content,
+        usize::MAX,
+        &UNICODE_SYMBOLS,
+    );
+    let text: String = frame_rows
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!text.is_empty(), "panel renders without panic");
+    // scroll usize::MAX clamps to the tail: the newest row must be visible
+    assert!(
+        text.contains("r-59"),
+        "clamped scroll lands on the tail rows: {:?}",
+        text.chars().take(300).collect::<String>()
+    );
+}

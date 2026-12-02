@@ -1296,6 +1296,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "o", action: "session picker panel" },
     KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
         KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
+    KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states (R or Esc closes)" },
     KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
@@ -2830,6 +2831,19 @@ pub fn overlay_documents_panel(
 /// Ledger panel overlay: identical chrome to the usage overlay because both
 /// are scrollable evidence tables. `scroll` is clamped inside.
 pub fn overlay_ledger_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Runs panel overlay: identical chrome to the usage overlay, the runs
+/// surface is a scrollable evidence table too.
+pub fn overlay_runs_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,

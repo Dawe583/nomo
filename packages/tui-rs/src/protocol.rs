@@ -292,6 +292,56 @@ pub struct WireSettingsPanel {
     pub text: Vec<WireSettingsTextRow>,
 }
 
+/// The protocol run states exactly as the wire type enumerates them. A
+/// state outside this list renders as unknown in the panel, never as a
+/// completed-looking state.
+pub const KNOWN_RUN_STATES: [&str; 8] = [
+    "idle",
+    "running",
+    "awaiting-approval",
+    "stopping",
+    "stopped",
+    "failed",
+    "unknown",
+    "paused",
+];
+
+/// One run row as the wire carries it: identity, model, derived state and
+/// measured facts. progress and duration_ms are absent-or-null on the wire
+/// when unmeasured; serde sees explicit null through Option either way,
+/// but the honest reading lives in the panel: None means unmeasured,
+/// never zero.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRunRow {
+    pub run_id: String,
+    pub session_id: String,
+    pub model: String,
+    pub provider: Option<String>,
+    pub status: String,
+    pub state: String,
+    pub progress: Option<f64>,
+    pub created_at: String,
+    pub updated_at: Option<String>,
+    pub duration_ms: Option<f64>,
+    pub steps: u64,
+    pub reconcile_required: bool,
+}
+
+/// The operator runs surface: workspace-scoped run rows, newest first,
+/// bounded server-side with the honest total carried so the panel can
+/// print "showing N of total". Workspace-scoped like the ledger panel:
+/// runs outlive any one session.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireRunsPanel {
+    pub rows: Vec<WireRunRow>,
+    pub total: u64,
+    pub shown: u64,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -329,6 +379,12 @@ pub struct WireSnapshot {
     /// one, never fabricated rows.
     #[serde(rename = "settings")]
     pub settings: Option<WireSettingsPanel>,
+    /// Workspace-scoped runs surface. Workspace-scoped like the ledger
+    /// chains: runs outlive any one session, so a session switch is not a
+    /// reason to drop them. Absent when the server cannot report runs,
+    /// never fabricated rows.
+    #[serde(rename = "runs")]
+    pub runs: Option<WireRunsPanel>,
 }
 
 /// The undo-preview answer as the wire carries it: one operation's

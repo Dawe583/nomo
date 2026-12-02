@@ -10409,3 +10409,19 @@ Both spawned agents (clipboard wave implementation, rust client defect review) d
 Cosmetic findings (panel CJK alignment inside re-fitted padding, documents filter scroll-follow off-by-one) documented as known limits in the crate header, P3.
 
 cargo 229/229, fmt clean. PTY battery verdict pending in the verify worktree at time of writing.
+
+## 2026-12-02 r34 runs wire surface (omp session)
+
+Implemented the runs surface end to end as the r34 wave mirror of the usage and ledger waves. The wire now carries `runs` as a workspace-scoped `TuiRunsPanel`: newest-first rows derived from `workbench.runs()`, bounded at the newest 50 with the honest total, RunState union verbatim, `progress` and `durationMs` null when unmeasured, and `reconcileRequired` explicit. A workbench without a `runs` read sends no field at all, never fabricated rows. The Rust client decodes the surface into workspace-scoped state, adds `/runs`, and binds `R` (shift-r) after checking the keymap; the panel prints state glyphs, model, progress or absence, duration or absence, and a prominent reconcile flag. j/k plus arrows/page keys scroll inside the panel, Esc or R closes it.
+
+One real integration defect was caught by the transport gate: because run rows change on every streamed transcript event, the naive republish discipline emitted a full snapshot per token and starved the incremental transcript channel. The projection now stabilizes in-progress rows honestly: for nonterminal states, final update time and duration are unmeasured (absent/null), while terminal rows carry the workbench truth exactly. This preserves both the brief's republish discipline and the streaming protocol.
+
+Verification, authoritative in `/tmp/nomo-verify` because the main tree is mid-surgery by pi:
+
+- `cd /tmp/nomo-verify/packages/tui-rs && cargo test --offline`: exit 0, `235 passed; 0 failed`.
+- `cd /tmp/nomo-verify && node --test packages/workbench/src/tui-transport-server.test.ts`: exit 0, 64 pass marks, 0 fail marks; all three new r34 tests pass.
+- `cd /tmp/nomo-verify && pnpm exec tsc -p packages/workbench/tsconfig.json`: exit 0, 0 TypeScript errors.
+- `cd /tmp/nomo-verify/packages/tui-rs && cargo build --offline`: exit 0.
+- `cd /tmp/nomo-verify && python3 scripts/rust-tui-pty/r34_verify.py`: exit 0, 16/16 PASS lines. The fixture drives genuine states through real prompts: one provider-failure run becomes failed, one slow run remains running. The panel opens through R and `/runs`, shows both states, the model, the reconcile column, no fabricated `0%`, closes through Esc, exits through q with code 0, and restores the alternate screen.
+
+Main-tree limits, external to the wave: `node --test` in the main checkout is 0 pass / 64 unique failing tests because pi's uncommitted surgery removed `Workbench.subscribe`/`ledgerStatus`; `pnpm exec tsc -p packages/workbench/tsconfig.json` there has 278 pre-existing errors, identical before and after the r34 files; `pnpm exec tsc -p packages/cli/tsconfig.json` exits 2 with 162 errors, none referencing r34 files; the main-tree PTY stops before client input with `Unknown TUI option: --frontend`, also pi's mid-surgery CLI state. These are exactly why the established verify-worktree gates were used. Graph node `r34-runs-wire-surface` appended with dependsOn `r33-clipboard-copy-surface`.

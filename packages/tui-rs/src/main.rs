@@ -20,6 +20,11 @@
 //!                   the wire usage surface; absent metrics print n/a and
 //!                   unmeasured totals say so, never fabricated zeros; panel
 //!                   state resets when the session changes
+//!   R               runs panel, workspace-scoped run states with the
+//!                   deriveRunState glyph per row, unmeasured progress or
+//!                   duration honestly absent, never zero; reconcile-required
+//!                   rows are flagged prominently because their outcome was
+//!                   never confirmed. R or Esc closes; j/k scroll inside
 //!   l               ledger evidence panel, workspace chains with
 //!                   verification-output counts and bounded record rows;
 //!                   workspace-scoped, so it survives session switches
@@ -74,6 +79,7 @@
 //!   /chat         close every panel         /help       open help
 //!   /status       status detail overlay     /cost /usage  usage overlay
 //!   /ledger       ledger evidence overlay (same surface as the l key)
+//!   /runs         runs overlay (same surface as the R key)
 //!   /documents    documents overlay (same surface as the D key)
 //!   /undo         documents overlay plus guidance, select an operation
 //!                 with j/k, then u for its undo preview
@@ -574,6 +580,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
     // closes.
     let mut ledger_panel_scroll: Option<usize> = None;
+    // The runs panel is workspace-scoped like the ledger panel: runs
+    // outlive any one session, so a session switch neither closes the
+    // panel nor resets its scroll. `R` opens, Esc or `R` closes.
+    let mut runs_panel_scroll: Option<usize> = None;
     // The documents panel is session-scoped like usage: documents belong to
     // the session workspace, so a session change closes and resets it.
     // `D` opens (lowercase d is the approval-deny binding), Esc or `D` closes.
@@ -1069,6 +1079,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
                 || ledger_panel_scroll.is_some()
+                || runs_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
                 || settings_panel_scroll.is_some()
                 || palette_panel.is_some()
@@ -1230,6 +1241,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &content,
                     ledger_at,
+                    &symbols,
+                );
+            }
+            if let Some(runs_at) = runs_panel_scroll {
+                let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
+                let content = slash::runs_panel_lines(&app, ascii);
+                render::overlay_runs_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    runs_at,
                     &symbols,
                 );
             }
@@ -2217,6 +2240,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                if let Some(at) = runs_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('R') => runs_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
+                            let rows = slash::runs_panel_lines(&app, ascii).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
+                            let rows = slash::runs_panel_lines(&app, ascii).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if let Some(at) = ledger_panel_scroll.as_mut() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
@@ -2746,12 +2793,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         project_panel_open = false;
                                         ledger_panel_scroll = Some(0);
                                     }
+                                    SlashAction::OpenRuns => {
+                                        // Workspace-scoped run states: the
+                                        // wire rows are the only derived
+                                        // truth; honest absence wording
+                                        // lives inside the panel itself.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        runs_panel_scroll = Some(0);
+                                    }
                                     SlashAction::OpenDocuments => {
                                         picker = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
                                         model_picker = None;
@@ -2767,6 +2831,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
                                         model_picker = None;
@@ -2783,6 +2848,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
                                         documents_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
@@ -3747,6 +3813,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         detail_panel = None;
                         project_panel_open = false;
                         model_picker = None;
+                        runs_panel_scroll = None;
                         ledger_panel_scroll = Some(0);
                         redraw = true;
                     }
@@ -3765,6 +3832,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         detail_panel = None;
                         project_panel_open = false;
                         model_picker = None;
+                        runs_panel_scroll = None;
                         documents_panel_scroll = Some(0);
                         redraw = true;
                     }
@@ -3782,7 +3850,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         detail_panel = None;
                         project_panel_open = false;
                         model_picker = None;
+                        runs_panel_scroll = None;
                         settings_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('R') => {
+                        // Runs surface: workspace-scoped run states exactly
+                        // as the server derives them. Uppercase like D/S
+                        // because lowercase r types a decision reason in
+                        // the approvals flow; honest absence wording lives
+                        // inside the panel itself.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        runs_panel_scroll = Some(0);
                         redraw = true;
                     }
                     KeyCode::Char('?') => {

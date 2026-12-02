@@ -54,6 +54,7 @@ const RUST_PALETTE = [
   ["cost", "Token usage and cost"],
   ["usage", "Model usage"],
   ["ledger", "Ledger chain evidence"],
+  ["runs", "Run states and reconciliation"],
   ["documents", "Workspace documents and operations"],
   ["settings", "Harness settings"],
   ["undo", "Undo a workspace operation"],

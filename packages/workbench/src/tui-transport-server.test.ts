@@ -3960,3 +3960,163 @@ test("concurrent same-key mismatched recovery applies: the second rejects, one e
   );
   assert.equal(state.applies, 1, "only the first apply ever executed");
 });
+
+// --- r34: runs wire surface ------------------------------------------------
+
+test("a snapshot carries the runs panel rows matching the workbench runs() truth", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("runs seed answer");
+  });
+  const session = await fixture.app.start("seed a run row", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const first = peer.envelopes[0]!;
+  assert.equal(first.event.type, "snapshot");
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.runs;
+  assert.ok(panel, "the runs panel rides the snapshot");
+  assert.ok(panel.rows.length >= 1, "at least one run row rides the wire");
+  assert.equal(panel.total, panel.rows.length, "small fixtures are unbounded");
+  assert.equal(panel.shown, panel.rows.length);
+
+  // Rows match the workbench's own runs() truth exactly: identity, model,
+  // derived state and measured facts agree field by field.
+  const truth = fixture.app.runs();
+  assert.ok(truth.length >= 1, "the workbench reports runs");
+  assert.equal(panel.total, truth.length, "the total is the workbench truth");
+  const row = panel.rows.find((candidate) => candidate.sessionId === session.id);
+  assert.ok(row, "the session run row rides the wire");
+  const truthRow = truth.find((candidate) => candidate.runId === row!.runId);
+  assert.ok(truthRow, "the wire row exists in the workbench truth");
+  assert.equal(row!.runId, truthRow!.runId);
+  assert.equal(row!.sessionId, truthRow!.sessionId);
+  assert.equal(row!.model, truthRow!.model);
+  assert.equal(row!.status, truthRow!.status);
+  assert.equal(row!.state, truthRow!.state, "the RunState union rides verbatim");
+  assert.equal(row!.progress, truthRow!.progress, "unmeasured stays null, never zero");
+  assert.equal(row!.durationMs, truthRow!.durationMs, "unmeasured duration stays null");
+  assert.equal(row!.steps, truthRow!.steps);
+  assert.equal(row!.reconcileRequired, truthRow!.reconcileRequired);
+  assert.equal(row!.createdAt, truthRow!.createdAt);
+
+  // A new prompt mid-connection grows the surface: the republish discipline
+  // carries the change through a fresh full snapshot, not a granular event.
+  const before = eventsOf(peer.envelopes, "snapshot").length;
+  fixture.app.send(session.id, "second prompt grows the runs surface");
+  await fixture.app.settled();
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          (envelope.event.snapshot.runs?.total ?? 0) > truth.length,
+      ),
+    "a republished snapshot carrying the grown runs surface",
+  );
+  assert.ok(
+    eventsOf(peer.envelopes, "snapshot").length > before,
+    "the growth reached the client through a new snapshot",
+  );
+});
+
+test("a workbench without a runs read sends no runs field rather than fabricated rows", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("no runs here");
+  });
+  await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+
+  // The structural type makes the runs read optional: this wrapper drops
+  // it, modelling a workbench that cannot report run state at all.
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.runs,
+    undefined,
+    "absent means no access, never fabricated rows",
+  );
+});
+
+test("the runs panel bounds rows at fifty with the honest total carried", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("bounded runs answer");
+  });
+  await fixture.app.start("one session", "fixture");
+  await fixture.app.settled();
+
+  // Structural wrapper: 55 fabricated-but-explicit rows through the real
+  // wire path. This pins the bounding discipline, not the derivation, the
+  // derivation is pinned against the workbench truth in the rows test.
+  const rows = Array.from({ length: 55 }, (_, index) => ({
+    id: `run-${index}`,
+    runId: `run-${index}`,
+    sessionId: "sess-1",
+    model: "fixture",
+    provider: "fixture",
+    status: "idle",
+    state: "idle",
+    progress: null,
+    createdAt: new Date(1700000000000 + index * 1000).toISOString(),
+    updatedAt: undefined,
+    durationMs: null,
+    steps: 0,
+    legacy: false,
+    reconcileRequired: false,
+  }));
+  const app = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+    runs: () => rows,
+  } as never;
+  const peer = connect(app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.runs!;
+  assert.ok(panel, "the runs panel rides the snapshot");
+  assert.equal(panel.total, 55, "the honest total rides");
+  assert.equal(panel.shown, 50, "the surface bounds at the newest fifty");
+  assert.equal(panel.rows.length, 50);
+  // newest first: the newest row by createdAt is the first wire row
+  assert.equal(panel.rows[0]!.runId, "run-54");
+  assert.equal(panel.rows[49]!.runId, "run-5");
+  assert.ok(
+    !panel.rows.some((row) => row.runId === "run-0"),
+    "the oldest rows drop first",
+  );
+});

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-01T00:00:00Z",
+  "updatedAt": "2026-12-02T00:00:00Z",
   "authority": [
     "docs/CONTEXT.md",
     "docs/DECISIONS.md",
@@ -8858,6 +8858,25 @@
         "r33_verify.py PASS 16/16: system ladder copies exact bytes, OSC52 fallback sequence bytes reach terminal output when OS clipboard hidden via PATH scrub, empty/draft/oversize notices verbatim, pbpaste restoration verified",
         "r28 extended: ctrl+q idle gate PASS (honest notice, no hidden submit) mirroring TS workbench.running() gate",
         "review defect wave folded in: transcript width unified with scroll math, fit_rich span remap panic fixed, UTF-16 unit caps replace byte counts, /rename case-insensitive extraction, edit-overwrite guard, seq-stable search matches"
+      ]
+    },
+    {
+      "id": "r34-runs-wire-surface",
+      "title": "Runs wire surface: workspace-scoped run rows from server projection to Rust panel",
+      "status": "done",
+      "owner": "RunsWireWave",
+      "dependsOn": [
+        "r33-clipboard-copy-surface"
+      ],
+      "acceptance": "TuiRunsPanel wire type and validation; bounded newest-first rows with honest total; blind-workbench absence; republish discipline without starving incremental transcript events; /runs slash command and R panel in the Rust client; fixture-seeded genuine failed+running states; PTY driver green; cargo, transport, worktree tsc gates green",
+      "evidence": [
+        "verify worktree cargo test --offline: 235 passed, 0 failed (includes runs wire decode, absent-state, glyph degradation, reconcile and scroll clamp tests)",
+        "verify worktree node --test packages/workbench/src/tui-transport-server.test.ts: 64 pass marks, 0 fail marks; all three new r34 tests pass",
+        "verify worktree pnpm exec tsc -p packages/workbench/tsconfig.json: exit 0, 0 error TS lines",
+        "verify worktree cargo build --offline: exit 0",
+        "verify worktree python3 scripts/rust-tui-pty/r34_verify.py: exit 0, 16/16 PASS lines including genuine running+failed fixture states, R and /runs open paths, honest absence of 0 percent, Esc close, clean q exit and alternate-screen restore",
+        "main-tree PTY is blocked by pi mid-surgery CLI state (Unknown TUI option: --frontend); authoritative PTY ran in /tmp/nomo-verify per established wave pattern",
+        "projection correction found by the transport gate: in-progress updatedAt/durationMs are stabilized as absent/null so run rows do not republish a full snapshot on every streamed token; terminal rows carry workbench truth exactly"
       ]
     }
   ]

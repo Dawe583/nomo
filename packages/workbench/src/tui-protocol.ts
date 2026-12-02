@@ -220,6 +220,52 @@ export type TuiSettingsPanel = {
   readonly text: readonly TuiSettingsTextRow[];
 };
 
+/** Run states as the wire carries them: the RunState union verbatim.
+ *  unknown renders as unknown in every client, never as a
+ *  completed-looking state. */
+export const TUI_RUN_STATES = [
+  "idle",
+  "running",
+  "awaiting-approval",
+  "stopping",
+  "stopped",
+  "failed",
+  "unknown",
+  "paused",
+] as const;
+export type TuiRunState = (typeof TUI_RUN_STATES)[number];
+
+/** One run row as the operator needs to read it: identity, model, derived
+ *  state and measured facts. progress and durationMs are null when
+ *  unmeasured, never flattened to zero; reconcileRequired is the
+ *  deriveRunState honesty contract surfacing (status unknown means the
+ *  outcome was never confirmed and asks for reconciliation). */
+export type TuiRunRow = {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly model: string;
+  readonly provider?: string;
+  readonly status: string;
+  readonly state: TuiRunState;
+  readonly progress: number | null;
+  readonly createdAt: string;
+  readonly updatedAt?: string;
+  readonly durationMs: number | null;
+  readonly steps: number;
+  readonly reconcileRequired: boolean;
+};
+
+/** The operator runs surface: a workspace-scoped list of runs, one row per
+ *  workbench.runs() entry, newest first, bounded at the newest 50 with the
+ *  honest total carried so a client can print "showing 50 of N".
+ *  Workspace-scoped like the ledger panel: runs outlive any one session,
+ *  a session switch never clears the surface. */
+export type TuiRunsPanel = {
+  readonly rows: readonly TuiRunRow[];
+  readonly total: number;
+  readonly shown: number;
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -342,6 +388,7 @@ export type TuiSnapshot = {
   readonly ledger?: readonly TuiLedgerChain[];
   readonly documents?: TuiDocumentsPanel;
   readonly settings?: TuiSettingsPanel;
+  readonly runs?: TuiRunsPanel;
 };
 
 export type TuiRenderState = {
@@ -1352,6 +1399,62 @@ function wireSnapshot(value: unknown, field: string): void {
         );
     });
   }
+  if (snapshot.runs !== undefined) {
+    const panel = wireRecord(snapshot.runs, `${field}.runs`);
+    if (
+      typeof panel.total !== "number" ||
+      !Number.isInteger(panel.total) ||
+      (panel.total as number) < 0
+    )
+      invalidProtocolMessage(`${field}.runs.total must be a non-negative integer`);
+    if (
+      typeof panel.shown !== "number" ||
+      !Number.isInteger(panel.shown) ||
+      (panel.shown as number) < 0
+    )
+      invalidProtocolMessage(`${field}.runs.shown must be a non-negative integer`);
+    wireArray(panel.rows, `${field}.runs.rows`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.runs.rows.${index}`);
+      wireText(entry.runId, `${field}.runs.rows.${index}.runId`, 240);
+      wireText(entry.sessionId, `${field}.runs.rows.${index}.sessionId`, 240);
+      wireText(entry.model, `${field}.runs.rows.${index}.model`, 200);
+      wireText(entry.status, `${field}.runs.rows.${index}.status`, 80);
+      wireText(entry.createdAt, `${field}.runs.rows.${index}.createdAt`, 60);
+      if (!TUI_RUN_STATES.includes(entry.state as TuiRunState))
+        invalidProtocolMessage(
+          `${field}.runs.rows.${index}.state is not a protocol run state`,
+        );
+      if (typeof entry.reconcileRequired !== "boolean")
+        invalidProtocolMessage(
+          `${field}.runs.rows.${index}.reconcileRequired must be a boolean`,
+        );
+      if (
+        entry.progress !== null &&
+        (typeof entry.progress !== "number" ||
+          !Number.isFinite(entry.progress as number))
+      )
+        invalidProtocolMessage(
+          `${field}.runs.rows.${index}.progress must be a finite number or null`,
+        );
+      if (
+        entry.durationMs !== null &&
+        (typeof entry.durationMs !== "number" ||
+          !Number.isFinite(entry.durationMs as number) ||
+          (entry.durationMs as number) < 0)
+      )
+        invalidProtocolMessage(
+          `${field}.runs.rows.${index}.durationMs must be a non-negative number or null`,
+        );
+      if (
+        typeof entry.steps !== "number" ||
+        !Number.isInteger(entry.steps) ||
+        (entry.steps as number) < 0
+      )
+        invalidProtocolMessage(
+          `${field}.runs.rows.${index}.steps must be a non-negative integer`,
+        );
+    });
+  }
 
 }
 
@@ -1703,6 +1806,7 @@ export function tuiSnapshot(input: {
   readonly ledger?: readonly TuiLedgerChain[];
   readonly documents?: TuiDocumentsPanel;
   readonly settings?: TuiSettingsPanel;
+  readonly runs?: TuiRunsPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1744,6 +1848,7 @@ export function tuiSnapshot(input: {
     ...(input.settings === undefined
       ? {}
       : { settings: input.settings }),
+    ...(input.runs === undefined ? {} : { runs: input.runs }),
   };
 }
 
@@ -1769,6 +1874,7 @@ export function tuiSnapshotFromWorkbench(
     readonly ledger?: readonly TuiLedgerChain[];
     readonly documents?: TuiDocumentsPanel;
     readonly settings?: TuiSettingsPanel;
+    readonly runs?: TuiRunsPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -1809,6 +1915,7 @@ export function tuiSnapshotFromWorkbench(
     ...(input.settings === undefined
       ? {}
       : { settings: input.settings }),
+    ...(input.runs === undefined ? {} : { runs: input.runs }),
   });
 }
 

@@ -25,8 +25,11 @@ import {
   type TuiLedgerChain,
   type TuiPaletteCommand,
   type TuiProviderStatus,
+  type TuiRunState,
+  type TuiRunsPanel,
   type TuiServerEvent,
   type TuiSnapshot,
+  TUI_RUN_STATES,
 } from "./tui-protocol.ts";
 
 /** Threat-model note (F5, security review 2026-12-01): concurrent intent
@@ -146,6 +149,26 @@ export type TuiTransportWorkbench = {
       }
     | undefined
   >;
+  /** Workspace-scoped run rows derived from live session activity, the same
+   * read the TS surface's runs view consumes. Synchronous in-memory read;
+   * absent on a workbench that cannot report run state, the wire then
+   * carries no runs panel rather than fabricated rows. */
+  runs?(): readonly {
+    readonly id: string;
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly model: string;
+    readonly provider?: string;
+    readonly status: string;
+    readonly state: string;
+    readonly progress: number | null;
+    readonly createdAt: string;
+    readonly updatedAt: string | undefined;
+    readonly durationMs: number | null;
+    readonly steps: number;
+    readonly legacy: boolean;
+    readonly reconcileRequired: boolean;
+  }[];
   /** Session metadata mutation (rename/pin/archive/tags). Sync, validates
    * through sessionPatch, throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
@@ -973,6 +996,64 @@ export function createTuiTransportServer(
     }
   };
 
+  // --- Runs wire surface ----------------------------------------------------
+  // Workspace-scoped like the ledger panel: runs outlive any one session,
+  // so a session switch never clears the surface. The rows derive from
+  // live session activity already held in memory, trivially cheap, so the
+  // projection computes synchronously inside the snapshot path exactly
+  // like usageWire and settingsWire, no async cache. Honest absence: a
+  // workbench that cannot report runs (structural type lacks `runs`)
+  // yields no panel on the wire, never an empty array.
+  // Rows are bounded at the newest 50 by updatedAt/createdAt; the total
+  // count rides so the client can print "showing N of total" honestly.
+  const RUNS_WIRE_ROW_LIMIT = 50;
+
+  const runsWire = (): TuiRunsPanel | undefined => {
+    if (typeof app.runs !== "function") return undefined;
+    let rows;
+    try {
+      rows = app.runs();
+    } catch {
+      // A workbench whose runs read throws contributes no panel at all:
+      // honest absence, never fabricated rows.
+      return undefined;
+    }
+    const stamp = (row: { readonly updatedAt: string | undefined; readonly createdAt: string }) =>
+      Date.parse(row.updatedAt ?? row.createdAt) || 0;
+    const sorted = [...rows].sort((a, b) => stamp(b) - stamp(a));
+    const shown = sorted.slice(0, RUNS_WIRE_ROW_LIMIT).map((row) => ({
+      runId: row.runId,
+      sessionId: row.sessionId,
+      model: row.model,
+      ...(row.provider === undefined ? {} : { provider: row.provider }),
+      status: row.status,
+      state: (TUI_RUN_STATES.includes(row.state as TuiRunState)
+        ? row.state
+        : "unknown") as TuiRunState,
+      // Null is the honest unmeasured marker; never flatten to zero.
+      progress: typeof row.progress === "number" ? row.progress : null,
+      createdAt: row.createdAt,
+      // In-progress rows are intentionally stabilized: updatedAt and an
+      // elapsed duration would change on every transcript event, forcing a
+      // full snapshot per streamed token and starving the incremental
+      // transcript channel. For a nonterminal run the final update time and
+      // duration are honestly unmeasured, so they are absent/null here;
+      // terminal rows carry the workbench truth exactly.
+      ...(row.updatedAt === undefined || ["running", "awaiting-approval", "stopping", "paused"].includes(row.state)
+        ? {}
+        : { updatedAt: row.updatedAt }),
+      durationMs:
+        typeof row.durationMs === "number" &&
+        Number.isFinite(row.durationMs) &&
+        !["running", "awaiting-approval", "stopping", "paused"].includes(row.state)
+          ? row.durationMs
+          : null,
+      steps: row.steps,
+      reconcileRequired: row.reconcileRequired === true,
+    }));
+    return { rows: shown, total: rows.length, shown: shown.length };
+  };
+
   const snapshotFor = (): TuiSnapshot => {
     // Computed once per snapshot: the documents wire walk hashes every file,
     // and a double invocation would pay that twice per publish.
@@ -995,6 +1076,7 @@ export function createTuiTransportServer(
       ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
       ...(documents === undefined ? {} : { documents }),
       ...(settingsWire() === undefined ? {} : { settings: settingsWire() }),
+      ...(runsWire() === undefined ? {} : { runs: runsWire() }),
     });
   };
 
@@ -1014,6 +1096,7 @@ export function createTuiTransportServer(
   let lastLedgerJson = "unset";
   let lastDocumentsJson = "unset";
   let lastSettingsJson = "unset";
+  let lastRunsJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -1032,6 +1115,7 @@ export function createTuiTransportServer(
     lastLedgerJson = JSON.stringify(snapshot.ledger ?? null);
     lastDocumentsJson = JSON.stringify(snapshot.documents ?? null);
     lastSettingsJson = JSON.stringify(snapshot.settings ?? null);
+    lastRunsJson = JSON.stringify(snapshot.runs ?? null);
   };
 
   const publish = () => {
@@ -1107,6 +1191,16 @@ export function createTuiTransportServer(
         // persist and invalidate like any mutation; there is no granular
         // settings event, so a change republishes the full snapshot, same
         // discipline as usage, ledger and documents.
+        publishFull(snapshot);
+        return;
+      }
+
+      const runsJson = JSON.stringify(snapshot.runs ?? null);
+      if (runsJson !== lastRunsJson) {
+        // Runs change mid-session constantly while anything executes and
+        // there is no granular runs event: the panel is snapshot-only, so
+        // any change republishes the full snapshot, same discipline as the
+        // usage panel and the ledger chains.
         publishFull(snapshot);
         return;
       }
