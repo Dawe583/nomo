@@ -10367,3 +10367,23 @@ Repaired the long-red repository gates one by one after the r18-r32 migration wa
 - ui-layout browser gate runs end to end on this machine for the first time (30/30 in 154s) after fixing the playwright headless-shell lookup path in cdp.mjs.
 
 Not fixable from this side: the harness/module-inventory/env-var failures are caused by the concurrent workbench surgery deleting Workbench methods mid-flight (recordHarnessReward, subscribe, ledgerStatus). They heal when that work lands. Ledger 144/144, proxy 111/111, sdk 20/20 confirmed green. graph-check 0/0/0.
+
+## 2026-12-02 migration parity proof complete (omp session)
+
+`final_battery.sh` PASS in a clean verification worktree at 06d7dc54: all 15
+PTY wave drivers (r18-r32) plus narrow terminal, cargo 209/209, transport
+server 61/61, graph-check 0/0/0, on the production chain. This is the
+migration's parity proof artifact: every wire surface holds together end to
+end at HEAD.
+
+The sweep caught one real regression the wave discipline missed: the dash
+purge's mechanical comma substitution glued punctuation onto the operation id
+token in the documents panel, breaking /rewind copy-verbatim end to end
+(fixed in 06d7dc54, r27 driver 23/23). Lesson recorded: byte-pinned strings
+whose consumers parse by whitespace are broken by punctuation transforms in
+ways no unit test catches; the PTY drivers are the contract.
+
+Infrastructure notes: the verification worktree recipe is in AGENTS.local.md
+(symlinked node_modules, cargo build in the fresh checkout, dist/web for
+browser gates). PTY drivers now preflight the rust binary with a named cause
+instead of dying with a misleading EIO (851397e7).

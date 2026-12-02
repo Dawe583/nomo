@@ -8792,7 +8792,10 @@
         "analyzed-not-implemented in the protocol boundary document.",
         "Remaining failures are owned by the concurrent workbench surgery",
         "(pi deletes subscribe/recordHarnessReward/ledgerStatus mid-flight):",
-        "harness-e2e x3, module-inventory, env-var truth, transport 61 fails."
+        "harness-e2e x3, module-inventory, env-var truth, transport 61 fails.",
+        "2026-12-02 FINAL PARITY PROOF: final_battery.sh PASS at 06d7dc54 - all 15",
+        "PTY wave drivers + narrow, cargo 209/209, transport 61/61, graph-check 0/0/0.",
+        "One regression found and fixed same day: r27 id token punctuation (06d7dc54)."
       ],
       "changedPaths": [
         "scripts/rust-tui-pty/r22b_eof_verify.py",
