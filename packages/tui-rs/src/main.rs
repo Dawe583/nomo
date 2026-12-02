@@ -666,8 +666,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut approvals_panel: Option<ApprovalsPanel> = None;
     let mut help_scroll: Option<usize> = None;
     let mut palette_panel: Option<PalettePanel> = None;
-    // Detail overlay content for /status and /cost|/usage: (title, rows).
-    let mut detail_panel: Option<(String, Vec<String>)> = None;
+    // Detail overlay content for /status, /cost|/usage, /find, /history,
+    // /keybindings, /theme, /discover and the queue surface: (title, rows,
+    // scroll offset). The scroll offset exists because /find results page
+    // exactly like the TS detail surface (PgUp/PgDn); every other consumer
+    // opens at zero.
+    let mut detail_panel: Option<(String, Vec<String>, usize)> = None;
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
     // scroll offset. Session-scoped content, but the overlay does not
@@ -878,7 +882,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut redraw = true;
     let mut exit_error: Option<String> = None;
     let mut server_gone = false;
-    let symbols = symbols_from_env();
+    // Symbols are mutable because /theme unicode|ascii switches the preset
+    // client-locally for the rest of the session; the environment value
+    // remains the launch default exactly like TS treats its own overrides.
+    let mut symbols = symbols_from_env();
     let color = std::env::var_os("NO_COLOR").is_none();
     let mut protocol_out = std::io::stdout();
     // Clipboard copy outcomes arrive here from detached copy threads: the
@@ -1429,7 +1436,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             let prompt = queued_prompt.take().expect("checked");
             let key = next_idempotency_key();
-            match prompt_submit_intent(&app.session_id, &prompt, &key) {
+            // The plan prefix applies at send time exactly like the direct
+            // submit path: the queue stores the raw draft (TS queues raw
+            // text and prefixes on dispatch, workspace.ts:8690).
+            let outgoing = if app.plan_mode {
+                format!("{}{}", slash::PLAN_PROMPT_PREFIX, prompt)
+            } else {
+                prompt.clone()
+            };
+            match prompt_submit_intent(&app.session_id, &outgoing, &key) {
                 line @ Some(_) => {
                     emit(&mut protocol_out, line)?;
                     notice = Some("queued prompt sent".to_string());
@@ -1644,13 +1659,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
-            if let Some((title, content)) = detail_panel.as_ref() {
+            if let Some((title, content, detail_scroll)) = detail_panel.as_ref() {
                 overlay_detail_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     title,
                     content,
+                    *detail_scroll,
                     &symbols,
                 );
             }
@@ -3475,9 +3491,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 // The detail overlay captures every key while it is open.
+                // Esc/Enter closes exactly like before; Up/Down/PgUp/PgDn
+                // scroll the content because /find pages exactly like the
+                // TS detail surface (its notice names the paging verbatim).
+                // Enter closing survives: the rust Enter-close predates this
+                // wave for the small informational panels, and dropping it
+                // would strand operators inside /status.
                 if detail_panel.is_some() {
-                    if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                    let page = body_budget_with_notice(size.1 as usize, notice.is_some()).max(4);
+                    let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
+                    if close {
                         detail_panel = None;
+                    } else if let Some((_, content, detail_scroll)) = detail_panel.as_mut() {
+                        match key.code {
+                            KeyCode::Up => *detail_scroll = detail_scroll.saturating_sub(1),
+                            KeyCode::Down => {
+                                *detail_scroll =
+                                    (*detail_scroll + 1).min(content.len().saturating_sub(1))
+                            }
+                            KeyCode::PageUp => {
+                                *detail_scroll = detail_scroll.saturating_sub(page)
+                            }
+                            KeyCode::PageDown => {
+                                *detail_scroll =
+                                    (*detail_scroll + page).min(content.len().saturating_sub(1))
+                            }
+                            _ => {}
+                        }
                     }
                     redraw = true;
                     continue;
@@ -3992,16 +4032,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             }
                                         } else {
                                             let key = next_idempotency_key();
+                                            // Plan mode prepends the TS
+                                            // verbatim prefix at send time
+                                            // exactly like workspace.ts:8690:
+                                            // the composer draft never carries
+                                            // it, and the transcript records
+                                            // the prompt as sent, prefix
+                                            // included, exactly like TS.
+                                            let outgoing = if app.plan_mode {
+                                                format!("{}{}", slash::PLAN_PROMPT_PREFIX, prompt)
+                                            } else {
+                                                prompt.clone()
+                                            };
                                             // The armed fresh-start flag routes
                                             // this prompt to session.create even
                                             // while a session is active.
                                             let line = if app.has_active_session()
                                                 && !fresh_start_armed
                                             {
-                                                prompt_submit_intent(&app.session_id, &prompt, &key)
+                                                prompt_submit_intent(&app.session_id, &outgoing, &key)
                                             } else {
                                                 session_create_intent(
-                                                    &prompt,
+                                                    &outgoing,
                                                     &key,
                                                     app.pending_model.as_deref(),
                                                     pending_project.as_deref(),
@@ -4113,6 +4165,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = Some((
                                             "status".to_string(),
                                             slash::status_lines(&app, queued_prompt.as_deref()),
+                                            0,
                                         ));
                                         browser = None;
                                         approvals_panel = None;
@@ -4137,6 +4190,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             detail_panel = Some((
                                                 "usage".to_string(),
                                                 slash::usage_lines(&app),
+                                                0,
                                             ));
                                             usage_panel_scroll = None;
                                         }
@@ -4155,6 +4209,151 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // the cycle; no collapse command.
                                         app.activity_mode = crate::state::ToolActivityMode::Expanded;
                                         notice = Some("Agent activity: expanded.".to_string());
+                                    }
+                                    SlashAction::SearchTranscript { query } => {
+                                        // TS workspace.ts:9463 exactly, plus
+                                        // the honesty line the trimmed wire
+                                        // window requires. The detail panel
+                                        // pages (PgUp/PgDn) exactly like the
+                                        // TS detail surface; the notice is
+                                        // the TS verbatim one.
+                                        detail_panel = Some((
+                                            format!("find: {query}"),
+                                            slash::search_result_lines(&app, &query),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                        notice = Some(slash::SEARCH_NOTICE.to_string());
+                                    }
+                                    SlashAction::ApproveHold { hold_id, reason } => {
+                                        // The same wire intent the a key
+                                        // emits, with the reason the slash
+                                        // form carries. TS routes through a
+                                        // confirmation overlay first; the rust
+                                        // client's EVERY approval decision
+                                        // surface (a/d keys, the panel, the
+                                        // reason composer) sends the intent
+                                        // directly, so the slash form follows
+                                        // the client's own discipline, the
+                                        // divergence is recorded in the wave
+                                        // decision log.
+                                        let line = approval_decide_intent(
+                                            &hold_id,
+                                            "approved",
+                                            APPROVAL_OPERATOR,
+                                            reason.as_deref(),
+                                        );
+                                        emit(&mut protocol_out, line)?;
+                                    }
+                                    SlashAction::DenyHold { hold_id, reason } => {
+                                        let line = approval_decide_intent(
+                                            &hold_id,
+                                            "denied",
+                                            APPROVAL_OPERATOR,
+                                            reason.as_deref(),
+                                        );
+                                        emit(&mut protocol_out, line)?;
+                                    }
+                                    SlashAction::OpenHistory => {
+                                        // TS editTarget parity exactly like
+                                        // /edit and /export document: the
+                                        // surviving documents-panel
+                                        // selection's path filters the
+                                        // listing, no selection means the
+                                        // whole workspace exactly like TS's
+                                        // empty documentPath.
+                                        let count = app
+                                            .documents_panel
+                                            .as_ref()
+                                            .map(|panel| panel.operations.len())
+                                            .unwrap_or(0);
+                                        let path = documents_selected.and_then(|selected| {
+                                            app.documents_panel
+                                                .as_ref()
+                                                .and_then(|panel| {
+                                                    panel
+                                                        .operations
+                                                        .get(selected.min(count.saturating_sub(1)))
+                                                })
+                                                .map(|operation| operation.path.clone())
+                                        });
+                                        detail_panel = Some((
+                                            "history".to_string(),
+                                            slash::history_lines(&app, path.as_deref()),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::OpenKeybindings { query } => {
+                                        detail_panel = Some((
+                                            "keybindings".to_string(),
+                                            slash::keybinding_lines(query.as_deref()),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::ThemeCommand { argument } => {
+                                        let current = if symbols.ascii { "ascii" } else { "unicode" };
+                                        match slash::theme_command(argument.as_deref(), current) {
+                                            slash::ThemeOutcome::Detail(rows) => {
+                                                detail_panel = Some((
+                                                    "theme".to_string(),
+                                                    rows,
+                                                    0,
+                                                ));
+                                                browser = None;
+                                                approvals_panel = None;
+                                                help_scroll = None;
+                                                usage_panel_scroll = None;
+                                                palette_panel = None;
+                                            }
+                                            slash::ThemeOutcome::Notice(text) => {
+                                                notice = Some(text)
+                                            }
+                                            slash::ThemeOutcome::Switch { preset, notice: note } => {
+                                                symbols = if preset == "ascii" {
+                                                    render::ASCII_SYMBOLS
+                                                } else {
+                                                    render::UNICODE_SYMBOLS
+                                                };
+                                                notice = Some(note);
+                                            }
+                                            slash::ThemeOutcome::Reset { notice: note } => {
+                                                symbols = symbols_from_env();
+                                                notice = Some(note);
+                                            }
+                                        }
+                                    }
+                                    SlashAction::EnterPlanMode => {
+                                        app.plan_mode = true;
+                                        notice = Some(slash::PLAN_MODE_NOTICE.to_string());
+                                    }
+                                    SlashAction::PetNotice => {
+                                        notice = Some(slash::PET_NOTICE.to_string());
+                                    }
+                                    SlashAction::OpenDiscover => {
+                                        detail_panel = Some((
+                                            "discover".to_string(),
+                                            slash::discover_lines(),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
                                     }
                                     SlashAction::OpenLedger => {
                                         // Workspace evidence surface: the wire
@@ -5122,6 +5321,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 "The queued prompt sends when the active run stops.".to_string(),
                                                 "Use /cancel to discard it.".to_string(),
                                             ],
+                                            0,
                                         ));
                                                 browser = None;
                                                 approvals_panel = None;
@@ -5137,6 +5337,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 String::new(),
                                                 "Submit while a run is active and the prompt queues.".to_string(),
                                             ],
+                                            0,
                                         ));
                                                 browser = None;
                                                 approvals_panel = None;
@@ -5656,6 +5857,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         redraw = true;
                     }
+                    // Alt+Shift+P toggles plan mode exactly like the TS
+                    // binding (KEYBINDING_ROWS session group). TS restores
+                    // the previous mode including accept; this client has
+                    // no accept mode at all, so the toggle restores normal,
+                    // and the notice is the TS normal-restore verbatim. The
+                    // arm must precede the bare 'P' project-offer arm
+                    // below: match arms test in order, and an unguarded
+                    // char arm would swallow the chord first. SHIFT is not
+                    // required in the guard: most terminals fold the shift
+                    // into the uppercase char and report ALT alone.
+                    KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::ALT) => {
+                        app.plan_mode = !app.plan_mode;
+                        notice = Some(
+                            if app.plan_mode {
+                                slash::PLAN_MODE_NOTICE
+                            } else {
+                                slash::NORMAL_MODE_NOTICE
+                            }
+                            .to_string(),
+                        );
+                        redraw = true;
+                    }
                     KeyCode::Char('P') => {
                         if app.project_offer.is_some() {
                             project_panel_open = true;
@@ -5687,7 +5910,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             detail_panel = None;
                             usage_panel_scroll = Some(0);
                         } else {
-                            detail_panel = Some(("usage".to_string(), slash::usage_lines(&app)));
+                            detail_panel = Some(("usage".to_string(), slash::usage_lines(&app), 0));
                             usage_panel_scroll = None;
                         }
                         redraw = true;

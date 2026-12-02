@@ -205,6 +205,12 @@ pub struct ClientState {
     /// rendering derives from it and every caller already threads state.
     /// Never on the wire, never persisted in this wave.
     pub activity_mode: ToolActivityMode,
+    /// Client-local plan mode (r43): prompts gain the TS verbatim prefix at
+    /// send time. Lives in state because the footer strip renders it and
+    /// every caller already threads state, exactly like activity_mode.
+    /// Accept mode is deliberately absent: TS has no consumer for it
+    /// (verified R46), so the mode is a boolean rather than an enum.
+    pub plan_mode: bool,
     pub palette_len: usize,
     /// Palette command metadata exactly as the wire carries it. May be
     /// empty, the palette panel then shows the honest empty state.

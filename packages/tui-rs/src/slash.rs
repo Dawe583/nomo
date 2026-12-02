@@ -145,6 +145,39 @@ pub enum SlashAction {
     /// /expand, sets the tool-activity mode to expanded exactly like TS
     /// (one direction only, no collapse command exists; Ctrl+O cycles).
     ExpandActivity,
+    /// /find TEXT, the transcript search detail: client-side filtering of
+    /// the retained transcript window exactly like TS workspace.ts:9463,
+    /// with the honesty line TS never prints when the wire transcript is
+    /// trimmed.
+    SearchTranscript { query: String },
+    /// /approve [ID] [REASON], approval decision through the same wire
+    /// intent the a key uses. Bare targets the first pending hold exactly
+    /// like the base-view a/d keys.
+    ApproveHold { hold_id: String, reason: Option<String> },
+    /// /deny [ID] [REASON], same shape as ApproveHold.
+    DenyHold { hold_id: String, reason: Option<String> },
+    /// /history, per-document operations listing over the r20 documents
+    /// wire panel, mirroring the TS output shape (JSON rows, sparse keys).
+    OpenHistory,
+    /// /keybindings [QUERY], the static binding inspector over the crate's
+    /// own binding table.
+    OpenKeybindings { query: Option<String> },
+    /// /theme [ARGS], client-local render settings. The rust render carries
+    /// exactly two compile-time symbol presets (unicode/ascii) and no color
+    /// theme machinery at all, so the honest scope is listing and switching
+    /// the symbol preset only; the raw argument text rides into the handler
+    /// which owns the refusal texts.
+    ThemeCommand { argument: Option<String> },
+    /// /plan, client-local plan mode: prompts gain the TS verbatim prefix
+    /// at send time. Accept mode is not implemented anywhere in rust (TS
+    /// has no consumer for it either, verified R46), the mode is a boolean.
+    EnterPlanMode,
+    /// /pet, the display decoration the rust render surface does not have
+    /// at all: one honest notice, never a fabricated toggle.
+    PetNotice,
+    /// /discover, the static command catalog browser derived from the
+    /// crate's own command table.
+    OpenDiscover,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -411,6 +444,111 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "todos" => SlashAction::OpenTodos,
         "expand" => SlashAction::ExpandActivity,
+        "find" => {
+            // TS workspace.ts:9463 exactly: bare /find throws the usage
+            // error, the query is everything after the command verbatim.
+            let query = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            if query.is_empty() {
+                SlashAction::Notice("/find text: search this conversation".to_string())
+            } else if !state.has_active_session() {
+                // TS: no session events means "Select a conversation."
+                SlashAction::Notice("Select a conversation.".to_string())
+            } else {
+                SlashAction::SearchTranscript {
+                    query: query.to_string(),
+                }
+            }
+        }
+        "approve" | "deny" => {
+            // TS workspace.ts:9875 exactly: first whitespace token is the
+            // hold id, the remainder joins back as the reason. Bare targets
+            // the first pending hold exactly like the base-view a/d keys
+            // (TS defaults to the selected row of its approvals tab; the
+            // rust client carries no approvals selection outside the panel,
+            // and its only other decision surface is first-pending).
+            let tokens: Vec<&str> = text.split_whitespace().skip(1).collect();
+            let (id, reason) = match tokens.first() {
+                None => (None, String::new()),
+                Some(first) => (Some((*first).to_string()), tokens[1..].join(" ")),
+            };
+            let pending = state.pending_approvals();
+            let hold: Option<&crate::protocol::WireApproval> = match &id {
+                Some(wanted) => pending
+                    .iter()
+                    .find(|approval| approval.hold_id == *wanted)
+                    .copied(),
+                None => pending.first().copied(),
+            };
+            let decision = canonical.as_str();
+            match hold {
+                // TS prepareApproval throws verbatim for an id that matches
+                // no active hold; bare-with-none-pending resolves undefined
+                // through the same lookup and throws the same sentence.
+                None => SlashAction::Notice(
+                    "Approval is no longer active. Refresh /approvals.".to_string(),
+                ),
+                Some(approval) => {
+                    let hold_id = approval.hold_id.clone();
+                    let reason = if reason.is_empty() { None } else { Some(reason) };
+                    if decision == "approve" {
+                        SlashAction::ApproveHold { hold_id, reason }
+                    } else {
+                        SlashAction::DenyHold { hold_id, reason }
+                    }
+                }
+            }
+        }
+        "history" => SlashAction::OpenHistory,
+        "keybindings" => {
+            let query = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            SlashAction::OpenKeybindings {
+                query: if query.is_empty() {
+                    None
+                } else {
+                    Some(query.to_string())
+                },
+            }
+        }
+        "theme" => {
+            let argument = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            SlashAction::ThemeCommand {
+                argument: if argument.is_empty() {
+                    None
+                } else {
+                    Some(argument.to_string())
+                },
+            }
+        }
+        "plan" => SlashAction::EnterPlanMode,
+        "pet" => SlashAction::PetNotice,
+        "discover" => SlashAction::OpenDiscover,
+        // TS refuses these verbatim from the same branch (workspace.ts:9269);
+        // the command word in the sentence is the one the operator typed,
+        // lowercased like TS's cmd.
+        "vim" | "terminal-setup" | "output-style" => SlashAction::Notice(format!(
+            "/{canonical} has no NOMO equivalent. Use /expand for tool output style."
+        )),
+        // Provider authentication and administration is TS-only by the R27
+        // administration boundary (docs/plans/2026-11-26-tui-protocol-boundary.md:
+        // the rust client is the operator surface, never the administration
+        // surface). The refusal names the boundary honestly instead of the
+        // generic "not available yet", because "yet" would be a lie: these
+        // are classified permanently out of scope.
+        "login" | "connect" | "logout" | "providers" => SlashAction::Notice(format!(
+            "/{canonical} is provider administration, TS-only by design (R27 administration boundary), use nomo tui (TypeScript) for it"
+        )),
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "diff" => SlashAction::OpenDiff,
@@ -3493,4 +3631,576 @@ fn session_timestamp_word(value: &str) -> String {
         Some(_) => format!("{} UTC", value.get(..16).unwrap_or(value).replace('T', " ")),
         None => "unknown".to_string(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// r43 client cleanup surfaces: transcript search, history JSON, keybindings,
+// theme, discover. All client-local derivations over state the client
+// already holds; nothing here crosses the wire.
+// ---------------------------------------------------------------------------
+
+/// One row of one transcript event exactly as the TS transcript() helper
+/// renders it (workspace.ts:11481): tool/error kinds carry the [hh:mm:ss]
+/// ROLE header line, every event contributes its text split by newline plus
+/// one trailing blank row. The rust client never retains message.delta rows
+/// as separate entries the way TS streams them, so the delta-accumulation
+/// branch of the TS helper has no input here; the exclusion predicate below
+/// already keeps delta rows out of the search either way.
+pub fn transcript_event_lines(
+    kind: &str,
+    text: &str,
+    at: &str,
+    rows: &mut Vec<String>,
+) {
+    if kind == "tool" || kind == "error" {
+        let clock = at.get(11..19).unwrap_or(at);
+        rows.push(format!(
+            "[{}] {}",
+            clock,
+            if kind == "tool" { "TOOL" } else { "ERROR" }
+        ));
+    }
+    for line in text.split('\n') {
+        rows.push(line.to_string());
+    }
+    rows.push(String::new());
+}
+
+/// Whether a transcript row joins the /find candidate set exactly like the
+/// TS filter (workspace.ts:9463): message.delta, run.status and usage kinds
+/// never match.
+pub fn find_candidate(wire_type: &str, kind: &str) -> bool {
+    wire_type != "message.delta" && wire_type != "run.status" && kind != "usage"
+}
+
+/// The /find detail rows. The filter is the TS verbatim case-insensitive
+/// substring over the retained window; the header rows are the TS verbatim
+/// "Search: {arg}" plus the count line. `has_more` is the server-reported
+/// truth that older rows exist beyond the retained window: TS silently
+/// searches its trimmed view, the rust client prints the honesty line the
+/// TS surface never carries (the brief's option b, strictly better than TS
+/// and small: full paging assembly rides the share flow's discipline and
+/// would make a read-only search wait on the network).
+pub fn search_result_lines(state: &ClientState, query: &str) -> Vec<String> {
+    let needle = query.to_lowercase();
+    let matches: Vec<&crate::state::TranscriptRow> = state
+        .transcript
+        .iter()
+        .filter(|row| find_candidate(&row.wire_type, &row.kind))
+        .filter(|row| row.text.to_lowercase().contains(&needle))
+        .collect();
+    let mut rows = vec![
+        format!("Search: {query}"),
+        format!("{} matching messages", matches.len()),
+    ];
+    if state.has_more {
+        rows.push(
+            "the server transcript is trimmed: this search covers the retained window, not the full history"
+                .to_string(),
+        );
+    }
+    rows.push(String::new());
+    for row in matches {
+        transcript_event_lines(&row.kind, &row.text, &row.at, &mut rows);
+    }
+    rows
+}
+
+/// The TS verbatim notice line the /find surface sets (workspace.ts:9479).
+pub const SEARCH_NOTICE: &str = "Search results / PgUp PgDn scroll / Esc close";
+
+/// One operation as sparse JSON rows exactly like the TS `json(o)` shape
+/// (JSON.stringify with two-space indent): absent optional keys never
+/// appear, so an operation without `undoes`, `diff` or `diffTruncated`
+/// serializes exactly the keys the wire carried. Key order follows the wire
+/// type declaration order, the same order TS stringifies its own rows in.
+pub fn operation_json_rows(operation: &crate::protocol::WireDocumentOperation) -> Vec<String> {
+    let mut value = serde_json::json!({
+        "id": operation.id,
+        "kind": operation.kind,
+        "path": operation.path,
+        "at": operation.at,
+        "digestShort": operation.digest_short,
+    });
+    if let Some(undoes) = &operation.undoes {
+        value["undoes"] = serde_json::Value::String(undoes.clone());
+    }
+    value["recoverable"] = serde_json::Value::String(operation.recoverable.clone());
+    if let Some(diff) = &operation.diff {
+        value["diff"] = serde_json::json!(diff);
+    }
+    if let Some(truncated) = operation.diff_truncated {
+        value["diffTruncated"] = serde_json::Value::Bool(truncated);
+    }
+    serde_json::to_string_pretty(&value)
+        .unwrap_or_else(|_| "{}".to_string())
+        .split('\n')
+        .map(|line| line.to_string())
+        .collect()
+}
+
+/// The /history detail rows over the r20 documents wire panel, mirroring
+/// the TS handler (workspace.ts:9860): operations filtered to the focused
+/// document path when one is selected, pretty-printed JSON per operation
+/// with one blank row between entries. `document_path` is the surviving
+/// documents-panel selection exactly like /edit and /export document read
+/// it. TS prints nothing for an empty projection; the rust honest surface
+/// never renders a blank panel, so an empty result names itself.
+pub fn history_lines(state: &ClientState, document_path: Option<&str>) -> Vec<String> {
+    if !state.has_active_session() {
+        return vec!["Select a document.".to_string()];
+    }
+    let Some(panel) = state.documents_panel.as_ref() else {
+        return vec![
+            "No documents surface on the wire.".to_string(),
+            "The listing appears once the server projects the session workspace.".to_string(),
+        ];
+    };
+    let mut rows = Vec::new();
+    let mut count = 0usize;
+    for operation in &panel.operations {
+        if let Some(path) = document_path {
+            if operation.path != path {
+                continue;
+            }
+        }
+        count += 1;
+        rows.extend(operation_json_rows(operation));
+        rows.push(String::new());
+    }
+    if count == 0 {
+        match document_path {
+            Some(path) => rows.push(format!("no operations recorded for {path}")),
+            None => rows.push("no workspace operations recorded".to_string()),
+        }
+    }
+    rows
+}
+
+/// One row of the /keybindings inspector. The single source is the crate's
+/// KEY_CATALOG in render.rs, the same table the help panel and the header
+/// hints already generate from: the panel DERIVES its rows from that table
+/// (never a hand-copied second listing), and only the TS-style group is
+/// attached here because the catalog groups by input context (global,
+/// composer, panels) while the TS inspector groups by task (send, input,
+/// navigate, review, session). Mapping is by context, deterministic, and
+/// total: a new catalog row with an unmapped context lands in "session"
+/// rather than vanishing.
+pub struct KeybindingRow {
+    pub keys: &'static str,
+    pub action: &'static str,
+    pub group: &'static str,
+}
+
+fn keybinding_group(context: &str, keys: &str, action: &str) -> &'static str {
+    // The TS grouping is by task, not by input surface. The catalog's own
+    // context is the primary signal; global rows group by what they do:
+    // sending actions (submit, send, queue) are "send", scrolling and
+    // panel opening are navigation or session by whether they move within
+    // content or switch surfaces. The mapping is deterministic and total:
+    // a row nobody classified lands in "session" rather than vanishing.
+    match context {
+        "composer" | "reason" => return "input",
+        "search" | "sessions" | "palette" | "documents" | "undo" | "help" => return "navigate",
+        "approvals" | "project" => return "review",
+        "models" => return "session",
+        _ => {}
+    }
+    let action_lower = action.to_lowercase();
+    if action_lower.starts_with("approve")
+        || action_lower.starts_with("deny")
+        || action_lower.contains("pending hold")
+    {
+        return "review";
+    }
+    if action_lower.contains("composer")
+        || action_lower.contains("slash commands")
+        || action_lower.contains("submit")
+    {
+        return "send";
+    }
+    if action_lower.contains("scroll")
+        || action_lower.contains("oldest")
+        || action_lower.contains("search the retained")
+        || keys.contains("wheel")
+    {
+        return "navigate";
+    }
+    "session"
+}
+
+/// Group order, icons and titles exactly like the TS /keybindings panel
+/// (workspace.ts:16408); unknown groups fall back in TS and never occur
+/// here because the mapping above is total.
+pub const KEYBINDING_GROUPS: &[(&str, &str, &str)] = &[
+    ("send", ">", "SENDING"),
+    ("input", "|", "EDITING"),
+    ("navigate", "±", "NAVIGATION"),
+    ("review", "◆", "REVIEW"),
+    ("session", "≡", "SESSION"),
+];
+
+/// The /keybindings panel rows. Shape mirrors the TS keybindingLines
+/// grouping discipline (group headings with icons, key column sized to
+/// content, count line) over rows derived from the crate's KEY_CATALOG.
+/// The TS footer names TS-only features; the rust footer honestly names
+/// what this client does not have, adjusted rather than copied.
+pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
+    let needle = query.unwrap_or("").trim().to_lowercase();
+    let derived: Vec<KeybindingRow> = crate::render::KEY_CATALOG
+        .iter()
+        .map(|entry| KeybindingRow {
+            keys: entry.keys,
+            action: entry.action,
+            group: keybinding_group(entry.context, entry.keys, entry.action),
+        })
+        .collect();
+    let matching: Vec<&KeybindingRow> = derived
+        .iter()
+        .filter(|row| {
+            needle.is_empty()
+                || row.keys.to_lowercase().contains(&needle)
+                || row.action.to_lowercase().contains(&needle)
+                || row.group.contains(needle.as_str())
+        })
+        .collect();
+    let mut rows = vec![
+        "KEYBINDINGS, derived from the crate's single key catalog".to_string(),
+        String::new(),
+        format!("{} of {} bindings", matching.len(), derived.len()),
+        String::new(),
+    ];
+    if matching.is_empty() {
+        rows.push(format!("No binding matches \"{}\".", query.unwrap_or("").trim()));
+        rows.push(String::new());
+        rows.push("/keybindings alone lists every binding.".to_string());
+        return rows;
+    }
+    let key_width = matching
+        .iter()
+        .map(|row| crate::render::visible_len(row.keys))
+        .max()
+        .unwrap_or(6)
+        .min(28);
+    for (group, icon, title) in KEYBINDING_GROUPS {
+        let group_rows: Vec<&&KeybindingRow> =
+            matching.iter().filter(|row| row.group == *group).collect();
+        if group_rows.is_empty() {
+            continue;
+        }
+        rows.push(format!("  {icon} {title}"));
+        for row in group_rows {
+            rows.push(format!(
+                "  {:<width$}  {}",
+                row.keys,
+                row.action,
+                width = key_width
+            ));
+        }
+        rows.push(String::new());
+    }
+    rows.push(
+        "No rust equivalent: mouse input beyond the scroll wheel, session tabs, background tasks, Vim editing, the pet."
+            .to_string(),
+    );
+    rows.push("/keybindings TEXT filters these bindings.".to_string());
+    rows
+}
+
+/// The rust client's command catalog, the single source the /discover panel
+/// groups. IDs carry the leading slash exactly like TS TUI_COMMANDS;
+/// commands the rust client implements. The summaries are the crate's own.
+/// A unit test pins every id here against interpret() so the table cannot
+/// drift from the dispatch.
+pub const COMMAND_ROWS: &[(&str, &str)] = &[
+    ("/new", "Arm a fresh start for the next prompt"),
+    ("/clear", "Arm a fresh start for the next prompt"),
+    ("/chat", "Return to chat"),
+    ("/bottom", "Follow latest messages"),
+    ("/find", "Search conversation text"),
+    ("/sessions", "Open conversation history"),
+    ("/resume", "Resume a conversation"),
+    ("/open", "Open a conversation by number or id"),
+    ("/runs", "Run states and progress"),
+    ("/rewind", "Plan recovery over operation ids"),
+    ("/recovery", "Read a recovery job status"),
+    ("/queue", "Inspect the queued prompt"),
+    ("/cancel", "Cancel the queued prompt"),
+    ("/documents", "Documents and operations"),
+    ("/context", "Session context surface"),
+    ("/ledger", "Signed workspace evidence chains"),
+    ("/approvals", "Pending decisions"),
+    ("/models", "Available models"),
+    ("/status", "Workspace status"),
+    ("/health", "Subsystem verdicts"),
+    ("/discover", "Commands grouped by the task you arrived with"),
+    ("/cost", "Token usage and cost"),
+    ("/usage", "Token usage and cost"),
+    ("/compact", "Review context compaction"),
+    ("/todos", "Checklist from agent output"),
+    ("/project", "Client-local project selection for new sessions"),
+    ("/projects", "Workspace projects"),
+    ("/agent", "Client-local agent selection for new sessions"),
+    ("/settings", "Harness settings, or /settings key value to write"),
+    ("/memory", "Workspace memory surface"),
+    ("/model", "Set the model for new sessions"),
+    ("/share", "Previewed redacted export of this conversation"),
+    ("/plan", "Switch to plan mode"),
+    ("/diff", "Outstanding document changes"),
+    ("/diff-next", "Next outstanding change"),
+    ("/theme", "Symbol preset for this session"),
+    ("/pet", "The pet display decoration (unimplemented here)"),
+    ("/keybindings", "Keyboard shortcut reference"),
+    ("/exit", "Quit"),
+    ("/quit", "Quit"),
+    ("/export", "Save ledger, chat or document"),
+    ("/verify", "Re-open the ledger evidence panel"),
+    ("/undo", "Preview Undo over the documents panel"),
+    ("/edit", "Open the document editor"),
+    ("/history", "Document operation history"),
+    ("/branch", "Create a branch"),
+    ("/retry", "Retry with confirmation"),
+    ("/tools", "Search tools and inspect schemas"),
+    ("/expand", "Expand tool output"),
+    ("/filter", "Filter panel rows"),
+    ("/policy", "Tool policies"),
+    ("/permissions", "Tool policies and approvals"),
+    ("/approve", "Approve a pending hold"),
+    ("/deny", "Deny a pending hold"),
+    ("/stop", "Stop the active run"),
+    ("/help", "Help"),
+    ("/rename", "Rename the active session"),
+    ("/archive", "Archive the active session"),
+    ("/vim", "Refused: no NOMO equivalent"),
+    ("/terminal-setup", "Refused: no NOMO equivalent"),
+    ("/output-style", "Refused: no NOMO equivalent"),
+    ("/login", "Refused: provider administration is TS-only"),
+    ("/connect", "Refused: provider administration is TS-only"),
+    ("/logout", "Refused: provider administration is TS-only"),
+    ("/providers", "Refused: provider administration is TS-only"),
+];
+
+/// Which task a command belongs to, mirroring the TS discoveryGroupFor
+/// derivation (workspace.ts:16529): an explicit override map first, then a
+/// prefix scan of the member table, never a hand-assigned column.
+fn discovery_group_for(id: &str) -> &'static str {
+    let name = id.trim_start_matches('/').split(' ').next().unwrap_or("");
+    for (command, group) in [
+        ("chat", "starting"),
+        ("plan", "writing"),
+        ("open", "reading"),
+        ("rename", "sharing"),
+    ] {
+        if name == command {
+            return group;
+        }
+    }
+    let members: &[(&str, &[&str])] = &[
+        ("starting", &["new", "resume", "sessions", "chat", "bottom", "clear"]),
+        ("reading", &["documents", "context", "ledger", "history", "runs", "find", "todos", "memory", "cost", "usage", "keybindings", "help", "diff"]),
+        ("writing", &["edit", "undo", "approve", "deny", "compact", "expand", "export", "filter", "archive"]),
+        ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify"]),
+        ("watching", &["status", "health", "policy", "permissions", "tools", "models", "settings", "discover"]),
+        ("sharing", &["projects", "project", "share"]),
+        ("configuring", &["model", "theme", "pet", "vim", "terminal-setup", "output-style", "login", "connect", "logout", "providers", "agent", "exit", "quit"]),
+    ];
+    for (group, prefixes) in members {
+        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+            return group;
+        }
+    }
+    "other"
+}
+
+const DISCOVERY_ORDER: &[&str] = &[
+    "starting",
+    "reading",
+    "writing",
+    "running",
+    "watching",
+    "sharing",
+    "configuring",
+    "other",
+];
+
+fn discovery_blurb(group: &str) -> &'static str {
+    match group {
+        "starting" => "Start a session and find your way",
+        "reading" => "Find and read what is already there",
+        "writing" => "Change files and record why",
+        "running" => "Run work and follow its progress",
+        "watching" => "Check health, holds and history",
+        "sharing" => "Bring other people and agents along",
+        "configuring" => "Tune keys, models and defaults",
+        _ => "More commands outside the main tasks",
+    }
+}
+
+fn discovery_icon(group: &str) -> &'static str {
+    match group {
+        "starting" => "▷",
+        "reading" => "≡",
+        "writing" => "+",
+        "running" => "↻",
+        "watching" => "◉",
+        "sharing" => "⇥",
+        "configuring" => "⌘",
+        _ => "?",
+    }
+}
+
+/// The rust client's deliberate absences, adjusted from the TS absent list
+/// rather than copied: every sentence names something THIS client does not
+/// have. The TS list lives in discover.ts; the rust render genuinely lacks
+/// mouse capture (deliberately, native selection survives), session tabs,
+/// the pet surface and the editor-integration keys beyond /edit.
+pub fn rust_absent_capabilities() -> Vec<String> {
+    vec![
+        "Background tasks have no equivalent here -- keep the session open while a run works instead of parking it in the background.".to_string(),
+        "Mouse input has no capture here -- terminal-native text selection stays available instead.".to_string(),
+        "Clipboard paste has no shortcut beyond the operating system's normal terminal paste; clipboard image attachments are unsupported.".to_string(),
+        "Live voice and speech input have no NOMO TUI backend here.".to_string(),
+        "Vim editing has no equivalent here -- /edit opens the managed document editor, or type directly at the prompt.".to_string(),
+        "The pet display decoration has no render surface here.".to_string(),
+        "Session tabs, the minimap and checkpoint browsing have no render surface here.".to_string(),
+    ]
+}
+
+/// The /discover panel rows: the command catalog grouped exactly like the
+/// TS discovery panel (group order, counts, blurbs) over the rust client's
+/// own command table, plus the deliberate-absence tail adjusted to what
+/// this client cannot do.
+pub fn discover_lines() -> Vec<String> {
+    let mut grouped: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+    for (id, summary) in COMMAND_ROWS {
+        let group = discovery_group_for(id);
+        match grouped.iter_mut().find(|(name, _)| name == &group) {
+            Some((_, rows)) => rows.push((*id, *summary)),
+            None => grouped.push((group, vec![(*id, *summary)])),
+        }
+    }
+    let mut rows = vec![
+        "Discovery".to_string(),
+        format!(
+            "{} commands in {} groups",
+            COMMAND_ROWS.len(),
+            grouped.len()
+        ),
+        String::new(),
+    ];
+    for group in DISCOVERY_ORDER {
+        let Some((_, commands)) = grouped.iter().find(|(name, _)| name == group) else {
+            continue;
+        };
+        rows.push(format!(
+            "{} {} ({} commands), {}",
+            discovery_icon(group),
+            group.to_uppercase(),
+            commands.len(),
+            discovery_blurb(group)
+        ));
+        for (id, summary) in commands {
+            rows.push(format!("  {:<18} {}", id, summary));
+        }
+        rows.push(String::new());
+    }
+    let absent = rust_absent_capabilities();
+    rows.push(format!(
+        "{} capabilities deliberately absent:",
+        absent.len()
+    ));
+    for line in absent {
+        rows.push(format!("  {line}"));
+    }
+    rows
+}
+
+/// The TS verbatim plan-mode prompt prefix (workspace.ts:8691), prepended
+/// at send time exactly like TS: the wire never sees an unprefixed plan
+/// prompt, and the prefix never becomes part of the composer draft.
+pub const PLAN_PROMPT_PREFIX: &str =
+    "Plan only. Describe the steps and the documents that would change. Do not request state changing tools yet.\n\n";
+
+/// The TS verbatim plan-mode notice (workspace.ts:4366).
+pub const PLAN_MODE_NOTICE: &str = "Plan mode. Prompts ask for a plan before any tool runs.";
+/// The TS verbatim restore notice when plan mode toggles off into normal
+/// (workspace.ts:4374, the accept branch never applies: accept mode does
+/// not exist in this client).
+pub const NORMAL_MODE_NOTICE: &str = "Normal mode restored. Every change and approval needs your key.";
+
+/// The /pet honest notice: the rust render has no pet surface at all, so
+/// the command names the absence instead of faking a toggle. Recorded as a
+/// divergence in the wave decision log.
+pub const PET_NOTICE: &str =
+    "the pet display decoration has no render surface in the rust client: /pet is unimplemented here, use nomo tui (TypeScript) for it";
+
+/// The /theme detail rows and switches, scoped to what the rust render
+/// actually has: two compile-time symbol presets (unicode/ascii) and NO
+/// color theme machinery. TS ships color themes plus ascii/unicode/nerd
+/// symbol presets with a live preview flow; the rust divergence is
+/// recorded in the wave decision log. `current` is the active preset word,
+/// `argument` the raw text after the command.
+/// Returns either detail rows (the informational forms) or a notice plus
+/// the preset the render should switch to.
+pub enum ThemeOutcome {
+    Detail(Vec<String>),
+    Notice(String),
+    Switch { preset: &'static str, notice: String },
+    Reset { notice: String },
+}
+
+pub fn theme_command(argument: Option<&str>, current: &str) -> ThemeOutcome {
+    let presets = ["unicode", "ascii"];
+    let Some(raw) = argument else {
+        let mut rows = vec![
+            format!("THEME: symbols {current}"),
+            String::new(),
+            "Usage: /theme <unicode|ascii> | list | reset".to_string(),
+            "The choice is client-local and holds for this session. NOMO_TUI_SYMBOLS sets the launch default.".to_string(),
+            String::new(),
+            "Symbol presets:".to_string(),
+        ];
+        for preset in presets {
+            rows.push(format!(
+                "  {} {}",
+                if preset == current { "▸" } else { " " },
+                preset
+            ));
+        }
+        rows.push(String::new());
+        rows.push(
+            "The rust client has no color themes and no nerd preset: glyphs and color roles are compile-time.".to_string(),
+        );
+        return ThemeOutcome::Detail(rows);
+    };
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    let sub = parts.first().copied().unwrap_or("").to_lowercase();
+    if sub == "list" {
+        return ThemeOutcome::Detail(vec![
+            "SYMBOL PRESETS:".to_string(),
+            "  unicode".to_string(),
+            "  ascii".to_string(),
+            String::new(),
+            "The rust client has no color themes.".to_string(),
+        ]);
+    }
+    if sub == "reset" {
+        return ThemeOutcome::Reset {
+            notice: "symbol preset reset to the environment default".to_string(),
+        };
+    }
+    if sub == "preview" {
+        // TS preview assumes color themes exist; the rust client has none,
+        // so the subcommand is honestly absent rather than half-wired.
+        return ThemeOutcome::Notice(
+            "/theme preview needs color themes the rust client does not have: /theme unicode or /theme ascii switches the symbol preset directly".to_string(),
+        );
+    }
+    if presets.contains(&sub.as_str()) {
+        return ThemeOutcome::Switch {
+            preset: if sub == "ascii" { "ascii" } else { "unicode" },
+            notice: format!("symbol preset {sub} for this session"),
+        };
+    }
+    ThemeOutcome::Notice(format!("Unknown symbol preset: {sub}. Run /theme list."))
 }

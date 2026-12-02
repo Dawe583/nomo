@@ -89,6 +89,16 @@ const RUST_PALETTE = [
   ["filter", "Filter list rows (bare clears)"],
   ["verify", "Open the ledger verification surface"],
   ["document", "Inspect a document"],
+  ["find", "Search the transcript"],
+  ["approve", "Approve a pending hold"],
+  ["deny", "Deny a pending hold"],
+  ["history", "Document operation history"],
+  ["keybindings", "Keybinding reference"],
+  ["theme", "Render symbol presets"],
+  ["pet", "Terminal companion state"],
+  ["discover", "Command catalog browser"],
+  ["plan", "Plan-only prompting mode"],
+  ["revoke-agent", "Revoke a local agent identity"],
 ] as const;
 
 function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {

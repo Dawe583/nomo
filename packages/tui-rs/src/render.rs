@@ -865,6 +865,11 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
         _ => " · ",
     };
     let mut parts: Vec<String> = vec![format!("{} {}", state.status, state.model)];
+    // Plan mode prints in the strip exactly like the TS mode word: an
+    // invisible prefixing mode would surprise the operator at send time.
+    if state.plan_mode {
+        parts.push("plan".to_string());
+    }
     let pending = state.pending_approvals().len();
     if pending > 0 {
         parts.push(format!(
@@ -1609,7 +1614,13 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
     KeyHelp { context: "global", keys: "o", action: "sessions browser, sections and inspector" },
     KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
-        KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
+            KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
+    KeyHelp { context: "global", keys: "l", action: "ledger evidence panel, workspace verification chains (l or Esc closes)" },
+    KeyHelp { context: "global", keys: "D", action: "documents panel, managed documents and operations (D or Esc closes)" },
+    KeyHelp { context: "global", keys: "S", action: "harness settings panel, run limits and selections (S or Esc closes)" },
+    KeyHelp { context: "global", keys: "Ctrl+O", action: "cycle compact, details and expanded agent activity" },
+    KeyHelp { context: "global", keys: "Alt+P", action: "choose a model for the current conversation, provider stays fixed" },
+    KeyHelp { context: "global", keys: "Alt+Shift+P", action: "toggle plan mode; prompts ask for a plan before any tool runs" },
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states; j/k select, Enter inspects the run, R or Esc closes" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
     KeyHelp { context: "global", keys: "T", action: "tools panel, session-scoped catalog with schemas; j/k select, Enter expands, T or Esc closes" },
@@ -2164,23 +2175,30 @@ pub fn overlay_palette_panel(
 // ---------------------------------------------------------------------------
 
 /// Overlay a generic titled detail panel. Rows are pre-composed content;
-/// Esc closes (handled by the event loop). No interaction inside.
+/// Esc closes (handled by the event loop). `scroll` is a top-anchored row
+/// offset: 0 shows the head of the content exactly like the pre-r43 panel
+/// always did, and PgDn grows it. The /find surface pages exactly like the
+/// TS detail surface (its notice names PgUp/PgDn verbatim); every other
+/// consumer opens at zero and renders identically to before.
 pub fn overlay_detail_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
     title: &str,
     content: &[String],
+    scroll: usize,
     symbols: &Symbols,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
     }
     let inner_width = 56usize.min(columns.saturating_sub(6));
-    let visible: Vec<&String> = content
-        .iter()
-        .take(rows_count.saturating_sub(8).max(1))
-        .collect();
+    let budget = rows_count.saturating_sub(8).max(1);
+    // Top-anchored, clamped so an out-of-range scroll can never panic or
+    // blank: at the very end the last budget rows stay visible.
+    let max_start = content.len().saturating_sub(budget);
+    let start = scroll.min(max_start);
+    let visible: Vec<&String> = content.iter().skip(start).take(budget).collect();
     let panel_width = inner_width + 2;
     let left_pad = (columns - panel_width) / 2;
     let total_rows = visible.len().max(1) + 2;

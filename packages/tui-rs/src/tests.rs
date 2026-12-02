@@ -1812,7 +1812,7 @@ fn slash_stop_only_when_running() {
 #[test]
 fn unknown_slash_commands_never_pass_through() {
     let state = fixture_state();
-    for command in ["/vim", "/hooks", "/costt", "/whatever", "//double"] {
+    for command in ["/hooks", "/costt", "/whatever", "//double", "/subagent"] {
         match interpret(command, &state, false) {
             SlashAction::Notice(note) => {
                 assert!(
@@ -2029,7 +2029,7 @@ fn detail_overlay_renders_status_content_exact_width() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_detail_panel(&mut rich, 80, 24, "status", &content, &UNICODE_SYMBOLS);
+    overlay_detail_panel(&mut rich, 80, 24, "status", &content, 0, &UNICODE_SYMBOLS);
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -9320,4 +9320,422 @@ fn wire_session_decodes_parent_id() {
         }
         other => panic!("snapshot parses, got {:?}", std::mem::discriminant(&other)),
     }
+}
+
+// ---------------------------------------------------------------------------
+// r43 client cleanup surfaces: transcript search, approval slash forms,
+// history JSON, keybindings derivation, theme, discover, plan prefix,
+// verbatim refusals.
+// ---------------------------------------------------------------------------
+
+fn r43_state_with_transcript() -> ClientState {
+    let mut state = fixture_state();
+    let rows = [
+        (1u64, "user", "please run the migration", ""),
+        (2, "assistant", "I will run MIGRATION steps now", ""),
+        (3, "tool", "tool output mentions migration too", "tool.started"),
+        (4, "usage", "usage migration noise", ""),
+        (5, "assistant", "delta migration noise", "message.delta"),
+        (6, "assistant", "status migration noise", "run.status"),
+        (7, "assistant", "nothing relevant here", ""),
+    ];
+    for (seq, kind, text, wire_type) in rows {
+        let type_field = if wire_type.is_empty() {
+            String::new()
+        } else {
+            format!(r#","type":"{wire_type}""#)
+        };
+        let line = format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"{kind}","text":"{text}","at":"2026-01-01T00:00:00.000Z"{type_field}}}}}}}"#
+        );
+        apply_line(&mut state, &line);
+    }
+    state
+}
+
+#[test]
+fn find_candidate_excludes_delta_status_usage_exactly_like_ts() {
+    use crate::slash::find_candidate;
+    assert!(!find_candidate("message.delta", "assistant"));
+    assert!(!find_candidate("run.status", "assistant"));
+    assert!(!find_candidate("", "usage"));
+    assert!(find_candidate("", "assistant"));
+    assert!(find_candidate("tool.started", "tool"));
+    assert!(find_candidate("", "user"));
+}
+
+#[test]
+fn find_search_result_lines_filter_case_insensitive() {
+    use crate::slash::search_result_lines;
+    let state = r43_state_with_transcript();
+    let rows = search_result_lines(&state, "migration");
+    // TS verbatim header rows: "Search: {arg}" then the count line.
+    assert_eq!(rows[0], "Search: migration");
+    // user, assistant (case-insensitive MIGRATION), tool rows match;
+    // usage, message.delta and run.status rows never do.
+    assert_eq!(rows[1], "3 matching messages");
+    let text = rows.join("\n");
+    assert!(text.contains("please run the migration"));
+    assert!(text.contains("I will run MIGRATION steps now"));
+    assert!(text.contains("tool output mentions migration too"));
+    assert!(!text.contains("usage migration noise"), "usage excluded: {text}");
+    assert!(!text.contains("delta migration noise"), "delta excluded: {text}");
+    assert!(!text.contains("status migration noise"), "run.status excluded: {text}");
+    // No honesty line when the wire window is complete.
+    assert!(!text.contains("trimmed"), "no trimming truth, no line: {text}");
+}
+
+#[test]
+fn find_honesty_line_when_wire_is_trimmed() {
+    use crate::slash::search_result_lines;
+    let mut state = r43_state_with_transcript();
+    state.has_more = true;
+    let rows = search_result_lines(&state, "migration");
+    assert!(
+        rows.iter().any(|row| row.contains("retained window")),
+        "the trimmed truth prints: {}",
+        rows.join("\n")
+    );
+}
+
+#[test]
+fn find_interpret_bare_and_missing_session_refuse() {
+    let state = fixture_state();
+    match interpret("/find", &state, false) {
+        SlashAction::Notice(note) => {
+            assert_eq!(note, "/find text: search this conversation")
+        }
+        _ => panic!("bare /find must refuse with the TS verbatim usage"),
+    }
+    let no_session = ClientState::new();
+    match interpret("/find text", &no_session, false) {
+        SlashAction::Notice(note) => assert_eq!(note, "Select a conversation."),
+        _ => panic!("no session must refuse like TS"),
+    }
+    match interpret("/find migration", &state, false) {
+        SlashAction::SearchTranscript { query } => assert_eq!(query, "migration"),
+        _ => panic!("a query opens the search surface"),
+    }
+    // multi-word queries survive verbatim
+    match interpret("/find two words here", &state, false) {
+        SlashAction::SearchTranscript { query } => assert_eq!(query, "two words here"),
+        _ => panic!("multi-word query survives"),
+    }
+}
+
+fn r43_state_with_pending() -> ClientState {
+    let mut state = fixture_state();
+    let first = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"hold-aa","tool":"bash","status":"pending"}}}"#;
+    let second = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"hold-bb","tool":"edit","status":"pending"}}}"#;
+    apply_line(&mut state, first);
+    apply_line(&mut state, second);
+    state
+}
+
+#[test]
+fn approve_deny_interpret_bare_id_reason() {
+    let state = r43_state_with_pending();
+    // Bare /approve targets the first pending hold exactly like the a key.
+    match interpret("/approve", &state, false) {
+        SlashAction::ApproveHold { hold_id, reason } => {
+            assert_eq!(hold_id, "hold-aa");
+            assert_eq!(reason, None);
+        }
+        _ => panic!("bare /approve resolves the first pending hold"),
+    }
+    match interpret("/deny", &state, false) {
+        SlashAction::DenyHold { hold_id, .. } => assert_eq!(hold_id, "hold-aa"),
+        _ => panic!("bare /deny resolves the first pending hold"),
+    }
+    // An exact id targets that hold, and the remainder joins as the reason
+    // exactly like TS arg splitting.
+    match interpret("/approve hold-bb looks safe", &state, false) {
+        SlashAction::ApproveHold { hold_id, reason } => {
+            assert_eq!(hold_id, "hold-bb");
+            assert_eq!(reason.as_deref(), Some("looks safe"));
+        }
+        _ => panic!("the id form targets the named hold"),
+    }
+    // Unknown id refuses with the TS verbatim throw.
+    match interpret("/approve hold-zz", &state, false) {
+        SlashAction::Notice(note) => {
+            assert_eq!(note, "Approval is no longer active. Refresh /approvals.")
+        }
+        _ => panic!("unknown id must refuse verbatim"),
+    }
+    // Nothing pending at all: bare refuses with the same sentence.
+    let empty = fixture_state();
+    match interpret("/approve", &empty, false) {
+        SlashAction::Notice(note) => {
+            assert_eq!(note, "Approval is no longer active. Refresh /approvals.")
+        }
+        _ => panic!("no pending must refuse verbatim"),
+    }
+}
+
+#[test]
+fn vim_terminal_setup_output_style_refusals_verbatim() {
+    let state = fixture_state();
+    for command in ["vim", "terminal-setup", "output-style"] {
+        match interpret(&format!("/{command}"), &state, false) {
+            SlashAction::Notice(note) => assert_eq!(
+                note,
+                format!("/{command} has no NOMO equivalent. Use /expand for tool output style.")
+            ),
+            _ => panic!("/{command} must refuse with the TS verbatim text"),
+        }
+    }
+}
+
+#[test]
+fn provider_administration_refusals_name_the_boundary() {
+    let state = fixture_state();
+    for command in ["login", "connect", "logout", "providers"] {
+        match interpret(&format!("/{command}"), &state, false) {
+            SlashAction::Notice(note) => {
+                assert!(note.contains("provider administration"), "{note}");
+                assert!(note.contains("TS-only by design"), "{note}");
+                assert!(!note.contains("yet"), "never a false promise: {note}");
+            }
+            _ => panic!("/{command} must refuse honestly"),
+        }
+    }
+}
+
+#[test]
+fn learned_and_harness_stay_refused_this_wave() {
+    // Deferred by decision: record bodies never cross the wire (the
+    // transport tests pin it), so client-side mining is impossible; the
+    // correct shape is a server-mined wire surface in a future briefed
+    // wave. Until then the generic honest refusal stands, never a surface
+    // that fakes mining.
+    let state = fixture_state();
+    for input in ["/learned", "/harness scores"] {
+        match interpret(input, &state, false) {
+            SlashAction::Notice(note) => assert!(note.contains("not available"), "{note}"),
+            _ => panic!("{input} must stay refused while deferred"),
+        }
+    }
+}
+
+#[test]
+fn history_lines_json_shape_and_filtering() {
+    use crate::slash::history_lines;
+    let mut state = fixture_state();
+    let documents = concat!(
+        r#""documents":{"sessionId":"sess-1","workspace":"ws","files":[],"operations":["#,
+        r#"{"id":"op-1","kind":"write","path":"plan.md","at":"2026-01-01T00:00:00Z","digestShort":"abc123","recoverable":"recoverable"},"#,
+        r#"{"id":"op-2","kind":"write","path":"notes.md","at":"2026-01-01T00:01:00Z","digestShort":"def456","recoverable":"kept","undoes":"op-9"},"#,
+        r#"{"id":"op-3","kind":"undo","path":"plan.md","at":"2026-01-01T00:02:00Z","digestShort":"ghi789","recoverable":"already-undone"}]}"#
+    );
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"snapshot","snapshot":{{"version":1,"session":{{"id":"sess-1","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0}},"sessions":[],"approvals":[],"provider":{{"status":"ready"}},"palette":[],"diagnostics":[],{documents}}}}}}}"#
+    );
+    apply_line(&mut state, &line);
+    // Unfiltered: every operation, pretty-printed with sparse keys.
+    let rows = history_lines(&state, None);
+    let text = rows.join("\n");
+    assert!(text.contains("\"id\": \"op-1\""), "two-space indent like TS: {text}");
+    assert!(text.contains("\"digestShort\": \"abc123\""), "camelCase keys: {text}");
+    assert!(!text.contains("\"undoes\": null"), "absent keys never serialize: {text}");
+    assert!(text.contains("\"undoes\": \"op-9\""), "present keys appear: {text}");
+    // Filtered to a document path exactly like TS documentPath filtering.
+    let filtered = history_lines(&state, Some("plan.md")).join("\n");
+    assert!(filtered.contains("\"id\": \"op-1\""));
+    assert!(filtered.contains("\"id\": \"op-3\""));
+    assert!(!filtered.contains("\"id\": \"op-2\""), "other paths filter out");
+    // A path with no operations names the honest empty result rather than
+    // rendering a blank panel.
+    let none = history_lines(&state, Some("missing.md")).join("\n");
+    assert!(none.contains("no operations recorded for missing.md"), "{none}");
+    // No session is the TS verbatim refusal.
+    let bare = ClientState::new();
+    assert_eq!(history_lines(&bare, None)[0], "Select a document.");
+}
+
+#[test]
+fn keybinding_lines_derive_from_the_key_catalog() {
+    use crate::slash::keybinding_lines;
+    let rows = keybinding_lines(None);
+    let text = rows.join("\n");
+    // The derivation covers every catalog row: the count line names the
+    // catalog length exactly.
+    let total = crate::render::KEY_CATALOG.len();
+    assert!(
+        text.contains(&format!("{total} of {total} bindings")),
+        "every catalog row derives: {text}"
+    );
+    // TS group headings survive in the TS order.
+    for title in ["SENDING", "EDITING", "NAVIGATION", "REVIEW", "SESSION"] {
+        assert!(text.contains(title), "group {title}: {text}");
+    }
+    // Query filtering narrows the count honestly.
+    let filtered = keybinding_lines(Some("approve"));
+    let filtered_text = filtered.join("\n");
+    assert!(filtered_text.contains("approve / deny"), "{filtered_text}");
+    assert!(!filtered_text.contains("open the prompt composer"), "{filtered_text}");
+    // A query matching nothing prints the honest empty state.
+    let empty = keybinding_lines(Some("zzz-no-binding")).join("\n");
+    assert!(empty.contains("No binding matches \"zzz-no-binding\"."), "{empty}");
+    // The catalog gaps filled in r43 surface here too: the plan-mode toggle
+    // and the panels the catalog used to omit.
+    assert!(text.contains("Alt+Shift+P"), "the toggle lists: {text}");
+    assert!(text.contains("ledger evidence panel"), "{text}");
+}
+
+#[test]
+fn command_rows_interpret_guard() {
+    // The /discover table is the single copy of the catalog; every id in it
+    // must be a command interpret() actually handles with something other
+    // than the generic unsupported notice. This is the drift guard the
+    // single-source discipline needs: a command removed from the dispatch
+    // but left in the table fails here.
+    use crate::slash::COMMAND_ROWS;
+    let state = r43_state_with_pending();
+    for (id, _) in COMMAND_ROWS {
+        let command = id.split(' ').next().expect("non-empty");
+        let generic = format!(
+            "{command} is not available in the Rust frontend yet, use nomo tui (TypeScript) for it"
+        );
+        if let SlashAction::Notice(note) = interpret(command, &state, false) {
+            assert_ne!(
+                note, generic,
+                "{command} is in the discover table but falls through to the unsupported notice"
+            );
+        }
+    }
+}
+
+#[test]
+fn discover_lines_group_and_absent_tail() {
+    use crate::slash::{discover_lines, rust_absent_capabilities, COMMAND_ROWS};
+    let rows = discover_lines();
+    let text = rows.join("\n");
+    assert!(text.contains(&format!("{} commands", COMMAND_ROWS.len())), "{text}");
+    // Group headings carry icons, counts and blurbs.
+    assert!(text.contains("STARTING"), "{text}");
+    assert!(text.contains("READING"), "{text}");
+    assert!(text.contains("CONFIGURING"), "{text}");
+    assert!(text.contains("Start a session and find your way"), "{text}");
+    // The absent tail is the rust-adjusted list, never the TS copy: the TS
+    // list has four entries and no pet/mouse sentences.
+    let absent = rust_absent_capabilities();
+    assert!(
+        absent.iter().any(|line| line.contains("pet display decoration")),
+        "rust absences are adjusted, not copied"
+    );
+    assert!(
+        text.contains(&format!("{} capabilities deliberately absent", absent.len())),
+        "{text}"
+    );
+    // /find, /approve, /history are in the catalog the panel prints.
+    assert!(text.contains("/find"), "{text}");
+    assert!(text.contains("/approve"), "{text}");
+    assert!(text.contains("/history"), "{text}");
+}
+
+#[test]
+fn theme_command_shapes() {
+    use crate::slash::{theme_command, ThemeOutcome};
+    // Bare /theme: the informational detail naming the current preset.
+    match theme_command(None, "unicode") {
+        ThemeOutcome::Detail(rows) => {
+            let text = rows.join("\n");
+            assert!(text.contains("THEME: symbols unicode"), "{text}");
+            assert!(text.contains("▸ unicode"), "the active preset marks: {text}");
+            assert!(text.contains("no color themes"), "the honest scope: {text}");
+        }
+        _ => panic!("bare /theme is informational"),
+    }
+    // list prints presets without a current marker.
+    match theme_command(Some("list"), "unicode") {
+        ThemeOutcome::Detail(rows) => assert!(rows.join("\n").contains("ascii")),
+        _ => panic!("list is informational"),
+    }
+    // A valid preset switches.
+    match theme_command(Some("ascii"), "unicode") {
+        ThemeOutcome::Switch { preset, .. } => assert_eq!(preset, "ascii"),
+        _ => panic!("ascii switches"),
+    }
+    // reset restores the environment default.
+    assert!(matches!(
+        theme_command(Some("reset"), "ascii"),
+        ThemeOutcome::Reset { .. }
+    ));
+    // TS color themes are honestly absent here: /theme dark is an unknown
+    // preset, never a silent acceptance.
+    match theme_command(Some("dark"), "unicode") {
+        ThemeOutcome::Notice(note) => {
+            assert!(note.contains("Unknown symbol preset: dark"), "{note}")
+        }
+        _ => panic!("color theme names refuse honestly"),
+    }
+    // The nerd preset TS ships has no rust equivalent.
+    match theme_command(Some("nerd"), "unicode") {
+        ThemeOutcome::Notice(note) => assert!(note.contains("Unknown symbol preset"), "{note}"),
+        _ => panic!("nerd refuses honestly"),
+    }
+}
+
+#[test]
+fn plan_prefix_is_the_ts_verbatim() {
+    // Pinned byte-for-byte against workspace.ts:8691; the send path and the
+    // queue dispatch both prepend exactly this string.
+    assert_eq!(
+        crate::slash::PLAN_PROMPT_PREFIX,
+        "Plan only. Describe the steps and the documents that would change. Do not request state changing tools yet.\n\n"
+    );
+    assert_eq!(
+        crate::slash::PLAN_MODE_NOTICE,
+        "Plan mode. Prompts ask for a plan before any tool runs."
+    );
+    assert_eq!(
+        crate::slash::NORMAL_MODE_NOTICE,
+        "Normal mode restored. Every change and approval needs your key."
+    );
+    let state = fixture_state();
+    assert!(matches!(
+        interpret("/plan", &state, false),
+        SlashAction::EnterPlanMode
+    ));
+}
+
+#[test]
+fn pet_notice_is_honest_about_the_missing_surface() {
+    let state = fixture_state();
+    assert!(matches!(
+        interpret("/pet", &state, false),
+        SlashAction::PetNotice
+    ));
+    assert!(
+        crate::slash::PET_NOTICE.contains("unimplemented"),
+        "the notice names the absence rather than faking a toggle"
+    );
+    assert!(
+        !crate::slash::PET_NOTICE.contains("pet is on"),
+        "never a fabricated state"
+    );
+}
+
+#[test]
+fn transcript_event_lines_tool_header_shape() {
+    use crate::slash::transcript_event_lines;
+    // Tool and error kinds carry the [hh:mm:ss] ROLE header exactly like
+    // the TS transcript() helper; other kinds do not.
+    let mut rows = Vec::new();
+    transcript_event_lines("tool", "some output", "2026-01-01T12:34:56.000Z", &mut rows);
+    assert_eq!(rows[0], "[12:34:56] TOOL");
+    assert_eq!(rows[1], "some output");
+    assert_eq!(rows[2], "", "one trailing blank row per event");
+    let mut rows = Vec::new();
+    transcript_event_lines("error", "bad", "2026-01-01T12:34:56.000Z", &mut rows);
+    assert_eq!(rows[0], "[12:34:56] ERROR");
+    let mut rows = Vec::new();
+    transcript_event_lines("assistant", "plain", "2026-01-01T12:34:56.000Z", &mut rows);
+    assert_eq!(rows[0], "plain", "no header for assistant rows");
+    // Multi-line text splits per line exactly like TS text.split("\n").
+    let mut rows = Vec::new();
+    transcript_event_lines("user", "a\nb", "", &mut rows);
+    assert_eq!(rows[0], "a");
+    assert_eq!(rows[1], "b");
 }
