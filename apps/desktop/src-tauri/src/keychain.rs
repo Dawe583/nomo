@@ -73,9 +73,10 @@ pub fn ephemeral() -> Result<WorkspaceKey> {
 /// terminated and UTF-16 as `CredWriteW` requires. It is the Windows spelling
 /// of the same `dev.void.desktop.workspace` service and `account` pair the
 /// macOS keychain uses, so the two platforms name one credential rather than
-/// two. Kept outside the `cfg(windows)` block on purpose: the naming rule is
-/// the part that has to stay identical across platforms, and a rule that can
-/// only be tested on the platform it runs on is a rule nobody tests.
+/// two. The gate is `any(windows, test)` rather than `windows` on purpose:
+/// production builds on other platforms compile neither helper (no dead-code
+/// warnings), while every test build everywhere keeps the naming rule pinned
+#[cfg(any(windows, test))]
 pub fn windows_credential_target(account: &str) -> Vec<u16> {
     format!("dev.void.desktop.workspace:{}", account)
         .encode_utf16()
@@ -85,6 +86,7 @@ pub fn windows_credential_target(account: &str) -> Vec<u16> {
 
 /// The only blob length Credential Manager will hand back as a workspace key.
 /// A short or long blob is a corrupt or foreign entry, never a key to guess at.
+#[cfg(any(windows, test))]
 pub const WINDOWS_CREDENTIAL_BLOB_BYTES: usize = 32;
 
 /// Why a macOS keychain read ended the way it did.
