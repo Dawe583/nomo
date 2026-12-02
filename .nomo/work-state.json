@@ -8897,6 +8897,24 @@
         "key chosen: lowercase h (verified free: help lives on '?', no binding anywhere in main.rs claims h; crate header documents the binding)",
         "two integration defects caught by the PTY gate: unknown(...) state words were cell-truncated at 10 in the row layout, and the fixture's unbounded verification delay minted referenced timers per probe tick forever so the chain never drained on shutdown; the delay is now time-boxed honestly"
       ]
+    },
+    {
+      "id": "r36-tools-wire-surface",
+      "title": "Tools wire surface: session-scoped redacted tool catalog with schemas from projection to Rust panel",
+      "status": "done",
+      "owner": "ToolsWireWave",
+      "dependsOn": [
+        "r35-health-wire-surface"
+      ],
+      "acceptance": "TuiToolsPanel wire type and validation; server projection reusing the redacted availableTools output verbatim; 4 KiB schema cap with schemaTruncated honesty, never partial JSON; session-scope with configured fallback honestly marked; republish discipline keyed workspace+session; /tools [TEXT] slash command and T panel in the Rust client with source grouping, klass marking, j/k selection, Enter schema expansion, client-side filtering; truncation honesty and blind absence transport tests; PTY driver green; cargo, transport, worktree tsc gates green",
+      "evidence": [
+        "verify worktree cargo test --offline: 248 passed, 0 failed (tools wire decode, absent/empty honesty, grouping/counts, expansion+truncation-in-words, filter semantics)",
+        "verify worktree node --test tui-transport-server: 71 pass 0 fail incl. four r36 tests (session-scope verbatim catalog, truncation honesty, blind absence, republish)",
+        "verify worktree tsc workbench exit 0, cli tsc exit 0, cargo build exit 0",
+        "r36_verify.py PTY: 20/20 PASS, production chain; T and /tools open the panel, Enter expands schemas, /tools read filters client-side, q exits 0, alternate screen restored",
+        "key chosen: uppercase T shift-t (verified free: nothing anywhere in the keymap claims T; matches the D/S/R panel-binding pattern)",
+        "schema cap chosen: 4 KiB serialized per schema, the brief's own generous guidance; over-cap rows carry schemaTruncated:true and NO schema, never partial JSON"
+      ]
     }
   ]
 }

@@ -6901,3 +6901,227 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
         unmeasured_row.spans
     );
 }
+
+// ---------------------------------------------------------------------------
+// r36: tools wire surface
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{WireToolRow, WireToolsPanel};
+use crate::slash::tools_panel_render;
+
+fn tool_row(
+    name: &str,
+    source: &str,
+    klass: &str,
+    schema: Option<serde_json::Value>,
+    truncated: bool,
+) -> WireToolRow {
+    WireToolRow {
+        id: format!("{}:0:{}", source, name),
+        name: name.to_string(),
+        description: format!("the {} tool", name),
+        source: source.to_string(),
+        klass: klass.to_string(),
+        captured_undo: false,
+        input_schema: schema,
+        schema_truncated: truncated,
+    }
+}
+
+fn direct_tools_state(panel: Option<WireToolsPanel>) -> ClientState {
+    let mut state = fixture_state();
+    state.tools_panel = panel;
+    state
+}
+
+#[test]
+fn tools_wire_parsing_full_panel() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"tools":{"scope":"session","rows":[{"id":"workspace:0:write_document","name":"write_document","description":"write a managed document","source":"workspace","klass":"r1","capturedUndo":true,"inputSchema":{"type":"object","properties":{"path":{"type":"string"}}},"schemaTruncated":false},{"id":"conn-1:0:query","name":"query","description":"run a connector query","source":"conn-1","klass":"policy","capturedUndo":false,"schemaTruncated":true}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.tools_panel.as_ref().expect("tools panel parsed");
+    assert_eq!(panel.scope, "session");
+    assert_eq!(panel.rows.len(), 2);
+    let first = &panel.rows[0];
+    assert_eq!(first.name, "write_document");
+    assert_eq!(first.source, "workspace");
+    assert_eq!(first.klass, "r1");
+    assert!(first.captured_undo);
+    assert!(first.input_schema.is_some(), "under-cap schema parsed");
+    assert!(!first.schema_truncated);
+    let second = &panel.rows[1];
+    assert_eq!(second.source, "conn-1");
+    assert!(second.schema_truncated);
+    assert!(
+        second.input_schema.is_none(),
+        "a truncated schema carries no schema at all"
+    );
+    // absence discipline: a snapshot without the tools field clears the surface
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(
+        state.tools_panel.is_none(),
+        "absent wire field clears the surface honestly"
+    );
+}
+
+#[test]
+fn tools_absent_and_empty_states_are_honest() {
+    // Absent panel: the server cannot report tools at all.
+    let state = fixture_state();
+    let (lines, _, _) = tools_panel_render(&state, None, None, None);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No tools surface on the wire.")),
+        "{:?}",
+        lines
+    );
+    // Empty catalog: distinct from absent, the server reports a catalog
+    // that contains nothing.
+    let empty = direct_tools_state(Some(WireToolsPanel {
+        scope: "session".to_string(),
+        rows: vec![],
+    }));
+    let (lines, _, _) = tools_panel_render(&empty, None, None, None);
+    assert!(
+        lines.iter().any(|line| line.contains("no tools available")),
+        "the empty catalog state is visible and distinct: {:?}",
+        lines
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("No tools surface on the wire.")),
+        "an empty catalog never reads as an absent panel: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn tools_panel_groups_by_source_with_klass_and_counts() {
+    let state = direct_tools_state(Some(WireToolsPanel {
+        scope: "session".to_string(),
+        rows: vec![
+            tool_row(
+                "write_document",
+                "workspace",
+                "r1",
+                Some(serde_json::json!({"type":"object"})),
+                false,
+            ),
+            WireToolRow {
+                captured_undo: true,
+                ..tool_row("delete_document", "workspace", "r1", None, false)
+            },
+            tool_row("query", "conn-1", "policy", None, false),
+        ],
+    }));
+    let (lines, tool_lines, count) = tools_panel_render(&state, None, None, None);
+    assert_eq!(count, 3, "unfiltered count covers every row");
+    assert_eq!(tool_lines.len(), 3, "every tool row lands on a content line");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("scope session") && line.contains("2 workspace") && line.contains("1 connector")),
+        "header carries scope and the workspace/connector counts: {:?}",
+        lines
+    );
+    assert!(
+        lines.iter().any(|line| line == "workspace"),
+        "rows group under their source: {:?}",
+        lines
+    );
+    assert!(
+        lines.iter().any(|line| line == "conn-1"),
+        "connector rows group under the connector id: {:?}",
+        lines
+    );
+    let write = lines
+        .iter()
+        .find(|line| line.contains("write_document"))
+        .expect("write row");
+    assert!(write.contains("(r1)"), "the klass marks the row: {write}");
+    let delete = lines
+        .iter()
+        .find(|line| line.contains("delete_document"))
+        .expect("delete row");
+    assert!(
+        delete.contains("[undo]"),
+        "captured-undo rows carry the reversibility fact: {delete}"
+    );
+}
+
+#[test]
+fn tools_expansion_renders_schema_and_truncation_in_words() {
+    let state = direct_tools_state(Some(WireToolsPanel {
+        scope: "session".to_string(),
+        rows: vec![
+            WireToolRow {
+                description: "write a managed document".to_string(),
+                ..tool_row(
+                    "write_document",
+                    "workspace",
+                    "r1",
+                    Some(serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}})),
+                    false,
+                )
+            },
+            tool_row("huge_tool", "workspace", "r1", None, true),
+        ],
+    }));
+    // Expanding row 0: description plus schema text.
+    let (lines, _, _) = tools_panel_render(&state, Some(0), Some(0), None);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("write a managed document")),
+        "the description renders in the expansion: {:?}",
+        lines
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("\"path\"") || line.contains("path")),
+        "the schema text renders in the expansion: {:?}",
+        lines
+    );
+    // Expanding row 1: the truncation marker in words, never partial JSON.
+    let (lines, _, _) = tools_panel_render(&state, Some(1), Some(1), None);
+    assert!(
+        lines.iter().any(|line| line.contains("truncated")),
+        "truncation is visible in words: {:?}",
+        lines
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("\"type\"") && line.contains("object") && line.contains("       ")),
+        "a truncated schema never leaks partial schema text: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn tools_filter_matches_name_description_source_case_insensitive() {
+    let state = direct_tools_state(Some(WireToolsPanel {
+        scope: "session".to_string(),
+        rows: vec![
+            tool_row("write_document", "workspace", "r1", None, false),
+            tool_row("query", "conn-1", "policy", None, false),
+        ],
+    }));
+    let (_, _, count) = tools_panel_render(&state, None, None, Some("WRITE"));
+    assert_eq!(count, 1, "name match is case-insensitive");
+    let (_, _, count) = tools_panel_render(&state, None, None, Some("conn-1"));
+    assert_eq!(count, 1, "source match filters to the connector rows");
+    let (_, _, count) = tools_panel_render(&state, None, None, Some("tool"));
+    assert_eq!(count, 2, "description match covers both rows");
+    let (lines, _, count) = tools_panel_render(&state, None, None, Some("nothing-matches"));
+    assert_eq!(count, 0);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("no tools match the filter")),
+        "an empty filter result says so honestly: {:?}",
+        lines
+    );
+}

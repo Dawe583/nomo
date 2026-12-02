@@ -99,6 +99,11 @@ pub enum SlashAction {
     OpenRuns,
     /// Open the health overlay: workspace-scoped subsystem verdicts.
     OpenHealth,
+    /// /tools [TEXT], the session-scoped tool catalog overlay. The
+    /// optional argument filters rows client-side over name, description
+    /// and source, exactly the TS surface's tool search intent, never a
+    /// wire change.
+    OpenTools { filter: Option<String> },
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -290,6 +295,23 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "ledger" => SlashAction::OpenLedger,
         "runs" => SlashAction::OpenRuns,
         "health" => SlashAction::OpenHealth,
+        "tools" => {
+            // The filter text is everything after the command verbatim,
+            // never whitespace-split per token: the TS surface searches
+            // tools with the raw query.
+            let argument = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            SlashAction::OpenTools {
+                filter: if argument.is_empty() {
+                    None
+                } else {
+                    Some(argument.to_string())
+                },
+            }
+        }
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "settings" => {
@@ -1034,6 +1056,167 @@ pub fn health_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         .map(|row| row.text)
         .collect()
 }
+// ---------------------------------------------------------------------------
+// Tools overlay: the session-scoped tool catalog exactly as the wire
+// carries it. Rows group by source with the klass marked per row; Enter
+// expands the selected row into description plus schema text. A truncated
+// schema says so in words, never partial JSON: partial schema text invites
+// misreading, the flag is the honest surface. The client never re-derives
+// the catalog: the wire rows are the workbench's own redacted output.
+
+/// Render one schema as bounded display lines: the compact serialization
+/// split at display width. Schemas are operator documentation, never
+/// execution payload, so compact json is the honest reading form.
+fn schema_display_lines(schema: &serde_json::Value, width: usize) -> Vec<String> {
+    let compact = serde_json::to_string(schema).unwrap_or_else(|_| "{}".to_string());
+    let width = width.max(20);
+    let mut lines = Vec::new();
+    let mut rest = compact.as_str();
+    while !rest.is_empty() {
+        if rest.len() <= width {
+            lines.push(rest.to_string());
+            break;
+        }
+        // Split at a char boundary at or before the width, never mid-char.
+        let mut cut = width;
+        while cut > 0 && !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            cut = rest.len();
+        }
+        lines.push(rest[..cut].to_string());
+        rest = &rest[cut..];
+    }
+    if lines.is_empty() {
+        lines.push("{}".to_string());
+    }
+    lines
+}
+
+/// One tool row's collapsed display text with the selection marker baked
+/// in: the marker replaces the two leading spaces exactly like the
+/// documents panel, never shifting the table. klass marking rides every
+/// row, captured-undo tools gain the undo flag because reversibility is
+/// the fact an operator acts on.
+fn tool_row_text(row: &crate::protocol::WireToolRow, selected: bool, expanded: bool) -> String {
+    let marker = if selected {
+        if expanded { "\u{25bc}" } else { "\u{25b6}" }
+    } else {
+        " "
+    };
+    let undo = if row.captured_undo { " [undo]" } else { "" };
+    let klass = if row.klass.trim().is_empty() {
+        "unknown".to_string()
+    } else {
+        row.klass.trim().to_string()
+    };
+    format!(" {} {:<32.32} ({}){}", marker, row.name.trim(), klass, undo)
+}
+
+/// The full rendering: content rows plus, for every displayed tool, the
+/// content line index where its row starts. `selected` and `expanded` are
+/// tool indexes into the FILTERED row order, the same order the key
+/// handling navigates. Returns (lines, tool_lines, filtered_count) so the
+/// key handler can clamp without re-deriving the filter.
+pub fn tools_panel_render(
+    state: &ClientState,
+    selected: Option<usize>,
+    expanded: Option<usize>,
+    filter: Option<&str>,
+) -> (Vec<String>, Vec<usize>, usize) {
+    let mut rows = vec!["TOOLS".to_string(), String::new()];
+    let mut tool_lines: Vec<usize> = Vec::new();
+    let Some(panel) = state.tools_panel.as_ref() else {
+        rows.push("No tools surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports the tool catalog.".to_string());
+        return (rows, tool_lines, 0);
+    };
+    let workspace_count = panel
+        .rows
+        .iter()
+        .filter(|row| row.source == "workspace")
+        .count();
+    let connector_count = panel.rows.len() - workspace_count;
+    rows.push(format!(
+        "scope {} \u{00b7} {} tools \u{00b7} {} workspace \u{00b7} {} connector",
+        panel.scope,
+        panel.rows.len(),
+        workspace_count,
+        connector_count,
+    ));
+    if let Some(text) = filter {
+        rows.push(format!("filter \"{}\"", text));
+    }
+    rows.push(String::new());
+    if panel.rows.is_empty() {
+        // The honest empty catalog state, distinct from the absent panel
+        // above: the server reports a catalog and it contains nothing.
+        rows.push("no tools available".to_string());
+        return (rows, tool_lines, 0);
+    }
+    let needle = filter.map(|text| text.to_lowercase());
+    let matches = |row: &crate::protocol::WireToolRow| -> bool {
+        let Some(needle) = needle.as_ref() else {
+            return true;
+        };
+        row.name.to_lowercase().contains(needle.as_str())
+            || row.description.to_lowercase().contains(needle.as_str())
+            || row.source.to_lowercase().contains(needle.as_str())
+    };
+    let filtered: Vec<&crate::protocol::WireToolRow> =
+        panel.rows.iter().filter(|row| matches(row)).collect();
+    if filtered.is_empty() {
+        rows.push(format!(
+            "no tools match the filter, {} available unfiltered",
+            panel.rows.len()
+        ));
+        return (rows, tool_lines, 0);
+    }
+    let mut seen_sources: Vec<String> = Vec::new();
+    for (index, row) in filtered.iter().enumerate() {
+        let source = if row.source.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            row.source.clone()
+        };
+        if !seen_sources.contains(&source) {
+            seen_sources.push(source.clone());
+            rows.push(source);
+        }
+        let is_selected = selected == Some(index);
+        let is_expanded = expanded == Some(index);
+        tool_lines.push(rows.len());
+        rows.push(tool_row_text(row, is_selected, is_expanded));
+        if is_expanded {
+            let description = row.description.trim();
+            if description.is_empty() {
+                rows.push("     (no description)".to_string());
+            } else {
+                rows.push(format!("     {}", description));
+            }
+            if row.schema_truncated {
+                // Truncation is visible in words, never partial JSON: the
+                // server dropped the schema at the cap and the row says so.
+                rows.push(
+                    "     input schema: truncated by the server (exceeds the 4 KiB wire cap)"
+                        .to_string(),
+                );
+            } else if let Some(schema) = row.input_schema.as_ref() {
+                rows.push("     input schema:".to_string());
+                for line in schema_display_lines(schema, 60) {
+                    rows.push(format!("       {}", line));
+                }
+            } else {
+                rows.push("     input schema: none reported".to_string());
+            }
+        }
+    }
+    rows.push(String::new());
+    rows.push("j/k select \u{00b7} Enter expands the schema \u{00b7} Esc closes".to_string());
+    (rows, tool_lines, filtered.len())
+}
+
 // ---------------------------------------------------------------------------
 // Documents overlay: managed workspace documents plus operation history.
 // The mutation wave surface: j/k move an operation selection cursor (never

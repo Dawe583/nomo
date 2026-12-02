@@ -28,6 +28,12 @@
 //!   h               health panel, workspace-scoped subsystem verdicts
 //!                   with the summary before the rows; unmeasured and
 //!                   unknown never paint as ok. h or Esc closes
+//!   T               tools panel, the session-scoped tool catalog with
+//!                   schemas: rows grouped by source with klass marking,
+//!                   j/k move the selection cursor, Enter expands the
+//!                   schema (truncated schemas say so in words, never
+//!                   partial JSON), Up/Down/PgUp/PgDn scroll. Session-
+//!                   scoped, resets on session change. T or Esc closes
 //!   l               ledger evidence panel, workspace chains with
 //!                   verification-output counts and bounded record rows;
 //!                   workspace-scoped, so it survives session switches
@@ -84,6 +90,9 @@
 //!   /ledger       ledger evidence overlay (same surface as the l key)
 //!   /runs         runs overlay (same surface as the R key)
 //!   /health       health overlay (same surface as the h key)
+//!   /tools [TEXT] tools overlay (same surface as the T key); the optional
+//!                 argument filters rows client-side over name, description
+//!                 and source, never a wire change
 //!   /documents    documents overlay (same surface as the D key)
 //!   /undo         documents overlay plus guidance, select an operation
 //!                 with j/k, then u for its undo preview
@@ -593,6 +602,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // switch neither closes the panel nor resets its scroll. `h` opens,
     // Esc or `h` closes.
     let mut health_panel_scroll: Option<usize> = None;
+    // The tools panel is session-scoped like the usage panel: the catalog
+    // is the focused session's own, so a session switch closes it and
+    // drops its scroll. `T` (shift-t) opens, Esc or `T` closes; j/k move
+    // the row selection cursor, Enter expands the schema, Up/Down/PgUp/
+    // PgDn scroll, exactly the documents-panel key discipline.
+    let mut tools_panel_scroll: Option<usize> = None;
+    // The row selection cursor inside the tools panel: an index into the
+    // filtered wire row order. Enter toggles the expanded schema view for
+    // the selected row; the expansion is one row at a time because two
+    // open schemas overflow the reading surface.
+    let mut tools_selected: Option<usize> = None;
+    let mut tools_expanded: Option<usize> = None;
+    // The client-side filter text the panel opened with (`/tools TEXT`
+    // or re-filtering); None means unfiltered.
+    let mut tools_filter: Option<String> = None;
     // The documents panel is session-scoped like usage: documents belong to
     // the session workspace, so a session change closes and resets it.
     // `D` opens (lowercase d is the approval-deny binding), Esc or `D` closes.
@@ -1130,6 +1154,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // sessions closes it and drops its scroll position.
             documents_panel_scroll = None;
             documents_selected = None;
+            // The tools panel is session-scoped like usage and documents:
+            // the catalog belongs to the focused session, so switching
+            // closes it and drops the selection, expansion and filter.
+            tools_panel_scroll = None;
+            tools_selected = None;
+            tools_expanded = None;
+            tools_filter = None;
             // An undo confirmation belongs to one session workspace: a
             // session change invalidates the confirmed transition, so the
             // overlay can never survive into another workspace.
@@ -1277,6 +1308,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     health_at,
                     &symbols,
                     color,
+                );
+            }
+            if let Some(tools_at) = tools_panel_scroll {
+                // The filtered count comes from the projection itself; an
+                // unset cursor means the first row, a cursor past a
+                // shrunken filter result clamps rather than pointing at
+                // nothing. Two passes: the count first, the rendering with
+                // the clamped selection second.
+                let count =
+                    slash::tools_panel_render(&app, None, None, tools_filter.as_deref()).2;
+                let effective = if count == 0 {
+                    (None, None)
+                } else {
+                    (
+                        Some(tools_selected.unwrap_or(0).min(count - 1)),
+                        tools_expanded.filter(|index| *index < count),
+                    )
+                };
+                let (content, _, _) = slash::tools_panel_render(
+                    &app,
+                    effective.0,
+                    effective.1,
+                    tools_filter.as_deref(),
+                );
+                render::overlay_tools_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    tools_at,
+                    &symbols,
                 );
             }
             if let Some(documents_at) = documents_panel_scroll {
@@ -2287,6 +2349,68 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                if let Some(at) = tools_panel_scroll.as_mut() {
+                    // j/k move the selection cursor like the documents
+                    // panel; Up/Down/PgUp/PgDn scroll. Enter expands or
+                    // collapses the selected row's schema view.
+                    let count =
+                        slash::tools_panel_render(&app, None, None, tools_filter.as_deref()).2;
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('T') => {
+                            tools_panel_scroll = None;
+                            tools_selected = None;
+                            tools_expanded = None;
+                        }
+                        KeyCode::Char('k') => {
+                            if count > 0 {
+                                let current = tools_selected.unwrap_or(0).min(count - 1);
+                                tools_selected = Some(current.saturating_sub(1));
+                            }
+                        }
+                        KeyCode::Char('j') => {
+                            if count > 0 {
+                                let current = tools_selected.unwrap_or(0).min(count - 1);
+                                tools_selected = Some((current + 1).min(count - 1));
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if count > 0 {
+                                let current = tools_selected.unwrap_or(0).min(count - 1);
+                                tools_selected = Some(current);
+                                tools_expanded = if tools_expanded == Some(current) {
+                                    None
+                                } else {
+                                    Some(current)
+                                };
+                            }
+                        }
+                        KeyCode::Up => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            let rows = slash::tools_panel_render(
+                                &app, None, None, tools_filter.as_deref(),
+                            )
+                            .0
+                            .len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::tools_panel_render(
+                                &app, None, None, tools_filter.as_deref(),
+                            )
+                            .0
+                            .len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if let Some(at) = health_panel_scroll.as_mut() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('h') => health_panel_scroll = None,
@@ -2874,6 +2998,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         project_panel_open = false;
                                         health_panel_scroll = Some(0);
                                     }
+                                    SlashAction::OpenTools { filter } => {
+                                        // Session-scoped catalog: the wire
+                                        // rows are the only redacted truth;
+                                        // the filter rides into the panel
+                                        // state so T re-opens unfiltered
+                                        // while /tools TEXT filters.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
+                                        health_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        tools_filter = filter;
+                                        tools_selected = None;
+                                        tools_expanded = None;
+                                        tools_panel_scroll = Some(0);
+                                    }
                                     SlashAction::OpenDocuments => {
                                         picker = None;
                                         approvals_panel = None;
@@ -2882,6 +3028,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         ledger_panel_scroll = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
+                                        tools_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
                                         model_picker = None;
@@ -2899,6 +3046,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         ledger_panel_scroll = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
+                                        tools_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
                                         model_picker = None;
@@ -2917,6 +3065,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         ledger_panel_scroll = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
+                                        tools_panel_scroll = None;
                                         documents_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
@@ -3883,6 +4032,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         model_picker = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
+                        tools_panel_scroll = None;
                         ledger_panel_scroll = Some(0);
                         redraw = true;
                     }
@@ -3903,6 +4053,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         model_picker = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
+                        tools_panel_scroll = None;
                         documents_panel_scroll = Some(0);
                         redraw = true;
                     }
@@ -3922,6 +4073,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         model_picker = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
+                        tools_panel_scroll = None;
                         settings_panel_scroll = Some(0);
                         redraw = true;
                     }
@@ -3961,6 +4113,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         health_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('T') => {
+                        // Tools surface: the session-scoped catalog exactly
+                        // as the server projects it. Uppercase T was
+                        // verified free in this wave: lowercase t is
+                        // unbound, but shift-t reads louder as an
+                        // operator-surface key and matches the D/S/R
+                        // panel-binding pattern; nothing anywhere in the
+                        // keymap claims T. The keymap comment block at the
+                        // crate header documents the binding.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        runs_panel_scroll = None;
+                        health_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = None;
+                        settings_panel_scroll = None;
+                        tools_filter = None;
+                        tools_selected = None;
+                        tools_expanded = None;
+                        tools_panel_scroll = Some(0);
                         redraw = true;
                     }
                     KeyCode::Char('?') => {

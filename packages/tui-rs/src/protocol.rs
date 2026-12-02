@@ -378,6 +378,39 @@ pub struct WireRunsPanel {
     pub shown: u64,
 }
 
+/// One tool row as the wire carries it: the workbench's own redacted
+/// catalog row verbatim, secrets already scrubbed server-side inside
+/// toolCatalog. input_schema is absent when the server truncated the
+/// schema at the wire cap; schema_truncated then says so in words, never
+/// silently.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireToolRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub klass: String,
+    pub captured_undo: bool,
+    pub input_schema: Option<serde_json::Value>,
+    pub schema_truncated: bool,
+}
+
+/// The operator tools surface: the session-scoped tool catalog exactly as
+/// the workbench reports it for the focused session. Session-scoped
+/// unlike the runs and health panels: the catalog changes with the
+/// session, so a session switch re-projects it server-side and the client
+/// drops the panel. scope is the verbatim workbench scope word, "session"
+/// or "configured", honest either way.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireToolsPanel {
+    pub scope: String,
+    pub rows: Vec<WireToolRow>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -429,6 +462,13 @@ pub struct WireSnapshot {
     /// never as a missing panel.
     #[serde(rename = "health")]
     pub health: Option<WireHealthPanel>,
+    /// Session-scoped tools surface. Session-scoped unlike the health
+    /// panel: the catalog is the focused session's own, so a session
+    /// switch is exactly a reason to drop it, mirroring the usage panel.
+    /// Absent when the server cannot report tools at all, never an empty
+    /// array.
+    #[serde(rename = "tools")]
+    pub tools: Option<WireToolsPanel>,
 }
 
 /// The undo-preview answer as the wire carries it: one operation's

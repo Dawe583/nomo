@@ -28,6 +28,7 @@ import {
   type TuiHealthCheck,
   type TuiHealthPanel,
   type TuiHealthState,
+  type TuiToolsPanel,
   type TuiRunState,
   type TuiRunsPanel,
   type TuiServerEvent,
@@ -198,6 +199,25 @@ export type TuiTransportWorkbench = {
    * through sessionPatch, throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
   patchSession?(id: string, body: Record<string, unknown>): unknown;
+  /** The tool catalog exactly as the TypeScript surface reads it: scope
+   *  plus redacted rows, secrets already scrubbed inside toolCatalog. The
+   *  wire projection reuses this output verbatim because the redaction
+   *  already happened inside it; rebuilding the catalog here would bypass
+   *  that contract. Session-scoped when an id is given. Absent on a
+   *  workbench that cannot report tools, the wire then carries no tools
+   *  panel at all, never an empty array. */
+  availableTools?(id?: string): {
+    readonly scope: string;
+    readonly tools: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly description: string;
+      readonly inputSchema?: unknown;
+      readonly source: string;
+      readonly klass: string;
+      readonly capturedUndo: boolean;
+    }[];
+  };
   planRecoveryJob?(
     id: string,
     input: { readonly jobId: string; readonly selection: unknown },
@@ -1484,6 +1504,67 @@ export function createTuiTransportServer(
     return { checks: orderHealthChecks(checks) };
   };
 
+  // --- Tools wire surface ---------------------------------------------------
+  // Session-scoped unlike the runs and health panels: availableTools(id)
+  // adds harness, todo, plan and search tools and gates project tools, so
+  // the catalog for the focused session is the honest one. When no session
+  // is active the configured-scope catalog rides instead and the scope
+  // field says so, never silently mixed. The rows are the workbench's own
+  // toolCatalog output verbatim: secrets are redacted inside that builder,
+  // so reusing it is the only redaction-safe path.
+
+  // Schema cap: 4 KiB serialized per schema. Schemas are operator
+  // documentation, not execution payload; a schema larger than 4 KiB is
+  // documentation that does not fit a reading surface, so the row carries
+  // schemaTruncated: true and no schema at all rather than a partial one,
+  // partial JSON schema text invites misreading, absence with the flag is
+  // honest.
+  const TOOLS_SCHEMA_CAP = 4096;
+
+  const toolsWire = (sessionId: string | undefined): TuiToolsPanel | undefined => {
+    if (typeof app.availableTools !== "function") return undefined;
+    let catalog;
+    try {
+      catalog = app.availableTools(sessionId);
+    } catch {
+      // A session-scoped read can throw because the session ended between
+      // the projection read and this call: fall back to the configured
+      // scope honestly, exactly the no-session path.
+      try {
+        catalog = app.availableTools();
+      } catch {
+        // A workbench whose tools read throws contributes no panel at
+        // all: honest absence, never a fabricated empty catalog.
+        return undefined;
+      }
+    }
+    if (!catalog || (catalog.scope !== "session" && catalog.scope !== "configured"))
+      return undefined;
+    const rows = catalog.tools.map((tool) => {
+      const schema =
+        tool.inputSchema !== null &&
+        typeof tool.inputSchema === "object" &&
+        !Array.isArray(tool.inputSchema)
+          ? (tool.inputSchema as Record<string, unknown>)
+          : undefined;
+      const serialized = schema === undefined ? 0 : JSON.stringify(schema).length;
+      const truncated = serialized > TOOLS_SCHEMA_CAP;
+      return {
+        id: tool.id,
+        name: tool.name,
+        description: tool.description,
+        source: tool.source,
+        klass: tool.klass,
+        capturedUndo: tool.capturedUndo === true,
+        // Truncation is visible, never silent: over-cap schemas carry the
+        // flag instead of the schema, so the client can say so in words.
+        ...(schema !== undefined && !truncated ? { inputSchema: schema } : {}),
+        schemaTruncated: truncated,
+      };
+    });
+    return { scope: catalog.scope, rows };
+  };
+
   const snapshotFor = (): TuiSnapshot => {
     // Computed once per snapshot: the documents wire walk hashes every file,
     // and a double invocation would pay that twice per publish.
@@ -1508,6 +1589,9 @@ export function createTuiTransportServer(
       ...(settingsWire() === undefined ? {} : { settings: settingsWire() }),
       ...(runsWire() === undefined ? {} : { runs: runsWire() }),
       ...(healthWire() === undefined ? {} : { health: healthWire() }),
+      ...(toolsWire(projectedSessionId()) === undefined
+        ? {}
+        : { tools: toolsWire(projectedSessionId()) }),
     });
   };
 
@@ -1529,6 +1613,7 @@ export function createTuiTransportServer(
   let lastSettingsJson = "unset";
   let lastRunsJson = "unset";
   let lastHealthJson = "unset";
+  let lastToolsJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -1549,6 +1634,15 @@ export function createTuiTransportServer(
     lastSettingsJson = JSON.stringify(snapshot.settings ?? null);
     lastRunsJson = JSON.stringify(snapshot.runs ?? null);
     lastHealthJson = JSON.stringify(snapshot.health ?? null);
+    // Workspace+session keyed: the catalog is session-scoped, so the key
+    // carries the session id alongside the content json. A session switch
+    // republishes full through the session guard before this comparison
+    // ever matters, but an identical catalog under a different session is
+    // honestly a different surface and must reproject if it ever recurs.
+    lastToolsJson = JSON.stringify([
+      snapshot.session?.id ?? null,
+      snapshot.tools ?? null,
+    ]);
   };
 
   const publish = () => {
@@ -1634,6 +1728,19 @@ export function createTuiTransportServer(
         // there is no granular runs event: the panel is snapshot-only, so
         // any change republishes the full snapshot, same discipline as the
         // usage panel and the ledger chains.
+        publishFull(snapshot);
+        return;
+      }
+
+      const toolsJson = JSON.stringify([
+        snapshot.session?.id ?? null,
+        snapshot.tools ?? null,
+      ]);
+      if (toolsJson !== lastToolsJson) {
+        // The catalog changes mid-session when connectors confirm or a
+        // project binding lands, and there is no granular tools event: any
+        // change republishes the full snapshot, same discipline as every
+        // other snapshot-only surface.
         publishFull(snapshot);
         return;
       }

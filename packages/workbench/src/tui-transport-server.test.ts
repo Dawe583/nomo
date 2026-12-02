@@ -4345,3 +4345,257 @@ test("a workbench blind to connectors and revocation reports unmeasured rows, ne
   const provider = panel.checks.find((check) => check.name === "provider");
   assert.equal(provider?.state, "ok", "measured subsystems still report their truth");
 });
+
+// --- r36: tools wire surface ----------------------------------------------
+
+test("a snapshot carries the session-scoped tools catalog with schemas", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("tools seed answer");
+  });
+  await fixture.app.start("seed a tools surface", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const first = peer.envelopes[0]!;
+  assert.equal(first.event.type, "snapshot");
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.tools;
+  assert.ok(panel, "the tools panel rides the snapshot");
+  // An active session means the session-scoped catalog, never the
+  // configured one: the scope field is verbatim workbench truth.
+  assert.equal(panel.scope, "session");
+  assert.ok(panel.rows.length > 0, "the catalog carries rows, never an empty array");
+
+  // Compare against the workbench's own read: the wire rows are the
+  // redacted catalog verbatim, never rebuilt server-side.
+  const truth = fixture.app.availableTools(first.event.snapshot.session!.id);
+  assert.equal(panel.rows.length, truth.tools.length);
+  const wireNames = panel.rows.map((row) => row.name);
+  const truthNames = truth.tools.map((row) => row.name);
+  assert.deepEqual(wireNames, truthNames, "row order and identity match the catalog verbatim");
+
+  // Session scope adds harness-side tools the configured catalog lacks.
+  const configured = fixture.app.availableTools();
+  const configuredNames = new Set(configured.tools.map((row) => row.name));
+  const sessionOnly = truth.tools.filter((row) => !configuredNames.has(row.name));
+  assert.ok(
+    sessionOnly.length > 0,
+    "the session catalog honestly differs from the configured one",
+  );
+
+  // Every row carries the shape the wire type declares; under-cap schemas
+  // ride as objects, never absent without the truncation flag.
+  for (const row of panel.rows) {
+    assert.ok(row.id.includes(":"), `row id carries the source prefix: ${row.id}`);
+    assert.ok(row.name.length > 0, "row names are never empty");
+    assert.equal(typeof row.description, "string");
+    assert.ok(row.source.length > 0, "row sources are never empty");
+    assert.ok(row.klass.length > 0, "row classes are never empty");
+    assert.equal(typeof row.capturedUndo, "boolean");
+    assert.equal(typeof row.schemaTruncated, "boolean");
+    if (row.schemaTruncated) {
+      assert.equal(row.inputSchema, undefined, "truncated schemas carry no schema at all");
+    } else {
+      assert.ok(
+        row.inputSchema !== undefined && typeof row.inputSchema === "object",
+        `under-cap schemas ride as objects on ${row.name}`,
+      );
+      assert.ok(
+        JSON.stringify(row.inputSchema).length <= 4096,
+        "the wire never carries an over-cap schema",
+      );
+    }
+  }
+
+  // The redaction contract: a connector token must never survive the wire,
+  // because the catalog rows were already scrubbed inside toolCatalog.
+  const serialized = JSON.stringify(panel);
+  assert.ok(!serialized.includes("local-fixture-credential"), "no credential crosses the wire");
+});
+
+test("an over-cap schema carries schemaTruncated instead of a partial schema", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("truncation answer");
+  });
+  await fixture.app.start("truncation session", "fixture");
+  await fixture.app.settled();
+
+  // Structural wrapper: the genuine catalog plus one oversized-schema row,
+  // pushed through the real wire path so the truncation honesty is what
+  // gets measured, never a client-side fabrication.
+  const huge = { type: "object", properties: {} as Record<string, unknown> };
+  for (let index = 0; index < 300; index += 1) {
+    huge.properties[`field_${index}`] = {
+      type: "string",
+      description: "a long descriptive text padding the schema past the cap",
+    };
+  }
+  assert.ok(JSON.stringify(huge).length > 4096, "the fixture schema is genuinely over cap");
+  const wrapper = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+    availableTools: (id?: string) => {
+      const catalog = fixture.app.availableTools(id);
+      return {
+        scope: catalog.scope,
+        tools: [
+          ...catalog.tools,
+          {
+            id: "workspace:999:huge_tool",
+            name: "huge_tool",
+            description: "a tool whose schema documentation exceeds the wire cap",
+            inputSchema: huge,
+            source: "workspace",
+            klass: "r1",
+            capturedUndo: false,
+          },
+        ],
+      };
+    },
+  } as never;
+  const peer = connect(wrapper);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.tools!;
+  assert.ok(panel, "the tools panel rides");
+
+  const row = panel.rows.find((candidate) => candidate.name === "huge_tool");
+  assert.ok(row, "the over-cap row rides rather than being dropped");
+  assert.equal(row.schemaTruncated, true, "truncation is visible, never silent");
+  assert.equal(
+    row.inputSchema,
+    undefined,
+    "a truncated schema carries no partial schema text at all",
+  );
+
+  // Under-cap rows are unaffected: their schemas still ride as objects.
+  const normal = panel.rows.find((candidate) => candidate.name !== "huge_tool");
+  assert.ok(normal, "ordinary rows still ride");
+  assert.equal(normal.schemaTruncated, false);
+  assert.ok(normal.inputSchema !== undefined, "under-cap schemas still ride verbatim");
+});
+
+test("a workbench blind to availableTools carries no tools panel, never an empty array", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind tools answer");
+  });
+  await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+
+  // The structural type makes availableTools optional: this wrapper drops
+  // it, modelling a server that cannot report the catalog at all.
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.tools,
+    undefined,
+    "honest absence: no panel at all, never an empty array",
+  );
+});
+
+test("the tools catalog republishes when the connector consent changes the surface", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("republish answer");
+  });
+  await fixture.app.start("republish session", "fixture");
+  await fixture.app.settled();
+
+  // Structural wrapper whose catalog gains one row on demand: the genuine
+  // publish path must carry the change through a fresh full snapshot.
+  let extra = false;
+  const wrapper = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+    availableTools: (id?: string) => {
+      const catalog = fixture.app.availableTools(id);
+      return {
+        scope: catalog.scope,
+        tools: extra
+          ? [
+              ...catalog.tools,
+              {
+                id: "workspace:998:late_tool",
+                name: "late_tool",
+                description: "arrived mid-session",
+                inputSchema: { type: "object" },
+                source: "workspace",
+                klass: "r1",
+                capturedUndo: false,
+              },
+            ]
+          : catalog.tools,
+      };
+    },
+  } as never;
+  const peer = connect(wrapper);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.ok(
+    !first.event.snapshot.tools!.rows.some((row) => row.name === "late_tool"),
+    "the late tool is absent before the mutation",
+  );
+
+  extra = true;
+  // Kick the genuine invalidation path: send a prompt so the workbench
+  // publishes, the tools json comparison must force a full snapshot.
+  const sendable = (wrapper as { send: (id: string, prompt: string, key?: string) => void }).send;
+  const sessionId = first.event.snapshot.session!.id;
+  sendable(sessionId, "nudge the publish", `republish-${Date.now()}`);
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.tools?.rows.some((row) => row.name === "late_tool") === true,
+      ),
+    "a republished snapshot carrying the new catalog row",
+  );
+});

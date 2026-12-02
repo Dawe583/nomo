@@ -57,6 +57,7 @@ const RUST_PALETTE = [
   ["runs", "Run states and reconciliation"],
   ["documents", "Workspace documents and operations"],
   ["health", "Subsystem health"],
+  ["tools", "Tool catalog with schemas"],
   ["settings", "Harness settings"],
   ["undo", "Undo a workspace operation"],
   ["rename", "Rename the active session"],

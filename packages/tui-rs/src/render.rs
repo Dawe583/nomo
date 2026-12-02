@@ -1298,6 +1298,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
         KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states (R or Esc closes)" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
+    KeyHelp { context: "global", keys: "T", action: "tools panel, session-scoped catalog with schemas; j/k select, Enter expands, T or Esc closes" },
     KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
@@ -2845,6 +2846,20 @@ pub fn overlay_ledger_panel(
 /// Runs panel overlay: identical chrome to the usage overlay, the runs
 /// surface is a scrollable evidence table too.
 pub fn overlay_runs_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Tools panel overlay: identical chrome to the usage overlay because the
+/// catalog is a scrollable reading surface. `scroll` is clamped inside;
+/// the selection marker is baked into the rows by the slash projection.
+pub fn overlay_tools_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,

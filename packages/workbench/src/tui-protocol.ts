@@ -298,6 +298,41 @@ export type TuiHealthPanel = {
   readonly checks: readonly TuiHealthCheck[];
 };
 
+/** The wire tool catalog scope exactly as availableTools reports it:
+ *  "session" when the catalog was read for a live session (harness, todo,
+ *  plan and search tools included, project tools gated), "configured" when
+ *  no session is active and only workspace plus confirmed connector tools
+ *  ride. The scope is honest either way, never flattened. */
+export const TUI_TOOLS_SCOPES = ["session", "configured"] as const;
+export type TuiToolsScope = (typeof TUI_TOOLS_SCOPES)[number];
+
+/** One tool row as the wire carries it. The rows are the workbench's own
+ *  availableTools catalog verbatim, secrets already redacted server-side
+ *  inside toolCatalog, never re-derived here. inputSchema is the tool's
+ *  JSON schema object as operator documentation; when its serialized form
+ *  exceeds the server cap the row carries schemaTruncated: true and no
+ *  schema at all, so truncation is always visible, never silent. */
+export type TuiToolRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly source: string;
+  readonly klass: string;
+  readonly capturedUndo: boolean;
+  readonly inputSchema?: Record<string, unknown>;
+  readonly schemaTruncated: boolean;
+};
+
+/** The operator tools surface: the session-scoped tool catalog exactly as
+ *  the workbench reports it for the focused session, falling back to the
+ *  configured scope when no session is active. Session-scoped unlike the
+ *  runs and health panels: the catalog changes with the session, so a
+ *  session switch re-projects it. */
+export type TuiToolsPanel = {
+  readonly scope: TuiToolsScope;
+  readonly rows: readonly TuiToolRow[];
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -422,6 +457,7 @@ export type TuiSnapshot = {
   readonly settings?: TuiSettingsPanel;
   readonly runs?: TuiRunsPanel;
   readonly health?: TuiHealthPanel;
+  readonly tools?: TuiToolsPanel;
 };
 
 export type TuiRenderState = {
@@ -1505,6 +1541,35 @@ function wireSnapshot(value: unknown, field: string): void {
         wireText(entry.remedy, `${field}.health.checks.${index}.remedy`, 240);
     });
   }
+  if (snapshot.tools !== undefined) {
+    const panel = wireRecord(snapshot.tools, `${field}.tools`);
+    if (!TUI_TOOLS_SCOPES.includes(panel.scope as TuiToolsScope))
+      invalidProtocolMessage(`${field}.tools.scope is not a protocol tools scope`);
+    wireArray(panel.rows, `${field}.tools.rows`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.tools.rows.${index}`);
+      wireText(entry.id, `${field}.tools.rows.${index}.id`, 400);
+      wireText(entry.name, `${field}.tools.rows.${index}.name`, 200);
+      // description may honestly be empty (tools without docs), unlike
+      // every other wire text field: presence-shaped, never non-empty.
+      if (typeof entry.description !== "string" || entry.description.length > 2000)
+        invalidProtocolMessage(`${field}.tools.rows.${index}.description must be a bounded string`);
+      wireText(entry.source, `${field}.tools.rows.${index}.source`, 200);
+      wireText(entry.klass, `${field}.tools.rows.${index}.klass`, 80);
+      if (typeof entry.capturedUndo !== "boolean")
+        invalidProtocolMessage(`${field}.tools.rows.${index}.capturedUndo must be a boolean`);
+      if (typeof entry.schemaTruncated !== "boolean")
+        invalidProtocolMessage(`${field}.tools.rows.${index}.schemaTruncated must be a boolean`);
+      if (entry.inputSchema !== undefined) {
+        if (typeof entry.inputSchema !== "object" || entry.inputSchema === null || Array.isArray(entry.inputSchema))
+          invalidProtocolMessage(`${field}.tools.rows.${index}.inputSchema must be an object when present`);
+        // The schema is operator documentation the server already bounded
+        // at serialization time; the wire validates shape and size, never
+        // schema semantics.
+        if (JSON.stringify(entry.inputSchema).length > 8192)
+          invalidProtocolMessage(`${field}.tools.rows.${index}.inputSchema exceeds the wire bound`);
+      }
+    });
+  }
 
 }
 
@@ -1858,6 +1923,7 @@ export function tuiSnapshot(input: {
   readonly settings?: TuiSettingsPanel;
   readonly runs?: TuiRunsPanel;
   readonly health?: TuiHealthPanel;
+  readonly tools?: TuiToolsPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1901,6 +1967,7 @@ export function tuiSnapshot(input: {
       : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
+    ...(input.tools === undefined ? {} : { tools: input.tools }),
   };
 }
 
@@ -1928,6 +1995,7 @@ export function tuiSnapshotFromWorkbench(
     readonly settings?: TuiSettingsPanel;
     readonly runs?: TuiRunsPanel;
     readonly health?: TuiHealthPanel;
+    readonly tools?: TuiToolsPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -1970,6 +2038,7 @@ export function tuiSnapshotFromWorkbench(
       : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
+    ...(input.tools === undefined ? {} : { tools: input.tools }),
   });
 }
 
