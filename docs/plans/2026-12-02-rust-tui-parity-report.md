@@ -1,0 +1,67 @@
+# Rust TUI operator-surface parity report (living document)
+
+Status as of 2026-12-02 evening, HEAD 9c1dc301. This document is the
+evidence package for the strangler migration's completion assessment:
+every claim cites the gate that verified it. It is updated as the final
+waves land; the endgame assessment happens when the queue empties.
+
+## Scale
+
+- Rust crate: ~20.7k lines across packages/tui-rs/src/*.rs
+- TS reference surface: workspace.ts 16.8k lines plus satellite modules
+- Verification fleet: 20 wave PTY drivers + narrow driver, cargo 268/268,
+  transport tests 83/83, parallel battery wall time ~76s
+
+## Wire surfaces landed (server-computed, riding the snapshot)
+
+| surface | wave | driver evidence |
+|---|---|---|
+| transcript + paging, composer, approvals, providers | r0-r12 base | narrow + wave drivers |
+| project offer | r14 | production chain assertions in all drivers |
+| usage records | r18 | r18 18/18 |
+| ledger chains | r19 | r19 19/19 |
+| documents + operations | r20 | r20 driver |
+| settings read + write with digest-confirmed preview | r21-r23 | r21/r22b/r23 drivers |
+| undo/rewind/recovery/compact/rename/archive/export | r23-r28 | r23a-r28 drivers |
+| queue + cancel + inflight join | r22b/r28 | r22b/r28 drivers |
+| clipboard copy (OSC52) | r33 | r33 driver |
+| runs | r34 | r34 driver |
+| health | r35 | r35 driver incl. genuine revoked-agent fail rows |
+| tools catalog | r36 | r36 driver |
+| memory/context/policy+permissions/projects, session.create project+agent | r37 | r37 23/23 |
+| /retry mutation, two-key discipline | r38 | r38 19/19 |
+
+## Waves in flight or queued
+
+- r39 /diff viewer + lazy documents.diff pair (in flight, largest wave)
+- r40 /share export variant
+- r41 client-local batch: todos, expand, sessions browser, status rows,
+  risk badges, usage sparkline, activity strip, run-detail inspector
+- r42 session-scoped model select (small wire wave; picker exists, scope
+  inference verified in workspace-runner.ts)
+- r43 client cleanup: /find /approve /deny /history /keybindings /theme
+  /pet /vim refusals /learned /harness scores /discover
+
+## TS-only permanently (administration boundary, R27)
+
+doctor, init, login, logout, connect, providers administration,
+conformance, hooks, mcp management, config detail, sources, role, deep
+provider machinery, --import-provider, --once, subagent verify/cancel
+machinery, attest (R38: no operator use case, deferred).
+
+## Verification architecture
+
+- Every wave verified in /tmp/nomo-verify (clean worktree) because the
+  main tree's workbench is mid-surgery (see SESSION-HANDOFF blocker).
+- Gates per wave: cargo test, transport tests, both tsc, cargo build,
+  wave PTY driver, graph-check, byte-identical mirrors.
+- Parallel battery: bounded concurrency 4, retry-once policy for
+  harness-level PTY flakes; serial execution remains the defect authority.
+
+## Known endgame blockers
+
+1. pi surgery decision (SESSION-HANDOFF): the TS frontend in the main
+   tree cannot run until the human decides resume/hand-complete/revert.
+   Does not block the wave pipeline; blocks the final R32 criterion-1
+   claim only if criterion evaluation requires the TS frontend alive.
+2. Default-flip decision (R32 criterion 5): human gate, not mine.
