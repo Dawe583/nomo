@@ -588,3 +588,111 @@ Not a rewrite of the TS frontend, not a deprecation commitment, not a date.
 The audit posture stays: every future mutation wave implements the R30
 propagation discipline, every surface carries honest absence rather than
 fabricated zeros, and the PTY battery gates every wave end-to-end.
+
+# R33 server-death and respawn semantics — decision record, 2026-12-02
+
+The r22 audit asked whether the rust client should auto-reconnect when the
+transport server dies. Decided: **no reconnect on the client, honest exit is
+the correct and final posture**, because the reconnect premise does not
+exist in this architecture.
+
+Evidence. The transport server is not a network peer — it is a stdio
+framing layer around the workbench object living inside the CLI host
+process (`rust-frontend.ts` wires `createTuiTransportServer` to the child
+stdin/stdout of one in-process workbench). Session state — transcript,
+approvals, queued prompts, undo history — lives in that host process, not
+in any durable store the wire could reattach to. When the server dies the
+host process died with it; there is nothing alive to reconnect to. A
+respawned host starts with EMPTY state, so a "reconnected" client would
+either print a fabricated continuation of a dead session or silently drop
+the operator into a fresh session — both are lies the honest-absence
+discipline exists to prevent.
+
+What the wire does instead (verified by r22b PTY in the production-faithful
+topology): server death reaches the client as stdin EOF; the client
+restores the terminal FIRST, prints the honest stderr line naming the lost
+connection, and exits rc 0. The recovery surface for genuinely interrupted
+work is the workbench's own recovery journal (`workspace.recovery-status`,
+r27), which survives process death because the journal is durable — the
+next session surfaces the interrupted job honestly rather than pretending
+the old one continued.
+
+Operator-facing consequence: `q`/EOF/server-death all converge on the same
+exit discipline. The workspace-runner level respawn question (should the
+CLI restart a crashed frontend child) is settled the same way — no silent
+respawn, because the respawned child would connect to a stateless workbench.
+
+# R34 provider operations — decision record, 2026-12-02
+
+The migration plan's r23 mutation-wave analysis listed "provider
+operations" as a candidate wire surface. Audited against the TS tree:
+**the TS TUI has no provider-mutation surface at all**, so there is nothing
+to migrate and the wave is vacuous.
+
+Evidence. Provider administration in NOMO is CLI-command-level:
+`nomo provider add|list|remove` (argv.ts command registry), the
+`--import-provider` and `--once` flags, and the models catalog picker. The
+TUI's provider surface is read-only status — `providerRows`/`providerGlyph`
+render connection state; the rust client's `/model` picker sets the default
+model through the session-metadata wire (r23c) and catalog reads ride the
+snapshot. No TS TUI keybinding or slash command pauses, retires, or
+reconfigures a provider — grep across `packages/cli/src/tui/` finds no
+such mutation path.
+
+Decision: provider administration stays CLI-only permanently; it is
+TS-only-by-design in the exact sense the plan already applied to
+`--import-provider` and `--once`. The rust TUI is feature-complete for
+provider interaction when it can read catalog + status and select the
+session model — all three are wired and PTY-verified.
+
+# R35 clipboard copy — decision record, 2026-12-02
+
+The TS TUI copies transcript selections to the system clipboard through
+OS commands (pbcopy/darwin family), with an OSC 52 primitive as bounded
+user-initiated fallback (audits U5a/U5b in the completion audit).
+Assessed for the rust client: **deferred permanently, decision recorded.**
+
+Rationale. Clipboard copy is a terminal-escape surface, not a wire surface
+— the rust client could implement OSC 52 identically without any protocol
+change. The cost-benefit does not close: the transcript the operator sees
+is already selectable with native terminal mouse selection in every
+terminal the rust client targets (the client never enables mouse capture,
+deliberately — drag-select stays native), and tmux/screen users have their
+own copy-mode. OSC 52 acceptance is silently dropped by terminals that do
+not acknowledge it, which makes the feature unverifiable in the PTY battery
+— an unverifiable surface violates the wave discipline that every shipped
+surface carries end-to-end proof.
+
+The honest posture stands: no clipboard keybinding exists in the rust
+client, `/help` does not promise one, and the mouse-selection path is the
+documented copy mechanism.
+
+# R36 queue restore recovery-gating — decision record, 2026-12-02
+
+The queue-restore keybinding wave (r32 completion) surfaced one wire
+question: the TS TUI refuses queue restore while a recovery pause gates the
+session (`queueBlockedByRuntime` consults per-run states `unknown`,
+`stopping`, `paused`). The wire carries no per-run state — `WireSession`
+exposes a session-level status string only.
+
+Decided: **no wire extension; the workbench is the authoritative gate and
+that is sufficient.**
+
+Reasoning. The gate in TS protects the operator from restoring a prompt
+whose immediate submission would collide with recovery machinery. But
+restoration itself mutates nothing — it is composer text. The collision
+point is the SUBMIT, and the submit path is already gated authoritatively:
+recovery pause states reject or queue the submission at the workbench,
+which owns the truth regardless of which client frontend is attached. A
+client-side refusal would be a convenience hint, not a safety property —
+and hints that must mirror authoritative state are exactly the duplication
+class the wire boundary exists to eliminate. The rust client therefore
+restores unconditionally when a queued prompt exists; if the operator
+submits during a genuine recovery pause, the workbench's own gating answers
+honestly, identical to what a TS client pasting the same text manually
+would experience.
+
+Cost accounted: one cosmetic divergence — TS shows "Queued prompt is
+paused after recovery" at restore time, rust shows nothing until submit.
+Accepted deliberately: the divergence is a notice-timing difference, never
+a state-truth difference.

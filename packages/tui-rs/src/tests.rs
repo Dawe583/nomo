@@ -5702,6 +5702,36 @@ fn queue_restore_join_shape_matches_ts() {
     assert_eq!(joined, "first thought\n\nsecond thought");
 }
 
+#[test]
+fn queue_restore_merge_prepends_blank_line_joined() {
+    // The TS restore merge exactly: queued "hello" plus draft "world"
+    // yields "hello\n\nworld" — never a destructive overwrite of either
+    // side.
+    assert_eq!(
+        crate::state::queue_restore_merge("hello", "world"),
+        "hello\n\nworld"
+    );
+}
+
+#[test]
+fn queue_restore_merge_empty_draft_yields_queued_alone() {
+    // TS filters out blank sides before joining: an empty composer means
+    // the restored text is exactly the queued prompt, no trailing newline.
+    assert_eq!(crate::state::queue_restore_merge("hello", ""), "hello");
+    // A whitespace-only draft is blank in the TS sense too — it never
+    // contributes a dangling blank-line seam.
+    assert_eq!(crate::state::queue_restore_merge("hello", "   "), "hello");
+}
+
+#[test]
+fn queue_restore_merge_nothing_queued_is_a_noop() {
+    // Nothing queued is the TS no-op: the restore key is consumed and the
+    // composer is unchanged. In main.rs the take() returns None before any
+    // merge, so the merge helper is never even consulted — the empty-input
+    // shape documents why that is safe.
+    assert_eq!(crate::state::queue_restore_merge("", "world"), "world");
+}
+
 // ---------------------------------------------------------------------------
 // r31 document editing over the wire
 // ---------------------------------------------------------------------------

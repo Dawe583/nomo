@@ -3360,6 +3360,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        // Alt+Up or Shift+Up restores the queued prompt into
+                        // the composer — the TS binding exactly: prepended
+                        // before the current draft, blank-line joined, queue
+                        // cleared. It must outrank the history arm below
+                        // (which ignores modifiers) or Alt+Up on an empty
+                        // composer would never reach here. Nothing queued is
+                        // the TS no-op: the key is consumed, nothing changes.
+                        KeyCode::Up
+                            if key
+                                .modifiers
+                                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+                        {
+                            if let Some(queued) = queued_prompt.take() {
+                                buffer.text =
+                                    crate::state::queue_restore_merge(&queued, &buffer.text);
+                                buffer.cursor = buffer.text.len();
+                                notice =
+                                    Some("Queued prompt restored to the composer.".to_string());
+                            }
+                        }
                         KeyCode::Up if buffer.text.is_empty() || nav_active => {
                             history_up(buffer, &history);
                         }
