@@ -56,6 +56,7 @@ const RUST_PALETTE = [
   ["ledger", "Ledger chain evidence"],
   ["runs", "Run states and reconciliation"],
   ["documents", "Workspace documents and operations"],
+  ["health", "Subsystem health"],
   ["settings", "Harness settings"],
   ["undo", "Undo a workspace operation"],
   ["rename", "Rename the active session"],

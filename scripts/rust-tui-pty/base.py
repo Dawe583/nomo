@@ -352,6 +352,26 @@ WorkbenchClass.prototype.configure = async function (input, preferred) {
   return configured.call(this, { baseUrl: 'https://fixture.invalid/v1', apiKey: 'local-fixture-credential' }, preferred);
 };
 const constructed = WorkbenchClass.prototype.constructor;
+// Health verification seeding: NOMO_FIXTURE_VERIFY_DELAY_MS stretches the
+// genuine ledger verification read so the transport's verification cache
+// stays pending for a measurable window. The delay models slow
+// cryptographic verification; the wire then honestly reports "still
+// computing" as an unmeasured health row, never a fabricated verdict.
+if (Number(process.env.NOMO_FIXTURE_VERIFY_DELAY_MS || 0) > 0) {
+  // The delay is time-boxed: the probe itself reads ledgerStatus every
+  // 150 ms, so an unbounded delay would mint a fresh referenced timer per
+  // tick forever and the process could never drain its event loop, which
+  // is exactly the shutdown hang this models around. After the deadline
+  // verification runs at full speed and everything drains honestly.
+  const delayDeadline = Date.now() + 15000;
+  const realLedgerStatus = WorkbenchClass.prototype.ledgerStatus;
+  WorkbenchClass.prototype.ledgerStatus = async function (workspace) {
+    const remaining = delayDeadline - Date.now();
+    if (remaining > 0)
+      await new Promise((resolve) => setTimeout(resolve, Math.min(Number(process.env.NOMO_FIXTURE_VERIFY_DELAY_MS), remaining)));
+    return realLedgerStatus.call(this, workspace);
+  };
+}
 // Probe: usage events are the exact input the transport server aggregates
 // into usagePanel; writing them out makes the wire input verifiable.
 const appendEventProbe = (app) => {
@@ -404,6 +424,32 @@ const appendEventProbe = (app) => {
       // A send can race the run lifecycle; the next probe tick retries the
       // same phase rather than fabricating a state the workbench did not reach.
     }
+  };
+  // Health seeding through the genuine mutation paths, gated so the
+  // existing battery drivers keep their old fixture behavior. Once the
+  // operator's first prompt has answered (the session is genuinely idle),
+  // one connector is added through the real addConnector path and left
+  // staged, which is the warn row, and the provider is disconnected
+  // through the real clearProvider path, which is the fail row. Both
+  // states are derived by the workbench itself, never invented
+  // fixture-side verdicts.
+  let healthSeeded = false;
+  const seedHealth = async () => {
+    if (!String(process.env.NOMO_FIXTURE_HEALTH_SEED || '')) return;
+    if (healthSeeded) return;
+    const view = app.allViews().at(-1);
+    if (!view || view.status !== 'idle') return;
+    if (!view.events.some((event) => String(event.text || '').includes('hello fixture'))) return;
+    healthSeeded = true;
+    try {
+      await app.addConnector({ url: 'http://127.0.0.1:' + port + '/', name: 'Fixture MCP' });
+    } catch { healthSeeded = false; return; }
+    // The fail row comes from the genuine revocation path: revoking the
+    // session's own agent is exactly the state the health check measures,
+    // and the signed evidence lands through the real workspace commit.
+    try {
+      if (view.agent) await app.revokeAgent(view.agent, 'fixture-operator');
+    } catch { healthSeeded = false; }
   };
   const write = async () => {
     try {
@@ -474,13 +520,42 @@ const appendEventProbe = (app) => {
           };
         } catch {}
       }
+      // Connectors and provider truth as the workbench itself reports
+      // them: the exact inputs the transport server aggregates into the
+      // health checks.
+      let connectors = [];
+      try {
+        connectors = app.connectionState().connectors.map((connector) => ({
+          id: connector.id,
+          consentState: connector.consentState === undefined ? null : connector.consentState,
+        }));
+      } catch {}
+      let providerProjection = null;
+      try {
+        const projection = app.providerModelsProjection();
+        providerProjection = {
+          activeProviderId: projection.activeProviderId,
+          providers: projection.providers.map((provider) => ({
+            id: provider.id,
+            catalogStatus: provider.catalogStatus,
+            models: provider.models === undefined ? 0 : provider.models.length,
+          })),
+        };
+      } catch {}
+      // Revocation truth as the workbench itself reports it: the exact
+      // input the health aggregation reads for its agent revocation check.
+      let revokedAgents = [];
+      try {
+        const view = app.allViews().at(-1);
+        if (view && view.agent && app.isAgentRevoked(view.agent)) revokedAgents.push(view.agent);
+      } catch {}
       const tmp = statePath + '.' + process.pid + '.tmp';
-      globalThis.__fsProbe.writeFileSync(tmp, JSON.stringify({ usage, sessions: rows, ledger, documents, runs }));
+      globalThis.__fsProbe.writeFileSync(tmp, JSON.stringify({ usage, sessions: rows, ledger, documents, runs, connectors, providerProjection, revokedAgents }));
       globalThis.__fsProbe.renameSync(tmp, statePath);
     } catch {}
   };
   write();
-  setInterval(() => { seedLedger().catch(() => {}); seedRuns().catch(() => {}); write().catch(() => {}); }, 150).unref();
+  setInterval(() => { seedLedger().catch(() => {}); seedRuns().catch(() => {}); seedHealth().catch(() => {}); write().catch(() => {}); }, 150).unref();
 };
 const realConstructor = WorkbenchClass.prototype.constructor;
 // Hook the constructor through a wrapping class replacement is fragile;

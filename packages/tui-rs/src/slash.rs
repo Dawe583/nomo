@@ -97,6 +97,8 @@ pub enum SlashAction {
     OpenSettings,
     /// Open the runs overlay: workspace-scoped run states.
     OpenRuns,
+    /// Open the health overlay: workspace-scoped subsystem verdicts.
+    OpenHealth,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -287,6 +289,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
         "runs" => SlashAction::OpenRuns,
+        "health" => SlashAction::OpenHealth,
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "settings" => {
@@ -777,6 +780,260 @@ pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     rows
 }
 
+
+// ---------------------------------------------------------------------------
+// Health overlay: workspace-scoped subsystem verdicts exactly as the server
+// aggregates them. The client never re-derives a verdict, never colors an
+// unmeasured or unknown state as ok, and absent evidence renders as
+// unmeasured text, never as a pass. The summary comes first because an
+// operator reads the verdict before the rows, mirroring the TS
+// healthSummary intent. Rows carry the state so the overlay can color the
+// glyph and state word without re-parsing the text.
+
+/// One health panel row: the display text plus the wire state when the row
+/// is a check row, None for headers, summaries and separators. The state
+/// rides so coloring never re-parses text and an unrecognized wire state
+/// still renders in the unknown lane rather than borrowing a pass color.
+pub struct HealthPanelRow {
+    pub text: String,
+    pub state: Option<String>,
+    /// Byte range of the state glyph inside `text` when this is a check
+    /// row, so the overlay can color it without re-parsing.
+    pub glyph_span: Option<(usize, usize)>,
+    /// Byte range of the state word inside `text` when this is a check
+    /// row, same coloring contract as the glyph.
+    pub word_span: Option<(usize, usize)>,
+}
+
+impl HealthPanelRow {
+    fn plain(text: String) -> Self {
+        Self { text, state: None, glyph_span: None, word_span: None }
+    }
+    fn check(text: String, state: &str, glyph_span: (usize, usize), word_span: (usize, usize)) -> Self {
+        Self {
+            text,
+            state: Some(state.to_string()),
+            glyph_span: Some(glyph_span),
+            word_span: Some(word_span),
+        }
+    }
+}
+
+/// One-cell state glyph per health state. Unicode preset first, ascii
+/// preset degrades cleanly; unmeasured and unknown never borrow the ok
+/// glyph.
+pub fn health_state_glyph(state: &str, ascii: bool) -> char {
+    match (state, ascii) {
+        ("ok", false) => '\u{25cf}',        // BLACK CIRCLE
+        ("ok", true) => '+',
+        ("warn", false) => '\u{25d4}',      // CIRCLE WITH UPPER RIGHT QUADRANT BLACK
+        ("warn", true) => '~',
+        ("fail", false) => '\u{00d7}',      // MULTIPLICATION SIGN
+        ("fail", true) => 'X',
+        ("skipped", false) => '\u{25aa}',   // BLACK SMALL SQUARE
+        ("skipped", true) => '=',
+        ("unmeasured", false) => '\u{25ab}',// WHITE SMALL SQUARE
+        ("unmeasured", true) => '-',
+        // unknown and every unrecognized wire state: a question mark in
+        // both presets, never a pass-looking glyph.
+        _ => '?',
+    }
+}
+
+/// The display state for one check: the exact wire word when it is one of
+/// the protocol states, unknown(...) for anything else, mirroring the
+/// runs panel honesty contract. Never a completed-looking word.
+fn health_state_text(state: &str) -> String {
+    if crate::protocol::KNOWN_HEALTH_STATES.contains(&state) {
+        state.to_string()
+    } else {
+        format!("unknown ({})", state)
+    }
+}
+
+/// The coloring lane for one wire state: recognized states keep their own
+/// lane, everything unrecognized falls into unknown, never ok.
+pub fn health_state_lane(state: &str) -> &'static str {
+    if crate::protocol::KNOWN_HEALTH_STATES.contains(&state) {
+        match state {
+            "ok" => "ok",
+            "warn" => "warn",
+            "fail" => "fail",
+            "unmeasured" => "unmeasured",
+            "skipped" => "skipped",
+            _ => "unknown",
+        }
+    } else {
+        "unknown"
+    }
+}
+
+/// One sentence mirroring the TS healthSummary: the worst verdict names
+/// itself with its reason before any counts. Counting treats unrecognized
+/// wire states as unknown because that is the lane they render in.
+pub fn health_summary_line(checks: &[crate::protocol::WireHealthCheck]) -> String {
+    if checks.is_empty() {
+        return "No health checks ran.".to_string();
+    }
+    let count = |wanted: &str| checks.iter().filter(|c| health_state_lane(&c.state) == wanted).count();
+    let name_worst = |check: &crate::protocol::WireHealthCheck| {
+        let detail = check.detail.trim();
+        let reason = if detail.is_empty() {
+            health_state_text(&check.state)
+        } else {
+            detail.to_string()
+        };
+        let name = check.name.trim();
+        let shown = if name.is_empty() { "unnamed check" } else { name };
+        format!("{} -- {}", shown, reason)
+    };
+    // The server orders worst-first with the TS orderChecks discipline, so
+    // the first check in a lane is its worst row.
+    let first_in = |wanted: &str| checks.iter().find(|c| health_state_lane(&c.state) == wanted);
+    let fails = count("fail");
+    if fails > 0 {
+        let extra = if fails > 1 { format!(" ({} more failing)", fails - 1) } else { String::new() };
+        return format!("Failing: {}{}", first_in("fail").map(name_worst).unwrap_or_default(), extra);
+    }
+    let unknowns = count("unknown");
+    if unknowns > 0 {
+        let extra = if unknowns > 1 { format!(" ({} more unknown)", unknowns - 1) } else { String::new() };
+        return format!("Unknown: {}{}", first_in("unknown").map(name_worst).unwrap_or_default(), extra);
+    }
+    let unmeasured = count("unmeasured");
+    if unmeasured > 0 {
+        let extra = if unmeasured > 1 { format!(" ({} more unmeasured)", unmeasured - 1) } else { String::new() };
+        return format!("Unmeasured: {}{}", first_in("unmeasured").map(name_worst).unwrap_or_default(), extra);
+    }
+    let warns = count("warn");
+    if warns > 0 {
+        let extra = if warns > 1 { format!(" ({} more warnings)", warns - 1) } else { String::new() };
+        return format!("Warning: {}{}", first_in("warn").map(name_worst).unwrap_or_default(), extra);
+    }
+    let skipped = count("skipped");
+    let passed = count("ok");
+    if passed == 0 && skipped > 0 {
+        return if skipped == 1 {
+            "1 check skipped; health unverified.".to_string()
+        } else {
+            format!("All {} checks skipped; health unverified.", skipped)
+        };
+    }
+    if skipped > 0 {
+        return format!("Healthy: {} of {} checks pass, {} skipped.", passed, checks.len(), skipped);
+    }
+    if passed == 1 {
+        return "Healthy: 1 check passes.".to_string();
+    }
+    format!("Healthy: all {} checks pass.", passed)
+}
+
+/// Panel rows: summary verdict first, then the counts line, then rows
+/// grouped by area in the server-sent worst-first order. The server
+/// already applies the TS orderChecks ordering, so grouping by first
+/// appearance preserves it verbatim.
+pub fn health_panel_rows(state: &ClientState, ascii: bool) -> Vec<HealthPanelRow> {
+    let mut rows = vec![
+        HealthPanelRow::plain("HEALTH".to_string()),
+        HealthPanelRow::plain(String::new()),
+    ];
+    let Some(panel) = state.health_panel.as_ref() else {
+        rows.push(HealthPanelRow::plain("No health surface on the wire.".to_string()));
+        rows.push(HealthPanelRow::plain(
+            "The panel appears once the server reports subsystem health.".to_string(),
+        ));
+        return rows;
+    };
+    if panel.checks.is_empty() {
+        rows.push(HealthPanelRow::plain("No health checks ran.".to_string()));
+        return rows;
+    }
+    rows.push(HealthPanelRow::plain(health_summary_line(&panel.checks)));
+    let count = |wanted: &str| {
+        panel
+            .checks
+            .iter()
+            .filter(|check| health_state_lane(&check.state) == wanted)
+            .count()
+    };
+    rows.push(HealthPanelRow::plain(format!(
+        "{} ok \u{00b7} {} warn \u{00b7} {} fail \u{00b7} {} unmeasured \u{00b7} {} unknown \u{00b7} {} skipped",
+        count("ok"),
+        count("warn"),
+        count("fail"),
+        count("unmeasured"),
+        count("unknown"),
+        count("skipped"),
+    )));
+    rows.push(HealthPanelRow::plain(String::new()));
+    let mut seen_areas: Vec<String> = Vec::new();
+    for check in &panel.checks {
+        let area = if check.area.trim().is_empty() {
+            "general".to_string()
+        } else {
+            check.area.clone()
+        };
+        if !seen_areas.contains(&area) {
+            seen_areas.push(area.clone());
+            rows.push(HealthPanelRow::plain(area));
+        }
+        let glyph = health_state_glyph(&check.state, ascii);
+        let word = health_state_text(&check.state);
+        let detail = check.detail.trim();
+        let detail_text = if detail.is_empty() {
+            // The wire contract says detail is never empty; a server that
+            // violates it still renders the state word rather than a
+            // blank, exactly the TS buildValue fallback.
+            word.clone()
+        } else {
+            detail.to_string()
+        };
+        let remedy = check
+            .remedy
+            .as_ref()
+            .map(|text| text.trim())
+            .filter(|text| !text.is_empty());
+        // Byte spans for coloring: the row layout is fixed, two spaces,
+        // then the glyph, a space, then the state word padded to ten
+        // cells. The glyph is one character and the word follows it
+        // byte-exactly, so the spans compute from the pieces directly
+        // rather than re-parsing the composed line. The word pads without
+        // truncating: unknown(...) words exceed ten cells honestly rather
+        // than clipping the state they name. The check name prints
+        // truncated at twenty cells because the row is the reading
+        // surface, exactly like the runs table.
+        let glyph_text = glyph.to_string();
+        let glyph_start = 2usize;
+        let glyph_end = glyph_start + glyph_text.len();
+        let word_start = glyph_end + 1;
+        let word_end = word_start + word.len();
+        let name = check.name.trim();
+        let name_text = if name.is_empty() { "unnamed check" } else { name };
+        let line = match remedy {
+            Some(fix) => format!(
+                "  {} {:<10} {:<20.20} {} (fix: {})",
+                glyph, word, name_text, detail_text, fix
+            ),
+            None => format!("  {} {:<10} {:<20.20} {}", glyph, word, name_text, detail_text),
+        };
+        rows.push(HealthPanelRow::check(
+            line,
+            health_state_lane(&check.state),
+            (glyph_start, glyph_end),
+            (word_start, word_end),
+        ));
+    }
+    rows
+}
+
+/// Plain-text projection of the health panel for scrolling math and tests:
+/// exactly the texts the rich overlay draws.
+pub fn health_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
+    health_panel_rows(state, ascii)
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
 // ---------------------------------------------------------------------------
 // Documents overlay: managed workspace documents plus operation history.
 // The mutation wave surface: j/k move an operation selection cursor (never

@@ -6637,3 +6637,267 @@ fn runs_panel_scroll_clamps_inside_overlay() {
         text.chars().take(300).collect::<String>()
     );
 }
+
+// ---------------------------------------------------------------------------
+// r35: health wire surface
+// ---------------------------------------------------------------------------
+
+use crate::protocol::{WireHealthCheck, WireHealthPanel};
+use crate::slash::{health_panel_lines, health_panel_rows, health_state_glyph, health_state_lane, health_summary_line};
+
+fn health_check(name: &str, area: &str, state: &str, detail: &str) -> WireHealthCheck {
+    WireHealthCheck {
+        name: name.to_string(),
+        area: area.to_string(),
+        state: state.to_string(),
+        detail: detail.to_string(),
+        remedy: None,
+    }
+}
+
+fn direct_health_state(panel: Option<WireHealthPanel>) -> ClientState {
+    let mut state = fixture_state();
+    state.health_panel = panel;
+    state
+}
+
+#[test]
+fn health_wire_parsing_full_panel() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"health":{"checks":[{"name":"provider","area":"runtime","state":"ok","detail":"Connected to fixture."},{"name":"ledger verification","area":"records","state":"unmeasured","detail":"Ledger verification is still computing."},{"name":"runs","area":"records","state":"warn","detail":"1 run(s) need reconciliation.","remedy":"Open /runs to decide each one."}]}}}}"#;
+    apply_line(&mut state, snap);
+    let panel = state.health_panel.as_ref().expect("health panel parsed");
+    assert_eq!(panel.checks.len(), 3);
+    let first = &panel.checks[0];
+    assert_eq!(first.name, "provider");
+    assert_eq!(first.area, "runtime");
+    assert_eq!(first.state, "ok");
+    assert_eq!(first.detail, "Connected to fixture.");
+    assert_eq!(first.remedy, None);
+    let unmeasured = &panel.checks[1];
+    assert_eq!(unmeasured.state, "unmeasured");
+    let warned = &panel.checks[2];
+    assert_eq!(
+        warned.remedy.as_deref(),
+        Some("Open /runs to decide each one."),
+        "the remedy rides verbatim"
+    );
+    // absence discipline: a snapshot without the health field clears the surface
+    let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
+    apply_line(&mut state, bare);
+    assert!(
+        state.health_panel.is_none(),
+        "absent wire field clears the surface honestly"
+    );
+}
+
+#[test]
+fn health_unmeasured_states_render_as_unmeasured_text() {
+    // The honesty pin: a check the server could not measure renders with
+    // the word unmeasured in the row and in the counts line, never as ok
+    // and never silently dropped.
+    let state = direct_health_state(Some(WireHealthPanel {
+        checks: vec![
+            health_check("agent revocation", "integrations", "unmeasured", "Revocation state is unavailable on this server."),
+            health_check("provider", "runtime", "ok", "Connected to fixture."),
+        ],
+    }));
+    let lines = health_panel_lines(&state, false);
+    assert!(
+        lines.iter().any(|line| line.contains("unmeasured") && line.contains("Revocation state is unavailable")),
+        "the unmeasured row prints the unmeasured word: {:?}",
+        lines
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("1 unmeasured")),
+        "the counts line counts unmeasured honestly: {:?}",
+        lines
+    );
+    // The summary verdict names unmeasured before warning about anything else.
+    let summary = health_summary_line(&state.health_panel.as_ref().unwrap().checks);
+    assert!(
+        summary.starts_with("Unmeasured: agent revocation"),
+        "the summary leads with the unmeasured verdict: {:?}",
+        summary
+    );
+    // The row lane is unmeasured, never ok.
+    let rows = health_panel_rows(&state, false);
+    let row = rows
+        .iter()
+        .find(|row| row.state.is_some() && row.text.contains("Revocation state"))
+        .expect("the unmeasured check row exists");
+    assert_eq!(row.state.as_deref(), Some("unmeasured"));
+}
+
+#[test]
+fn health_unknown_wire_state_never_renders_as_ok() {
+    // An unrecognized wire state renders in the unknown lane with the
+    // unknown glyph, never borrowing a pass color or word.
+    assert_eq!(health_state_lane("luminous"), "unknown");
+    assert_eq!(health_state_glyph("luminous", false), '?');
+    let state = direct_health_state(Some(WireHealthPanel {
+        checks: vec![health_check("future check", "runtime", "luminous", "A state from the future.")],
+    }));
+    let lines = health_panel_lines(&state, false);
+    assert!(
+        lines.iter().any(|line| line.contains("unknown (luminous)")),
+        "unrecognized states render as unknown(...): {:?}",
+        lines
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains('\u{25cf}') || line.contains("+ ok")),
+        "no row wears the ok glyph here: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn health_summary_mirrors_ts_ordering() {
+    // fail beats unknown beats unmeasured beats warn, exactly the TS
+    // healthSummary ladder.
+    let checks = vec![
+        health_check("warned", "records", "warn", "warn detail"),
+        health_check("broken", "runtime", "fail", "fail detail"),
+    ];
+    assert!(health_summary_line(&checks).starts_with("Failing: broken -- fail detail"));
+    let checks = vec![
+        health_check("warned", "records", "warn", "warn detail"),
+        health_check("blind", "runtime", "unmeasured", "blind detail"),
+    ];
+    assert!(health_summary_line(&checks).starts_with("Unmeasured: blind -- blind detail"));
+    let checks = vec![health_check("fine", "runtime", "ok", "fine detail")];
+    assert_eq!(health_summary_line(&checks), "Healthy: 1 check passes.");
+    let checks = vec![
+        health_check("fine", "runtime", "ok", "fine detail"),
+        health_check("also fine", "runtime", "ok", "also detail"),
+    ];
+    assert_eq!(health_summary_line(&checks), "Healthy: all 2 checks pass.");
+}
+
+#[test]
+fn health_absent_states_are_honest() {
+    let state = fixture_state();
+    let lines = health_panel_lines(&state, false);
+    assert!(
+        lines.iter().any(|line| line.contains("No health surface on the wire.")),
+        "{:?}",
+        lines
+    );
+    let empty = direct_health_state(Some(WireHealthPanel { checks: vec![] }));
+    let lines = health_panel_lines(&empty, false);
+    assert!(
+        lines.iter().any(|line| line.contains("No health checks ran.")),
+        "{:?}",
+        lines
+    );
+}
+
+#[test]
+fn health_panel_rows_group_by_area_in_server_order() {
+    // Server order is worst-first already; grouping by first appearance
+    // preserves it. Here fail lands first because the server sorted it so.
+    let state = direct_health_state(Some(WireHealthPanel {
+        checks: vec![
+            health_check("agent revocation", "integrations", "fail", "revoked"),
+            health_check("provider", "runtime", "ok", "connected"),
+            health_check("connectors", "integrations", "warn", "one unconfirmed"),
+        ],
+    }));
+    let lines = health_panel_lines(&state, false);
+    let integrations_at = lines.iter().position(|line| line.trim() == "integrations").expect("integrations area header");
+    let runtime_at = lines.iter().position(|line| line.trim() == "runtime").expect("runtime area header");
+    assert!(
+        integrations_at < runtime_at,
+        "the fail-carrying area groups first in server order: {:?}",
+        lines
+    );
+    // exactly one integrations header even with two rows in that area
+    assert_eq!(
+        lines.iter().filter(|line| line.trim() == "integrations").count(),
+        1
+    );
+}
+
+#[test]
+fn health_panel_scroll_clamps_inside_overlay() {
+    let checks: Vec<WireHealthCheck> = (0..60)
+        .map(|index| health_check(&format!("check-{index}"), "runtime", "ok", "detail"))
+        .collect();
+    let state = direct_health_state(Some(WireHealthPanel { checks }));
+    let rows = health_panel_rows(&state, false);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut frame_rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_health_panel(
+        &mut frame_rows,
+        90,
+        24,
+        &rows,
+        usize::MAX,
+        &UNICODE_SYMBOLS,
+        false,
+    );
+    let text: String = frame_rows
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!text.is_empty(), "panel renders without panic");
+    assert!(
+        text.contains("check-59") || text.contains("detail"),
+        "clamped scroll lands on the tail rows: {:?}",
+        text.chars().take(300).collect::<String>()
+    );
+}
+
+#[test]
+fn health_overlay_dim_spans_cover_unmeasured_rows() {
+    // The unmeasured lane dims the whole row in every mode; ok/warn/fail
+    // color only glyph and word. Pin the span structure, not the paint.
+    let state = direct_health_state(Some(WireHealthPanel {
+        checks: vec![
+            health_check("blind check", "integrations", "unmeasured", "cannot measure"),
+            health_check("good check", "runtime", "ok", "measured fine"),
+        ],
+    }));
+    let rows = health_panel_rows(&state, false);
+    let frame = frame_of(&state, 90, 24, 0);
+    let mut frame_rows: Vec<crate::render::FrameRow> = frame
+        .iter()
+        .map(|line| crate::render::FrameRow::plain(line.clone()))
+        .collect();
+    crate::render::overlay_health_panel(
+        &mut frame_rows,
+        90,
+        24,
+        &rows,
+        0,
+        &UNICODE_SYMBOLS,
+        true,
+    );
+    // At least one frame row carries spans now (the check rows).
+    let spanned: Vec<&crate::render::FrameRow> = frame_rows
+        .iter()
+        .filter(|row| !row.spans.is_empty() && row.text.contains("check"))
+        .collect();
+    assert!(
+        !spanned.is_empty(),
+        "check rows carry styling spans inside the overlay"
+    );
+    // The unmeasured row dim-covers its whole text: a span reaching the
+    // detail word exists.
+    let unmeasured_row = spanned
+        .iter()
+        .find(|row| row.text.contains("cannot measure"))
+        .expect("the unmeasured row renders");
+    let covers_detail = unmeasured_row.spans.iter().any(|(_, end, _)| {
+        *end > unmeasured_row.text.find("cannot measure").unwrap_or(usize::MAX)
+    });
+    assert!(
+        covers_detail,
+        "unmeasured dim covers the detail, never only the glyph: {:?}",
+        unmeasured_row.spans
+    );
+}

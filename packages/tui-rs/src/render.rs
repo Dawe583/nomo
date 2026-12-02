@@ -1297,6 +1297,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
         KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states (R or Esc closes)" },
+    KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
     KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
@@ -2852,6 +2853,148 @@ pub fn overlay_runs_panel(
     symbols: &Symbols,
 ) {
     overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Health panel overlay: same chrome as the usage overlay, but check rows
+/// carry state-colored glyph and word spans. ok paints green, warn yellow,
+/// fail red when color is enabled; unmeasured, unknown and skipped are
+/// dim in every mode, never colored as ok, exactly the TS healthTone
+/// discipline where unknown is muted rather than success-colored.
+pub fn overlay_health_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    rows: &[crate::slash::HealthPanelRow],
+    scroll: usize,
+    symbols: &Symbols,
+    color: bool,
+) {
+    if columns < 30 || rows_count < 8 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = visible_rows + 2;
+    let top = rows_count.saturating_sub(total_rows) / 2;
+
+    let health_style = |lane: &str| -> Style {
+        match lane {
+            "ok" if color => Style::default().fg(Color::Green),
+            "warn" if color => Style::default().fg(Color::Yellow),
+            "fail" if color => Style::default().fg(Color::Red),
+            // unmeasured, unknown and skipped are dim in every mode:
+            // absent evidence must never read as a pass.
+            _ => Style::default().add_modifier(Modifier::DIM),
+        }
+    };
+
+    let border = format!("+{}+", "-".repeat(inner_width));
+    // Panel lines carry their own spans: byte ranges inside the final
+    // `|{content}|` line, so the splice can shift them into the frame row
+    // exactly once.
+    let mut panel_lines: Vec<(String, Vec<(usize, usize, Style)>)> =
+        vec![(border.clone(), Vec::new())];
+    let max_scroll = rows.len().saturating_sub(visible_rows);
+    let start = scroll.min(max_scroll);
+    let end = (start + visible_rows).min(rows.len());
+    let mut window_texts: Vec<(String, Vec<(usize, usize, Style)>)> = Vec::new();
+    for index in 0..visible_rows {
+        let global = start + index;
+        if global >= end {
+            window_texts.push((String::new(), Vec::new()));
+            continue;
+        }
+        let row = &rows[global];
+        let style = row.state.as_deref().map(health_style);
+        let mut spans: Vec<(usize, usize, Style)> = Vec::new();
+        if let Some(lane_style) = style {
+            // Blank-safety: unmeasured/unknown/skipped lanes dim the whole
+            // row so absence never borrows pass emphasis; ok/warn/fail
+            // color only the glyph and the state word, the detail stays
+            // plain.
+            match row.state.as_deref() {
+                Some("unmeasured") | Some("unknown") | Some("skipped") => {
+                    spans.push((0, row.text.len(), lane_style));
+                }
+                _ => {
+                    if let Some((glyph_start, glyph_end)) = row.glyph_span {
+                        spans.push((glyph_start, glyph_end, lane_style));
+                    }
+                    if let Some((word_start, word_end)) = row.word_span {
+                        spans.push((word_start, word_end, lane_style));
+                    }
+                }
+            }
+        }
+        let fitted = fit_rich(&row.text, &spans, inner_width, symbols);
+        let padded = pad_rich(&fitted, inner_width, symbols);
+        // Shift the spans by the leading border character exactly once.
+        let shifted: Vec<(usize, usize, Style)> = padded
+            .spans
+            .iter()
+            .map(|(span_start, span_end, span_style)| {
+                (span_start + 1, span_end + 1, *span_style)
+            })
+            .collect();
+        window_texts.push((format!("|{}|", padded.text), shifted));
+    }
+    panel_lines.extend(window_texts);
+    let position = if rows.len() > visible_rows {
+        format!(
+            "{}/{}",
+            (start + visible_rows).min(rows.len()),
+            rows.len()
+        )
+    } else {
+        String::new()
+    };
+    let foot_inner = format!(
+        "{}{}",
+        "-".repeat(inner_width.saturating_sub(position.len())),
+        position
+    );
+    panel_lines.push((format!("+{}+", foot_inner), Vec::new()));
+
+    // Splice preserving panel-internal spans: the composed row is plain
+    // left, styled middle, plain right. Underlying transcript styling is
+    // honestly dropped for panel-covered rows, exactly like every other
+    // overlay; the panel spans survive because they are recomputed here
+    // against the composed bytes.
+    for (offset, (panel_line, spans)) in panel_lines.iter().enumerate() {
+        let frame_row = top + offset;
+        if frame_row >= frame.len() {
+            break;
+        }
+        let original = frame[frame_row].text.clone();
+        let left = fit(&original, left_pad, symbols);
+        let right_start = left_pad + panel_width;
+        let right_width = columns.saturating_sub(right_start);
+        let right = if right_width > 0 {
+            cells_window(&original, right_start, right_width, symbols)
+        } else {
+            String::new()
+        };
+        let left_padded = format!(
+            "{}{}",
+            left,
+            " ".repeat(left_pad.saturating_sub(visible_len(&left)))
+        );
+        let middle = pad(panel_line, panel_width, symbols);
+        let composed = format!("{}{}{}", left_padded, middle, right);
+        let shift = left_padded.len();
+        let shifted: Vec<(usize, usize, Style)> = spans
+            .iter()
+            .filter(|(span_start, span_end, _)| span_end > span_start)
+            .map(|(span_start, span_end, span_style)| {
+                (span_start + shift, span_end + shift, *span_style)
+            })
+            .collect();
+        let mut row = FrameRow::plain(pad(&composed, columns, symbols));
+        row.spans = shifted;
+        frame[frame_row] = row;
+    }
 }
 
 /// Usage panel overlay: same chrome discipline as the help overlay, wider

@@ -306,6 +306,42 @@ pub const KNOWN_RUN_STATES: [&str; 8] = [
     "paused",
 ];
 
+/// The protocol health states exactly as the wire type enumerates them.
+/// unmeasured is the honest absence marker: a state outside this list or
+/// a check the server could not run renders as unmeasured or unknown,
+/// never as ok.
+pub const KNOWN_HEALTH_STATES: [&str; 6] = [
+    "ok",
+    "warn",
+    "fail",
+    "unknown",
+    "unmeasured",
+    "skipped",
+];
+
+/// One health check row as the wire carries it. detail is never empty by
+/// wire contract; remedy is absent when nothing can be done.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireHealthCheck {
+    pub name: String,
+    pub area: String,
+    pub state: String,
+    pub detail: String,
+    pub remedy: Option<String>,
+}
+
+/// The operator health surface: workspace-scoped subsystem checks the
+/// server aggregates, already ordered worst-first with the TS orderChecks
+/// discipline so the client renders the reading order verbatim.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireHealthPanel {
+    pub checks: Vec<WireHealthCheck>,
+}
+
 /// One run row as the wire carries it: identity, model, derived state and
 /// measured facts. progress and duration_ms are absent-or-null on the wire
 /// when unmeasured; serde sees explicit null through Option either way,
@@ -385,6 +421,14 @@ pub struct WireSnapshot {
     /// never fabricated rows.
     #[serde(rename = "runs")]
     pub runs: Option<WireRunsPanel>,
+    /// Workspace-scoped health surface. Workspace-scoped like the runs
+    /// panel: subsystem health never depends on which session is focused,
+    /// so a session switch is not a reason to drop the verdict. Absent
+    /// when the server projects no health surface at all; a check the
+    /// server cannot measure rides as an unmeasured row inside the panel,
+    /// never as a missing panel.
+    #[serde(rename = "health")]
+    pub health: Option<WireHealthPanel>,
 }
 
 /// The undo-preview answer as the wire carries it: one operation's

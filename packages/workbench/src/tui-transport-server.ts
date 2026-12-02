@@ -25,12 +25,16 @@ import {
   type TuiLedgerChain,
   type TuiPaletteCommand,
   type TuiProviderStatus,
+  type TuiHealthCheck,
+  type TuiHealthPanel,
+  type TuiHealthState,
   type TuiRunState,
   type TuiRunsPanel,
   type TuiServerEvent,
   type TuiSnapshot,
   TUI_RUN_STATES,
 } from "./tui-protocol.ts";
+
 
 /** Threat-model note (F5, security review 2026-12-01): concurrent intent
  * execution is unbounded and each publish re-projects the full snapshot ,
@@ -56,6 +60,26 @@ export type TuiTransportIo = {
     end(): void;
     on(event: "drain" | "error" | "close", listener: () => void): unknown;
   };
+};
+
+/** The cached provider projection shape the transport reads for provider
+ * status, catalog and health aggregation. Declared once and shared between
+ * the structural workbench type and the health aggregator so the contract
+ * is a named boundary rather than a re-derived implementation type. */
+export type TuiProviderModelsProjection = {
+  activeProviderId: string | null;
+  providers: readonly {
+    id: string;
+    name?: string;
+    attached?: boolean;
+    catalogStatus: "ready" | "unavailable" | "idle";
+    models?: readonly {
+      id: string;
+      name: string;
+      contextWindow?: number;
+      capabilities?: readonly string[];
+    }[];
+  }[];
 };
 
 /** The structural minimum of the Workbench the server executes against. The
@@ -89,21 +113,7 @@ export type TuiTransportWorkbench = {
   /** Optional cached provider projection. Declared on the structural type so
    * the status derivation narrows with `typeof` rather than an unchecked cast;
    * absent on a workbench that cannot report provider state. */
-  providerModelsProjection?(): {
-    activeProviderId: string | null;
-    providers: readonly {
-      id: string;
-      name?: string;
-      attached?: boolean;
-      catalogStatus: "ready" | "unavailable" | "idle";
-      models?: readonly {
-        id: string;
-        name: string;
-        contextWindow?: number;
-        capabilities?: readonly string[];
-      }[];
-    }[];
-  };
+  providerModelsProjection?(): TuiProviderModelsProjection;
   /** Managed workspace state for one session: files plus the operation
    * history. Synchronous in-memory read; the documents panel renders this
    * directly and only the diff previews go through the async cache. Absent
@@ -169,6 +179,21 @@ export type TuiTransportWorkbench = {
     readonly legacy: boolean;
     readonly reconcileRequired: boolean;
   }[];
+  /** Connector consent state, the same read the TypeScript health surface
+   * uses for its connectors check. Synchronous in-memory read; absent on a
+   * workbench that cannot report connectors, the connectors check then
+   * reports unmeasured rather than a guessed pass. */
+  connectionState?(): {
+    readonly connectors: readonly {
+      readonly id: string;
+      readonly consentState?: string;
+    }[];
+  };
+  /** Local-node agent revocation read, the same read the workbench exposes
+   * for its proxy gate. Synchronous; absent on a workbench that cannot
+   * report revocation state, the agent revocation check then reports
+   * unmeasured with the fleet-unavailable wording rather than a pass. */
+  isAgentRevoked?(agentId: string): boolean;
   /** Session metadata mutation (rename/pin/archive/tags). Sync, validates
    * through sessionPatch, throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
@@ -1054,6 +1079,411 @@ export function createTuiTransportServer(
     return { rows: shown, total: rows.length, shown: shown.length };
   };
 
+  // --- Health wire surface --------------------------------------------------
+  // Workspace-scoped like the runs and ledger panels: subsystem health
+  // never depends on which session is focused. The aggregation replicates
+  // the TypeScript surface's healthChecks() semantics exactly against
+  // server-side sources, ordered worst-first with the TS orderChecks
+  // discipline so every client renders the same reading order. Honest
+  // absence: where the server cannot know a fact, the check reports
+  // unmeasured as a visible row, never omitted silently and never
+  // fabricated as a pass.
+
+  // The TS orderChecks severity ladder verbatim: a check that could not
+  // run outranks a known degradation because it can hide a failure;
+  // skipped outranks ok only because it is unmeasured, never because it
+  // is bad.
+  const healthSeverity = (state: TuiHealthState): number => {
+    switch (state) {
+      case "fail": return 0;
+      case "unknown": return 1;
+      case "unmeasured": return 2;
+      case "warn": return 3;
+      case "skipped": return 4;
+      case "ok": return 5;
+    }
+  };
+
+  // Plain byte-order comparisons in the sort below, never localeCompare:
+  // the order must be identical on every host regardless of ICU locale
+  // data, exactly the TS compareText discipline.
+  const orderHealthChecks = (
+    checks: readonly TuiHealthCheck[],
+  ): TuiHealthCheck[] =>
+    checks
+      .map((check, index) => ({ check, index }))
+      .sort(
+        (a, b) =>
+          healthSeverity(a.check.state) - healthSeverity(b.check.state) ||
+          (a.check.area < b.check.area ? -1 : a.check.area > b.check.area ? 1 : 0) ||
+          (a.check.name < b.check.name ? -1 : a.check.name > b.check.name ? 1 : 0) ||
+          a.index - b.index,
+      )
+      .map((entry) => entry.check);
+
+  const healthWire = (): TuiHealthPanel | undefined => {
+    const checks: TuiHealthCheck[] = [];
+    const add = (
+      name: string,
+      area: string,
+      state: TuiHealthState,
+      detail: string,
+      remedy?: string,
+    ) => checks.push({
+      name,
+      area,
+      state,
+      detail,
+      ...(remedy === undefined ? {} : { remedy }),
+    });
+
+    // Provider, mirroring the TS healthChecks branch structure against the
+    // same projection the wire provider status already derives. The TS
+    // client reads providerState() freshly; the server reads the cached
+    // projection the transport already tracks, never probing the network.
+    let projection: TuiProviderModelsProjection | undefined;
+    let projectionKnown = false;
+    if (typeof app.providerModelsProjection === "function") {
+      try {
+        projection = app.providerModelsProjection();
+        projectionKnown = true;
+      } catch {
+        // A throwing projection read is exactly the TS "provider state has
+        // not been read" case: unknown, never fine.
+        projectionKnown = false;
+      }
+    }
+    if (!projectionKnown || projection === undefined) {
+      add(
+        "provider",
+        "runtime",
+        "unknown",
+        "Provider state has not been read yet.",
+        "Run /connect, or r to retry.",
+      );
+    } else {
+      const active = projection.providers.find(
+        (provider) => provider.id === projection.activeProviderId,
+      );
+      const connected =
+        active !== undefined && active.catalogStatus === "ready";
+      add(
+        "provider",
+        "runtime",
+        connected ? "ok" : "fail",
+        connected
+          ? `Connected to ${active!.id}.`
+          : "No provider is connected.",
+        connected ? undefined : "Run /connect to attach one.",
+      );
+      const models = active?.models?.length ?? 0;
+      add(
+        "models",
+        "runtime",
+        connected && models === 0 ? "warn" : "ok",
+        connected
+          ? models === 0
+            ? "Connected, but no model is listed."
+            : `${models} model(s) available.`
+          : "Not listed until a provider is connected.",
+        connected && models === 0
+          ? "Reconnect to refresh the model list."
+          : undefined,
+      );
+    }
+
+    // Ledger verification over the server verification cache the ledger
+    // wave built, mirroring the TS proofErrors/managedVerificationStatus
+    // split: a key resolution failure or a corrupt record is a fail
+    // because it invalidates recovery and export; every verified chain is
+    // ok; a cache that has not landed yet is honestly unmeasured, never
+    // fabricated as either pass or fail.
+    if (!ledgerCapable()) {
+      add(
+        "ledger verification",
+        "records",
+        "unmeasured",
+        "This server cannot report ledger verification state.",
+        "Verify with nomo verify in the workspace.",
+      );
+    } else if (ledgerStale()) {
+      add(
+        "ledger verification",
+        "records",
+        "unmeasured",
+        "Verification still computing.",
+      );
+    } else {
+      const chains = ledgerCache;
+      const keyFailed = chains.filter((chain) => chain.keyError !== undefined);
+      const corruptChains = chains.filter((chain) => chain.corrupt > 0);
+      if (keyFailed.length > 0) {
+        for (const chain of keyFailed) {
+          add(
+            `ledger ${chain.workspace.slice(0, 8)}`,
+            "records",
+            "fail",
+            "Signature / integrity ERROR. Recovery and export cannot be considered verified.",
+            "Run /verify, then /rewind to inspect what the chain lost.",
+          );
+        }
+      } else if (corruptChains.length > 0) {
+        for (const chain of corruptChains) {
+          add(
+            `ledger ${chain.workspace.slice(0, 8)}`,
+            "records",
+            "fail",
+            `Hash chain ${chain.workspace}: ${chain.corrupt} corrupt record(s).`,
+            "Run /verify, then /rewind to inspect what the chain lost.",
+          );
+        }
+      } else if (chains.length > 0 && chains.every((chain) => chain.entries > 0)) {
+        const unverified = chains.reduce((total, chain) => total + chain.unverified, 0);
+        add(
+          "ledger verification",
+          "records",
+          unverified === 0 ? "ok" : "warn",
+          unverified === 0
+            ? `Hash chain verified, ${chains.length} managed workspace(s).`
+            : `Hash chain integrity only, ${unverified} record(s) unverified.`,
+          unverified === 0
+            ? undefined
+            : "Supply a verification key out of band for authenticated verification.",
+        );
+      } else {
+        add(
+          "ledger",
+          "records",
+          "unknown",
+          "No managed workspace has been verified yet.",
+          "Run /verify.",
+        );
+      }
+    }
+
+    // Ledger head presence: a signed chain head exists for managed
+    // workspaces, from the same revision-keyed cache. This is the r35
+    // brief's separate presence check, distinct from verification above:
+    // a workspace whose verification is still computing can already carry
+    // a head honestly.
+    if (!ledgerCapable()) {
+      add(
+        "ledger head",
+        "records",
+        "unmeasured",
+        "This server cannot report ledger chain state.",
+      );
+    } else if (ledgerStale()) {
+      add(
+        "ledger head",
+        "records",
+        "unmeasured",
+        "Chain state still computing.",
+      );
+    } else if (ledgerCache.length === 0) {
+      add(
+        "ledger head",
+        "records",
+        "skipped",
+        "No managed workspace carries a chain yet.",
+      );
+    } else {
+      const headless = ledgerCache.filter((chain) => chain.entries === 0);
+      add(
+        "ledger head",
+        "records",
+        headless.length === 0 ? "ok" : "warn",
+        headless.length === 0
+          ? `${ledgerCache.length} chain(s) carry a signed head.`
+          : `${headless.length} chain(s) carry no signed head.`,
+        headless.length === 0
+          ? undefined
+          : "A signed head appears with the first managed document write.",
+      );
+    }
+
+    // Runs needing reconciliation, the TS healthChecks wording verbatim
+    // against the same workbench.runs() read.
+    if (typeof app.runs === "function") {
+      let stuck = 0;
+      let runsKnown = true;
+      try {
+        stuck = app.runs().filter((run) => run.reconcileRequired).length;
+      } catch {
+        runsKnown = false;
+      }
+      if (!runsKnown) {
+        add(
+          "runs",
+          "records",
+          "unmeasured",
+          "Run state could not be read on this server.",
+        );
+      } else {
+        add(
+          "runs",
+          "records",
+          stuck ? "warn" : "ok",
+          stuck
+            ? `${stuck} run(s) need reconciliation.`
+            : "No run needs reconciliation.",
+          stuck ? "Open /runs to decide each one." : undefined,
+        );
+      }
+    } else {
+      add(
+        "runs",
+        "records",
+        "unmeasured",
+        "This server cannot report run state.",
+      );
+    }
+
+    // Connectors by consent state, the TS healthChecks wording verbatim.
+    // An unconfirmed connector is skipped, not failed: it has not been
+    // asked for anything yet.
+    if (typeof app.connectionState === "function") {
+      let connectors;
+      let connectorsKnown = true;
+      try {
+        connectors = app.connectionState().connectors;
+      } catch {
+        connectorsKnown = false;
+      }
+      if (!connectorsKnown || connectors === undefined) {
+        add(
+          "connectors",
+          "integrations",
+          "unmeasured",
+          "Connector state could not be read on this server.",
+        );
+      } else {
+        const unconfirmed = connectors.filter(
+          (connector) =>
+            connector.consentState !== undefined &&
+            connector.consentState !== "confirmed",
+        );
+        add(
+          "connectors",
+          "integrations",
+          unconfirmed.length ? "warn" : "ok",
+          connectors.length
+            ? `${connectors.length} connector(s), ${unconfirmed.length} not confirmed.`
+            : "No connector configured.",
+          unconfirmed.length ? "Confirm the ones you intend to use." : undefined,
+        );
+      }
+    } else {
+      add(
+        "connectors",
+        "integrations",
+        "unmeasured",
+        "This server cannot report connector state.",
+      );
+    }
+
+    // Workspace storage, the TS healthChecks wording verbatim: an init
+    // that never ran is the difference between a workspace that survives
+    // a restart and one that does not.
+    {
+      let storage = 0;
+      let storageKnown = true;
+      try {
+        storage = app.allViews().length;
+      } catch {
+        storageKnown = false;
+      }
+      if (!storageKnown) {
+        add(
+          "storage",
+          "runtime",
+          "unmeasured",
+          "Workspace view state could not be read on this server.",
+        );
+      } else {
+        add(
+          "storage",
+          "runtime",
+          storage ? "ok" : "warn",
+          storage
+            ? `${storage} workspace view(s) on disk.`
+            : "No workspace view has been created.",
+          storage ? undefined : "Run /init to set up workspace storage.",
+        );
+      }
+    }
+
+    // Agent revocation over the newest run-scoped identity. The newest
+    // identity is the agent of the most recently updated session view,
+    // the same per-run agent binding the workbench revokes against. The
+    // revocation read is local to this node: fleet-wide revocation across
+    // nodes is not claimed anywhere in the system, so a revoked agent on
+    // another node is honestly invisible here and the detail says so.
+    if (typeof app.isAgentRevoked !== "function") {
+      add(
+        "agent revocation",
+        "integrations",
+        "unmeasured",
+        "Revocation state is unavailable on this server; fleet-wide revocation cannot be checked here.",
+      );
+    } else {
+      let newestAgent: string | undefined;
+      let newestStamp = 0;
+      try {
+        for (const view of app.allViews()) {
+          if (view.agent === undefined) continue;
+          const stamp = Date.parse(view.updatedAt ?? view.createdAt ?? "") || 0;
+          if (stamp >= newestStamp) {
+            newestStamp = stamp;
+            newestAgent = view.agent;
+          }
+        }
+      } catch {
+        newestAgent = undefined;
+      }
+      if (newestAgent === undefined) {
+        add(
+          "agent revocation",
+          "integrations",
+          "skipped",
+          "No run-scoped agent identity exists yet.",
+        );
+      } else {
+        let revoked = false;
+        let revocationKnown = true;
+        try {
+          revoked = app.isAgentRevoked(newestAgent) === true;
+        } catch {
+          revocationKnown = false;
+        }
+        if (!revocationKnown) {
+          add(
+            "agent revocation",
+            "integrations",
+            "unmeasured",
+            "Revocation state could not be read; fleet-wide revocation cannot be checked here.",
+          );
+        } else if (revoked) {
+          add(
+            "agent revocation",
+            "integrations",
+            "fail",
+            `Agent ${newestAgent} is revoked on this node; fleet-wide revocation is not checked here.`,
+          );
+        } else {
+          add(
+            "agent revocation",
+            "integrations",
+            "ok",
+            `Agent ${newestAgent} is not revoked on this node; fleet-wide revocation is not checked here.`,
+          );
+        }
+      }
+    }
+
+    return { checks: orderHealthChecks(checks) };
+  };
+
   const snapshotFor = (): TuiSnapshot => {
     // Computed once per snapshot: the documents wire walk hashes every file,
     // and a double invocation would pay that twice per publish.
@@ -1077,6 +1507,7 @@ export function createTuiTransportServer(
       ...(documents === undefined ? {} : { documents }),
       ...(settingsWire() === undefined ? {} : { settings: settingsWire() }),
       ...(runsWire() === undefined ? {} : { runs: runsWire() }),
+      ...(healthWire() === undefined ? {} : { health: healthWire() }),
     });
   };
 
@@ -1097,6 +1528,7 @@ export function createTuiTransportServer(
   let lastDocumentsJson = "unset";
   let lastSettingsJson = "unset";
   let lastRunsJson = "unset";
+  let lastHealthJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -1116,6 +1548,7 @@ export function createTuiTransportServer(
     lastDocumentsJson = JSON.stringify(snapshot.documents ?? null);
     lastSettingsJson = JSON.stringify(snapshot.settings ?? null);
     lastRunsJson = JSON.stringify(snapshot.runs ?? null);
+    lastHealthJson = JSON.stringify(snapshot.health ?? null);
   };
 
   const publish = () => {
@@ -1201,6 +1634,19 @@ export function createTuiTransportServer(
         // there is no granular runs event: the panel is snapshot-only, so
         // any change republishes the full snapshot, same discipline as the
         // usage panel and the ledger chains.
+        publishFull(snapshot);
+        return;
+      }
+
+      const healthJson = JSON.stringify(snapshot.health ?? null);
+      if (healthJson !== lastHealthJson) {
+        // Health is derived from the same sources the other panels carry,
+        // but it derives rather than copies: a ledger verification landing,
+        // a connector consent change or a run entering reconciliation moves
+        // the verdict without necessarily moving any single source panel's
+        // json. There is no granular health event, so a changed verdict
+        // republishes the full snapshot, same discipline as every other
+        // snapshot-only surface.
         publishFull(snapshot);
         return;
       }

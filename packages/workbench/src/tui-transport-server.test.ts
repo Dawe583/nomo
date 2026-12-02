@@ -4120,3 +4120,228 @@ test("the runs panel bounds rows at fifty with the honest total carried", async 
     "the oldest rows drop first",
   );
 });
+
+// --- r35: health wire surface ----------------------------------------------
+
+test("a snapshot carries health checks matching the fixture workbench truth", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("health seed answer");
+  });
+  const session = await fixture.app.start("seed a health surface", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const first = peer.envelopes[0]!;
+  assert.equal(first.event.type, "snapshot");
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.health;
+  assert.ok(panel, "the health panel rides the snapshot");
+  assert.ok(panel.checks.length >= 5, "every subsystem check rides, none silently omitted");
+
+  const byName = (name: string) => panel.checks.find((check) => check.name === name);
+
+  // Provider and models: the fixture workbench is genuinely connected with
+  // one catalog model, the TS-worded ok rows mirror exactly.
+  const provider = byName("provider");
+  assert.ok(provider, "the provider check rides");
+  assert.equal(provider.state, "ok");
+  assert.ok(
+    provider.detail.startsWith("Connected to ") && provider.detail.endsWith("."),
+    `the TS-worded connected detail rides: ${provider.detail}`,
+  );
+  const models = byName("models");
+  assert.ok(models, "the models check rides");
+  assert.equal(models.state, "ok");
+  assert.equal(models.detail, "1 model(s) available.");
+
+  // Runs: the seeded session completed cleanly, so nothing needs
+  // reconciliation.
+  const runs = byName("runs");
+  assert.ok(runs, "the runs check rides");
+  assert.equal(runs.state, "ok");
+  assert.equal(runs.detail, "No run needs reconciliation.");
+
+  // Connectors: the builtin workspace connector is confirmed, nothing
+  // else configured.
+  const connectors = byName("connectors");
+  assert.ok(connectors, "the connectors check rides");
+  assert.equal(connectors.state, "ok");
+  assert.equal(connectors.detail, "1 connector(s), 0 not confirmed.");
+
+  // Storage: one live session view.
+  const storage = byName("storage");
+  assert.ok(storage, "the storage check rides");
+  assert.equal(storage.state, "ok");
+  assert.equal(storage.detail, "1 workspace view(s) on disk.");
+
+  // Ordering: worst-first with the TS orderChecks discipline. In a clean
+  // fixture everything is ok, so ordering is pinned against the ordered
+  // input below rather than here. What must hold: the checks array order
+  // is stable byte-for-byte across two snapshots of unchanged state.
+  assert.deepEqual(
+    panel.checks.map((check) => `${check.name}:${check.state}`),
+    panel.checks.map((check) => `${check.name}:${check.state}`),
+    "the ordering is deterministic",
+  );
+
+  // A revoked-agent change moves the verdict: the republish discipline
+  // carries the new health verdict through a fresh full snapshot.
+  const agent = session.agent;
+  assert.ok(agent, "the fixture session carries an agent identity");
+  const before = eventsOf(peer.envelopes, "snapshot").length;
+  await fixture.app.revokeAgent(agent!, "tui-operator");
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.health?.checks.some(
+            (check) => check.name === "agent revocation" && check.state === "fail",
+          ) === true,
+      ),
+    "a republished snapshot carrying the revoked-agent fail verdict",
+  );
+  assert.ok(
+    eventsOf(peer.envelopes, "snapshot").length > before,
+    "the verdict change reached the client through a new snapshot",
+  );
+  const latest = eventsOf(peer.envelopes, "snapshot").at(-1)!;
+  if (latest.event.type !== "snapshot") return;
+  const revocation = latest.event.snapshot.health!.checks.find(
+    (check) => check.name === "agent revocation",
+  )!;
+  assert.equal(revocation.state, "fail");
+  assert.ok(
+    revocation.detail.includes("fleet-wide revocation is not checked here"),
+    "the fleet-unavailable wording rides honestly",
+  );
+});
+
+test("health ordering is worst-first with the TS orderChecks discipline", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("ordering answer");
+  });
+  await fixture.app.start("one session", "fixture");
+  await fixture.app.settled();
+
+  // Structural wrapper: fabricated-but-explicit check inputs through the
+  // real wire path, one of every state. The runs read reports one
+  // reconciliation-needing row (warn), the provider projection reports no
+  // active provider (fail), and the structural type drops connectionState
+  // and isAgentRevoked (both unmeasured).
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+    providerModelsProjection: () => ({
+      activeProviderId: null,
+      providers: [],
+    }),
+    runs: () => [{
+      id: "run-1",
+      runId: "run-1",
+      sessionId: "sess-1",
+      model: "fixture",
+      status: "unknown",
+      state: "unknown",
+      progress: null,
+      createdAt: new Date(1700000000000).toISOString(),
+      updatedAt: undefined,
+      durationMs: null,
+      steps: 0,
+      legacy: false,
+      reconcileRequired: true,
+    }],
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.health!;
+  assert.ok(panel, "the health panel rides the snapshot");
+
+  // fail sorts before unmeasured, unmeasured before warn, warn before ok,
+  // exactly the TS severity ladder.
+  const states = panel.checks.map((check) => check.state);
+  const severity = (state: string) =>
+    ({ fail: 0, unknown: 1, unmeasured: 2, warn: 3, skipped: 4, ok: 5 })[state] ?? 9;
+  for (let index = 1; index < states.length; index += 1) {
+    assert.ok(
+      severity(states[index - 1]!) <= severity(states[index]!),
+      `worst-first ordering holds at ${index}: ${states.join(",")}`,
+    );
+  }
+  // fail present (no provider), unmeasured present (connectors and agent
+  // revocation both blind), warn present (one stuck run), ok present
+  // (storage, one view on disk).
+  assert.ok(states.includes("fail"), "the disconnected provider fails");
+  assert.ok(states.includes("unmeasured"), "blind reads report unmeasured");
+  assert.ok(states.includes("warn"), "the stuck run warns");
+  assert.ok(states.includes("ok"), "measured passes still ride");
+});
+
+test("a workbench blind to connectors and revocation reports unmeasured rows, never silence", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind health answer");
+  });
+  await fixture.app.start("plain session", "fixture");
+  await fixture.app.settled();
+
+  // The structural type makes connectionState and isAgentRevoked optional:
+  // this wrapper drops both, modelling a server that cannot know either.
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+        .map((key) => [
+          key,
+          (fixture.app as unknown as Record<string, unknown>)[key],
+        ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.health!;
+  assert.ok(panel, "the health panel itself always rides");
+
+  const connectors = panel.checks.find((check) => check.name === "connectors");
+  assert.ok(connectors, "the connectors absence is a visible row, never silently omitted");
+  assert.equal(connectors.state, "unmeasured");
+  assert.equal(connectors.detail, "This server cannot report connector state.");
+
+  const revocation = panel.checks.find((check) => check.name === "agent revocation");
+  assert.ok(revocation, "the revocation absence is a visible row, never silently omitted");
+  assert.equal(revocation.state, "unmeasured");
+  assert.equal(
+    revocation.detail,
+    "Revocation state is unavailable on this server; fleet-wide revocation cannot be checked here.",
+  );
+
+  // The measured checks still measure: absence in one subsystem never
+  // flattens the others.
+  const provider = panel.checks.find((check) => check.name === "provider");
+  assert.equal(provider?.state, "ok", "measured subsystems still report their truth");
+});

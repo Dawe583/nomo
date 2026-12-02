@@ -266,6 +266,38 @@ export type TuiRunsPanel = {
   readonly shown: number;
 };
 
+/** Health states as the wire carries them: the TS health.ts HealthState
+ *  union verbatim. unmeasured is the honest absence marker, never a pass. */
+export const TUI_HEALTH_STATES = [
+  "ok",
+  "warn",
+  "fail",
+  "unknown",
+  "unmeasured",
+  "skipped",
+] as const;
+export type TuiHealthState = (typeof TUI_HEALTH_STATES)[number];
+
+/** One health check row as the wire carries it. detail is never empty: a
+ *  check that cannot explain itself names nothing to act on. remedy rides
+ *  only when something can be done. */
+export type TuiHealthCheck = {
+  readonly name: string;
+  readonly area: string;
+  readonly state: TuiHealthState;
+  readonly detail: string;
+  readonly remedy?: string;
+};
+
+/** The operator health surface: workspace-scoped subsystem checks the
+ *  server aggregates exactly like the TypeScript healthChecks(), ordered
+ *  worst-first with the TS orderChecks discipline so every client renders
+ *  the same reading order. Workspace-scoped like the ledger and runs
+ *  surfaces: the verdict never depends on which session is focused. */
+export type TuiHealthPanel = {
+  readonly checks: readonly TuiHealthCheck[];
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -389,6 +421,7 @@ export type TuiSnapshot = {
   readonly documents?: TuiDocumentsPanel;
   readonly settings?: TuiSettingsPanel;
   readonly runs?: TuiRunsPanel;
+  readonly health?: TuiHealthPanel;
 };
 
 export type TuiRenderState = {
@@ -1455,6 +1488,23 @@ function wireSnapshot(value: unknown, field: string): void {
         );
     });
   }
+  if (snapshot.health !== undefined) {
+    const panel = wireRecord(snapshot.health, `${field}.health`);
+    wireArray(panel.checks, `${field}.health.checks`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.health.checks.${index}`);
+      wireText(entry.name, `${field}.health.checks.${index}.name`, 120);
+      wireText(entry.area, `${field}.health.checks.${index}.area`, 80);
+      // detail is never empty: wireText enforces non-empty by contract,
+      // a check that cannot explain itself names nothing to act on.
+      wireText(entry.detail, `${field}.health.checks.${index}.detail`, 300);
+      if (!TUI_HEALTH_STATES.includes(entry.state as TuiHealthState))
+        invalidProtocolMessage(
+          `${field}.health.checks.${index}.state is not a protocol health state`,
+        );
+      if (entry.remedy !== undefined)
+        wireText(entry.remedy, `${field}.health.checks.${index}.remedy`, 240);
+    });
+  }
 
 }
 
@@ -1807,6 +1857,7 @@ export function tuiSnapshot(input: {
   readonly documents?: TuiDocumentsPanel;
   readonly settings?: TuiSettingsPanel;
   readonly runs?: TuiRunsPanel;
+  readonly health?: TuiHealthPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1849,6 +1900,7 @@ export function tuiSnapshot(input: {
       ? {}
       : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
+    ...(input.health === undefined ? {} : { health: input.health }),
   };
 }
 
@@ -1875,6 +1927,7 @@ export function tuiSnapshotFromWorkbench(
     readonly documents?: TuiDocumentsPanel;
     readonly settings?: TuiSettingsPanel;
     readonly runs?: TuiRunsPanel;
+    readonly health?: TuiHealthPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -1916,6 +1969,7 @@ export function tuiSnapshotFromWorkbench(
       ? {}
       : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
+    ...(input.health === undefined ? {} : { health: input.health }),
   });
 }
 

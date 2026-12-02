@@ -14,7 +14,7 @@
 
 use crate::protocol::{
     ServerEvent, WireApproval, WireDocumentsPanel, WireLedgerChain, WirePaletteCommand,
-    WireProjectOffer, WireProviderCatalog, WireRunsPanel, WireSession, WireSettingsPanel,
+    WireHealthPanel, WireProjectOffer, WireProviderCatalog, WireRunsPanel, WireSession, WireSettingsPanel,
     WireSnapshot, WireUsage, WireUsagePanel,
 };
 use std::collections::{HashMap, HashSet};
@@ -81,6 +81,11 @@ pub struct ClientState {
     /// never drops or resets this surface. Absent when the wire carries no
     /// runs panel, never fabricated rows.
     pub runs_panel: Option<WireRunsPanel>,
+    /// Workspace-scoped health surface; cloned per snapshot. Subsystem
+    /// health never depends on which session is focused, exactly like the
+    /// runs surface, so a session switch never drops the verdict. Absent
+    /// when the wire carries no health panel, never fabricated checks.
+    pub health_panel: Option<WireHealthPanel>,
     /// Default model for NEW sessions chosen in the picker or via /model.
     /// Client-side only: never a server mutation, survives a rejected
     /// session.create exactly because the server never saw it as state.
@@ -358,6 +363,7 @@ impl ClientState {
         self.documents_panel = snapshot.documents.clone();
         self.settings_panel = snapshot.settings.clone();
         self.runs_panel = snapshot.runs.clone();
+        self.health_panel = snapshot.health.clone();
         self.palette_len = snapshot.palette.len();
         self.palette = snapshot.palette.clone();
         self.usage = snapshot.usage.clone();
