@@ -333,6 +333,121 @@ export type TuiToolsPanel = {
   readonly rows: readonly TuiToolRow[];
 };
 
+// --- r37 small read surfaces ----------------------------------------------
+
+/** One retained-history row in the memory panel: a conversation's retained
+ *  event count and status exactly as the workbench view carries them.
+ *  Bytes are deliberately absent: the workbench does not expose per-session
+ *  retained byte counts, and an absent count is never flattened to zero. */
+export type TuiMemoryRow = {
+  readonly sessionId: string;
+  readonly events: number;
+  readonly status: string;
+};
+
+/** The operator memory surface: retained local history counts exactly as
+ *  the TS memoryLines() derives them from allViews() and documentsList(),
+ *  workspace-scoped like the ledger. conversations, events and documents
+ *  are counts over complete enumerations, so zero is an honest zero here,
+ *  never an unknown. rows are the largest conversations, bounded at 10. */
+export type TuiMemoryPanel = {
+  readonly conversations: number;
+  readonly events: number;
+  readonly documents: number;
+  readonly rows: readonly TuiMemoryRow[];
+};
+
+/** One managed file row in the context panel: path and byte count exactly
+ *  as the session workspace carries them. */
+export type TuiContextFile = {
+  readonly path: string;
+  readonly bytes: number;
+};
+
+/** The operator context surface: the focused session's context composition
+ *  exactly as the TS contextNumbers() derives it, session-scoped like the
+ *  usage panel. cumulativeTokens is absent when no provider usage event
+ *  ever reported total_tokens, contextMessages absent when the session
+ *  carries none, contextLimitTokens absent when no agent profile declares
+ *  a positive limit: absence is the honest unknown, never a zero. files
+ *  are bounded at the first 50 paths with filesTotal carrying the honest
+ *  total so a client can print "showing 50 of N". documentsCount, files
+ *  and filesTotal are absent together when the session workspace cannot be
+ *  read at all: a count the workbench cannot answer is absent, not zero. */
+export type TuiContextPanel = {
+  readonly sessionId: string;
+  readonly transcriptMessages: number;
+  readonly contextMessages?: number;
+  readonly cumulativeTokens?: number;
+  readonly documentsCount?: number;
+  readonly files?: readonly TuiContextFile[];
+  readonly filesTotal?: number;
+  readonly agentProfiles: readonly string[];
+  readonly contextLimitTokens?: number;
+  readonly contextLimitProfile?: string;
+};
+
+/** One connector row in the policy panel: id, display name, consent state
+ *  and tool count exactly as connectionState().connectors carries them.
+ *  The builtin workspace connector rides as a row like the others, its
+ *  consent is always confirmed and builtin marks it. */
+export type TuiPolicyRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly builtin: boolean;
+  readonly consentState: "staged" | "probed" | "confirmed";
+  readonly toolCount: number;
+};
+
+/** The operator policy surface: connector consent rows plus the consent
+ *  counts the connectionState exposes, workspace-scoped like the runs
+ *  panel. One panel serves both /policy and /permissions exactly like the
+ *  TS surface, where /permissions is a pure redirect to the policy tab.
+ *  Read-only in this wave: consent mutations never cross this wire. */
+export type TuiPolicyPanel = {
+  readonly rows: readonly TuiPolicyRow[];
+  readonly staged: number;
+  readonly probed: number;
+  readonly confirmed: number;
+};
+
+/** One project row as listProjects returns it: id, name, root and
+ *  updatedAt verbatim, newest first. */
+export type TuiProjectRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly root: string;
+  readonly updatedAt: string;
+};
+
+/** The operator projects surface: the persisted project catalog exactly
+ *  as workbench.listProjects() returns it, bounded at the newest 50 with
+ *  total carrying the honest count, workspace-scoped like the runs panel. */
+export type TuiProjectsPanel = {
+  readonly rows: readonly TuiProjectRow[];
+  readonly total: number;
+};
+
+/** One read-only agent catalog row: id and description exactly as the TS
+ *  agents runtime-catalog section shows them, nothing else. System prompts
+ *  and limit internals never cross the wire; the management surface stays
+ *  TS-only. */
+export type TuiAgentCatalogRow = {
+  readonly id: string;
+  readonly description: string;
+};
+
+/** The session create input surface: the read-only catalogs an operator
+ *  needs to make a /project or /agent selection that is not blind.
+ *  agents is absent when the workbench cannot report agents() at all,
+ *  projects absent when listProjects() cannot be read; the whole surface
+ *  is absent only when both reads are impossible, a partial surface is
+ *  honest and never padded with fabricated rows. */
+export type TuiSessionCreateInput = {
+  readonly agents?: readonly TuiAgentCatalogRow[];
+  readonly projects?: readonly TuiProjectRow[];
+};
+
 export type TuiApprovalSummary = {
   readonly holdId: string;
   readonly sessionId?: string;
@@ -458,6 +573,11 @@ export type TuiSnapshot = {
   readonly runs?: TuiRunsPanel;
   readonly health?: TuiHealthPanel;
   readonly tools?: TuiToolsPanel;
+  readonly memory?: TuiMemoryPanel;
+  readonly context?: TuiContextPanel;
+  readonly policy?: TuiPolicyPanel;
+  readonly projects?: TuiProjectsPanel;
+  readonly sessionCreateInput?: TuiSessionCreateInput;
 };
 
 export type TuiRenderState = {
@@ -544,6 +664,12 @@ export type TuiIntent =
       readonly type: "session.create";
       readonly prompt: string;
       readonly model?: string;
+      /** Operator project/agent selections, optional and additive: absent
+       *  means no selection, exactly the TS behavior of an unset picker.
+       *  The wire passes the values through; the workbench's own refusal
+       *  of an unknown selection surfaces as intent.rejected. */
+      readonly project?: string;
+      readonly agent?: string;
       readonly idempotencyKey: string;
     }
   | {
@@ -816,6 +942,12 @@ export function parseTuiIntent(
       ...(optionalText(value.model, "model", 200) === undefined
         ? {}
         : { model: optionalText(value.model, "model", 200) }),
+      ...(optionalText(value.project, "project", 160) === undefined
+        ? {}
+        : { project: optionalText(value.project, "project", 160) }),
+      ...(optionalText(value.agent, "agent", 160) === undefined
+        ? {}
+        : { agent: optionalText(value.agent, "agent", 160) }),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -1924,6 +2056,11 @@ export function tuiSnapshot(input: {
   readonly runs?: TuiRunsPanel;
   readonly health?: TuiHealthPanel;
   readonly tools?: TuiToolsPanel;
+  readonly memory?: TuiMemoryPanel;
+  readonly context?: TuiContextPanel;
+  readonly policy?: TuiPolicyPanel;
+  readonly projects?: TuiProjectsPanel;
+  readonly sessionCreateInput?: TuiSessionCreateInput;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -1968,6 +2105,13 @@ export function tuiSnapshot(input: {
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
+    ...(input.memory === undefined ? {} : { memory: input.memory }),
+    ...(input.context === undefined ? {} : { context: input.context }),
+    ...(input.policy === undefined ? {} : { policy: input.policy }),
+    ...(input.projects === undefined ? {} : { projects: input.projects }),
+    ...(input.sessionCreateInput === undefined
+      ? {}
+      : { sessionCreateInput: input.sessionCreateInput }),
   };
 }
 
@@ -1996,6 +2140,11 @@ export function tuiSnapshotFromWorkbench(
     readonly runs?: TuiRunsPanel;
     readonly health?: TuiHealthPanel;
     readonly tools?: TuiToolsPanel;
+    readonly memory?: TuiMemoryPanel;
+    readonly context?: TuiContextPanel;
+    readonly policy?: TuiPolicyPanel;
+    readonly projects?: TuiProjectsPanel;
+    readonly sessionCreateInput?: TuiSessionCreateInput;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -2039,6 +2188,13 @@ export function tuiSnapshotFromWorkbench(
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
+    ...(input.memory === undefined ? {} : { memory: input.memory }),
+    ...(input.context === undefined ? {} : { context: input.context }),
+    ...(input.policy === undefined ? {} : { policy: input.policy }),
+    ...(input.projects === undefined ? {} : { projects: input.projects }),
+    ...(input.sessionCreateInput === undefined
+      ? {}
+      : { sessionCreateInput: input.sessionCreateInput }),
   });
 }
 

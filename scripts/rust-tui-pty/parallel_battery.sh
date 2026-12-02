@@ -1,21 +1,30 @@
 #!/bin/bash
-# Parallel variant of final_battery.sh: wave drivers fork their own PTY
-# chains against ephemeral fixture ports and per-driver isolated data
-# directories, so nothing in the harness serializes them except wall
-# time. Verified isolation facts before parallelizing (2026-12-02):
-# every driver spawns its own node fixture listening on listen(0), every
-# driver case uses its own mkdtemp for NOMO_DATA_DIR/HOME, and base.py's
-# SCRATCH directory is created per driver process rather than shared.
+# Parallel variant of final_battery.sh with bounded concurrency: wave
+# drivers fork their own PTY chains against ephemeral fixture ports and
+# per-driver isolated data directories, so nothing in the harness
+# serializes them except wall time. Verified isolation facts before
+# parallelizing (2026-12-02): every driver spawns its own node fixture
+# listening on listen(0), every driver case uses its own mkdtemp for
+# NOMO_DATA_DIR/HOME, and base.py's SCRATCH directory is created per
+# driver process rather than shared.
+#
+# Parallelism is bounded because each driver runs two to three busy
+# processes (node fixture, rust client, PTY plumbing) and unbounded
+# fan-out saturated the 8-core development machine: the r27 undo-
+# selection assertion failed under full parallelism and passed serially,
+# a timing flake rather than a product bug. The cap keeps the wall-time
+# win without the flakiness.
 #
 # Usage: bash scripts/rust-tui-pty/parallel_battery.sh
 # Exit 0 when every driver and gate passes, 1 otherwise. Individual driver
-# logs land in /tmp/battery-<name>.log exactly like the serial runner, and
-# the PASS/FAIL line order is sorted for diff-stable output.
+# logs land in /tmp/battery-<name>.log exactly like the serial runner.
 cd "$(dirname "$0")/../.." || exit 2
 FAIL=0
 PIDS=""
+CONCURRENCY=4
 
-for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
+spawn_driver() {
+  driver="$1"
   name=$(basename "$driver" .py)
   (
     if timeout 180 python3 "$driver" >/tmp/battery-"$name".log 2>&1; then
@@ -25,6 +34,18 @@ for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_veri
     fi
   ) &
   PIDS="$PIDS $!"
+}
+
+ACTIVE=0
+for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
+  spawn_driver "$driver"
+  ACTIVE=$((ACTIVE + 1))
+  if [ "$ACTIVE" -ge "$CONCURRENCY" ]; then
+    # Reap any one finished child before spawning the next; on shells
+    # without wait -n the whole batch drains, which is still correct.
+    wait -n 2>/dev/null || wait
+    ACTIVE=$((ACTIVE - 1))
+  fi
 done
 
 # Gates run concurrently with the drivers: cargo test and the transport

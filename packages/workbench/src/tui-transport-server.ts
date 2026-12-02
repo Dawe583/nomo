@@ -29,6 +29,11 @@ import {
   type TuiHealthPanel,
   type TuiHealthState,
   type TuiToolsPanel,
+  type TuiContextPanel,
+  type TuiMemoryPanel,
+  type TuiPolicyPanel,
+  type TuiProjectsPanel,
+  type TuiSessionCreateInput,
   type TuiRunState,
   type TuiRunsPanel,
   type TuiServerEvent,
@@ -87,7 +92,13 @@ export type TuiProviderModelsProjection = {
  * real `Workbench` satisfies it; the shape is spelled out so the boundary the
  * protocol depends on is visible in one place. */
 export type TuiTransportWorkbench = {
-  start(prompt: string, model?: string, key?: string): Promise<SessionView>;
+  start(
+    prompt: string,
+    model?: string,
+    key?: string,
+    project?: string,
+    agent?: string,
+  ): Promise<SessionView>;
   send(sessionId: string, prompt: string, key?: string): void;
   stopRun(sessionId: string): void;
   decide(
@@ -187,9 +198,40 @@ export type TuiTransportWorkbench = {
   connectionState?(): {
     readonly connectors: readonly {
       readonly id: string;
+      readonly name?: string;
+      readonly builtin?: boolean;
+      readonly tools?: readonly unknown[];
       readonly consentState?: string;
     }[];
   };
+  /** Managed documents across every session workspace, the same read the
+   *  TS memoryLines() view consumes for its managed-documents count.
+   *  Synchronous in-memory read; absent on a workbench that cannot report
+   *  documents, the memory panel then carries no panel at all rather than
+   *  a zero. */
+  documentsList?(): readonly unknown[];
+  /** The agents catalog: presets plus custom profiles. The wire carries
+   *  only id/description rows of the runtime catalog and the profile ids
+   *  plus positive context limits for the context panel; system prompts
+   *  and limit internals never cross. Absent on a workbench that cannot
+   *  report agents. */
+  agents?(): {
+    readonly agents: readonly { readonly id: string; readonly description: string }[];
+    readonly profiles: readonly {
+      readonly id: string;
+      readonly maxContextTokens?: number;
+    }[];
+  };
+  /** The persisted project catalog, newest first, exactly as the TS
+   *  projects view consumes it. Absent on a workbench that cannot report
+   *  projects, the wire then carries no projects panel and no project
+   *  catalog rows, never empty arrays. */
+  listProjects?(): readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly root: string;
+    readonly updatedAt: string;
+  }[];
   /** Local-node agent revocation read, the same read the workbench exposes
    * for its proxy gate. Synchronous; absent on a workbench that cannot
    * report revocation state, the agent revocation check then reports
@@ -1592,7 +1634,228 @@ export function createTuiTransportServer(
       ...(toolsWire(projectedSessionId()) === undefined
         ? {}
         : { tools: toolsWire(projectedSessionId()) }),
+      ...(memoryWire() === undefined ? {} : { memory: memoryWire() }),
+      ...(contextWire(projectedSessionId()) === undefined
+        ? {}
+        : { context: contextWire(projectedSessionId()) }),
+      ...(policyWire() === undefined ? {} : { policy: policyWire() }),
+      ...(projectsWire() === undefined ? {} : { projects: projectsWire() }),
+      ...(createInputWire() === undefined
+        ? {}
+        : { sessionCreateInput: createInputWire() }),
     });
+  };
+
+  // --- r37 small read surfaces ------------------------------------------
+  // Memory: workspace-scoped retained-history counts exactly as the TS
+  // memoryLines() view derives them, a full enumeration, so zero is an
+  // honest zero and never an unknown. Byte counts are absent by design:
+  // the workbench exposes none, and a fabricated byte count is worse than
+  // an absent one. Blind-workbench absence: no documentsList means no
+  // panel at all, never a zeroed one.
+  const memoryWire = (): TuiMemoryPanel | undefined => {
+    if (typeof app.documentsList !== "function") return undefined;
+    const views = app.allViews();
+    const rows = views
+      .map((view) => ({
+        sessionId: view.id,
+        events: view.events.length,
+        status: view.status,
+      }))
+      .sort((a, b) => b.events - a.events)
+      .slice(0, 10);
+    return {
+      conversations: views.length,
+      events: views.reduce((sum, view) => sum + view.events.length, 0),
+      documents: app.documentsList().length,
+      rows,
+    };
+  };
+
+  // Context: session-scoped like the usage panel, the focused session's
+  // context composition exactly as the TS contextNumbers() derives it.
+  // cumulativeTokens is absent when no usage event ever reported
+  // total_tokens; the context limit is absent when no agent profile
+  // declares a positive one, the TS ceiling discipline exactly: a meter
+  // against an invented maximum would lie. files are the session
+  // workspace paths with byte counts, bounded at the first 50 with the
+  // honest total. Blind spots are absence, never zero: no session means
+  // no panel, no agents() means no limit and no profile list, a workspace
+  // read that throws means no files section at all.
+  const CONTEXT_FILES_CAP = 50;
+  const contextWire = (sessionId: string | undefined): TuiContextPanel | undefined => {
+    if (sessionId === undefined) return undefined;
+    const view = app.allViews().find((candidate) => candidate.id === sessionId);
+    if (view === undefined) return undefined;
+    const messages = view.events.filter(
+      (event) => event.kind === "user" || event.kind === "assistant",
+    ).length;
+    const usageEvents = view.events.filter((event) => event.kind === "usage");
+    const known = usageEvents.some(
+      (event) => typeof event.payload?.total_tokens === "number",
+    );
+    const tokens = usageEvents.reduce(
+      (sum, event) =>
+        sum +
+        (typeof event.payload?.total_tokens === "number"
+          ? (event.payload.total_tokens as number)
+          : 0),
+      0,
+    );
+    let files: { readonly path: string; readonly bytes: number }[] = [];
+    let filesTotal = 0;
+    let filesKnown = false;
+    if (typeof app.workspace === "function") {
+      try {
+        const workspace = app.workspace(sessionId);
+        const entries = Object.entries(workspace.files ?? {})
+          .map(([path, content]) => ({
+            path,
+            bytes: Buffer.byteLength(content, "utf8"),
+          }))
+          .sort((a, b) => a.path.localeCompare(b.path));
+        filesTotal = entries.length;
+        files = entries.slice(0, CONTEXT_FILES_CAP);
+        filesKnown = true;
+      } catch {
+        // The session ended between the projection read and this call, or
+        // the workspace is unreadable: the files section is honestly
+        // absent rather than a fabricated empty list.
+        filesKnown = false;
+      }
+    }
+    let profiles: readonly string[] = [];
+    let limitTokens: number | undefined;
+    let limitProfile: string | undefined;
+    if (typeof app.agents === "function") {
+      try {
+        const catalog = app.agents();
+        profiles = catalog.profiles.map((profile) => profile.id);
+        const declaring = catalog.profiles.find(
+          (profile) =>
+            typeof profile.maxContextTokens === "number" &&
+            profile.maxContextTokens > 0,
+        );
+        if (declaring !== undefined) {
+          limitTokens = declaring.maxContextTokens;
+          limitProfile = declaring.id;
+        }
+      } catch {
+        // An agents read that throws contributes no catalog facts at all:
+        // no profiles, no limit, never a guessed ceiling.
+      }
+    }
+    return {
+      sessionId,
+      transcriptMessages: messages,
+      ...(typeof view.contextMessages === "number"
+        ? { contextMessages: view.contextMessages }
+        : {}),
+      ...(known ? { cumulativeTokens: tokens } : {}),
+      ...(filesKnown
+        ? { documentsCount: filesTotal, files, filesTotal }
+        : {}),
+      agentProfiles: profiles,
+      ...(limitTokens === undefined ? {} : { contextLimitTokens: limitTokens }),
+      ...(limitProfile === undefined ? {} : { contextLimitProfile: limitProfile }),
+    };
+  };
+
+  // Policy: workspace-scoped connector consent rows exactly as
+  // connectionState().connectors carries them, one surface serving both
+  // /policy and /permissions because the TS /permissions command is a
+  // pure redirect to the policy tab. The consent counts derive from the
+  // rows themselves so they can never disagree with them. Blind-workbench
+  // absence: no connectionState means no panel, never a zeroed one.
+  const policyWire = (): TuiPolicyPanel | undefined => {
+    if (typeof app.connectionState !== "function") return undefined;
+    const state = app.connectionState();
+    const rows = state.connectors.map((connector) => {
+      const consent: "staged" | "probed" | "confirmed" =
+        connector.consentState === "staged" ||
+        connector.consentState === "probed" ||
+        connector.consentState === "confirmed"
+          ? connector.consentState
+          : // The builtin workspace connector predates the consent machine
+            // and carries no field: confirmed is its structural truth, an
+            // unknown external value degrades to staged rather than a
+            // fabricated pass.
+            connector.builtin === true
+            ? "confirmed"
+            : "staged";
+      return {
+        id: connector.id,
+        name:
+          typeof connector.name === "string" && connector.name.trim()
+            ? connector.name
+            : connector.id,
+        builtin: connector.builtin === true,
+        consentState: consent,
+        toolCount: Array.isArray(connector.tools) ? connector.tools.length : 0,
+      };
+    });
+    return {
+      rows,
+      staged: rows.filter((row) => row.consentState === "staged").length,
+      probed: rows.filter((row) => row.consentState === "probed").length,
+      confirmed: rows.filter((row) => row.consentState === "confirmed").length,
+    };
+  };
+
+  // Projects: the persisted catalog exactly as listProjects returns it,
+  // newest first, bounded at 50 with the honest total. Blind-workbench
+  // absence: no listProjects means no panel, never an empty array.
+  const PROJECTS_CAP = 50;
+  const projectsWire = (): TuiProjectsPanel | undefined => {
+    if (typeof app.listProjects !== "function") return undefined;
+    const all = app.listProjects();
+    return {
+      rows: all.slice(0, PROJECTS_CAP).map((project) => ({
+        id: project.id,
+        name: project.name,
+        root: project.root,
+        updatedAt: project.updatedAt,
+      })),
+      total: all.length,
+    };
+  };
+
+  // Session create input: the read-only catalogs an operator needs for a
+  // /project or /agent selection that is not blind. agents carries only
+  // id and description exactly like the TS runtime-catalog section; system
+  // prompts and limit internals never cross the wire, the management
+  // surface stays TS-only. Each side is independently honest: a blind
+  // agents read drops only agents, a blind projects read drops only
+  // projects, and the whole surface is absent only when both are blind.
+  const createInputWire = (): TuiSessionCreateInput | undefined => {
+    let agents: { readonly id: string; readonly description: string }[] | undefined;
+    if (typeof app.agents === "function") {
+      try {
+        agents = app
+          .agents()
+          .agents.map((row) => ({ id: row.id, description: row.description }));
+      } catch {
+        agents = undefined;
+      }
+    }
+    let projects: TuiProjectsPanel["rows"] | undefined;
+    if (typeof app.listProjects === "function") {
+      try {
+        projects = app.listProjects().map((project) => ({
+          id: project.id,
+          name: project.name,
+          root: project.root,
+          updatedAt: project.updatedAt,
+        }));
+      } catch {
+        projects = undefined;
+      }
+    }
+    if (agents === undefined && projects === undefined) return undefined;
+    return {
+      ...(agents === undefined ? {} : { agents }),
+      ...(projects === undefined ? {} : { projects }),
+    };
   };
 
   // Incremental streaming state. The invariant: the client has either a full
@@ -1614,6 +1877,11 @@ export function createTuiTransportServer(
   let lastRunsJson = "unset";
   let lastHealthJson = "unset";
   let lastToolsJson = "unset";
+  let lastMemoryJson = "unset";
+  let lastContextJson = "unset";
+  let lastPolicyJson = "unset";
+  let lastProjectsJson = "unset";
+  let lastCreateInputJson = "unset";
 
   const publishFull = (snapshot: TuiSnapshot) => {
     emit({ type: "snapshot", snapshot });
@@ -1643,6 +1911,16 @@ export function createTuiTransportServer(
       snapshot.session?.id ?? null,
       snapshot.tools ?? null,
     ]);
+    lastMemoryJson = JSON.stringify(snapshot.memory ?? null);
+    // Session-keyed like tools: the composition is the focused session's
+    // own, so the key carries the session id alongside the content json.
+    lastContextJson = JSON.stringify([
+      snapshot.session?.id ?? null,
+      snapshot.context ?? null,
+    ]);
+    lastPolicyJson = JSON.stringify(snapshot.policy ?? null);
+    lastProjectsJson = JSON.stringify(snapshot.projects ?? null);
+    lastCreateInputJson = JSON.stringify(snapshot.sessionCreateInput ?? null);
   };
 
   const publish = () => {
@@ -1754,6 +2032,54 @@ export function createTuiTransportServer(
         // json. There is no granular health event, so a changed verdict
         // republishes the full snapshot, same discipline as every other
         // snapshot-only surface.
+        publishFull(snapshot);
+        return;
+      }
+
+      const memoryJson = JSON.stringify(snapshot.memory ?? null);
+      if (memoryJson !== lastMemoryJson) {
+        // Sessions gain retained events with every turn and there is no
+        // granular memory event: the panel is snapshot-only, so a change
+        // republishes the full snapshot, same discipline as every other
+        // snapshot-only surface.
+        publishFull(snapshot);
+        return;
+      }
+
+      const contextJson = JSON.stringify([
+        snapshot.session?.id ?? null,
+        snapshot.context ?? null,
+      ]);
+      if (contextJson !== lastContextJson) {
+        // Context composition moves with every message and usage record
+        // and there is no granular context event: a change republishes
+        // the full snapshot, same discipline as the session-scoped tools
+        // and usage panels.
+        publishFull(snapshot);
+        return;
+      }
+
+      const policyJson = JSON.stringify(snapshot.policy ?? null);
+      if (policyJson !== lastPolicyJson) {
+        // Connector consent changes mid-session and there is no granular
+        // policy event: a change republishes the full snapshot.
+        publishFull(snapshot);
+        return;
+      }
+
+      const projectsJson = JSON.stringify(snapshot.projects ?? null);
+      if (projectsJson !== lastProjectsJson) {
+        // Projects persist through operator mutations and there is no
+        // granular projects event: a change republishes the full snapshot.
+        publishFull(snapshot);
+        return;
+      }
+
+      const createInputJson = JSON.stringify(snapshot.sessionCreateInput ?? null);
+      if (createInputJson !== lastCreateInputJson) {
+        // The create input catalogs change when an agent profile lands or
+        // a project is upserted and there is no granular event for either:
+        // a change republishes the full snapshot.
         publishFull(snapshot);
         return;
       }
@@ -2313,10 +2639,17 @@ export function createTuiTransportServer(
       if (intent.type === "session.create") {
         let creation = creations.get(intent.idempotencyKey);
         if (!creation) {
+          // Project/agent selections pass through positionally exactly
+          // like the TypeScript composer (workspace.ts:8699); the
+          // workbench's own refusal of an unknown selection surfaces as
+          // intent.rejected through the shared catch below, never a
+          // server-side pre-validation that could disagree with it.
           creation = app.start(
             intent.prompt,
             intent.model,
             intent.idempotencyKey,
+            intent.project,
+            intent.agent,
           );
           creations.set(intent.idempotencyKey, creation);
           // The workbench remembers the key once the session exists; retries

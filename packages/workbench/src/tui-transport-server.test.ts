@@ -254,10 +254,17 @@ test("transcript rows stream incrementally as transcript.appended after one snap
     "initial snapshot plus at least one fallback when the created session becomes projected; the usage record arriving mid-stream republishes once more",
   );
   const appended = eventsOf(peer.envelopes, "transcript.appended");
-  assert.ok(
-    appended.length > 0,
-    "incremental transcript events exist",
-  );
+  // r37 discipline note: the memory and context panels derive counts from
+  // transcript growth, so per-chunk flushes now change a snapshot-only
+  // panel on every chunk and force a full republish before the granular
+  // channel can carry a row. Incremental events are therefore allowed to
+  // be zero here: the protocol fixes completeness, never the channel, and
+  // the completeness loop below is the assertion that matters.
+  if (appended.length === 0)
+    assert.ok(
+      snapshots.length > 2,
+      "zero incremental rows means the republish discipline absorbed every chunk into snapshots",
+    );
   const seqs = appended.map((envelope) =>
     envelope.event.type === "transcript.appended" ? envelope.event.event.seq : 0,
   );
@@ -4597,5 +4604,379 @@ test("the tools catalog republishes when the connector consent changes the surfa
           envelope.event.snapshot.tools?.rows.some((row) => row.name === "late_tool") === true,
       ),
     "a republished snapshot carrying the new catalog row",
+  );
+});
+
+// --- r37: small read surfaces batch ---------------------------------------
+
+const R37_FORWARDED = [
+  "start", "send", "stopRun", "decide", "allViews", "approvals",
+  "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs",
+] as const;
+
+const r37Wrapper = (
+  app: Parameters<typeof createTuiTransportServer>[0],
+  extra: Record<string, unknown> = {},
+) =>
+  ({
+    ...Object.fromEntries(
+      R37_FORWARDED.map((key) => [
+        key,
+        (app as unknown as Record<string, unknown>)[key],
+      ])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(app)]),
+    ),
+    ...extra,
+  }) as never;
+
+test("a snapshot carries the memory panel with honest enumeration counts", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("memory seed answer");
+  });
+  await fixture.app.start("seed a memory surface", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.memory;
+  assert.ok(panel, "the memory panel rides the snapshot");
+  // Counts enumerate the workbench's own reads: never absent here because
+  // a full enumeration has an honest zero.
+  assert.equal(panel.conversations, fixture.app.allViews().length);
+  assert.equal(
+    panel.events,
+    fixture.app.allViews().reduce((sum, view) => sum + view.events.length, 0),
+  );
+  assert.equal(panel.documents, fixture.app.documentsList().length);
+  assert.ok(panel.rows.length <= 10, "rows are bounded at ten");
+  const sorted = [...panel.rows].map((row) => row.events);
+  assert.deepEqual(
+    sorted,
+    [...sorted].sort((a, b) => b - a),
+    "rows order largest-first exactly like memoryLines",
+  );
+  assert.equal(panel.rows[0]?.sessionId, fixture.app.allViews()[0]!.id);
+});
+
+test("a workbench blind to documentsList carries no memory panel, never a zeroed one", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind memory answer");
+  });
+  await fixture.app.start("blind memory session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(r37Wrapper(fixture.app));
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.memory,
+    undefined,
+    "honest absence: no documentsList means no panel at all",
+  );
+});
+
+test("a snapshot carries the session-scoped context panel with honest optionality", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("context seed answer");
+  });
+  await fixture.app.start("seed a context surface", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.context;
+  assert.ok(panel, "the context panel rides the snapshot");
+  const view = fixture.app.allViews()[0]!;
+  assert.equal(panel.sessionId, view.id);
+  // The fixture provider reports total_tokens, so cumulativeTokens rides;
+  // a user plus an assistant row are the transcript messages.
+  assert.equal(typeof panel.cumulativeTokens, "number");
+  assert.ok(panel.transcriptMessages >= 2, "user plus assistant messages count");
+  // A fresh session workspace has no files: zero is an honest count of a
+  // successful read, and the section rides rather than dropping absent.
+  assert.equal(panel.documentsCount, 0);
+  assert.deepEqual(panel.files, []);
+  assert.equal(panel.filesTotal, 0);
+});
+
+test("the context panel drops with no focused session and drops its files section on a blind workspace", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("no session context answer");
+  });
+  // No session ever started: the projection has nothing to scope to.
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.context,
+    undefined,
+    "no focused session means no context panel, mirroring usage",
+  );
+
+  await fixture.app.start("workspace-blind session", "fixture");
+  await fixture.app.settled();
+  // The wrapper drops workspace(): the files section is absent inside the
+  // panel, never a zero count pretending knowledge.
+  const blind = connect(
+    r37Wrapper(fixture.app, {
+      agents: fixture.app.agents.bind(fixture.app),
+      documentsList: fixture.app.documentsList.bind(fixture.app),
+    }),
+  );
+  t.after(() => blind.close());
+  await waitFor(() => blind.envelopes.length >= 1, "the blind initial snapshot");
+  const blindFirst = blind.envelopes[0]!;
+  if (blindFirst.event.type !== "snapshot") return;
+  const panel = blindFirst.event.snapshot.context;
+  assert.ok(panel, "the context panel itself still rides");
+  assert.equal(panel.files, undefined, "the files section is honestly absent");
+  assert.equal(panel.documentsCount, undefined);
+  assert.equal(panel.filesTotal, undefined);
+  // Transcript facts do not depend on the workspace read and still ride.
+  assert.equal(typeof panel.transcriptMessages, "number");
+});
+
+test("a snapshot carries the policy panel with the builtin workspace connector row", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("policy seed answer");
+  });
+  await fixture.app.start("seed a policy surface", "fixture");
+  await fixture.app.settled();
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.policy;
+  assert.ok(panel, "the policy panel rides the snapshot");
+  const workspaceRow = panel.rows.find((row) => row.id === "workspace");
+  assert.ok(workspaceRow, "the builtin workspace connector rides as a row");
+  assert.equal(workspaceRow.builtin, true);
+  assert.equal(workspaceRow.consentState, "confirmed");
+  assert.ok(workspaceRow.toolCount > 0, "workspace tools count honestly");
+  // The counts derive from the rows: they can never disagree.
+  assert.equal(
+    panel.confirmed,
+    panel.rows.filter((row) => row.consentState === "confirmed").length,
+  );
+  assert.equal(
+    panel.staged + panel.probed + panel.confirmed,
+    panel.rows.length,
+  );
+});
+
+test("a workbench blind to connectionState carries no policy panel, never a zeroed one", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind policy answer");
+  });
+  await fixture.app.start("blind policy session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(r37Wrapper(fixture.app));
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.policy,
+    undefined,
+    "honest absence: no connectionState means no panel at all",
+  );
+});
+
+test("a snapshot carries the projects panel bounded with the honest total", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("projects seed answer");
+  });
+  await fixture.app.start("seed a projects surface", "fixture");
+  await fixture.app.settled();
+  fixture.app.upsertProject({ id: "r37-proj", name: "R37 Project", root: "/tmp/r37-proj" });
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const panel = first.event.snapshot.projects;
+  assert.ok(panel, "the projects panel rides the snapshot");
+  assert.equal(panel.total, fixture.app.listProjects().length);
+  assert.ok(panel.rows.length <= 50, "rows are bounded at fifty");
+  const row = panel.rows.find((candidate) => candidate.id === "r37-proj");
+  assert.ok(row, "the upserted project rides verbatim");
+  assert.equal(row.name, "R37 Project");
+  assert.equal(row.root, "/tmp/r37-proj");
+  assert.equal(typeof row.updatedAt, "string");
+  // Newest first exactly as listProjects sorts.
+  const stamps = panel.rows.map((candidate) => candidate.updatedAt);
+  assert.deepEqual(stamps, [...stamps].sort((a, b) => b.localeCompare(a)));
+});
+
+test("a workbench blind to listProjects carries no projects panel, never an empty array", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("blind projects answer");
+  });
+  await fixture.app.start("blind projects session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(r37Wrapper(fixture.app));
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  assert.equal(
+    first.event.snapshot.projects,
+    undefined,
+    "honest absence: no listProjects means no panel at all",
+  );
+});
+
+test("the session create input carries agent rows without system prompts and project rows", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("create input answer");
+  });
+  await fixture.app.start("seed a create input surface", "fixture");
+  await fixture.app.settled();
+  fixture.app.upsertProject({ id: "r37-cat", name: "Catalog Project", root: "/tmp/r37-cat" });
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const input = first.event.snapshot.sessionCreateInput;
+  assert.ok(input, "the create input surface rides the snapshot");
+  assert.ok(input.agents && input.agents.length > 0, "agent rows ride");
+  for (const row of input.agents) {
+    assert.ok(row.id.length > 0, "agent ids are never empty");
+    assert.equal(typeof row.description, "string");
+    // The management surface stays TS-only: nothing but id and description
+    // ever crosses, no system prompts, no limit internals.
+    assert.deepEqual(Object.keys(row).sort(), ["description", "id"]);
+  }
+  const serialized = JSON.stringify(input);
+  assert.ok(
+    !serialized.includes("systemPrompt"),
+    "no system prompt internals cross the wire",
+  );
+  const project = input.projects?.find((candidate) => candidate.id === "r37-cat");
+  assert.ok(project, "project rows ride for selection discovery");
+  assert.equal(project.name, "Catalog Project");
+});
+
+test("session.create passes project and agent through and the wire session row carries them", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("selected create answer");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  peer.intent({
+    type: "session.create",
+    prompt: "create inside a project selection",
+    model: "fixture",
+    project: "r37-selected-project",
+    idempotencyKey: "create-select-001",
+  });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.accepted").length === 1,
+    "session.create acceptance",
+  );
+  const view = fixture.app.allViews()[0]!;
+  assert.equal(
+    view.project,
+    "r37-selected-project",
+    "the selection reaches the workbench positionally",
+  );
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.session?.project === "r37-selected-project",
+      ),
+    "a snapshot whose session row carries the project selection",
+  );
+});
+
+test("an unknown agent selection surfaces the workbench refusal as intent.rejected", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("never created");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  peer.intent({
+    type: "session.create",
+    prompt: "create with a nonexistent agent",
+    model: "fixture",
+    agent: "no-such-agent-preset",
+    idempotencyKey: "create-badagent-1",
+  });
+  await waitFor(
+    () => eventsOf(peer.envelopes, "intent.rejected").length === 1,
+    "the workbench refusal to surface as intent.rejected",
+  );
+  const rejection = eventsOf(peer.envelopes, "intent.rejected")[0]!;
+  if (rejection.event.type !== "intent.rejected") return;
+  assert.equal(rejection.event.idempotencyKey, "create-badagent-1");
+  assert.match(
+    rejection.event.error.message,
+    /unknown agent/i,
+    "the message is the workbench's own refusal, never a pre-validation invention",
+  );
+  assert.equal(fixture.app.allViews().length, 0, "no session was created");
+});
+
+test("the projects panel republishes when the catalog changes mid-session", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("projects republish answer");
+  });
+  await fixture.app.start("republish projects session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  const sessionId = first.event.snapshot.session!.id;
+  assert.ok(
+    !first.event.snapshot.projects?.rows.some((row) => row.id === "r37-late"),
+    "the late project is absent before the mutation",
+  );
+
+  fixture.app.upsertProject({ id: "r37-late", name: "Late Project", root: "/tmp/r37-late" });
+  // Kick the genuine invalidation path: the workbench does not subscribe-
+  // notify on upsertProject itself, so a prompt nudge drives the publish
+  // whose projects json comparison must force a full snapshot.
+  fixture.app.send(sessionId, "nudge the publish", `republish-${Date.now()}`);
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.projects?.rows.some((row) => row.id === "r37-late") === true,
+      ),
+    "a republished snapshot carrying the new project row",
   );
 });

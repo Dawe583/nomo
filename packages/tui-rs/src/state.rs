@@ -13,10 +13,10 @@
 //! anchor precisely; head changes need no adjustment.
 
 use crate::protocol::{
-    ServerEvent, WireApproval, WireDocumentsPanel, WireLedgerChain, WirePaletteCommand,
-    WireHealthPanel, WireProjectOffer, WireProviderCatalog, WireRunsPanel, WireSession, WireSettingsPanel,
-    WireToolsPanel,
-    WireSnapshot, WireUsage, WireUsagePanel,
+    ServerEvent, WireApproval, WireContextPanel, WireDocumentsPanel, WireHealthPanel,
+    WireLedgerChain, WireMemoryPanel, WirePaletteCommand, WirePolicyPanel, WireProjectOffer,
+    WireProjectsPanel, WireProviderCatalog, WireRunsPanel, WireSession, WireSessionCreateInput,
+    WireSettingsPanel, WireSnapshot, WireToolsPanel, WireUsage, WireUsagePanel,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -93,6 +93,30 @@ pub struct ClientState {
     /// re-projects. Absent when the wire carries no tools surface at all,
     /// never fabricated rows.
     pub tools_panel: Option<WireToolsPanel>,
+    /// Workspace-scoped memory surface; cloned per snapshot. Memory facts
+    /// outlive any one session exactly like the runs surface, so a session
+    /// switch never drops the panel. Absent when the wire carries no
+    /// memory surface, never fabricated counts.
+    pub memory_panel: Option<WireMemoryPanel>,
+    /// Session-scoped context surface; cloned per snapshot. The context
+    /// belongs to the focused session exactly like the usage panel, so a
+    /// session switch drops it client-side while the server re-projects.
+    /// Absent when the wire carries no context surface, never fabricated
+    /// rows.
+    pub context_panel: Option<WireContextPanel>,
+    /// Workspace-scoped policy surface; cloned per snapshot. Consent rows
+    /// never depend on which session is focused, exactly like the health
+    /// surface. Absent when the wire carries no policy surface, never
+    /// fabricated rows.
+    pub policy_panel: Option<WirePolicyPanel>,
+    /// Workspace-scoped projects surface; cloned per snapshot. Projects
+    /// outlive any one session, so a session switch never drops the panel.
+    /// Absent when the wire carries no projects surface, never fabricated
+    /// rows.
+    pub projects_panel: Option<WireProjectsPanel>,
+    /// Discovery rows for the /project and /agent selections; cloned per
+    /// snapshot. Absent when both sides are unreadable server-side.
+    pub session_create_input: Option<WireSessionCreateInput>,
     /// Default model for NEW sessions chosen in the picker or via /model.
     /// Client-side only: never a server mutation, survives a rejected
     /// session.create exactly because the server never saw it as state.
@@ -372,6 +396,11 @@ impl ClientState {
         self.runs_panel = snapshot.runs.clone();
         self.health_panel = snapshot.health.clone();
         self.tools_panel = snapshot.tools.clone();
+        self.memory_panel = snapshot.memory.clone();
+        self.context_panel = snapshot.context.clone();
+        self.policy_panel = snapshot.policy.clone();
+        self.projects_panel = snapshot.projects.clone();
+        self.session_create_input = snapshot.session_create_input.clone();
         self.palette_len = snapshot.palette.len();
         self.palette = snapshot.palette.clone();
         self.usage = snapshot.usage.clone();

@@ -104,6 +104,22 @@ pub enum SlashAction {
     /// and source, exactly the TS surface's tool search intent, never a
     /// wire change.
     OpenTools { filter: Option<String> },
+    /// /memory, the workspace-scoped memory overlay.
+    OpenMemory,
+    /// /context, the session-scoped context overlay.
+    OpenContext,
+    /// /policy and /permissions both open the same overlay, the TS
+    /// redirect exactly: one surface, two commands.
+    OpenPolicy,
+    /// /projects, the workspace-scoped projects overlay.
+    OpenProjects,
+    /// /project [ID|off], the client-local project selection for NEW
+    /// sessions. Bare means no argument: the handler prints the current
+    /// selection and usage honestly. Never server state.
+    ProjectSelection { argument: Option<String> },
+    /// /agent [ID|off], the client-local agent selection for NEW
+    /// sessions, same shape as the project selection.
+    AgentSelection { argument: Option<String> },
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -312,6 +328,37 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 },
             }
         }
+        "memory" => SlashAction::OpenMemory,
+        "context" => SlashAction::OpenContext,
+        // /permissions is a pure redirect to the policy surface, the TS
+        // redirect exactly: one panel, two commands, one key.
+        "policy" | "permissions" => SlashAction::OpenPolicy,
+        "projects" => SlashAction::OpenProjects,
+        "project" => {
+            // Client-local selection for NEW sessions, never server state.
+            // The id is one whitespace-delimited token; bare means the
+            // handler reports the current selection honestly.
+            let argument = text.split_whitespace().nth(1).unwrap_or("").trim();
+            SlashAction::ProjectSelection {
+                argument: if argument.is_empty() {
+                    None
+                } else {
+                    Some(argument.to_string())
+                },
+            }
+        }
+        "agent" => {
+            // Same shape as /project: one token, client-local, NEW
+            // sessions only.
+            let argument = text.split_whitespace().nth(1).unwrap_or("").trim();
+            SlashAction::AgentSelection {
+                argument: if argument.is_empty() {
+                    None
+                } else {
+                    Some(argument.to_string())
+                },
+            }
+        }
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "settings" => {
@@ -372,6 +419,21 @@ pub fn status_lines(state: &ClientState) -> Vec<String> {
         format!("status      {}", state.status),
         format!("provider    {}", state.provider_status),
     ];
+    // Project/agent ride only when the focused wire session carries them:
+    // a create the operator never selected for prints nothing, never an
+    // empty placeholder.
+    if let Some(session) = state
+        .sessions
+        .iter()
+        .find(|session| session.id == state.session_id)
+    {
+        if let Some(project) = session.project.as_ref() {
+            rows.push(format!("project     {project}"));
+        }
+        if let Some(agent) = session.agent.as_ref() {
+            rows.push(format!("agent      {agent}"));
+        }
+    }
     match state.usage_tokens {
         Some(tokens) => rows.push(format!("tokens      {tokens}")),
         None => rows.push("tokens      - (wire carries no usage)".to_string()),
@@ -802,7 +864,6 @@ pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     rows
 }
 
-
 // ---------------------------------------------------------------------------
 // Health overlay: workspace-scoped subsystem verdicts exactly as the server
 // aggregates them. The client never re-derives a verdict, never colors an
@@ -829,9 +890,19 @@ pub struct HealthPanelRow {
 
 impl HealthPanelRow {
     fn plain(text: String) -> Self {
-        Self { text, state: None, glyph_span: None, word_span: None }
+        Self {
+            text,
+            state: None,
+            glyph_span: None,
+            word_span: None,
+        }
     }
-    fn check(text: String, state: &str, glyph_span: (usize, usize), word_span: (usize, usize)) -> Self {
+    fn check(
+        text: String,
+        state: &str,
+        glyph_span: (usize, usize),
+        word_span: (usize, usize),
+    ) -> Self {
         Self {
             text,
             state: Some(state.to_string()),
@@ -846,15 +917,15 @@ impl HealthPanelRow {
 /// glyph.
 pub fn health_state_glyph(state: &str, ascii: bool) -> char {
     match (state, ascii) {
-        ("ok", false) => '\u{25cf}',        // BLACK CIRCLE
+        ("ok", false) => '\u{25cf}', // BLACK CIRCLE
         ("ok", true) => '+',
-        ("warn", false) => '\u{25d4}',      // CIRCLE WITH UPPER RIGHT QUADRANT BLACK
+        ("warn", false) => '\u{25d4}', // CIRCLE WITH UPPER RIGHT QUADRANT BLACK
         ("warn", true) => '~',
-        ("fail", false) => '\u{00d7}',      // MULTIPLICATION SIGN
+        ("fail", false) => '\u{00d7}', // MULTIPLICATION SIGN
         ("fail", true) => 'X',
-        ("skipped", false) => '\u{25aa}',   // BLACK SMALL SQUARE
+        ("skipped", false) => '\u{25aa}', // BLACK SMALL SQUARE
         ("skipped", true) => '=',
-        ("unmeasured", false) => '\u{25ab}',// WHITE SMALL SQUARE
+        ("unmeasured", false) => '\u{25ab}', // WHITE SMALL SQUARE
         ("unmeasured", true) => '-',
         // unknown and every unrecognized wire state: a question mark in
         // both presets, never a pass-looking glyph.
@@ -897,7 +968,12 @@ pub fn health_summary_line(checks: &[crate::protocol::WireHealthCheck]) -> Strin
     if checks.is_empty() {
         return "No health checks ran.".to_string();
     }
-    let count = |wanted: &str| checks.iter().filter(|c| health_state_lane(&c.state) == wanted).count();
+    let count = |wanted: &str| {
+        checks
+            .iter()
+            .filter(|c| health_state_lane(&c.state) == wanted)
+            .count()
+    };
     let name_worst = |check: &crate::protocol::WireHealthCheck| {
         let detail = check.detail.trim();
         let reason = if detail.is_empty() {
@@ -906,31 +982,71 @@ pub fn health_summary_line(checks: &[crate::protocol::WireHealthCheck]) -> Strin
             detail.to_string()
         };
         let name = check.name.trim();
-        let shown = if name.is_empty() { "unnamed check" } else { name };
+        let shown = if name.is_empty() {
+            "unnamed check"
+        } else {
+            name
+        };
         format!("{} -- {}", shown, reason)
     };
     // The server orders worst-first with the TS orderChecks discipline, so
     // the first check in a lane is its worst row.
-    let first_in = |wanted: &str| checks.iter().find(|c| health_state_lane(&c.state) == wanted);
+    let first_in = |wanted: &str| {
+        checks
+            .iter()
+            .find(|c| health_state_lane(&c.state) == wanted)
+    };
     let fails = count("fail");
     if fails > 0 {
-        let extra = if fails > 1 { format!(" ({} more failing)", fails - 1) } else { String::new() };
-        return format!("Failing: {}{}", first_in("fail").map(name_worst).unwrap_or_default(), extra);
+        let extra = if fails > 1 {
+            format!(" ({} more failing)", fails - 1)
+        } else {
+            String::new()
+        };
+        return format!(
+            "Failing: {}{}",
+            first_in("fail").map(name_worst).unwrap_or_default(),
+            extra
+        );
     }
     let unknowns = count("unknown");
     if unknowns > 0 {
-        let extra = if unknowns > 1 { format!(" ({} more unknown)", unknowns - 1) } else { String::new() };
-        return format!("Unknown: {}{}", first_in("unknown").map(name_worst).unwrap_or_default(), extra);
+        let extra = if unknowns > 1 {
+            format!(" ({} more unknown)", unknowns - 1)
+        } else {
+            String::new()
+        };
+        return format!(
+            "Unknown: {}{}",
+            first_in("unknown").map(name_worst).unwrap_or_default(),
+            extra
+        );
     }
     let unmeasured = count("unmeasured");
     if unmeasured > 0 {
-        let extra = if unmeasured > 1 { format!(" ({} more unmeasured)", unmeasured - 1) } else { String::new() };
-        return format!("Unmeasured: {}{}", first_in("unmeasured").map(name_worst).unwrap_or_default(), extra);
+        let extra = if unmeasured > 1 {
+            format!(" ({} more unmeasured)", unmeasured - 1)
+        } else {
+            String::new()
+        };
+        return format!(
+            "Unmeasured: {}{}",
+            first_in("unmeasured").map(name_worst).unwrap_or_default(),
+            extra
+        );
     }
     let warns = count("warn");
     if warns > 0 {
-        let extra = if warns > 1 { format!(" ({} more warnings)", warns - 1) } else { String::new() };
-        return format!("Warning: {}{}", first_in("warn").map(name_worst).unwrap_or_default(), extra);
+        let extra = if warns > 1 {
+            format!(" ({} more warnings)", warns - 1)
+        } else {
+            String::new()
+        };
+        return format!(
+            "Warning: {}{}",
+            first_in("warn").map(name_worst).unwrap_or_default(),
+            extra
+        );
     }
     let skipped = count("skipped");
     let passed = count("ok");
@@ -942,7 +1058,12 @@ pub fn health_summary_line(checks: &[crate::protocol::WireHealthCheck]) -> Strin
         };
     }
     if skipped > 0 {
-        return format!("Healthy: {} of {} checks pass, {} skipped.", passed, checks.len(), skipped);
+        return format!(
+            "Healthy: {} of {} checks pass, {} skipped.",
+            passed,
+            checks.len(),
+            skipped
+        );
     }
     if passed == 1 {
         return "Healthy: 1 check passes.".to_string();
@@ -960,7 +1081,9 @@ pub fn health_panel_rows(state: &ClientState, ascii: bool) -> Vec<HealthPanelRow
         HealthPanelRow::plain(String::new()),
     ];
     let Some(panel) = state.health_panel.as_ref() else {
-        rows.push(HealthPanelRow::plain("No health surface on the wire.".to_string()));
+        rows.push(HealthPanelRow::plain(
+            "No health surface on the wire.".to_string(),
+        ));
         rows.push(HealthPanelRow::plain(
             "The panel appears once the server reports subsystem health.".to_string(),
         ));
@@ -1030,13 +1153,20 @@ pub fn health_panel_rows(state: &ClientState, ascii: bool) -> Vec<HealthPanelRow
         let word_start = glyph_end + 1;
         let word_end = word_start + word.len();
         let name = check.name.trim();
-        let name_text = if name.is_empty() { "unnamed check" } else { name };
+        let name_text = if name.is_empty() {
+            "unnamed check"
+        } else {
+            name
+        };
         let line = match remedy {
             Some(fix) => format!(
                 "  {} {:<10} {:<20.20} {} (fix: {})",
                 glyph, word, name_text, detail_text, fix
             ),
-            None => format!("  {} {:<10} {:<20.20} {}", glyph, word, name_text, detail_text),
+            None => format!(
+                "  {} {:<10} {:<20.20} {}",
+                glyph, word, name_text, detail_text
+            ),
         };
         rows.push(HealthPanelRow::check(
             line,
@@ -1101,7 +1231,11 @@ fn schema_display_lines(schema: &serde_json::Value, width: usize) -> Vec<String>
 /// the fact an operator acts on.
 fn tool_row_text(row: &crate::protocol::WireToolRow, selected: bool, expanded: bool) -> String {
     let marker = if selected {
-        if expanded { "\u{25bc}" } else { "\u{25b6}" }
+        if expanded {
+            "\u{25bc}"
+        } else {
+            "\u{25b6}"
+        }
     } else {
         " "
     };
@@ -1215,6 +1349,186 @@ pub fn tools_panel_render(
     rows.push(String::new());
     rows.push("j/k select \u{00b7} Enter expands the schema \u{00b7} Esc closes".to_string());
     (rows, tool_lines, filtered.len())
+}
+
+// ---------------------------------------------------------------------------
+// Memory overlay: workspace-scoped memory facts plus the largest
+// conversations. Simple scroll surface, no selection.
+
+/// The full rendering: counts first, then the largest-conversation rows.
+/// Absent panel means the honest two-line absence wording, never zeros.
+pub fn memory_panel_render(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["MEMORY".to_string(), String::new()];
+    let Some(panel) = state.memory_panel.as_ref() else {
+        rows.push("No memory surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports workspace memory.".to_string());
+        return rows;
+    };
+    rows.push(format!(
+        "{} conversations \u{00b7} {} events \u{00b7} {} documents",
+        panel.conversations, panel.events, panel.documents,
+    ));
+    rows.push(String::new());
+    if panel.rows.is_empty() {
+        rows.push("no conversations reported".to_string());
+    } else {
+        rows.push("largest conversations".to_string());
+        for row in &panel.rows {
+            let prefix: String = row.session_id.chars().take(12).collect();
+            rows.push(format!(
+                "  {:<12.12}  {} events  {}",
+                prefix, row.events, row.status
+            ));
+        }
+    }
+    rows.push(String::new());
+    rows.push("Esc closes".to_string());
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Context overlay: session-scoped context facts. Simple scroll surface,
+// no selection. Optional numerics print "unknown" when absent, never 0.
+
+/// The full rendering: transcript and context counts, documents and
+/// files, agent profiles, and the declared context limit. Absent panel
+/// means the honest two-line absence wording, never zeros.
+pub fn context_panel_render(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["CONTEXT".to_string(), String::new()];
+    let Some(panel) = state.context_panel.as_ref() else {
+        rows.push("No context surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports the session context.".to_string());
+        return rows;
+    };
+    rows.push(format!("session {}", panel.session_id));
+    rows.push(format!(
+        "transcript messages  {}",
+        panel.transcript_messages
+    ));
+    match panel.context_messages {
+        Some(count) => rows.push(format!("context messages     {count}")),
+        None => rows.push("context messages     unknown".to_string()),
+    }
+    match panel.cumulative_tokens {
+        Some(tokens) => rows.push(format!("cumulative tokens    {tokens}")),
+        None => rows.push("cumulative tokens    unknown".to_string()),
+    }
+    match panel.documents_count {
+        Some(count) => rows.push(format!("documents            {count}")),
+        None => rows.push("documents            unknown".to_string()),
+    }
+    rows.push(String::new());
+    match (&panel.files, panel.files_total) {
+        (Some(files), Some(total)) => {
+            if files.is_empty() {
+                rows.push("no context files".to_string());
+            } else {
+                rows.push("files".to_string());
+                for file in files {
+                    rows.push(format!("  {:<48.48}  {} bytes", file.path, file.bytes));
+                }
+                if (total as usize) > files.len() {
+                    rows.push(format!("  showing {} of {total} files", files.len()));
+                }
+            }
+        }
+        // The server omits documents_count, files and files_total together
+        // when the session workspace cannot be read; the section says so
+        // in words, never a fabricated zero.
+        _ => rows.push("files unknown, the session workspace could not be read".to_string()),
+    }
+    rows.push(String::new());
+    if panel.agent_profiles.is_empty() {
+        rows.push("agent profiles  none reported".to_string());
+    } else {
+        rows.push(format!(
+            "agent profiles  {}",
+            panel.agent_profiles.join(", ")
+        ));
+    }
+    match (
+        panel.context_limit_tokens,
+        panel.context_limit_profile.as_ref(),
+    ) {
+        (Some(limit), Some(profile)) => {
+            rows.push(format!("context limit  {limit} tokens (profile {profile})"))
+        }
+        (Some(limit), None) => rows.push(format!("context limit  {limit} tokens")),
+        _ => rows.push("context limit  no declared limit".to_string()),
+    }
+    rows.push(String::new());
+    rows.push("Esc closes".to_string());
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Policy overlay: workspace-scoped consent rows, opened by /policy and
+// /permissions alike plus the Y key. Simple scroll surface, no selection.
+
+/// The full rendering: consent counts in the header, then one row per
+/// connector. Absent panel means the honest two-line absence wording.
+pub fn policy_panel_render(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["POLICY".to_string(), String::new()];
+    let Some(panel) = state.policy_panel.as_ref() else {
+        rows.push("No policy surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports connector consent.".to_string());
+        return rows;
+    };
+    rows.push(format!(
+        "{} confirmed \u{00b7} {} probed \u{00b7} {} staged",
+        panel.confirmed, panel.probed, panel.staged,
+    ));
+    rows.push(String::new());
+    if panel.rows.is_empty() {
+        rows.push("no connectors reported".to_string());
+    } else {
+        for row in &panel.rows {
+            let builtin = if row.builtin { " builtin" } else { "" };
+            rows.push(format!(
+                "  {:<16.16}  {:<24.24}  {:<10.10}  {} tools{}",
+                row.id, row.name, row.consent_state, row.tool_count, builtin
+            ));
+        }
+    }
+    rows.push(String::new());
+    rows.push("Esc closes".to_string());
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// Projects overlay: workspace-scoped project rows, newest first. Simple
+// scroll surface, no selection.
+
+/// The full rendering: one row per project with the honest total count.
+/// Absent panel means the honest two-line absence wording, never zeros.
+pub fn projects_panel_render(state: &ClientState) -> Vec<String> {
+    let mut rows = vec!["PROJECTS".to_string(), String::new()];
+    let Some(panel) = state.projects_panel.as_ref() else {
+        rows.push("No projects surface on the wire.".to_string());
+        rows.push("The panel appears once the server reports the project list.".to_string());
+        return rows;
+    };
+    if panel.rows.is_empty() {
+        rows.push("no projects reported".to_string());
+    } else {
+        if (panel.total as usize) > panel.rows.len() {
+            rows.push(format!(
+                "showing {} of {} projects",
+                panel.rows.len(),
+                panel.total
+            ));
+        } else {
+            rows.push(format!("{} projects", panel.total));
+        }
+        rows.push(String::new());
+        for row in &panel.rows {
+            rows.push(format!("  {}  {}", row.id, row.name));
+            rows.push(format!("    {}  updated {}", row.root, row.updated_at));
+        }
+    }
+    rows.push(String::new());
+    rows.push("Esc closes".to_string());
+    rows
 }
 
 // ---------------------------------------------------------------------------

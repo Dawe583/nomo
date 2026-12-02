@@ -8915,6 +8915,23 @@
         "key chosen: uppercase T shift-t (verified free: nothing anywhere in the keymap claims T; matches the D/S/R panel-binding pattern)",
         "schema cap chosen: 4 KiB serialized per schema, the brief's own generous guidance; over-cap rows carry schemaTruncated:true and NO schema, never partial JSON"
       ]
+    },
+    {
+      "id": "r37-small-read-surfaces",
+      "title": "Small read surfaces batch: memory, context, policy+permissions, projects wire panels plus session.create project/agent passthrough and read-only create-input catalogs",
+      "status": "done",
+      "owner": "BatchWireWave",
+      "dependsOn": [
+        "r36-tools-wire-surface"
+      ],
+      "acceptance": "TuiMemoryPanel, TuiContextPanel, TuiPolicyPanel, TuiProjectsPanel and TuiSessionCreateInput wire types; per-surface absence tests (blind workbench means no panel, never empty arrays); context session-scoped like usage, memory/policy/projects workspace-scoped; /permissions opens the same panel as /policy mirroring the TS redirect; session.create carries optional project/agent through to workbench.start positionally with workbench refusals surfacing as intent.rejected; PTY driver r37_verify.py passes all panels opening plus one project-selected create carrying the project on the wire session row",
+      "evidence": [
+        "verify worktree cargo test --offline: 263 passed, 0 failed (13 new r37 tests incl. wire decode, absence honesty, selection state)",
+        "verify worktree node --test packages/workbench/src/tui-transport-server.test.ts: 83 pass, 0 fail (10 new r37 tests incl. blind-absence per surface, project passthrough, unknown-agent intent.rejected)",
+        "verify worktree pnpm exec tsc -p packages/workbench/tsconfig.json: exit 0",
+        "verify worktree python3 scripts/rust-tui-pty/r37_verify.py: 23/23 PASS lines incl. M/C/Y/J panel opens, project-selected session create carrying the wire project, q exit 0",
+        "no protocol version bump: project/agent are additive optional fields, absent means no selection, wire tolerance of unknown fields is the forward-compat rule"
+      ]
     }
   ]
 }

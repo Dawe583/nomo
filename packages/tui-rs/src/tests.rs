@@ -236,13 +236,14 @@ fn prompt_submit_intent_shape() {
 
 #[test]
 fn session_create_intent_shape() {
-    let line = session_create_intent("fresh prompt", "cli-2-000000", None).expect("serialize");
+    let line =
+        session_create_intent("fresh prompt", "cli-2-000000", None, None, None).expect("serialize");
     let value: serde_json::Value = serde_json::from_str(&line).expect("json");
     assert_eq!(value["version"], 1);
     assert_eq!(value["intent"]["type"], "session.create");
     assert_eq!(value["intent"]["prompt"], "fresh prompt");
     assert_eq!(value["intent"]["idempotencyKey"], "cli-2-000000");
-    assert!(session_create_intent("", "cli-2-000000", None).is_none());
+    assert!(session_create_intent("", "cli-2-000000", None, None, None).is_none());
 }
 
 #[test]
@@ -2725,11 +2726,12 @@ fn picker_filter_matches_ids_names_and_providers() {
 
 #[test]
 fn selection_forwards_into_session_create_intent() {
-    let line = session_create_intent("hello", "cli-9-000000", Some("01-ai/yi-large")).unwrap();
+    let line =
+        session_create_intent("hello", "cli-9-000000", Some("01-ai/yi-large"), None, None).unwrap();
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["intent"]["model"], "01-ai/yi-large");
     // no selection → no model key at all (older-server-compatible)
-    let line = session_create_intent("hello", "cli-9-000001", None).unwrap();
+    let line = session_create_intent("hello", "cli-9-000001", None, None, None).unwrap();
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(value["intent"].get("model").is_none());
 }
@@ -6286,7 +6288,7 @@ fn prompt_intent_validates_utf16_units_not_bytes() {
         "astral over-unit prompt must refuse"
     );
     assert!(
-        crate::protocol::session_create_intent(&astral, &key, None).is_none(),
+        crate::protocol::session_create_intent(&astral, &key, None, None, None).is_none(),
         "session.create validates the same unit"
     );
 }
@@ -6643,7 +6645,10 @@ fn runs_panel_scroll_clamps_inside_overlay() {
 // ---------------------------------------------------------------------------
 
 use crate::protocol::{WireHealthCheck, WireHealthPanel};
-use crate::slash::{health_panel_lines, health_panel_rows, health_state_glyph, health_state_lane, health_summary_line};
+use crate::slash::{
+    health_panel_lines, health_panel_rows, health_state_glyph, health_state_lane,
+    health_summary_line,
+};
 
 fn health_check(name: &str, area: &str, state: &str, detail: &str) -> WireHealthCheck {
     WireHealthCheck {
@@ -6698,13 +6703,21 @@ fn health_unmeasured_states_render_as_unmeasured_text() {
     // and never silently dropped.
     let state = direct_health_state(Some(WireHealthPanel {
         checks: vec![
-            health_check("agent revocation", "integrations", "unmeasured", "Revocation state is unavailable on this server."),
+            health_check(
+                "agent revocation",
+                "integrations",
+                "unmeasured",
+                "Revocation state is unavailable on this server.",
+            ),
             health_check("provider", "runtime", "ok", "Connected to fixture."),
         ],
     }));
     let lines = health_panel_lines(&state, false);
     assert!(
-        lines.iter().any(|line| line.contains("unmeasured") && line.contains("Revocation state is unavailable")),
+        lines
+            .iter()
+            .any(|line| line.contains("unmeasured")
+                && line.contains("Revocation state is unavailable")),
         "the unmeasured row prints the unmeasured word: {:?}",
         lines
     );
@@ -6736,7 +6749,12 @@ fn health_unknown_wire_state_never_renders_as_ok() {
     assert_eq!(health_state_lane("luminous"), "unknown");
     assert_eq!(health_state_glyph("luminous", false), '?');
     let state = direct_health_state(Some(WireHealthPanel {
-        checks: vec![health_check("future check", "runtime", "luminous", "A state from the future.")],
+        checks: vec![health_check(
+            "future check",
+            "runtime",
+            "luminous",
+            "A state from the future.",
+        )],
     }));
     let lines = health_panel_lines(&state, false);
     assert!(
@@ -6745,7 +6763,9 @@ fn health_unknown_wire_state_never_renders_as_ok() {
         lines
     );
     assert!(
-        !lines.iter().any(|line| line.contains('\u{25cf}') || line.contains("+ ok")),
+        !lines
+            .iter()
+            .any(|line| line.contains('\u{25cf}') || line.contains("+ ok")),
         "no row wears the ok glyph here: {:?}",
         lines
     );
@@ -6779,14 +6799,18 @@ fn health_absent_states_are_honest() {
     let state = fixture_state();
     let lines = health_panel_lines(&state, false);
     assert!(
-        lines.iter().any(|line| line.contains("No health surface on the wire.")),
+        lines
+            .iter()
+            .any(|line| line.contains("No health surface on the wire.")),
         "{:?}",
         lines
     );
     let empty = direct_health_state(Some(WireHealthPanel { checks: vec![] }));
     let lines = health_panel_lines(&empty, false);
     assert!(
-        lines.iter().any(|line| line.contains("No health checks ran.")),
+        lines
+            .iter()
+            .any(|line| line.contains("No health checks ran.")),
         "{:?}",
         lines
     );
@@ -6804,8 +6828,14 @@ fn health_panel_rows_group_by_area_in_server_order() {
         ],
     }));
     let lines = health_panel_lines(&state, false);
-    let integrations_at = lines.iter().position(|line| line.trim() == "integrations").expect("integrations area header");
-    let runtime_at = lines.iter().position(|line| line.trim() == "runtime").expect("runtime area header");
+    let integrations_at = lines
+        .iter()
+        .position(|line| line.trim() == "integrations")
+        .expect("integrations area header");
+    let runtime_at = lines
+        .iter()
+        .position(|line| line.trim() == "runtime")
+        .expect("runtime area header");
     assert!(
         integrations_at < runtime_at,
         "the fail-carrying area groups first in server order: {:?}",
@@ -6813,7 +6843,10 @@ fn health_panel_rows_group_by_area_in_server_order() {
     );
     // exactly one integrations header even with two rows in that area
     assert_eq!(
-        lines.iter().filter(|line| line.trim() == "integrations").count(),
+        lines
+            .iter()
+            .filter(|line| line.trim() == "integrations")
+            .count(),
         1
     );
 }
@@ -6858,7 +6891,12 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
     // color only glyph and word. Pin the span structure, not the paint.
     let state = direct_health_state(Some(WireHealthPanel {
         checks: vec![
-            health_check("blind check", "integrations", "unmeasured", "cannot measure"),
+            health_check(
+                "blind check",
+                "integrations",
+                "unmeasured",
+                "cannot measure",
+            ),
             health_check("good check", "runtime", "ok", "measured fine"),
         ],
     }));
@@ -6868,15 +6906,7 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_health_panel(
-        &mut frame_rows,
-        90,
-        24,
-        &rows,
-        0,
-        &UNICODE_SYMBOLS,
-        true,
-    );
+    crate::render::overlay_health_panel(&mut frame_rows, 90, 24, &rows, 0, &UNICODE_SYMBOLS, true);
     // At least one frame row carries spans now (the check rows).
     let spanned: Vec<&crate::render::FrameRow> = frame_rows
         .iter()
@@ -6893,7 +6923,10 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
         .find(|row| row.text.contains("cannot measure"))
         .expect("the unmeasured row renders");
     let covers_detail = unmeasured_row.spans.iter().any(|(_, end, _)| {
-        *end > unmeasured_row.text.find("cannot measure").unwrap_or(usize::MAX)
+        *end > unmeasured_row
+            .text
+            .find("cannot measure")
+            .unwrap_or(usize::MAX)
     });
     assert!(
         covers_detail,
@@ -7019,11 +7052,15 @@ fn tools_panel_groups_by_source_with_klass_and_counts() {
     }));
     let (lines, tool_lines, count) = tools_panel_render(&state, None, None, None);
     assert_eq!(count, 3, "unfiltered count covers every row");
-    assert_eq!(tool_lines.len(), 3, "every tool row lands on a content line");
+    assert_eq!(
+        tool_lines.len(),
+        3,
+        "every tool row lands on a content line"
+    );
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("scope session") && line.contains("2 workspace") && line.contains("1 connector")),
+        lines.iter().any(|line| line.contains("scope session")
+            && line.contains("2 workspace")
+            && line.contains("1 connector")),
         "header carries scope and the workspace/connector counts: {:?}",
         lines
     );
@@ -7063,7 +7100,9 @@ fn tools_expansion_renders_schema_and_truncation_in_words() {
                     "write_document",
                     "workspace",
                     "r1",
-                    Some(serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}})),
+                    Some(
+                        serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
+                    ),
                     false,
                 )
             },
@@ -7094,7 +7133,9 @@ fn tools_expansion_renders_schema_and_truncation_in_words() {
         lines
     );
     assert!(
-        !lines.iter().any(|line| line.contains("\"type\"") && line.contains("object") && line.contains("       ")),
+        !lines.iter().any(|line| line.contains("\"type\"")
+            && line.contains("object")
+            && line.contains("       ")),
         "a truncated schema never leaks partial schema text: {:?}",
         lines
     );
@@ -7124,4 +7165,341 @@ fn tools_filter_matches_name_description_source_case_insensitive() {
         "an empty filter result says so honestly: {:?}",
         lines
     );
+}
+
+// ---------------------------------------------------------------------------
+// r37: session.create project/agent extension and the four new read panels.
+
+#[test]
+fn session_create_intent_carries_project_and_agent() {
+    let line = session_create_intent("hello", "cli-9-000100", None, Some("proj-1"), Some("cloud"))
+        .expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["project"], "proj-1");
+    assert_eq!(value["intent"]["agent"], "cloud");
+}
+
+#[test]
+fn session_create_intent_omits_project_and_agent_when_none() {
+    let line = session_create_intent("hello", "cli-9-000101", None, None, None).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(value["intent"].get("project").is_none());
+    assert!(value["intent"].get("agent").is_none());
+}
+
+#[test]
+fn session_create_intent_degrades_invalid_project_and_agent() {
+    let long: String = "x".repeat(161);
+    let line = session_create_intent("hello", "cli-9-000102", None, Some(&long), Some(""))
+        .expect("the intent itself stays valid");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(
+        value["intent"].get("project").is_none(),
+        "over-long project ids degrade to absent"
+    );
+    assert!(
+        value["intent"].get("agent").is_none(),
+        "empty agent ids degrade to absent"
+    );
+    // Boundary: exactly 160 chars is valid and rides.
+    let exact: String = "y".repeat(160);
+    let line = session_create_intent("hello", "cli-9-000103", None, Some(&exact), Some("cloud"))
+        .expect("serialize");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["intent"]["project"], exact);
+}
+
+#[test]
+fn memory_panel_absent_prints_honest_absence() {
+    let state = crate::state::ClientState::default();
+    let lines = crate::slash::memory_panel_render(&state);
+    assert!(lines.iter().any(|line| line == "MEMORY"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No memory surface on the wire.")),
+        "absent panel honesty: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn memory_panel_populated_renders_counts_and_rows() {
+    use crate::protocol::{WireMemoryPanel, WireMemoryRow};
+    let mut state = crate::state::ClientState::default();
+    state.memory_panel = Some(WireMemoryPanel {
+        conversations: 3,
+        events: 42,
+        documents: 2,
+        rows: vec![WireMemoryRow {
+            session_id: "sess-abcdef-123456".to_string(),
+            events: 20,
+            status: "idle".to_string(),
+        }],
+    });
+    let lines = crate::slash::memory_panel_render(&state);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("3 conversations"),
+        "counts render: {joined}"
+    );
+    assert!(joined.contains("42 events"), "events render: {joined}");
+    assert!(
+        joined.contains("sess-abcdef-"),
+        "row id prefix renders: {joined}"
+    );
+    assert!(joined.contains("idle"), "row status renders: {joined}");
+    assert!(joined.contains("Esc closes"), "footer hint: {joined}");
+}
+
+#[test]
+fn context_panel_absent_prints_honest_absence() {
+    let state = crate::state::ClientState::default();
+    let lines = crate::slash::context_panel_render(&state);
+    assert!(lines.iter().any(|line| line == "CONTEXT"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No context surface on the wire.")),
+        "absent panel honesty: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn context_panel_absent_numerics_print_unknown() {
+    use crate::protocol::WireContextPanel;
+    let mut state = crate::state::ClientState::default();
+    state.context_panel = Some(WireContextPanel {
+        session_id: "sess-1".to_string(),
+        transcript_messages: 4,
+        context_messages: None,
+        cumulative_tokens: None,
+        documents_count: None,
+        files: None,
+        files_total: None,
+        agent_profiles: vec!["planner".to_string()],
+        context_limit_tokens: None,
+        context_limit_profile: None,
+    });
+    let lines = crate::slash::context_panel_render(&state);
+    let joined = lines.join("\n");
+    assert!(
+        joined.contains("transcript messages  4"),
+        "transcript count: {joined}"
+    );
+    assert!(
+        joined.contains("context messages     unknown"),
+        "absent contextMessages prints unknown, never 0: {joined}"
+    );
+    assert!(
+        joined.contains("cumulative tokens    unknown"),
+        "absent cumulativeTokens prints unknown: {joined}"
+    );
+    assert!(
+        joined.contains("documents            unknown"),
+        "absent documentsCount prints unknown: {joined}"
+    );
+    assert!(
+        joined.contains("files unknown"),
+        "absent files section prints unknown wording: {joined}"
+    );
+    assert!(
+        joined.contains("planner"),
+        "agent profile ids render: {joined}"
+    );
+    assert!(
+        joined.contains("no declared limit"),
+        "absent limit says so: {joined}"
+    );
+}
+
+#[test]
+fn context_panel_populated_renders_files_and_limit() {
+    use crate::protocol::{WireContextFile, WireContextPanel};
+    let mut state = crate::state::ClientState::default();
+    state.context_panel = Some(WireContextPanel {
+        session_id: "sess-1".to_string(),
+        transcript_messages: 4,
+        context_messages: Some(2),
+        cumulative_tokens: Some(120),
+        documents_count: Some(1),
+        files: Some(vec![WireContextFile {
+            path: "a.md".to_string(),
+            bytes: 123,
+        }]),
+        files_total: Some(1),
+        agent_profiles: vec![],
+        context_limit_tokens: Some(8192),
+        context_limit_profile: Some("cloud".to_string()),
+    });
+    let lines = crate::slash::context_panel_render(&state);
+    let joined = lines.join("\n");
+    assert!(joined.contains("context messages     2"), "{joined}");
+    assert!(joined.contains("cumulative tokens    120"), "{joined}");
+    assert!(joined.contains("a.md"), "file rows render: {joined}");
+    assert!(joined.contains("123 bytes"), "{joined}");
+    assert!(joined.contains("8192 tokens (profile cloud)"), "{joined}");
+}
+
+#[test]
+fn policy_panel_absent_prints_honest_absence() {
+    let state = crate::state::ClientState::default();
+    let lines = crate::slash::policy_panel_render(&state);
+    assert!(lines.iter().any(|line| line == "POLICY"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No policy surface on the wire.")),
+        "absent panel honesty: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn policy_panel_populated_renders_counts_and_rows() {
+    use crate::protocol::{WirePolicyPanel, WirePolicyRow};
+    let mut state = crate::state::ClientState::default();
+    state.policy_panel = Some(WirePolicyPanel {
+        rows: vec![WirePolicyRow {
+            id: "workspace".to_string(),
+            name: "NOMO documents".to_string(),
+            builtin: true,
+            consent_state: "confirmed".to_string(),
+            tool_count: 6,
+        }],
+        staged: 0,
+        probed: 0,
+        confirmed: 1,
+    });
+    let lines = crate::slash::policy_panel_render(&state);
+    let joined = lines.join("\n");
+    assert!(joined.contains("1 confirmed"), "consent counts: {joined}");
+    assert!(joined.contains("workspace"), "row id: {joined}");
+    assert!(joined.contains("NOMO documents"), "row name: {joined}");
+    assert!(joined.contains("6 tools"), "tool count: {joined}");
+    assert!(joined.contains("builtin"), "builtin flag: {joined}");
+}
+
+#[test]
+fn projects_panel_absent_prints_honest_absence() {
+    let state = crate::state::ClientState::default();
+    let lines = crate::slash::projects_panel_render(&state);
+    assert!(lines.iter().any(|line| line == "PROJECTS"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("No projects surface on the wire.")),
+        "absent panel honesty: {:?}",
+        lines
+    );
+}
+
+#[test]
+fn projects_panel_populated_renders_rows_and_total() {
+    use crate::protocol::{WireProjectRow, WireProjectsPanel};
+    let mut state = crate::state::ClientState::default();
+    state.projects_panel = Some(WireProjectsPanel {
+        rows: vec![WireProjectRow {
+            id: "proj-1".to_string(),
+            name: "NOMO".to_string(),
+            root: "/tmp/nomo".to_string(),
+            updated_at: "2026-12-01".to_string(),
+        }],
+        total: 3,
+    });
+    let lines = crate::slash::projects_panel_render(&state);
+    let joined = lines.join("\n");
+    assert!(joined.contains("proj-1"), "row id renders: {joined}");
+    assert!(joined.contains("NOMO"), "row name renders: {joined}");
+    assert!(
+        joined.contains("showing 1 of 3 projects"),
+        "bounded total honesty: {joined}"
+    );
+}
+
+#[test]
+fn slash_permissions_redirects_to_policy() {
+    use crate::slash::{interpret, SlashAction};
+    let state = crate::state::ClientState::default();
+    assert!(matches!(
+        interpret("/permissions", &state, false),
+        SlashAction::OpenPolicy
+    ));
+    assert!(matches!(
+        interpret("/policy", &state, false),
+        SlashAction::OpenPolicy
+    ));
+    assert!(matches!(
+        interpret("/memory", &state, false),
+        SlashAction::OpenMemory
+    ));
+    assert!(matches!(
+        interpret("/context", &state, false),
+        SlashAction::OpenContext
+    ));
+    assert!(matches!(
+        interpret("/projects", &state, false),
+        SlashAction::OpenProjects
+    ));
+}
+
+#[test]
+fn slash_project_and_agent_selection_shapes() {
+    use crate::slash::{interpret, SlashAction};
+    let state = crate::state::ClientState::default();
+    match interpret("/project proj-1", &state, false) {
+        SlashAction::ProjectSelection { argument } => {
+            assert_eq!(argument.as_deref(), Some("proj-1"))
+        }
+        _ => panic!("expected ProjectSelection, got a different action"),
+    }
+    match interpret("/project", &state, false) {
+        SlashAction::ProjectSelection { argument } => assert!(argument.is_none()),
+        _ => panic!("bare /project is a ProjectSelection with no argument"),
+    }
+    match interpret("/project off", &state, false) {
+        SlashAction::ProjectSelection { argument } => {
+            assert_eq!(argument.as_deref(), Some("off"))
+        }
+        _ => panic!("expected ProjectSelection"),
+    }
+    match interpret("/agent cloud", &state, false) {
+        SlashAction::AgentSelection { argument } => {
+            assert_eq!(argument.as_deref(), Some("cloud"))
+        }
+        _ => panic!("expected AgentSelection"),
+    }
+    match interpret("/agent", &state, false) {
+        SlashAction::AgentSelection { argument } => assert!(argument.is_none()),
+        _ => panic!("bare /agent is an AgentSelection with no argument"),
+    }
+}
+
+#[test]
+fn r37_wire_fields_parse_from_snapshot() {
+    let mut state = fixture_state();
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"memory":{"conversations":3,"events":42,"documents":2,"rows":[{"sessionId":"sess-1","events":20,"status":"idle"}]},"context":{"sessionId":"sess-1","transcriptMessages":4,"documentsCount":1,"files":[{"path":"a.md","bytes":123}],"filesTotal":1,"agentProfiles":["planner"]},"policy":{"rows":[{"id":"workspace","name":"NOMO documents","builtin":true,"consentState":"confirmed","toolCount":6}],"staged":0,"probed":0,"confirmed":1},"projects":{"rows":[{"id":"proj-1","name":"NOMO","root":"/tmp/nomo","updatedAt":"2026-12-01"}],"total":3},"sessionCreateInput":{"agents":[{"id":"cloud","description":"cloud agent"}],"projects":[{"id":"proj-1","name":"NOMO","root":"/tmp/nomo","updatedAt":"2026-12-01"}]}}}}"#;
+    apply_line(&mut state, snap);
+    let memory = state.memory_panel.as_ref().expect("memory parsed");
+    assert_eq!(memory.conversations, 3);
+    assert_eq!(memory.rows.len(), 1);
+    let context = state.context_panel.as_ref().expect("context parsed");
+    assert_eq!(context.transcript_messages, 4);
+    assert!(
+        context.context_messages.is_none(),
+        "absent optional stays None"
+    );
+    assert_eq!(context.documents_count, Some(1));
+    let policy = state.policy_panel.as_ref().expect("policy parsed");
+    assert_eq!(policy.confirmed, 1);
+    assert_eq!(policy.rows[0].id, "workspace");
+    let projects = state.projects_panel.as_ref().expect("projects parsed");
+    assert_eq!(projects.total, 3);
+    assert_eq!(projects.rows[0].id, "proj-1");
+    let input = state
+        .session_create_input
+        .as_ref()
+        .expect("create input parsed");
+    assert_eq!(input.agents.as_ref().unwrap()[0].id, "cloud");
 }

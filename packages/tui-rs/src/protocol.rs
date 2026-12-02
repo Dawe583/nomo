@@ -36,6 +36,14 @@ pub struct WireSession {
     pub provider: Option<String>,
     pub continuation_count: u64,
     pub run_token_count: u64,
+    /// Project the session was created under, when the operator selected
+    /// one; absent means no project selection, never an empty string.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Agent profile the session was created under, when the operator
+    /// selected one; absent means no agent selection.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -310,14 +318,8 @@ pub const KNOWN_RUN_STATES: [&str; 8] = [
 /// unmeasured is the honest absence marker: a state outside this list or
 /// a check the server could not run renders as unmeasured or unknown,
 /// never as ok.
-pub const KNOWN_HEALTH_STATES: [&str; 6] = [
-    "ok",
-    "warn",
-    "fail",
-    "unknown",
-    "unmeasured",
-    "skipped",
-];
+pub const KNOWN_HEALTH_STATES: [&str; 6] =
+    ["ok", "warn", "fail", "unknown", "unmeasured", "skipped"];
 
 /// One health check row as the wire carries it. detail is never empty by
 /// wire contract; remedy is absent when nothing can be done.
@@ -411,6 +413,133 @@ pub struct WireToolsPanel {
     pub rows: Vec<WireToolRow>,
 }
 
+/// One memory conversation row as the wire carries it: the largest
+/// conversations by event count, bounded server-side to ten rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireMemoryRow {
+    pub session_id: String,
+    pub events: u64,
+    pub status: String,
+}
+
+/// The operator memory surface: workspace-scoped memory facts exactly as
+/// the server reports them. Absent means no memory surface on the wire at
+/// all, never fabricated counts.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireMemoryPanel {
+    pub conversations: u64,
+    pub events: u64,
+    pub documents: u64,
+    pub rows: Vec<WireMemoryRow>,
+}
+
+/// One context file row as the wire carries it.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireContextFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// The operator context surface: session-scoped like the usage panel, the
+/// context belongs to the focused session, so a session switch drops it
+/// client-side while the server re-projects. context_messages and
+/// cumulative_tokens are optional: the panel prints "unknown" when they
+/// are absent, never a fabricated zero. documents_count, files and
+/// files_total are optional together: the server omits all three when the
+/// session workspace cannot be read, the files section then says
+/// "unknown" in words, never zero. context_limit_tokens and
+/// context_limit_profile ride together when a profile declares a limit.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireContextPanel {
+    pub session_id: String,
+    pub transcript_messages: u64,
+    pub context_messages: Option<u64>,
+    pub cumulative_tokens: Option<u64>,
+    pub documents_count: Option<u64>,
+    pub files: Option<Vec<WireContextFile>>,
+    pub files_total: Option<u64>,
+    pub agent_profiles: Vec<String>,
+    pub context_limit_tokens: Option<u64>,
+    pub context_limit_profile: Option<String>,
+}
+
+/// One policy connector row as the wire carries it.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePolicyRow {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub consent_state: String,
+    pub tool_count: u64,
+}
+
+/// The operator policy surface: workspace-scoped consent rows with
+/// consent-state counts across the rows. /permissions redirects to the
+/// same panel exactly like the TS client, there is one surface only.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WirePolicyPanel {
+    pub rows: Vec<WirePolicyRow>,
+    pub staged: u64,
+    pub probed: u64,
+    pub confirmed: u64,
+}
+
+/// One project row as the wire carries it, newest first.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProjectRow {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    pub updated_at: String,
+}
+
+/// The operator projects surface: workspace-scoped project rows, bounded
+/// server-side to fifty newest; total is the honest full count so the
+/// panel can say "showing N of total" when bounded.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProjectsPanel {
+    pub rows: Vec<WireProjectRow>,
+    pub total: u64,
+}
+
+/// One agent catalog row as the wire carries it: the id the operator types
+/// into /agent plus the server's description.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireAgentCatalogRow {
+    pub id: String,
+    pub description: String,
+}
+
+/// The session.create input surface: discovery rows for the operator's
+/// /project and /agent selections. Either side is absent when the server
+/// could not read it; the whole surface is absent when both are
+/// unreadable.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireSessionCreateInput {
+    pub agents: Option<Vec<WireAgentCatalogRow>>,
+    pub projects: Option<Vec<WireProjectRow>>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct WireSnapshot {
@@ -469,6 +598,27 @@ pub struct WireSnapshot {
     /// array.
     #[serde(rename = "tools")]
     pub tools: Option<WireToolsPanel>,
+    /// Workspace-scoped memory surface; absent when the server projects
+    /// none, never fabricated counts.
+    #[serde(rename = "memory")]
+    pub memory: Option<WireMemoryPanel>,
+    /// Session-scoped context surface; absent when the server projects
+    /// none, never fabricated rows. Session-scoped exactly like the usage
+    /// panel: the context belongs to the focused session.
+    #[serde(rename = "context")]
+    pub context: Option<WireContextPanel>,
+    /// Workspace-scoped policy surface; absent when the server projects
+    /// none, never fabricated rows.
+    #[serde(rename = "policy")]
+    pub policy: Option<WirePolicyPanel>,
+    /// Workspace-scoped projects surface; absent when the server projects
+    /// none, never fabricated rows.
+    #[serde(rename = "projects")]
+    pub projects: Option<WireProjectsPanel>,
+    /// Discovery rows for /project and /agent selections; absent when
+    /// both sides are unreadable server-side.
+    #[serde(rename = "sessionCreateInput")]
+    pub session_create_input: Option<WireSessionCreateInput>,
 }
 
 /// The undo-preview answer as the wire carries it: one operation's
@@ -780,6 +930,8 @@ pub fn session_create_intent(
     prompt: &str,
     idempotency_key: &str,
     model: Option<&str>,
+    project: Option<&str>,
+    agent: Option<&str>,
 ) -> Option<String> {
     if prompt.trim().is_empty()
         || prompt.encode_utf16().count() > 32000
@@ -798,6 +950,20 @@ pub fn session_create_intent(
         // to no model rather than a guaranteed-invalid intent.
         if !model.is_empty() && model.len() <= 200 {
             intent["model"] = serde_json::Value::String(model.to_string());
+        }
+    }
+    if let Some(project) = project {
+        // The wire validates project ids up to 160 chars; longer or empty
+        // selections degrade to absent exactly like the model discipline,
+        // never a guaranteed-invalid intent.
+        if !project.is_empty() && project.len() <= 160 {
+            intent["project"] = serde_json::Value::String(project.to_string());
+        }
+    }
+    if let Some(agent) = agent {
+        // Same degradation discipline as project: non-empty, 160 chars.
+        if !agent.is_empty() && agent.len() <= 160 {
+            intent["agent"] = serde_json::Value::String(agent.to_string());
         }
     }
     Some(envelope(intent))

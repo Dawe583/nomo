@@ -1299,6 +1299,10 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states (R or Esc closes)" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
     KeyHelp { context: "global", keys: "T", action: "tools panel, session-scoped catalog with schemas; j/k select, Enter expands, T or Esc closes" },
+    KeyHelp { context: "global", keys: "M", action: "memory panel, workspace memory facts (M or Esc closes)" },
+    KeyHelp { context: "global", keys: "C", action: "context panel, session-scoped context facts (C or Esc closes)" },
+    KeyHelp { context: "global", keys: "Y", action: "policy panel, workspace connector consent; /policy and /permissions open the same surface (Y or Esc closes)" },
+    KeyHelp { context: "global", keys: "J", action: "projects panel, workspace project rows (J or Esc closes)" },
     KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
@@ -2870,6 +2874,59 @@ pub fn overlay_tools_panel(
     overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
 }
 
+/// Memory panel overlay: identical chrome to the usage overlay because
+/// the memory surface is a scrollable reading surface. `scroll` is
+/// clamped inside.
+pub fn overlay_memory_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Context panel overlay: identical chrome to the usage overlay, the
+/// context surface is a scrollable reading surface too.
+pub fn overlay_context_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Policy panel overlay: identical chrome to the usage overlay, the
+/// consent rows are a scrollable reading surface.
+pub fn overlay_policy_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
+/// Projects panel overlay: identical chrome to the usage overlay, the
+/// project rows are a scrollable reading surface.
+pub fn overlay_projects_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
 /// Health panel overlay: same chrome as the usage overlay, but check rows
 /// carry state-colored glyph and word spans. ok paints green, warn yellow,
 /// fail red when color is enabled; unmeasured, unknown and skipped are
@@ -2949,19 +3006,13 @@ pub fn overlay_health_panel(
         let shifted: Vec<(usize, usize, Style)> = padded
             .spans
             .iter()
-            .map(|(span_start, span_end, span_style)| {
-                (span_start + 1, span_end + 1, *span_style)
-            })
+            .map(|(span_start, span_end, span_style)| (span_start + 1, span_end + 1, *span_style))
             .collect();
         window_texts.push((format!("|{}|", padded.text), shifted));
     }
     panel_lines.extend(window_texts);
     let position = if rows.len() > visible_rows {
-        format!(
-            "{}/{}",
-            (start + visible_rows).min(rows.len()),
-            rows.len()
-        )
+        format!("{}/{}", (start + visible_rows).min(rows.len()), rows.len())
     } else {
         String::new()
     };

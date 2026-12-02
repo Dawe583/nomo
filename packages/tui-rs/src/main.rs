@@ -34,6 +34,17 @@
 //!                   schema (truncated schemas say so in words, never
 //!                   partial JSON), Up/Down/PgUp/PgDn scroll. Session-
 //!                   scoped, resets on session change. T or Esc closes
+//!   M               memory panel, workspace-scoped memory counts plus the
+//!                   largest conversations; absence prints honest wording,
+//!                   never zeros. M or Esc closes; j/k scroll inside
+//!   C               context panel, session-scoped context facts like the
+//!                   usage panel: optional numerics print unknown, never
+//!                   zero; resets on session change. C or Esc closes
+//!   Y               policy panel, workspace-scoped connector consent;
+//!                   /policy and /permissions open the same surface exactly
+//!                   like the TS redirect. Y or Esc closes
+//!   J               projects panel, workspace-scoped project rows newest
+//!                   first with the honest total. J or Esc closes
 //!   l               ledger evidence panel, workspace chains with
 //!                   verification-output counts and bounded record rows;
 //!                   workspace-scoped, so it survives session switches
@@ -93,6 +104,15 @@
 //!   /tools [TEXT] tools overlay (same surface as the T key); the optional
 //!                 argument filters rows client-side over name, description
 //!                 and source, never a wire change
+//!   /memory       memory overlay (same surface as the M key)
+//!   /context      context overlay (same surface as the C key)
+//!   /policy       policy overlay (same surface as the Y key); /permissions
+//!                 redirects to the exact same surface, the TS parity
+//!   /projects     projects overlay (same surface as the J key)
+//!   /project ID   client-local project selection for NEW sessions only,
+//!                 rides only into the next session.create; /project off
+//!                 clears, bare /project reports the selection honestly
+//!   /agent ID     same shape as /project, selecting the agent profile
 //!   /documents    documents overlay (same surface as the D key)
 //!   /undo         documents overlay plus guidance, select an operation
 //!                 with j/k, then u for its undo preview
@@ -608,6 +628,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the row selection cursor, Enter expands the schema, Up/Down/PgUp/
     // PgDn scroll, exactly the documents-panel key discipline.
     let mut tools_panel_scroll: Option<usize> = None;
+    // The memory panel is workspace-scoped like the runs panel: memory
+    // facts outlive any one session, so a session switch neither closes
+    // the panel nor resets its scroll. `M` opens, Esc or `M` closes;
+    // j/k/Up/Down/PgUp/PgDn scroll, no selection.
+    let mut memory_panel_scroll: Option<usize> = None;
+    // The context panel is session-scoped like the usage panel: the
+    // context belongs to the focused session, so a session switch closes
+    // it and drops its scroll. `C` opens, Esc or `C` closes.
+    let mut context_panel_scroll: Option<usize> = None;
+    // The policy panel is workspace-scoped like the health panel: consent
+    // rows never depend on which session is focused. /policy and
+    // /permissions open the same surface exactly like the TS redirect.
+    // `Y` opens, Esc or `Y` closes.
+    let mut policy_panel_scroll: Option<usize> = None;
+    // The projects panel is workspace-scoped like the runs panel: projects
+    // outlive any one session. `J` opens, Esc or `J` closes.
+    let mut projects_panel_scroll: Option<usize> = None;
+    // Client-local project/agent selections for NEW sessions, riding only
+    // into the next session_create_intent. Never server state, surviving
+    // a rejected create exactly because the server never saw them as
+    // state; a create does not consume them, they are preferences.
+    let mut pending_project: Option<String> = None;
+    let mut pending_agent: Option<String> = None;
     // The row selection cursor inside the tools panel: an index into the
     // filtered wire row order. Enter toggles the expanded schema view for
     // the selected row; the expansion is one row at a time because two
@@ -1114,6 +1157,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || ledger_panel_scroll.is_some()
                 || runs_panel_scroll.is_some()
                 || health_panel_scroll.is_some()
+                || memory_panel_scroll.is_some()
+                || context_panel_scroll.is_some()
+                || policy_panel_scroll.is_some()
+                || projects_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
                 || settings_panel_scroll.is_some()
                 || palette_panel.is_some()
@@ -1161,6 +1208,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             tools_selected = None;
             tools_expanded = None;
             tools_filter = None;
+            // The context panel is session-scoped like usage and tools:
+            // the context belongs to the focused session, so switching
+            // closes it and drops its scroll. memory, policy and projects
+            // are workspace-scoped and survive, mirroring runs/health.
+            context_panel_scroll = None;
             // An undo confirmation belongs to one session workspace: a
             // session change invalidates the confirmed transition, so the
             // overlay can never survive into another workspace.
@@ -1316,8 +1368,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // shrunken filter result clamps rather than pointing at
                 // nothing. Two passes: the count first, the rendering with
                 // the clamped selection second.
-                let count =
-                    slash::tools_panel_render(&app, None, None, tools_filter.as_deref()).2;
+                let count = slash::tools_panel_render(&app, None, None, tools_filter.as_deref()).2;
                 let effective = if count == 0 {
                     (None, None)
                 } else {
@@ -1338,6 +1389,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &content,
                     tools_at,
+                    &symbols,
+                );
+            }
+            if let Some(memory_at) = memory_panel_scroll {
+                let content = slash::memory_panel_render(&app);
+                render::overlay_memory_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    memory_at,
+                    &symbols,
+                );
+            }
+            if let Some(context_at) = context_panel_scroll {
+                let content = slash::context_panel_render(&app);
+                render::overlay_context_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    context_at,
+                    &symbols,
+                );
+            }
+            if let Some(policy_at) = policy_panel_scroll {
+                let content = slash::policy_panel_render(&app);
+                render::overlay_policy_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    policy_at,
+                    &symbols,
+                );
+            }
+            if let Some(projects_at) = projects_panel_scroll {
+                let content = slash::projects_panel_render(&app);
+                render::overlay_projects_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    projects_at,
                     &symbols,
                 );
             }
@@ -2389,7 +2484,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Down => {
                             let rows = slash::tools_panel_render(
-                                &app, None, None, tools_filter.as_deref(),
+                                &app,
+                                None,
+                                None,
+                                tools_filter.as_deref(),
                             )
                             .0
                             .len();
@@ -2400,7 +2498,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::PageDown => {
                             let rows = slash::tools_panel_render(
-                                &app, None, None, tools_filter.as_deref(),
+                                &app,
+                                None,
+                                None,
+                                tools_filter.as_deref(),
                             )
                             .0
                             .len();
@@ -2428,6 +2529,94 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::PageDown => {
                             let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
                             let rows = slash::health_panel_lines(&app, ascii).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(at) = memory_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('M') => memory_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let rows = slash::memory_panel_render(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::memory_panel_render(&app).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(at) = context_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('C') => context_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let rows = slash::context_panel_render(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::context_panel_render(&app).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(at) = policy_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('Y') => policy_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let rows = slash::policy_panel_render(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::policy_panel_render(&app).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(at) = projects_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('J') => projects_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let rows = slash::projects_panel_render(&app).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::projects_panel_render(&app).len();
                             *at = (*at + 8).min(rows.saturating_sub(1));
                         }
                         _ => {}
@@ -2819,6 +3008,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     &prompt,
                                                     &key,
                                                     app.pending_model.as_deref(),
+                                                    pending_project.as_deref(),
+                                                    pending_agent.as_deref(),
                                                 )
                                             };
                                             match line {
@@ -3019,6 +3210,175 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         tools_selected = None;
                                         tools_expanded = None;
                                         tools_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::OpenMemory => {
+                                        // Workspace memory facts: the wire
+                                        // counts and rows are the only
+                                        // truth; honest absence wording
+                                        // lives inside the panel itself.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
+                                        health_panel_scroll = None;
+                                        tools_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        context_panel_scroll = None;
+                                        policy_panel_scroll = None;
+                                        projects_panel_scroll = None;
+                                        memory_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::OpenContext => {
+                                        // Session-scoped context facts:
+                                        // the wire is the only truth;
+                                        // optional numerics print unknown
+                                        // inside the panel, never zero.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
+                                        health_panel_scroll = None;
+                                        tools_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        memory_panel_scroll = None;
+                                        policy_panel_scroll = None;
+                                        projects_panel_scroll = None;
+                                        context_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::OpenPolicy => {
+                                        // /policy and /permissions both
+                                        // land here, the TS redirect: one
+                                        // consent surface, never two.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
+                                        health_panel_scroll = None;
+                                        tools_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        memory_panel_scroll = None;
+                                        context_panel_scroll = None;
+                                        projects_panel_scroll = None;
+                                        policy_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::OpenProjects => {
+                                        // Workspace project rows: the wire
+                                        // is the only truth; honest absence
+                                        // wording lives inside the panel.
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        ledger_panel_scroll = None;
+                                        runs_panel_scroll = None;
+                                        health_panel_scroll = None;
+                                        tools_panel_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                        model_picker = None;
+                                        project_panel_open = false;
+                                        memory_panel_scroll = None;
+                                        context_panel_scroll = None;
+                                        policy_panel_scroll = None;
+                                        projects_panel_scroll = Some(0);
+                                    }
+                                    SlashAction::ProjectSelection { argument } => {
+                                        // Client-local selection, never a
+                                        // server mutation: it rides only
+                                        // into the next session.create.
+                                        match argument {
+                                            None => {
+                                                let current =
+                                                    pending_project.as_deref().unwrap_or("none");
+                                                let discovery = app
+                                                    .session_create_input
+                                                    .as_ref()
+                                                    .and_then(|input| input.projects.as_ref())
+                                                    .map(|rows| {
+                                                        rows.iter()
+                                                            .map(|row| row.id.clone())
+                                                            .collect::<Vec<_>>()
+                                                            .join(", ")
+                                                    });
+                                                notice = Some(match discovery {
+                                                    Some(ids) if !ids.is_empty() => format!(
+                                                        "project selection is {current} (client-local, new sessions only); known ids: {ids}; /project ID selects, /project off clears"
+                                                    ),
+                                                    _ => format!(
+                                                        "project selection is {current} (client-local, new sessions only); /project ID selects, /project off clears"
+                                                    ),
+                                                });
+                                            }
+                                            Some(value) if value == "off" => {
+                                                pending_project = None;
+                                                notice = Some(
+                                                    "project selection cleared (client-local, new sessions only)"
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Some(value) => {
+                                                pending_project = Some(value.clone());
+                                                notice = Some(format!(
+                                                    "project selection set to {value} (client-local, applies to NEW sessions only)"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    SlashAction::AgentSelection { argument } => {
+                                        // Same client-local discipline as
+                                        // the project selection.
+                                        match argument {
+                                            None => {
+                                                let current =
+                                                    pending_agent.as_deref().unwrap_or("none");
+                                                let discovery = app
+                                                    .session_create_input
+                                                    .as_ref()
+                                                    .and_then(|input| input.agents.as_ref())
+                                                    .map(|rows| {
+                                                        rows.iter()
+                                                            .map(|row| row.id.clone())
+                                                            .collect::<Vec<_>>()
+                                                            .join(", ")
+                                                    });
+                                                notice = Some(match discovery {
+                                                    Some(ids) if !ids.is_empty() => format!(
+                                                        "agent selection is {current} (client-local, new sessions only); known ids: {ids}; /agent ID selects, /agent off clears"
+                                                    ),
+                                                    _ => format!(
+                                                        "agent selection is {current} (client-local, new sessions only); /agent ID selects, /agent off clears"
+                                                    ),
+                                                });
+                                            }
+                                            Some(value) if value == "off" => {
+                                                pending_agent = None;
+                                                notice = Some(
+                                                    "agent selection cleared (client-local, new sessions only)"
+                                                        .to_string(),
+                                                );
+                                            }
+                                            Some(value) => {
+                                                pending_agent = Some(value.clone());
+                                                notice = Some(format!(
+                                                    "agent selection set to {value} (client-local, applies to NEW sessions only)"
+                                                ));
+                                            }
+                                        }
                                     }
                                     SlashAction::OpenDocuments => {
                                         picker = None;
@@ -4141,6 +4501,105 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         tools_selected = None;
                         tools_expanded = None;
                         tools_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('M') => {
+                        // Memory surface: workspace-scoped memory facts.
+                        // Uppercase M was verified free in this wave; the
+                        // keymap comment block at the crate header
+                        // documents the binding.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        runs_panel_scroll = None;
+                        health_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = None;
+                        settings_panel_scroll = None;
+                        tools_panel_scroll = None;
+                        context_panel_scroll = None;
+                        policy_panel_scroll = None;
+                        projects_panel_scroll = None;
+                        memory_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('C') => {
+                        // Context surface: session-scoped context facts
+                        // like the usage panel. Uppercase C was verified
+                        // free in this wave; the crate header documents it.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        runs_panel_scroll = None;
+                        health_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = None;
+                        settings_panel_scroll = None;
+                        tools_panel_scroll = None;
+                        memory_panel_scroll = None;
+                        policy_panel_scroll = None;
+                        projects_panel_scroll = None;
+                        context_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('Y') => {
+                        // Policy surface: workspace-scoped connector
+                        // consent, the same panel /policy and /permissions
+                        // open. Uppercase Y was verified free in this wave;
+                        // the crate header documents it.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        runs_panel_scroll = None;
+                        health_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = None;
+                        settings_panel_scroll = None;
+                        tools_panel_scroll = None;
+                        memory_panel_scroll = None;
+                        context_panel_scroll = None;
+                        projects_panel_scroll = None;
+                        policy_panel_scroll = Some(0);
+                        redraw = true;
+                    }
+                    KeyCode::Char('J') => {
+                        // Projects surface: workspace-scoped project rows.
+                        // Uppercase J was verified free in this wave;
+                        // lowercase j scrolls, so shift-j carries the
+                        // surface exactly like the D/S/R/T pattern.
+                        picker = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        ledger_panel_scroll = None;
+                        runs_panel_scroll = None;
+                        health_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        project_panel_open = false;
+                        model_picker = None;
+                        documents_panel_scroll = None;
+                        settings_panel_scroll = None;
+                        tools_panel_scroll = None;
+                        memory_panel_scroll = None;
+                        context_panel_scroll = None;
+                        policy_panel_scroll = None;
+                        projects_panel_scroll = Some(0);
                         redraw = true;
                     }
                     KeyCode::Char('?') => {
