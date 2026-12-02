@@ -848,3 +848,79 @@ graph-check clean. The session closes with every active node done; remaining
 open items are the two externally blocked nodes (h17 human-labelled data,
 rfs-p04-02 Xcode toolchain) and the deferred wire surfaces documented in
 docs/plans/2026-11-26-tui-protocol-boundary.md R23.
+
+## State after the Rust TUI migration completion (2026-12-02, omp session)
+
+**The strangler migration waves r18-r32 are complete.** The Rust client in
+`packages/tui-rs` is feature-complete against every TS TUI operator surface
+except surfaces deliberately documented as non-goals in
+`docs/plans/2026-11-26-tui-protocol-boundary.md` (R32-R36 decision records):
+clipboard copy (native mouse selection covers it), provider administration
+(CLI-level permanently), session rename/delete (no such wire or TS surface
+exists), client auto-reconnect (impossible by architecture — the transport
+server is a stdio layer over an in-process workbench; its death means the
+session state died with it).
+
+### Verified end state at HEAD `7d33a38e0b`
+
+- `cd packages/tui-rs && cargo test --offline`: **209/209**
+- `node --test packages/workbench/src/tui-transport-server.test.ts`: **61/61**
+- `bash scripts/rust-tui-pty/final_battery.sh`: **15/15 drivers PASS** — the
+  migration's parity proof artifact, now honestly gating (any transport,
+  graph, or diff-check failure fails the sweep)
+- `cargo fmt --check` / `cargo check --locked`: exit 0
+- `pnpm exec tsc -p packages/{cli,workbench}/tsconfig.json`: exit 0 **at HEAD**
+- Graph: 224 nodes, 221 done, 2 blocked, 1 cancelled
+
+### Security closeouts this migration absorbed
+
+F1 wire input cap (inbound flood bound), F2 idempotency payload binding
+(reused key for a different mutation rejects), F3/F4 availability review,
+plus the final mutation-window closeout: in-flight joins in
+`session.export`, `workspace.recovery-apply` and `workspace.document-edit`
+eliminate the concurrent same-key double-mutation case (payload identity
+recorded before the first await; matching concurrent payloads join the one
+execution). UTF-8 boundary-safety throughout: render-path truncations cannot
+panic on multi-byte content; the transport input path decodes pipe chunks
+through StringDecoder so split multi-byte characters cannot corrupt operator
+text before JSON parsing.
+
+### Deliberately open (human gates, not work items)
+
+- **Default `--frontend rust` flip**: human product decision per R32. Until
+  then `nomo tui` defaults to TS; the Rust client runs via `--frontend rust`.
+- **h17-human-validated-reward-model**: blocked until independently
+  human-labelled data is supplied; synthetic substitution is explicitly
+  forbidden by its stop condition.
+- **rfs-p04-02-readonly-mutation-contract**: TS verifiers green (envelope
+  16/16, fixtures 8/8), implementation committed in `ab57acc7`. Blocked
+  solely on `swift test` — XCTest does not exist in this environment without
+  a full Xcode install. Re-verified 2026-12-02, unchanged.
+- **runtime_exit_smoke** (desktop): pre-existing failure, environmental —
+  the desktop resources pipeline (pinned Node download + esbuild backend
+  bundle) has never run in this environment; the test exercises real
+  resources, not mocks.
+
+### ⚠ Active multi-agent shared-tree warning
+
+A **pi agent** session works in this same worktree on a large TypeScript
+workbench/API refactor (`workspace.ts`, `workbench/src/index.ts` rewritten,
+thousands of lines moved). As of 2026-12-02 01:35 it is mid-flight: the
+worktree does NOT typecheck and transport tests fail at runtime BECAUSE OF
+pi's in-progress surgery, not because of any migration defect — HEAD is
+green. Coordination rules that protected us: one writer per path (pi owns
+TS/workbench surgery, omp owns `packages/tui-rs` + wire protocol + PTY
+battery + `apps/desktop` closeouts), never `git stash` unscoped in a shared
+tree (it captures the other agent's work), never commit the other agent's
+uncommitted files except byte-exact orphans with explicit attribution.
+Future sessions: check `git status` for pi-owned dirty files before ANY
+worktree-level operation, and verify HEAD, not the dirty tree, when
+evaluating migration health.
+
+### How to verify claims in this document
+
+Never trust session reports — re-run the gate. The canonical battery for
+TUI migration health is `bash scripts/rust-tui-pty/final_battery.sh` (~3
+minutes serially). For the wire protocol: `node --test
+packages/workbench/src/tui-transport-server.test.ts` plus both tsc
+invocations, since `node --test` does not typecheck.
