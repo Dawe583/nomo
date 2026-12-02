@@ -43,10 +43,13 @@ waves land; the endgame assessment happens when the queue empties.
   TS-fidelity corrections: no scope inference anywhere in TS, Alt+P is
   the only session entry, /models opens default scope, /model bare is
   the TS-verbatim refusal.
-- r43 client cleanup: /find /approve /deny /history /keybindings /theme
-  /pet /vim refusals /learned /harness scores /discover /plan - brief
-  complete with verified classification inventory.
-- r44 revoke-agent: reclassified wave candidate by R47 (supersedes the
+- r43 client cleanup: DONE both halves (a3d3ab07). 11 surfaces, cargo
+  359/359, PTY r43 30/30, transport 100/100, r45 regression PASS.
+  /learned + /harness scores split out per R49 (record bodies never cross
+  the wire; server mining required - r46).
+- r44 revoke-agent: server wire half committed (ed634d8b + 1b78f8cf,
+  transport 100/100 incl. retry-join + key-reuse); client half IN FLIGHT
+  (subagent, overlay + PTY). reclassified wave candidate by R47 (supersedes the
   R32 administration-boundary line for this command); brief deepened
   with verified revocation semantics, queued after r42.
 
@@ -77,9 +80,11 @@ machinery, attest (R38: no operator use case, deferred).
 ## R32 criterion status (verified 2026-12-02 evening)
 
 1. Operator-surface waves landed: in progress - r18-r40 complete and
-   pushed; r41 (client-local batch) in flight; r42 (session model
-   select), r43 (client cleanup), r44 (revoke-agent, reclassified by
-   R47) queued behind it.
+   pushed; r41/r42/r43 landed; r44 server wire committed,
+   client half in flight; r46 (learned-rules server-mined wire) audited
+   and briefed, queued after r44; r45 landed earlier (w45).
+   Remaining client-facing gap after r46: /settings viewer (r21) and
+   mutation waves (r23 family) per the original audit ordering.
 2. TS-only flag refusals: VERIFIED IMPLEMENTED in the committed tree.
    workspace-runner.ts (~line 1322) throws "--import-provider/--once is
    not supported by the experimental Rust frontend yet; use --frontend

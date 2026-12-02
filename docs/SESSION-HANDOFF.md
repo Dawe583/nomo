@@ -64,23 +64,42 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (updated 2026-12-02 late evening, HEAD post-merge):
-LANDED r18-r42 plus r45: every wire surface in the parity report table,
-plus r41 client-local batch (surfaces 1-3), r45 sessions browser +
-run-detail inspector, r42 session-scoped model select. IN FLIGHT: r43
-client cleanup (/find /approve /deny /history /keybindings /theme /pet
-/vim refusals /learned /harness scores /discover /plan - delegated, the
-largest client-local wave). QUEUED NEXT: r44 revoke-agent mutation wave
-(brief at /tmp/r44-brief.md, spawn context at /tmp/r44-spawn-context.txt).
-After r43+r44: operator-surface parity per R32 criterion 1; the flip
-itself is a human decision (criterion 5), documented in
-docs/plans/2026-12-02-frontend-flip.md. The R43 inventory in the
-protocol-boundary plan is the authoritative gap list.
+Current queue (updated 2026-12-02 late night, HEAD post-r43):
+LANDED r18-r45 except r44-client: every read-side operator surface in the
+parity report. r43 client cleanup landed tonight (a3d3ab07): /find /approve
+/deny /history /keybindings /theme /pet notices /vim refusals /discover
+/plan, cargo 359/359, PTY 30/30. r44 revoke-agent: server wire half
+committed (ed634d8b + 1b78f8cf, transport 100/100), client half IN FLIGHT
+(subagent). r22 reconnect descoped per R50 analysis in the boundary plan:
+exit-on-death stands, no wire surface needed.
+Remaining before operator parity per R32 criterion 1:
+- r44 client half completion (in flight)
+- r46 learned-rules server-mined wire surface - audit COMPLETE, brief at
+  /tmp/r46-brief.md, mining inputs verified (body.decision/tool/klass/
+  attribution, server mining is the only honest path)
+- r21 settings read-only wire viewer - audit COMPLETE, brief at
+  /tmp/r21-brief.md, 29 numeric + 1 text harness settings, server-global
+- r23-settings writes wire wave - the LAST mutation wave per R51 (brief
+  at /tmp/r23s-brief.md); provider ops are administration, TS-only
+  permanently, never a wire wave (R27). depends on r21
+The flip itself is a human decision (criterion 5), evidence assembled at
+/tmp/flip-evidence.md, final battery pre-evidence 26/26 PASS.
 
 2026-12-02 collaboration state: pi integration merged (f34b5dd3), no
 NOMO desktop anywhere (apps/desktop untracked, never restored), collab
 nodes recorded in the graph. Commits stay local tonight per user
 instruction - nothing pushed.
+
+Commit discipline with active wave agents (learned 2026-12-02, two broken
+HEADs before the fix): commit.draft() attributes by scope including RUNNING
+subagents, so any commit while a wave agent writes crate files sweeps their
+in-flight lines into the commit. The discipline: (1) prefer no commits
+while a wave agent is active - batch them into the integration commit;
+(2) when a commit cannot wait, use take() for unrecorded files AND
+only(*globs) restricting the selection to exactly the intended paths,
+then verify byte-completeness (git show HEAD:path vs worktree) for every
+file class before moving on. Recovery from a swept commit: git reset
+--mixed HEAD~1 keeps the worktree intact, redo with only().
 
 Coordination: .nomo/TUI-OWNERSHIP.md is the standing file-boundary
 contract with the concurrent pi agent. Read it before editing anything

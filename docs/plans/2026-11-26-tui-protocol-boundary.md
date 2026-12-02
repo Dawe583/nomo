@@ -1201,3 +1201,83 @@ the snapshot with revision-keyed caching like every other expensive
 surface, unmeasured rows printing unmeasured). Queued as a future briefed
 wave after r44. The /harness-scores row surface shares the proofs input
 and dies with the same decision.
+
+# R50 reconnect/backpressure analysis (r22 scoping decision, 2026-12-02)
+
+## What the rust client does today
+
+The client exits when the transport server dies: the stdio pipe closes,
+the read loop ends, the process quits. There is no reconnect logic, no
+backpressure signal, and no respawn. This matches the TS frontend's own
+behavior shape (the workbench is in-process there, so death means death).
+
+## What a wire-level reconnect would mean
+
+The transport protocol is newline-delimited JSON over stdio pipes. The
+server holds ALL state; the client is a projection. A reconnect that
+re-runs the handshake gets a fresh full snapshot, so state recovery is
+structurally trivial: the protocol is already rebuildable from one
+snapshot plus subsequent events. The hard parts are not wire-shaped:
+
+1. WHO respawns the server: the client process spawned it as a child.
+   When the child dies, the client can respawn it, but the workbench state
+   (sessions, running turns) lives in the server process memory and dies
+   with it. A respawned server is a FRESH workbench: sessions gone, runs
+   dead. Recovery is therefore not "reconnect" but "restart with an empty
+   world". The honest operator story for that is the TS behavior: the TUI
+   exits, the operator restarts it, the workbench reloads durable state
+   (ledger, documents) from disk.
+2. Backpressure: the pipe is already lossless and ordered; if the client
+   is slow, the server's publish loop is synchronous and never queues
+   unboundedly because each publish is a full or incremental frame. There
+   is no evidence of a backpressure defect today. Byte-budget trimming of
+   the transcript is already the designed answer to unbounded growth.
+3. Durable state coverage: workspace documents/ledger survive restart
+   (on disk). Session transcripts do NOT - a restart loses them. The
+   strangler migration inherits this from the TS architecture; changing
+   it is a product decision (session persistence), not a wire surface.
+
+## Decision
+
+r22 descopes to a written policy (this section): the rust client keeps
+exit-on-death, the wire needs no reconnect surface, and the respawn
+question belongs to the workspace-runner level IF the product ever wants
+session durability. The protocol's snapshot-rebuildable design already
+guarantees correctness for any future reconnect: a fresh snapshot after
+reconnect is a complete state, never a delta puzzle. No wire wave needed.
+If a future wave implements respawn, it is client-local process
+management plus one reconnect handshake, both outside the wire boundary.
+
+# R51 mutation-wave inventory resolution (r23 family, 2026-12-02)
+
+## What remains mutating after r44
+
+1. Settings writes. The TS TUI writes them through the interactive viewer
+   editor: workspace.ts calls workbench.patchHarnessSettings({key: value})
+   after validating on/off for refinementEnabled and numeric keys against
+   HARNESS_SETTINGS. Server-side harnessSettingsPatch already validates by
+   name, clamps into range, and refuses unknown keys verbatim. Workbench
+   method: patchHarnessSettings(body) -> resolved HarnessSettings.
+   Wire shape needed: settings.patch intent + idempotency (convergent like
+   settings writes are: same key+value is naturally idempotent, so the
+   completion cache mirrors session.model.select's discipline rather than
+   the undo/compaction acceptance cache). Approval: NOT needed - harness
+   settings are operator preferences about the harness's own behavior,
+   non-destructive, reversible by writing again. No approval gate in TS
+   either (the mutation applies immediately). r23a candidate, depends on
+   r21 (the viewer must exist before the editor).
+2. Provider operations (connect/disconnect/configure/import). These are
+   administration surface per the R27 boundary decision - TS-only
+   permanently, the rust client is never the administration surface.
+   /login /connect /logout /providers already refuse verbatim in the rust
+   client as of r43. NO wire wave ever; recorded here so the queue does
+   not re-litigate it.
+3. Undo intents: DONE (r23a-c family in the original numbering landed as
+   the undo wire waves earlier).
+
+## Conclusion
+
+The mutation-wave family shrinks to ONE remaining wave: settings writes,
+queued as the wave after r21. With that landed plus r44+r46, operator
+surface parity per R32 criterion 1 is COMPLETE. Everything else mutating
+is administration and stays TS-only by design.
