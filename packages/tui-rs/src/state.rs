@@ -29,7 +29,86 @@ pub struct TranscriptRow {
     pub text: String,
     /// Wire event type when the server sent one; empty string otherwise.
     pub wire_type: String,
+    /// Wire timestamp verbatim; empty when the row never carried one.
+    /// The activity strip parses this for gap and span derivations.
+    pub at: String,
+    /// The run the wire event belongs to when it names one (r41: the todo
+    /// ownership rule and the run inspector key off it).
+    pub run_id: Option<String>,
+    /// The wire payload retained for tool-kind rows only, the targeted
+    /// retention the r41 brief prescribes: todo.updated carries the
+    /// structured checklist and tool.started/tool.result carry the detail
+    /// the expand modes render. Nothing else retains a payload; wire
+    /// payloads are unbounded and the transcript cap is 2000 rows, so a
+    /// blanket retain would be an unmeasured memory claim. Rows whose
+    /// serialized payload exceeds the cap retain nothing and set
+    /// `payload_capped` instead, honest absence over a torn value.
+    pub payload: Option<serde_json::Value>,
+    /// True when the wire carried a payload this row did not retain
+    /// because it exceeded the retention cap.
+    pub payload_capped: bool,
 }
+
+/// The tool-activity render mode, mirroring TS ToolActivityMode exactly
+/// (compact/details/expanded, workspace.ts:11520): compact renders one
+/// summary line per tool row, details renders the recorded detail bounded,
+/// expanded lifts the bounds. Client-local only; /expand sets expanded in
+/// one direction exactly like TS, Ctrl+O cycles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolActivityMode {
+    Compact,
+    #[default]
+    Details,
+    Expanded,
+}
+
+impl ToolActivityMode {
+    /// The cycle order exactly like TS nextToolActivityMode:
+    /// compact, details, expanded, wrapping.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Details,
+            Self::Details => Self::Expanded,
+            Self::Expanded => Self::Compact,
+        }
+    }
+
+    /// The mode word exactly as the TS status hint prints it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Details => "details",
+            Self::Expanded => "expanded",
+        }
+    }
+}
+
+/// The per-row serialized payload retention cap (r41, 16 KiB).
+pub const PAYLOAD_RETENTION_CAP: usize = 16 * 1024;
+
+/// Retain a wire payload for a tool-kind row under the cap exactly. The
+/// size is measured on the serialized form because that is what memory
+/// tracks closest; a payload over the cap is dropped whole, never torn.
+pub fn retain_payload(
+    kind: &str,
+    payload: &Option<serde_json::Value>,
+) -> (Option<serde_json::Value>, bool) {
+    if kind != "tool" {
+        return (None, false);
+    }
+    let Some(value) = payload else {
+        return (None, false);
+    };
+    let size = serde_json::to_string(value)
+        .map(|text| text.len())
+        .unwrap_or(usize::MAX);
+    if size <= PAYLOAD_RETENTION_CAP {
+        (Some(value.clone()), false)
+    } else {
+        (None, true)
+    }
+}
+
 
 #[derive(Default)]
 pub struct ClientState {
@@ -121,6 +200,11 @@ pub struct ClientState {
     /// Client-side only: never a server mutation, survives a rejected
     /// session.create exactly because the server never saw it as state.
     pub pending_model: Option<String>,
+    /// Client-local tool-activity mode (r41): compact/details/expanded,
+    /// exactly the TS machine. Lives in state because the transcript
+    /// rendering derives from it and every caller already threads state.
+    /// Never on the wire, never persisted in this wave.
+    pub activity_mode: ToolActivityMode,
     pub palette_len: usize,
     /// Palette command metadata exactly as the wire carries it. May be
     /// empty, the palette panel then shows the honest empty state.
@@ -236,12 +320,18 @@ impl ClientState {
                 {
                     return false;
                 }
+                let (payload, payload_capped) = retain_payload(&event.kind, &event.payload);
                 let row = TranscriptRow {
                     seq: event.seq,
                     kind: event.kind,
                     text: event.text,
                     wire_type: event.event_type.unwrap_or_default(),
+                    at: event.at,
+                    run_id: event.run_id,
+                    payload,
+                    payload_capped,
                 };
+
                 self.transcript.push(row.clone());
                 self.transcript.sort_by_key(|existing| existing.seq);
                 self.cap_transcript();
@@ -266,12 +356,21 @@ impl ClientState {
                     .events
                     .iter()
                     .filter(|event| !existing.contains(&event.seq))
-                    .map(|event| TranscriptRow {
-                        seq: event.seq,
-                        kind: event.kind.clone(),
-                        text: event.text.clone(),
-                        wire_type: event.event_type.clone().unwrap_or_default(),
+                    .map(|event| {
+                        let (payload, payload_capped) =
+                            retain_payload(&event.kind, &event.payload);
+                        TranscriptRow {
+                            seq: event.seq,
+                            kind: event.kind.clone(),
+                            text: event.text.clone(),
+                            wire_type: event.event_type.clone().unwrap_or_default(),
+                            at: event.at.clone(),
+                            run_id: event.run_id.clone(),
+                            payload,
+                            payload_capped,
+                        }
                     })
+
                     .collect();
                 if !fresh.is_empty() {
                     fresh.extend(self.transcript.iter().cloned());
@@ -456,11 +555,18 @@ impl ClientState {
             let mut rows: Vec<TranscriptRow> = page
                 .events
                 .iter()
-                .map(|event| TranscriptRow {
-                    seq: event.seq,
-                    kind: event.kind.clone(),
-                    text: event.text.clone(),
-                    wire_type: event.event_type.clone().unwrap_or_default(),
+                .map(|event| {
+                    let (payload, payload_capped) = retain_payload(&event.kind, &event.payload);
+                    TranscriptRow {
+                        seq: event.seq,
+                        kind: event.kind.clone(),
+                        text: event.text.clone(),
+                        wire_type: event.event_type.clone().unwrap_or_default(),
+                        at: event.at.clone(),
+                        run_id: event.run_id.clone(),
+                        payload,
+                        payload_capped,
+                    }
                 })
                 .collect();
             rows.sort_by_key(|row| row.seq);

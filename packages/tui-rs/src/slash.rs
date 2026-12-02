@@ -138,6 +138,13 @@ pub enum SlashAction {
     /// /agent [ID|off], the client-local agent selection for NEW
     /// sessions, same shape as the project selection.
     AgentSelection { argument: Option<String> },
+    /// /todos, the checklist panel over the retained transcript window.
+    /// Read-only: the list is a projection of what the agent recorded,
+    /// never operator state (TS is read-only too).
+    OpenTodos,
+    /// /expand, sets the tool-activity mode to expanded exactly like TS
+    /// (one direction only, no collapse command exists; Ctrl+O cycles).
+    ExpandActivity,
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -391,6 +398,8 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 },
             }
         }
+        "todos" => SlashAction::OpenTodos,
+        "expand" => SlashAction::ExpandActivity,
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "diff" => SlashAction::OpenDiff,
@@ -419,8 +428,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
 }
 
 /// Content rows for the status detail overlay: facts already in client
-/// state, honestly absent when the wire does not carry them.
-pub fn status_lines(state: &ClientState) -> Vec<String> {
+/// state, honestly absent when the wire does not carry them. `queued`
+/// threads the client-local queued prompt state through (TS statusLines
+/// prints the queued-prompt sentence verbatim, never silent).
+pub fn status_lines(state: &ClientState, queued: Option<&str>) -> Vec<String> {
     let mut rows = vec![
         format!(
             "connection  {}",
@@ -468,6 +479,23 @@ pub fn status_lines(state: &ClientState) -> Vec<String> {
             rows.push(format!("agent      {agent}"));
         }
     }
+    // Run state (r41, mirroring TS statusLines): the newest runs-panel row
+    // matching the active session, wire rows arrive newest first. State
+    // prints verbatim plus the TS reconciliation flag wording; an absent
+    // panel or unmatched row is honest absence, never a fabricated state.
+    rows.push(format!("run state   {}", run_state_status_text(state)));
+    // Queued prompt (r41): TS wording exactly. The rust client has no
+    // paused-after-recovery queue state, so the queued case is the
+    // unpaused sentence verbatim.
+    rows.push(format!(
+        "queue       {}",
+        if queued.is_some() {
+            "One prompt is queued for the end of the run."
+        } else {
+            "No queued prompt."
+        }
+    ));
+
     match state.usage_tokens {
         Some(tokens) => rows.push(format!("tokens      {tokens}")),
         None => rows.push("tokens      - (wire carries no usage)".to_string()),
@@ -482,6 +510,35 @@ pub fn status_lines(state: &ClientState) -> Vec<String> {
         state.malformed_lines
     ));
     rows
+}
+
+/// The run-state text for the status overlay: newest runs-panel row for
+/// the active session (wire order is newest first), state verbatim plus
+/// the TS "reconciliation required" flag. Honest absence for no panel,
+/// no active session, or no matching row.
+fn run_state_status_text(state: &ClientState) -> String {
+    if !state.has_active_session() {
+        return "unavailable (no active session)".to_string();
+    }
+    let Some(panel) = state.runs_panel.as_ref() else {
+        return "unavailable (no runs surface on the wire)".to_string();
+    };
+    // Wire rows arrive newest first; createdAt descending is the same
+    // ordering the wire carries, so the first match is the latest.
+    match panel
+        .rows
+        .iter()
+        .find(|row| row.session_id == state.session_id)
+    {
+        Some(run) => {
+            if run.reconcile_required {
+                format!("{} | reconciliation required", run.state)
+            } else {
+                run.state.clone()
+            }
+        }
+        None => "unavailable (no run reported for this session)".to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -624,7 +681,9 @@ fn short_clock(at: &str) -> String {
 
 /// Panel rows, mirroring the TS usage surface semantics in list form:
 /// header, totals honesty, then one row per record newest last.
-pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
+/// `ascii` selects the sparkline degradation: block characters in the
+/// unicode preset, printable levels otherwise.
+pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     let mut rows = vec!["TOKEN ACTIVITY".to_string(), String::new()];
     let Some(panel) = state.usage_panel.as_ref() else {
         rows.push("No usage records yet.".to_string());
@@ -672,6 +731,49 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
             panel.records.len()
         ));
     }
+    // Token-per-run sparkline (r41, mirroring TS workspace.ts:5491-5516):
+    // the last 24 records, finite totals only exactly like the TS filter
+    // (typeof number, negative counts ride exactly as the wire reports
+    // them), scaled to the series because a zero baseline would flatten a
+    // tripled series into a "nothing happened" reading. Fewer than two
+    // measured totals omit the sparkline honestly, exactly like TS; the
+    // peak/median summary appears with at least one measured total. The
+    // width is fixed (the panel lines function never learns the terminal
+    // width), long enough to read shape from.
+    let recent: Vec<&crate::protocol::WireUsageRecord> =
+        panel.records.iter().rev().take(24).rev().collect();
+    let totals: Vec<f64> = recent
+        .iter()
+        .filter_map(|record| record.total_tokens.filter(|v| v.is_finite()))
+        .collect();
+    if totals.len() > 1 {
+        rows.push(format!(
+            "tokens per run  {}",
+            sparkline_text(&totals, 44, ascii)
+        ));
+        rows.push("  sparkline scaled to the series, not to zero".to_string());
+    }
+    if !totals.is_empty() {
+        let peak = totals.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        rows.push(format!(
+            "peak {} tok / median {} tok",
+            compact_number(peak),
+            compact_number(median_of(&totals))
+        ));
+        let latest = totals[totals.len() - 1];
+        // TS mirrors this exactly: totals[len-2] ?? 0, so a single measured
+        // total compares against zero, documented rather than corrected.
+        let previous = totals
+            .len()
+            .checked_sub(2)
+            .map(|index| totals[index])
+            .unwrap_or(0.0);
+        rows.push(format!(
+            "latest vs previous  {}",
+            delta_label(latest, previous, " tok")
+        ));
+    }
+
     rows.push(String::new());
     rows.push("time   model                input    output   total    cost".to_string());
     rows.push("─────  ───────────────────  ───────  ───────  ───────  ──────────".to_string());
@@ -700,6 +802,115 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
         ));
     }
     rows
+}
+
+// ---------------------------------------------------------------------------
+// r41 sparkline helpers, mirroring TS charts.ts sparkline/deltaLabel and the
+// workspace.ts median exactly. TS has no ascii degradation at all; the rust
+// client needs one because NOMO_TUI_SYMBOLS=ascii must degrade every glyph
+// surface, so the level set degrades to printable characters, recorded as a
+// divergence. Motion never applies: the rust client has no motion frame, so
+// the trailing-edge pulse is absent entirely, exactly the TS static frame.
+// ---------------------------------------------------------------------------
+
+const SPARK_LEVELS_UNICODE: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const SPARK_LEVELS_ASCII: [char; 8] = ['.', '_', '-', '=', '+', 'x', '%', '#'];
+
+/// One row sparkline across exactly `cells` columns, scaled to the series
+/// unless callers override. Mirrors TS sparkline: constant series draws at
+/// the middle level because a bottom reading would look like zero and a
+/// top reading like full.
+pub fn sparkline_text(values: &[f64], cells: usize, ascii: bool) -> String {
+    if cells == 0 {
+        return String::new();
+    }
+    let levels = if ascii {
+        SPARK_LEVELS_ASCII
+    } else {
+        SPARK_LEVELS_UNICODE
+    };
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() || finite.is_empty() {
+        return fit_cells(&"no data".repeat(1), cells);
+    }
+    let lo = finite.iter().cloned().fold(f64::INFINITY, f64::min);
+    let hi = finite.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if hi == lo {
+        return levels[3].to_string().repeat(cells);
+    }
+    let count = values.len();
+    let mut row = String::new();
+    for column in 0..cells {
+        let sample = values[(column * count) / cells];
+        let value = if sample.is_finite() { sample } else { lo };
+        let ratio = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let level = (ratio * 7.0).round() as usize;
+        row.push(levels[level.min(7)]);
+    }
+    row
+}
+
+/// Pad or truncate a string to exactly `cells` characters (ascii helpers
+/// only, no wide-glyph math needed for the no-data placeholder).
+fn fit_cells(text: &str, cells: usize) -> String {
+    let mut out: String = text.chars().take(cells).collect();
+    while out.chars().count() < cells {
+        out.push(' ');
+    }
+    out
+}
+
+/// Median exactly like TS workspace.ts:453: sorted middle, even counts round
+/// the mean of the two middle values to an integer.
+fn median_of(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<f64> = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[middle]
+    } else {
+        ((sorted[middle - 1] + sorted[middle]) / 2.0).round()
+    }
+}
+
+/// Compact number text mirroring TS charts.ts formatNumber: integers exact,
+/// floats rounded to two decimals.
+fn compact_number(value: f64) -> String {
+    if value.is_nan() {
+        return "?".to_string();
+    }
+    if !value.is_finite() {
+        return if value > 0.0 { "+inf" } else { "-inf" }.to_string();
+    }
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{}", (value * 100.0).round() / 100.0)
+    }
+}
+
+/// Trend wording mirroring TS deltaLabel: direction is a word as well as a
+/// glyph because an arrow is the only signal for anyone who cannot see it.
+pub fn delta_label(current: f64, previous: f64, suffix: &str) -> String {
+    if !current.is_finite() || !previous.is_finite() {
+        let head = if current.is_finite() {
+            format!("{}{} ", compact_number(current), suffix)
+        } else {
+            String::new()
+        };
+        return format!("{head}? unknown");
+    }
+    let diff = current - previous;
+    if diff > 0.0 {
+        format!("+{}{} ▲ rising", compact_number(diff), suffix)
+    } else if diff < 0.0 {
+        format!("{}{} ▼ falling", compact_number(diff), suffix)
+    } else {
+        format!("±0{suffix} flat")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1821,4 +2032,254 @@ fn format_number(value: f64) -> String {
     } else {
         format!("{value}")
     }
+}
+
+// ---------------------------------------------------------------------------
+// r41 /todos: the checklist panel. Two sources exactly like TS
+// (workspace.ts chatEventSummaries + todo.ts todoItemsFromEventPayload):
+// structured todo.updated tool events win within their own run, markdown
+// checklists in assistant messages are the fallback, and every user event
+// resets the list wholesale. A malformed structured payload is ignored
+// whole rather than half-read, exactly the TS fail-closed contract.
+// ---------------------------------------------------------------------------
+
+/// One checklist item, mirroring TS TodoItem.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TodoItem {
+    pub done: bool,
+    pub text: String,
+    /// Structured rows carry the producer's state word; markdown rows do
+    /// not, so the panel renders only what the source recorded.
+    pub status: Option<String>,
+}
+
+const TODO_MAX_ITEMS: usize = 50;
+const TODO_MAX_TEXT: usize = 200;
+
+/// The rows a todo.updated payload carries, or None when the payload is
+/// not one this renderer understands. Fail closed exactly like TS: one
+/// malformed row rejects the whole event, the markdown fallback is the
+/// honest answer to a contract break.
+pub fn todo_items_from_payload(payload: &serde_json::Value) -> Option<Vec<TodoItem>> {
+    let object = payload.as_object()?;
+    let items = object.get("items")?.as_array()?;
+    if items.is_empty() || items.len() > TODO_MAX_ITEMS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let row = item.as_object()?;
+        // Only text and status keys are part of the contract; any other
+        // key means the payload is a different shape.
+        if row.keys().any(|key| key != "text" && key != "status") {
+            return None;
+        }
+        let text = row.get("text")?.as_str()?;
+        let status = row.get("status")?.as_str()?;
+        if !matches!(status, "pending" | "in_progress" | "completed") {
+            return None;
+        }
+        // Control characters are rejected exactly like TS: they move the
+        // cursor and rewrite rows the operator is reading.
+        if text
+            .chars()
+            .any(|ch| (ch as u32) < 0x20 || (0x7f..=0x9f).contains(&(ch as u32)))
+        {
+            return None;
+        }
+        let clean = text.trim();
+        if clean.is_empty() || clean.chars().count() > TODO_MAX_TEXT {
+            return None;
+        }
+        out.push(TodoItem {
+            done: status == "completed",
+            text: clean.to_string(),
+            status: Some(status.to_string()),
+        });
+    }
+    Some(out)
+}
+
+/// The markdown checklist out of one assistant message, mirroring TS
+/// extractTodos per-event semantics: items outside fenced code blocks,
+/// fence openers are runs of three or more backticks or tildes, a closer
+/// matches the fence character, reaches its length and carries no info
+/// string. Item text is trimmed and capped at 200 chars.
+fn extract_markdown_checklist(text: &str) -> Vec<TodoItem> {
+    let mut out = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split('\n') {
+        // Fence marker: up to three leading spaces, then a run of three
+        // or more identical fence characters, then the info string.
+        let trimmed_start = {
+            let spaces = line.chars().take_while(|ch| *ch == ' ').count();
+            if spaces > 3 {
+                None
+            } else {
+                Some(&line[spaces..])
+            }
+        };
+        if let Some(rest) = trimmed_start {
+            let first = rest.chars().next();
+            if matches!(first, Some('`') | Some('~')) {
+                let ch = first.unwrap();
+                let run = rest.chars().take_while(|c| *c == ch).count();
+                if run >= 3 {
+                    let info = rest[rest
+                        .char_indices()
+                        .nth(run)
+                        .map(|(i, _)| i)
+                        .unwrap_or(rest.len())..]
+                        .trim();
+                    match fence {
+                        None => {
+                            fence = Some((ch, run));
+                            continue;
+                        }
+                        Some((fence_ch, fence_len))
+                            if ch == fence_ch && run >= fence_len && info.is_empty() =>
+                        {
+                            fence = None;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if let Some(item) = parse_checklist_line(line) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// `- [ ] text` / `- [x] text` (also `*` and `+` bullets exactly like the
+/// TS regex), or None. Text trimmed, capped at 200 chars.
+fn parse_checklist_line(line: &str) -> Option<TodoItem> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('*')).or_else(|| trimmed.strip_prefix('+'))?;
+    let rest = rest.trim_start_matches(|ch| ch == ' ');
+    let rest = rest.strip_prefix('[')?;
+    let mark = rest.chars().next()?;
+    if !matches!(mark, ' ' | 'x' | 'X') {
+        return None;
+    }
+    let rest = rest[mark.len_utf8()..].strip_prefix(']')?;
+    // TS requires whitespace after the bracket.
+    if !rest.starts_with(|ch: char| ch.is_whitespace()) {
+        return None;
+    }
+    let text: String = rest.trim().chars().take(TODO_MAX_TEXT).collect();
+    if text.is_empty() {
+        return None;
+    }
+    Some(TodoItem {
+        done: mark != ' ',
+        text,
+        status: None,
+    })
+}
+
+/// The checklist for the retained transcript window, mirroring the TS
+/// ownership rule exactly (workspace.ts chatEventSummaries): user events
+/// reset wholesale, structured todo.updated rows own their own run,
+/// markdown checklists replace wholesale when no structured row owns the
+/// run. `(items, structured)` - structured says the source was the
+/// model's own record rather than markdown.
+pub fn transcript_todos(state: &ClientState) -> (Vec<TodoItem>, bool) {
+    let mut todos: Vec<TodoItem> = Vec::new();
+    let mut structured = false;
+    let mut structured_run: Option<String> = None;
+    for event in &state.transcript {
+        if event.kind == "user" {
+            todos.clear();
+            structured = false;
+            structured_run = None;
+        }
+        if event.kind == "tool" && event.wire_type == "todo.updated" {
+            if let Some(items) = event
+                .payload
+                .as_ref()
+                .and_then(todo_items_from_payload)
+            {
+                todos = items;
+                structured = true;
+                structured_run = event.run_id.clone();
+            }
+        }
+        if event.kind == "assistant"
+            && (event.wire_type.is_empty() || event.wire_type == "message.completed")
+        {
+            let structured_owns = structured
+                && (structured_run.is_none()
+                    || event.run_id.is_none()
+                    || structured_run == event.run_id);
+            if structured_owns {
+                continue;
+            }
+            let checklist = extract_markdown_checklist(&event.text);
+            if !checklist.is_empty() {
+                structured = false;
+                structured_run = None;
+                todos = checklist;
+            }
+        }
+    }
+    (todos, structured)
+}
+
+/// Content rows for the /todos panel. The retained-window honesty line
+/// names the boundary exactly like the search surface does: extraction
+/// runs over the retained window only.
+pub fn todos_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
+    let (todos, structured) = transcript_todos(state);
+    let mut rows = vec!["TODOS".to_string(), String::new()];
+    if todos.is_empty() {
+        rows.push("No checklist in the retained transcript.".to_string());
+        rows.push(
+            "The panel reads todo.updated events and markdown checklists the agent wrote."
+                .to_string(),
+        );
+    } else {
+        let open = todos.iter().filter(|item| !item.done).count();
+        let done = todos.len() - open;
+        let source = if structured { "structured" } else { "markdown" };
+        rows.push(format!(
+            "{open} open, {done} done · {source} source",
+        ));
+        rows.push(String::new());
+        for item in &todos {
+            // TS railItemRow shapes exactly: done rows carry the check
+            // glyph again so the state survives without colour, a row the
+            // model marked in progress carries the half-state, everything
+            // else is the open box. Unicode and ascii presets both degrade
+            // to the bracket words, the brackets ARE the ascii form.
+            let line = if item.done {
+                if ascii {
+                    format!("[x] done {}", item.text)
+                } else {
+                    format!("[x] \u{2713} {}", item.text)
+                }
+            } else if item.status.as_deref() == Some("in_progress") {
+                format!("[~] {}", item.text)
+            } else {
+                format!("[ ] {}", item.text)
+            };
+            rows.push(line);
+        }
+    }
+    rows.push(String::new());
+    if state.has_more {
+        rows.push(
+            "Extraction covers the retained transcript window only; older rows are paged out."
+                .to_string(),
+        );
+    } else {
+        rows.push("Read-only: the checklist is what the agent recorded, not operator state.".to_string());
+    }
+    rows
 }

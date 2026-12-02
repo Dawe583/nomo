@@ -57,6 +57,16 @@ pub struct WireTranscriptEvent {
     /// The minimap kind mapping needs it exactly like the TS client.
     #[serde(rename = "type")]
     pub event_type: Option<String>,
+    /// The run the event belongs to when the wire names one (r41: the
+    /// todo ownership rule and the run inspector both key off it).
+    #[serde(rename = "runId", default)]
+    pub run_id: Option<String>,
+    /// The full event payload exactly as the wire carries it (r41: the
+    /// todo extraction reads todo.updated items and the tool-detail depth
+    /// reads arguments/result). Loose json, never a typed shape: payload
+    /// schemas belong to the event producer, not the wire decoder.
+    #[serde(default)]
+    pub payload: Option<serde_json::Value>,
 }
 
 #[allow(dead_code)]

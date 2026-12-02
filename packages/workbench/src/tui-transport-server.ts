@@ -245,6 +245,12 @@ export type TuiTransportWorkbench = {
    * through sessionPatch, throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
   patchSession?(id: string, body: Record<string, unknown>): unknown;
+  /** Session-scoped model override, the selectSessionModel mutation:
+   * settle-state, provider-identity and catalog refusals live inside it
+   * with their TS-verbatim messages. Async because the session catalog
+   * resolution is async. Absent on a workbench that cannot mutate session
+   * models. */
+  selectSessionModel?(id: string, modelId: string): Promise<unknown>;
   /** The tool catalog exactly as the TypeScript surface reads it: scope
    *  plus redacted rows, secrets already scrubbed inside toolCatalog. The
    *  wire projection reuses this output verbatim because the redaction
@@ -3366,6 +3372,25 @@ export function createTuiTransportServer(
       app.patchSession(intent.sessionId, intent.patch);
       // R30 ordering: publish before acceptance so the snapshot carrying
       // the renamed/archived session precedes intent.accepted on the wire.
+      publish();
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "session.model.select") {
+      if (typeof app.selectSessionModel !== "function")
+        throw new Error(
+          "this workbench cannot select session models, no mutation path exists to answer honestly",
+        );
+      // selectSessionModel is the mutation's full authority: settle-state
+      // refusals (running/queued/recovery), the saved-provider-identity
+      // chain and the catalog membership check all live there with their
+      // TS-verbatim messages, and any throw is rejection through the shared
+      // catch, never a server-side pre-validation that could disagree.
+      // Naturally idempotent: setting the same model twice converges, so
+      // the intent key needs no execution cache, exactly like settings.patch.
+      await app.selectSessionModel(intent.sessionId, intent.modelId);
+      // R30 ordering: publish before acceptance so the snapshot carrying
+      // the session's new model field precedes intent.accepted on the wire.
       publish();
       emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
       return;

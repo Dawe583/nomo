@@ -73,6 +73,8 @@ const RUST_PALETTE = [
   ["export", "Export session ledger, chat or document"],
   ["share", "Export a redacted session share preview"],
   ["rewind", "Plan recovery for operation ids"],
+ ["todos", "Show the session task checklist"],
+ ["expand", "Expand tool activity detail"],
   ["recovery", "Read recovery job status"],
   ["queue", "Inspect the queued prompt"],
   ["cancel", "Cancel the queued prompt"],

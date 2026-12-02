@@ -2095,6 +2095,220 @@ test("a workbench without settings mutation access rejects honestly", async (t) 
   );
 });
 
+// --- r42 session-scoped model selection over the wire -----------------------
+// session.model.select is the wire projection of selectSessionModel: settle
+// refusals, the saved-provider-identity chain and catalog membership all
+// live in the workbench mutation, the transport never pre-validates.
+
+const modelSelectOutcome = async (
+  peer: Harness,
+  sessionId: string,
+  modelId: string,
+  key: string,
+) => {
+  peer.intent({
+    type: "session.model.select",
+    sessionId,
+    modelId,
+    idempotencyKey: key,
+  });
+  await waitFor(
+    () =>
+      peer.envelopes.some(
+        (envelope) =>
+          (envelope.event.type === "intent.accepted" ||
+            envelope.event.type === "intent.rejected") &&
+          envelope.event.idempotencyKey === key,
+      ),
+    `the outcome for ${key}`,
+  );
+  const accepted = peer.envelopes.some(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === key,
+  );
+  const rejection = peer.envelopes
+    .filter(
+      (envelope) =>
+        envelope.event.type === "intent.rejected" &&
+        envelope.event.idempotencyKey === key,
+    )
+    .at(-1);
+  return {
+    accepted,
+    message:
+      rejection?.event.type === "intent.rejected"
+        ? rejection.event.error.message
+        : undefined,
+  };
+};
+
+test("session.model.select applies the catalog model and the snapshot echoes it", async (t) => {
+  // Two-model catalog: the selection must differ from the start model,
+  // otherwise the mutation is invisible to the assertions.
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models"))
+      return Response.json({ data: [{ id: "fixture" }, { id: "fixture-alt" }] });
+    return jsonReply("model select seed");
+  });
+  const session = await fixture.app.start("model select session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await modelSelectOutcome(
+    peer,
+    session.id,
+    "fixture-alt",
+    "model-select-001",
+  );
+  assert.equal(outcome.accepted, true, `accepted: ${outcome.message}`);
+  assert.equal(
+    fixture.app.allViews().find((view) => view.id === session.id)?.model,
+    "fixture-alt",
+    "the session model really changed",
+  );
+  // R30 ordering: the effect crosses before the acceptance.
+  const acceptedIndex = peer.envelopes.findIndex(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === "model-select-001",
+  );
+  const precedes = peer.envelopes.slice(0, acceptedIndex).some(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      envelope.event.snapshot.sessions.some(
+        (row) => row.id === session.id && row.model === "fixture-alt",
+      ),
+  );
+  assert.equal(
+    precedes,
+    true,
+    "a snapshot carrying the new model precedes the acceptance",
+  );
+
+  // Natural idempotency: repeating the same key converges, never an error.
+  const retry = await modelSelectOutcome(
+    peer,
+    session.id,
+    "fixture",
+    "model-select-001-retry",
+  );
+  assert.equal(retry.accepted, true, `retry converges: ${retry.message}`);
+});
+
+test("session.model.select rejects unknown catalog models with the TS verbatim message", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("unknown model seed");
+  });
+  const session = await fixture.app.start("unknown model session");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await modelSelectOutcome(
+    peer,
+    session.id,
+    "definitely-not-a-model",
+    "model-select-002",
+  );
+  assert.equal(outcome.accepted, false);
+  assert.match(
+    outcome.message ?? "",
+    /Model is not in this conversation's provider catalog/,
+    `TS verbatim refusal: ${outcome.message}`,
+  );
+  const afterModel = fixture.app
+    .allViews()
+    .find((view) => view.id === session.id)?.model;
+  assert.equal(
+    afterModel !== "definitely-not-a-model" && afterModel !== undefined,
+    true,
+    `nothing mutated on refusal: the resolved model stands untouched (${afterModel})`,
+  );
+});
+
+test("session.model.select rejects while the session is running with the settle message", async (t) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fixture = await isolatedWorkbench(
+    t,
+    async (url) => {
+      if (String(url).endsWith("/models")) return modelsReply();
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(
+            encoder.encode(
+              sseFrame({ choices: [{ delta: { content: "started" } }] }),
+            ),
+          );
+          await gate;
+          controller.enqueue(encoder.encode("data: [DONE]\r\n\r\n"));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+    {},
+    { beforeShutdown: () => release() },
+  );
+  const session = await fixture.app.start("running model session", "fixture");
+  await waitFor(
+    () =>
+      fixture.app.allViews().find((view) => view.id === session.id)?.status ===
+      "running",
+    "the session running",
+  );
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await modelSelectOutcome(
+    peer,
+    session.id,
+    "fixture",
+    "model-select-003",
+  );
+  assert.equal(outcome.accepted, false);
+  assert.match(
+    outcome.message ?? "",
+    /Wait for this conversation to settle and reconcile recovery before changing its model/,
+    `TS verbatim settle refusal: ${outcome.message}`,
+  );
+  release();
+});
+
+test("session.model.select rejects unknown sessions with the not-found message", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("no session seed");
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const outcome = await modelSelectOutcome(
+    peer,
+    "no-such-session",
+    "fixture",
+    "model-select-004",
+  );
+  assert.equal(outcome.accepted, false);
+  assert.match(
+    outcome.message ?? "",
+    /Conversation not found/,
+    `TS verbatim not-found refusal: ${outcome.message}`,
+  );
+});
+
 // --- r23c session metadata over the wire --------------------------------------
 // Rename/pin/archive/tags ride one intent; project rebinding rejects at the
 // authority boundary even though sessionPatch itself would accept it. The

@@ -32,6 +32,10 @@ pub struct Symbols {
     pub session_idle: char,
     pub session_other: char,
     pub select_marker: char,
+    /// True for the ascii preset: surfaces that degrade whole glyph sets
+    /// (sparklines, the activity strip, checkboxes) key off this rather
+    /// than comparing glyphs one at a time.
+    pub ascii: bool,
 }
 
 pub const UNICODE_SYMBOLS: Symbols = Symbols {
@@ -45,6 +49,7 @@ pub const UNICODE_SYMBOLS: Symbols = Symbols {
     session_idle: '○',
     session_other: '·',
     select_marker: '▸',
+    ascii: false,
 };
 
 pub const ASCII_SYMBOLS: Symbols = Symbols {
@@ -58,6 +63,7 @@ pub const ASCII_SYMBOLS: Symbols = Symbols {
     session_idle: 'o',
     session_other: '-',
     select_marker: '>',
+    ascii: true,
 };
 
 /// `NOMO_TUI_SYMBOLS=ascii` selects ASCII; anything else or unset is unicode.
@@ -457,6 +463,332 @@ pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
 }
 
 // ---------------------------------------------------------------------------
+// Chat activity strip (r41), mirroring TS activity.ts exactly except for
+// motion: the rust client has no motion frame, so the empty-state breath
+// dot, the pacing sparkline pulse and the gap sparkline row are absent.
+// Static rendering only, divergence recorded. Three rows render above the
+// transcript in every frame: the mark strip, the summary sentence and the
+// legend, never replacing transcript rows.
+// ---------------------------------------------------------------------------
+
+/// A silence longer than this draws a visible break, mirroring TS
+/// GAP_THRESHOLD_MS exactly.
+pub const ACTIVITY_GAP_THRESHOLD_MS: i64 = 5 * 60 * 1000;
+
+/// Parse an ISO-8601 UTC timestamp into epoch milliseconds. Date-only
+/// arithmetic from the civil calendar, no timezone table: the wire
+/// timestamps are UTC ISO strings; anything else fails honestly to None.
+pub fn parse_iso_ms(value: &str) -> Option<i64> {
+    let value = value.trim();
+    // Minimum shape: YYYY-MM-DDTHH:MM (16 chars). Seconds optional, a
+    // trailing Z or numeric offset accepted.
+    if value.len() < 16 {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let digit = |at: usize| -> Option<i64> {
+        let byte = *bytes.get(at)?;
+        if byte.is_ascii_digit() {
+            Some((byte - b'0') as i64)
+        } else {
+            None
+        }
+    };
+    let number = |start: usize, len: usize| -> Option<i64> {
+        let mut out = 0i64;
+        for i in 0..len {
+            out = out * 10 + digit(start + i)?;
+        }
+        Some(out)
+    };
+    let year = number(0, 4)?;
+    let month = number(5, 2)?;
+    let day = number(8, 2)?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let hour = number(11, 2)?;
+    let minute = number(14, 2)?;
+    let mut second = 0i64;
+    let mut frac_ms = 0i64;
+    let mut index = 16usize;
+    if bytes.get(index) == Some(&b':') {
+        second = number(index + 1, 2)?;
+        index += 3;
+        if bytes.get(index) == Some(&b'.') {
+            index += 1;
+            let mut digits = 0i64;
+            let mut scale = 100i64;
+            while let Some(&byte) = bytes.get(index) {
+                if !byte.is_ascii_digit() {
+                    break;
+                }
+                if scale >= 1 {
+                    frac_ms += (byte - b'0') as i64 * scale;
+                    scale /= 10;
+                }
+                digits += 1;
+                index += 1;
+            }
+            if digits == 0 {
+                return None;
+            }
+        }
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Offset handling: Z or absent means UTC; +/-HH:MM shifts the epoch.
+    let mut offset_minutes = 0i64;
+    match bytes.get(index) {
+        Some(b'Z') | None => {}
+        Some(sign) if *sign == b'+' || *sign == b'-' => {
+            let oh = number(index + 1, 2)?;
+            let om = if bytes.get(index + 3) == Some(&b':') {
+                number(index + 4, 2)?
+            } else {
+                number(index + 3, 2)?
+            };
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            offset_minutes = oh * 60 + om;
+            if *sign == b'-' {
+                offset_minutes = -offset_minutes;
+            }
+        }
+        _ => return None,
+    }
+    // Days since the civil epoch (Howard Hinnant's algorithm).
+    let year_adj = if month <= 2 { year - 1 } else { year };
+    let era = if year_adj >= 0 { year_adj } else { year_adj - 399 } / 400;
+    let yoe = year_adj - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(
+        days * 86_400_000 + (hour * 60 + minute - offset_minutes) * 60_000 + second * 1000
+            + frac_ms,
+    )
+}
+
+/// Canonical role from a wire kind, mirroring TS canonicalKind exactly:
+/// unrecognized words become unknown, never a guessed glyph.
+pub fn activity_canonical_kind(raw: &str) -> &'static str {
+    let word = raw.trim().to_lowercase();
+    match word.as_str() {
+        "user" | "human" | "prompt" => "user",
+        "assistant" | "agent" | "model" | "ai" | "message" | "message.delta" | "reply" => {
+            "assistant"
+        }
+        "tool" | "tool.started" | "tool.result" | "function" | "call" => "tool",
+        "error" | "failed" | "failure" | "run.failed" | "run.error" => "error",
+        "usage" | "tokens" | "token" | "cost" => "usage",
+        _ => "unknown",
+    }
+}
+
+/// One strip mark per canonical kind, mirroring TS markFor. Untimed events
+/// mark "?" in every preset: zero would read as instant, and instant is a
+/// claim.
+fn activity_mark(kind: &str, timed: bool, ascii: bool) -> char {
+    if !timed {
+        return '?';
+    }
+    match (kind, ascii) {
+        ("error", false) => '×',
+        ("error", true) => 'x',
+        ("unknown", _) => '?',
+        ("user", false) => '▸',
+        ("user", true) => '>',
+        ("assistant", false) => '●',
+        ("assistant", true) => '=',
+        ("tool", false) => '◆',
+        ("tool", true) => '*',
+        ("usage", false) => '▰',
+        ("usage", true) => '+',
+        _ => '?',
+    }
+}
+
+/// The strip row for the retained transcript, mirroring TS activityStrip:
+/// one mark per event, a `|` break before any gap past five minutes, and
+/// compression that keeps the newest marks with a `+N` folded-event count
+/// prefix, widest fitting tail wins. Row width is exactly `cells` or less.
+pub fn activity_strip_row(
+    transcript: &[crate::state::TranscriptRow],
+    cells: usize,
+    ascii: bool,
+) -> String {
+    if cells == 0 {
+        return String::new();
+    }
+    if transcript.is_empty() {
+        return pad("no activity yet", cells, &if ascii { ASCII_SYMBOLS } else { UNICODE_SYMBOLS });
+    }
+    // Build the event list: canonical kind, parsed timestamp, gap to the
+    // previous stamped event.
+    struct Mark {
+        text: char,
+        /// True for real events; false for gap-break marks.
+        event: bool,
+    }
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut previous_ms: Option<i64> = None;
+    let mut event_count = 0usize;
+    for row in transcript {
+        // The canonical kind reads wire_type first exactly like TS reads
+        // kind then type then role: the wire kind column IS the TS event
+        // kind, the type is the fallback.
+        let raw = if !row.kind.is_empty() {
+            row.kind.as_str()
+        } else {
+            row.wire_type.as_str()
+        };
+        let kind = activity_canonical_kind(raw);
+        let stamp = if row.at.is_empty() {
+            None
+        } else {
+            parse_iso_ms(&row.at)
+        };
+        if let (Some(ms), Some(prev)) = (stamp, previous_ms) {
+            if ms - prev > ACTIVITY_GAP_THRESHOLD_MS {
+                marks.push(Mark {
+                    text: '|',
+                    event: false,
+                });
+            }
+        }
+        if stamp.is_some() {
+            previous_ms = stamp;
+        }
+        marks.push(Mark {
+            text: activity_mark(kind, stamp.is_some(), ascii),
+            event: true,
+        });
+        event_count += 1;
+    }
+    let row: String = marks.iter().map(|mark| mark.text).collect();
+    if row.chars().count() <= cells {
+        return fit_cells(&row, cells);
+    }
+    // Compression keeps the newest marks; the count is EVENTS not marks,
+    // because gap breaks fold with their neighbours.
+    let max_shown = (marks.len() - 1).min(cells);
+    for shown in (1..=max_shown).rev() {
+        let tail: String = marks[marks.len() - shown..]
+            .iter()
+            .map(|mark| mark.text)
+            .collect();
+        let visible_events = marks[marks.len() - shown..]
+            .iter()
+            .filter(|mark| mark.event)
+            .count();
+        let folded = event_count - visible_events;
+        let prefix = format!("+{folded} ");
+        if prefix.chars().count() + shown <= cells {
+            return fit_cells(&format!("{prefix}{tail}"), cells);
+        }
+    }
+    fit_cells(&format!("+{event_count}"), cells)
+}
+
+/// Pad or truncate to exactly `cells` characters. Strip marks are all
+/// single-cell, so char count is the cell count here.
+fn fit_cells(text: &str, cells: usize) -> String {
+    let mut out: String = text.chars().take(cells).collect();
+    while out.chars().count() < cells {
+        out.push(' ');
+    }
+    out
+}
+
+/// The summary sentence under the strip, mirroring TS activitySummary
+/// without a `now`: there is no honest age without a clock reading the
+/// wire never carries, so the sentence states the span and the last kind.
+pub fn activity_summary_row(transcript: &[crate::state::TranscriptRow]) -> String {
+    let count = transcript.len();
+    if count == 0 {
+        return "no activity yet".to_string();
+    }
+    let noun = if count == 1 {
+        "1 event".to_string()
+    } else {
+        format!("{count} events")
+    };
+    let last_kind = activity_canonical_kind(&transcript[count - 1].kind);
+    let words = match last_kind {
+        "user" => "a user message",
+        "assistant" => "an assistant reply",
+        "tool" => "a tool call",
+        "error" => "an error",
+        "usage" => "a usage report",
+        _ => "an event of unknown kind",
+    };
+    let mut stamps: Vec<i64> = Vec::new();
+    for row in transcript {
+        if !row.at.is_empty() {
+            if let Some(ms) = parse_iso_ms(&row.at) {
+                stamps.push(ms);
+            }
+        }
+    }
+    let timed = !stamps.is_empty();
+    if !timed {
+        return format!("{noun}, last {words}");
+    }
+    let first = stamps.first().copied().unwrap_or(0);
+    let last = stamps.last().copied().unwrap_or(first);
+    let span = format_span((last - first).max(0));
+    format!("{noun} over {span}, last {words}")
+}
+
+/// Milliseconds to a compact span, mirroring TS formatSpan exactly.
+fn format_span(ms: i64) -> String {
+    if ms < 0 {
+        return "?".to_string();
+    }
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let total_seconds = ms / 1000;
+    if total_seconds < 60 {
+        return format!("{total_seconds}s");
+    }
+    let total_minutes = total_seconds / 60;
+    if total_minutes < 60 {
+        let seconds = total_seconds - total_minutes * 60;
+        return if seconds == 0 {
+            format!("{total_minutes}m")
+        } else {
+            format!("{total_minutes}m {seconds}s")
+        };
+    }
+    let hours = total_minutes / 60;
+    let minutes = total_minutes - hours * 60;
+    if minutes == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {minutes}m")
+    }
+}
+
+/// The legend row pairing every mark with its word, mirroring TS
+/// legendRow. The strip stays legible without colour and without
+/// memorising glyphs.
+pub fn activity_legend_row(ascii: bool) -> String {
+    if ascii {
+        "> user = assistant * tool x error + usage ? unknown/time | gap 5m+".to_string()
+    } else {
+        "▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+".to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Viewport math
 // ---------------------------------------------------------------------------
 
@@ -476,8 +808,11 @@ pub fn transcript_width(columns: usize) -> usize {
 }
 
 pub fn body_budget(rows: usize) -> usize {
-    // 2 header rows + 1 separator + 2 footer rows.
-    rows.saturating_sub(5)
+    // 2 header rows + 3 activity-strip rows + 1 separator + 2 footer rows.
+    // The strip rows are a constant cost exactly like the notice band:
+    // they render in every frame (the empty state is itself an honest
+    // sentence), so scroll math and painting share one budget.
+    rows.saturating_sub(8)
 }
 
 /// The transcript budget once the notice band is visible. The band mirrors
@@ -733,7 +1068,15 @@ fn transcript_rich_lines_impl(
     for event in state
         .transcript
         .iter()
-        .filter(|event| !event.text.trim().is_empty())
+        // r41: tool and error rows render even when the text is empty,
+        // because the compact summary and the detail lines derive from the
+        // retained payload, not the text. Every other empty row stays
+        // invisible exactly as before.
+        .filter(|event| {
+            !event.text.trim().is_empty()
+                || matches!(event.kind.as_str(), "tool" | "error")
+                    && (event.payload.is_some() || event.payload_capped)
+        })
     {
         let label_style = role_style(&event.kind, color);
         if event.kind == "assistant" {
@@ -760,13 +1103,48 @@ fn transcript_rich_lines_impl(
         }
         // Legacy path for non-assistant rows: single logical line, newline
         // markers, exact same geometry as before markdown existed.
-        let label_text = format!("{} {}", event.kind, event.text);
-        let wrapped = wrap_cells(&label_text, width, symbols);
+        // r41 expand machine: the activity mode governs tool and error
+        // depth exactly like TS (workspace.ts:12347): error rows cap at 6
+        // wrapped lines in every mode; compact renders one summary line
+        // per tool row, details/expanded append the recorded payload
+        // detail under the label row, expanded lifting the bounds.
+        let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
+        let mut logical_lines: Vec<String> = Vec::new();
+        if event.kind == "tool" {
+            match state.activity_mode {
+                crate::state::ToolActivityMode::Compact => {
+                    logical_lines.push(format!("tool {}", compact_tool_text(event)));
+                }
+                _ => {
+                    logical_lines.push(format!("{} {}", event.kind, event.text));
+                    for line in tool_detail_lines(event, expanded) {
+                        logical_lines.push(format!("  {line}"));
+                    }
+                }
+            }
+        } else {
+            logical_lines.push(format!("{} {}", event.kind, event.text));
+        }
+        let mut wrapped: Vec<String> = Vec::new();
+        for line in &logical_lines {
+            let chunks = wrap_cells(line, width, symbols);
+            wrapped.extend(chunks.iter().cloned());
+        }
+        let cap = if event.kind == "error" { Some(6) } else { None };
+        let total = wrapped.len();
+        if let Some(limit) = cap {
+            if total > limit {
+                wrapped.truncate(limit);
+                wrapped.push(format!("… {} more lines", total - limit));
+            }
+        }
+        let label_len = event.kind.len();
         for (index, chunk) in wrapped.iter().enumerate() {
             let mut row = FrameRow::plain(chunk.clone());
             row.source = Some(event.seq);
             if index == 0 {
-                row.spans.push((0, event.kind.len(), label_style));
+                let end = label_len.min(chunk.len());
+                row.spans.push((0, end, label_style));
             }
             rows.push(row);
         }
@@ -916,6 +1294,30 @@ fn frame_lines_impl(
         FrameRow::plain(pad(&format!(" {}", global_hints()), columns, symbols)),
     ];
 
+    // Chat activity strip (r41): strip, summary and legend rows above the
+    // transcript exactly like TS renderActivity atop the chat tab. The
+    // strip width follows the transcript body width minus the gutter, so
+    // marks line up with the rows they summarize.
+    out.push(FrameRow::plain(pad(
+        &format!(
+            "  {}",
+            activity_strip_row(&state.transcript, body_width, symbols.ascii)
+        ),
+        columns,
+        symbols,
+    )));
+    out.push(FrameRow::plain(pad(
+        &format!("  {}", activity_summary_row(&state.transcript)),
+        columns,
+        symbols,
+    )));
+    out.push(FrameRow::plain(pad(
+        &format!("  {}", activity_legend_row(symbols.ascii)),
+        columns,
+        symbols,
+    )));
+
+
     for line in body.drain(..) {
         // Search-hit rows get a visible gutter marker in place of the blank
         // indent, glyph meaning, never color-only.
@@ -938,7 +1340,7 @@ fn frame_lines_impl(
     let minimap_active = columns >= MINIMAP_MIN_WIDTH;
     if let Some((position, thumb)) = scrollbar {
         for body_row in 0..budget {
-            let out_index = 2 + body_row;
+            let out_index = 5 + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -957,6 +1359,7 @@ fn frame_lines_impl(
                     .replace_range(cell..cell + 1, &marker.to_string());
             }
         }
+
     }
 
     // Conversation minimap: the outermost body column at terminals wide
@@ -973,7 +1376,7 @@ fn frame_lines_impl(
             .zip(visible.iter().filter_map(|row| row.source).max());
         let rail = render_minimap_rows(&events, budget, viewport_seqs, options.color, symbols);
         for (body_row, (glyph, style)) in rail.iter().enumerate() {
-            let out_index = 2 + body_row;
+            let out_index = 5 + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -1449,7 +1852,30 @@ pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> 
     }
 }
 
-/// One approvals panel row: glyph, tool, short session id, age.
+/// The approval risk badge, mirroring TS approvalRiskBadge exactly
+/// (workspace.ts:1378): r0 reads as local, r1-r3 read as external, and an
+/// absent or unrecognized class is never presented as low risk. The wire
+/// carries no `unclassified` flag of its own - the summary omits
+/// reversibilityClass exactly when the call was never classified or the
+/// class was not a string, so absence IS the unclassified case on the
+/// wire. The badge is words in both presets, so the ascii preset degrades
+/// to the same words, never a silent drop.
+pub fn approval_risk_badge(reversibility_class: Option<&str>) -> &'static str {
+    match reversibility_class {
+        Some(class) if class.trim().eq_ignore_ascii_case("r0") => "[0] local",
+        Some(class)
+            if ["r1", "r2", "r3"]
+                .iter()
+                .any(|known| class.trim().eq_ignore_ascii_case(known)) =>
+        {
+            "[!] external"
+        }
+        _ => "[?] unclassified",
+    }
+}
+
+
+/// One approvals panel row: glyph, risk badge, tool, short session id, age.
 pub fn approval_row(
     approval: &crate::protocol::WireApproval,
     symbols: &Symbols,
@@ -1475,7 +1901,8 @@ pub fn approval_row(
         })
         .unwrap_or_else(|| "-".to_string());
     let age = expiry_label(approval.expires_at, now_millis).unwrap_or_else(|| "-".to_string());
-    format!("{glyph} {} {session} {age}", approval.tool)
+    let badge = approval_risk_badge(approval.reversibility_class.as_deref());
+    format!("{glyph} {badge} {} {session} {age}", approval.tool)
 }
 
 /// Overlay the approvals panel. `rows` are pre-composed `approval_row`
@@ -2979,6 +3406,19 @@ pub fn overlay_documents_panel(
     overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
 }
 
+/// Todos panel overlay (r41): identical chrome to the usage overlay, the
+/// checklist is a scrollable read-only list too.
+pub fn overlay_todos_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+}
+
 /// Ledger panel overlay: identical chrome to the usage overlay because both
 /// are scrollable evidence tables. `scroll` is clamped inside.
 pub fn overlay_ledger_panel(
@@ -4134,4 +4574,378 @@ pub fn diff_detail_lines(
     rows.push("/undo ID for reviewed Undo of one operation.".to_string());
     rows.push("a sets all hunks staged; when all are staged, it clears them.".to_string());
     rows
+}
+
+// ---------------------------------------------------------------------------
+// r41 expand machine: tool-row detail rendering mirroring TS toolEventDetails
+// / toolDetailValue / compactToolText (workspace.ts:11580-12075) over the
+// retained wire payloads. Divergences recorded honestly:
+// - no renderBlock system exists in this crate, so detail lines render as
+//   plain transcript rows rather than fenced code cards;
+// - the specialized read/write/edit/bash tool cards fall through to the
+//   generic paths exactly like an unrecognized tool in TS;
+// - reasoning blocks do not exist in this client yet, so the reasoning
+//   depth of the expanded mode lands with reasoning rendering.
+// ---------------------------------------------------------------------------
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+macro_rules! detail_regex {
+    ($name:ident, $source:expr) => {
+        static $name: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new($source).expect("static regex compiles"));
+    };
+}
+
+detail_regex!(
+    DETAIL_TOKEN_SHAPES,
+    r"(?-u:\b)(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})(?-u:\b)"
+);
+detail_regex!(
+    DETAIL_KV_SECRET,
+    r#"(?i)((?:api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|token|credential|secret|password|authorization)(?:\?["'])?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)"#
+);
+detail_regex!(DETAIL_BEARER, r"(?i)(?-u:\b)Bearer\s+[A-Za-z0-9._~+/-]+=*");
+detail_regex!(
+    DETAIL_QUERY_SECRET,
+    r"(?i)([?&](?:api[_-]?key|private[_-]?key|token|secret|password)=)[^&\s]+"
+);
+detail_regex!(
+    DETAIL_PRIVATE_KEY_LINE,
+    r"(?i)^-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----"
+);
+
+/// Private reasoning keys, mirroring TS PRIVATE_TOOL_DETAIL_KEY exactly:
+/// chain-of-thought and private/internal reasoning never render.
+pub fn is_private_tool_detail_key(key: &str) -> bool {
+    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[_-])(?:chain[_-]?of[_-]?thought|(?:private|internal)[_-]?(?:reasoning|thoughts?)|reasoning|thoughts?)(?:$|[_-])")
+            .expect("static regex compiles")
+    });
+    PRIVATE.is_match(key)
+}
+
+/// Redact secrets in recorded tool detail, mirroring TS redactToolDetail:
+/// private-key blocks collapse whole, token shapes, key=value secrets,
+/// bearer tokens and query-string secrets all redact. ANSI/control escape
+/// never applies here because the paint path sanitizes control characters
+/// for every transcript row already.
+pub fn redact_tool_detail(value: &str) -> String {
+    let mut out = String::new();
+    let mut lines = value.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if let Some(caps) = DETAIL_PRIVATE_KEY_LINE.captures(line) {
+            let end_marker = format!("-----END {}-----", &caps[1]);
+            let mut closed = false;
+            for inner in lines.by_ref() {
+                if inner.contains(&end_marker) {
+                    closed = true;
+                    break;
+                }
+            }
+            let _ = closed; // unterminated blocks redact to end exactly like TS
+            out.push_str("[redacted private key block]");
+        } else {
+            out.push_str(line);
+        }
+        if lines.peek().is_some() {
+            out.push('\n');
+        }
+    }
+    let out = DETAIL_TOKEN_SHAPES.replace_all(&out, "[redacted]");
+    let out = DETAIL_KV_SECRET.replace_all(&out, "$1[redacted]");
+    let out = DETAIL_BEARER.replace_all(&out, "Bearer [redacted]");
+    DETAIL_QUERY_SECRET
+        .replace_all(&out, "$1[redacted]")
+        .into_owned()
+}
+
+/// Recorded text output without inventing missing output, mirroring TS
+/// toolOutputText exactly.
+pub fn tool_output_text(value: &serde_json::Value) -> Vec<String> {
+    match value {
+        serde_json::Value::String(text) => vec![text.clone()],
+        serde_json::Value::Array(items) => items.iter().flat_map(tool_output_text).collect(),
+        serde_json::Value::Object(record) => {
+            if let Some(content) = record.get("content").and_then(|c| c.as_array()) {
+                let texts: Vec<String> = content
+                    .iter()
+                    .filter_map(|block| {
+                        block
+                            .as_object()
+                            .and_then(|item| item.get("text"))
+                            .and_then(|text| text.as_str())
+                            .map(str::to_string)
+                    })
+                    .collect();
+                if !texts.is_empty() {
+                    return texts;
+                }
+            }
+            ["stdout", "output", "text", "message", "stderr"]
+                .iter()
+                .filter_map(|key| record.get(*key).and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The secret-shaped key names that redact wholesale rather than partially,
+/// mirroring the TS key test exactly.
+fn secret_key(key: &str) -> bool {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[_-])(?:api[_-]?)?(?:key|token|secret|password|credential|authorization)(?:$|[_-])")
+            .expect("static regex compiles")
+    });
+    KEY.is_match(key)
+}
+
+/// One detail field rendered, mirroring TS toolDetailValue in the
+/// rust scope: strings truncate at 180 single-line outside expanded,
+/// numbers/booleans print verbatim, arrays and records summarize outside
+/// expanded and expand shallowly inside it. The multi-line code-card
+/// preview path collapses to a bounded line because this crate has no
+/// renderBlock; the bounded note names the omission honestly.
+fn tool_detail_value_lines(
+    key: &str,
+    value: &serde_json::Value,
+    expanded: bool,
+    depth: usize,
+) -> Vec<String> {
+    if is_private_tool_detail_key(key) {
+        return Vec::new();
+    }
+    if secret_key(key) {
+        return vec![format!("{key}: [redacted]")];
+    }
+    match value {
+        serde_json::Value::String(text) => {
+            let safe = redact_tool_detail(text);
+            let lines: Vec<&str> = safe.split('\n').collect();
+            let code_or_payload = matches!(
+                key.to_ascii_lowercase().as_str(),
+                "content" | "text" | "body" | "prompt" | "patch" | "diff" | "script"
+                    | "command" | "old_str" | "new_str" | "source" | "replacement" | "code"
+            ) || lines.len() > 1;
+            if !code_or_payload && !expanded {
+                let flat: String = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+                let trimmed: String = flat.chars().take(180).collect();
+                return vec![format!("{key}: {trimmed}")];
+            }
+            let maximum = if expanded { 16 * 1024 } else { 900 };
+            let chars: Vec<char> = safe.chars().collect();
+            let mut out = Vec::new();
+            if chars.len() > maximum {
+                let shown: String = chars[..maximum].iter().collect();
+                out.push(format!("{key}: {}", shown.replace('\n', " ")));
+                out.push(format!("… {} characters omitted", chars.len() - maximum));
+            } else {
+                // Multi-line values join with the newline marker glyph
+                // textually absent: the row is one transcript line here,
+                // so lines join with a visible separator.
+                out.push(format!("{key}: {}", safe.replace('\n', " ⏎ ")));
+            }
+            out
+        }
+        serde_json::Value::Number(number) => vec![format!("{key}: {number}")],
+        serde_json::Value::Bool(flag) => {
+            vec![format!("{key}: {}", if *flag { "yes" } else { "no" })]
+        }
+        serde_json::Value::Array(items) => {
+            if !expanded || depth >= 5 {
+                return vec![format!("{key}: {} items", items.len())];
+            }
+            let mut out = vec![format!("{key}: {} items", items.len())];
+            for (index, item) in items.iter().take(32).enumerate() {
+                out.extend(tool_detail_value_lines(
+                    &format!("[{index}]"),
+                    item,
+                    expanded,
+                    depth + 1,
+                ));
+            }
+            if items.len() > 32 {
+                out.push(format!("… {} more items", items.len() - 32));
+            }
+            out
+        }
+        serde_json::Value::Object(record) => {
+            let visible: Vec<&String> = record
+                .keys()
+                .filter(|child| !is_private_tool_detail_key(child))
+                .collect();
+            if expanded && depth < 5 {
+                let entries: Vec<(&String, &serde_json::Value)> = record
+                    .iter()
+                    .filter(|(child, _)| !is_private_tool_detail_key(child))
+                    .take(32)
+                    .collect();
+                let mut out = vec![format!("{key}: {{")];
+                for (child, child_value) in &entries {
+                    out.extend(tool_detail_value_lines(child, child_value, expanded, depth + 1));
+                }
+                let remaining = visible.len() - entries.len();
+                out.push(format!(
+                    "}}{}",
+                    if remaining > 0 {
+                        format!(" … {remaining} more fields")
+                    } else {
+                        String::new()
+                    }
+                ));
+                return out;
+            }
+            let keys: Vec<&str> = visible.iter().take(8).map(|k| k.as_str()).collect();
+            let suffix = if visible.len() > 8 { ", …" } else { "" };
+            vec![format!("{key}: {{ {} }}", keys.join(", "))].into_iter().map(|line| {
+                if suffix.is_empty() {
+                    line
+                } else {
+                    line.replacen(" }", &format!("{suffix} }}"), 1)
+                }
+            }).collect()
+        }
+        _ => vec![format!("{key}: unavailable")],
+    }
+}
+
+/// Argument keys in the TS priority order exactly.
+fn argument_rank(key: &str) -> usize {
+    const PRIORITY: [&str; 14] = [
+        "command", "cmd", "script", "path", "file_path", "filename", "file", "uri", "patch",
+        "diff", "old_str", "new_str", "content", "query",
+    ];
+    let lower = key.to_ascii_lowercase();
+    PRIORITY
+        .iter()
+        .position(|candidate| *candidate == lower)
+        .unwrap_or(PRIORITY.len())
+}
+
+/// The detail lines for one tool row in details/expanded modes, mirroring
+/// TS toolEventDetails generic paths. None when the row carries no payload
+/// detail at all, the caller then renders the legacy text row unchanged.
+pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> Vec<String> {
+    let Some(payload) = row.payload.as_ref() else {
+        if row.payload_capped {
+            return vec![
+                "payload exceeded the 16 KiB retention cap; detail unavailable".to_string(),
+            ];
+        }
+        return Vec::new();
+    };
+    if row.wire_type == "tool.started" {
+        let Some(args) = payload.get("arguments").and_then(|v| v.as_object()) else {
+            let summary = redact_tool_detail(&row.text).trim().to_string();
+            return if summary.is_empty() {
+                vec!["Arguments unavailable".to_string()]
+            } else {
+                vec![summary]
+            };
+        };
+        let mut entries: Vec<(&String, &serde_json::Value)> = args
+            .iter()
+            .filter(|(key, _)| !is_private_tool_detail_key(key))
+            .collect();
+        entries.sort_by_key(|(key, _)| argument_rank(key));
+        let limit = if expanded { 32 } else { 8 };
+        let shown = &entries[..entries.len().min(limit)];
+        let mut details = Vec::new();
+        for (key, value) in shown {
+            details.extend(tool_detail_value_lines(key, value, expanded, 0));
+        }
+        if entries.len() > shown.len() {
+            details.push(format!("… {} more fields", entries.len() - shown.len()));
+        }
+        if details.is_empty() {
+            return vec!["Arguments unavailable".to_string()];
+        }
+        let mut out = vec!["Arguments".to_string()];
+        out.extend(details);
+        return out;
+    }
+    // tool.result and every other tool row: the recorded output.
+    if let Some(result) = payload.get("result") {
+        let output = tool_output_text(result).join("\n");
+        if !output.trim().is_empty() {
+            let safe = redact_tool_detail(&output);
+            let maximum = if expanded { 16 * 1024 } else { 1200 };
+            let chars: Vec<char> = safe.chars().collect();
+            let mut out = Vec::new();
+            if chars.len() > maximum {
+                let shown: String = chars[..maximum].iter().collect();
+                out.push(format!("Output: {}", shown.replace('\n', " ")));
+                out.push(format!("… {} characters omitted", chars.len() - maximum));
+            } else {
+                out.push(format!("Output: {}", safe.replace('\n', " ⏎ ")));
+            }
+            return out;
+        }
+        let summary = redact_tool_detail(&row.text).trim().to_string();
+        if !summary.is_empty() {
+            return vec![summary];
+        }
+        return vec!["No output returned".to_string()];
+    }
+    Vec::new()
+}
+
+/// The one-line compact summary, mirroring TS compactToolText: verb, tool
+/// name, the first priority key preview, text fallback when the payload
+/// carries nothing readable.
+pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
+    let tool_name = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("tool"))
+        .and_then(|tool| tool.as_str())
+        .unwrap_or("");
+    let failed = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("result"))
+        .and_then(|result| result.get("isError"))
+        .and_then(|flag| flag.as_bool())
+        == Some(true);
+    let verb = if row.wire_type == "tool.started" {
+        "Requested"
+    } else if failed {
+        "Failed"
+    } else {
+        "Completed"
+    };
+    if row.wire_type == "tool.started" {
+        if let Some(args) = row
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("arguments"))
+            .and_then(|value| value.as_object())
+        {
+            for key in ["command", "cmd", "script", "path", "file_path", "filename", "file", "uri"]
+            {
+                if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
+                    if value.trim().is_empty() {
+                        continue;
+                    }
+                    let first_line = redact_tool_detail(value)
+                        .split('\n')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(140)
+                        .collect::<String>();
+                    return format!("{verb} · {tool_name} · {key}: {first_line}");
+                }
+            }
+        }
+    }
+    let text = row.text.trim().chars().take(140).collect::<String>();
+    if tool_name.is_empty() {
+        format!("{verb} · {text}")
+    } else {
+        format!("{verb} · {tool_name} · {text}")
+    }
 }

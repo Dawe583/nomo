@@ -325,6 +325,17 @@ globalThis.fetch = async (url, options) => {
   // inside a PTY regression budget.
   if (prompt.includes('FASTPAGE'))
     return sse([delta('fast transcript seed answer'), finish('stop')], 1, signal);
+  // r41: a markdown checklist answer for the /todos panel verification.
+  // Two open items, one done, outside any fence; the second line carries a
+  // fenced item that must NOT count, so the extraction edge is probed at
+  // the same time.
+  if (prompt.includes('CHECKLIST'))
+    return sse([
+      delta('Here is the plan:\\n'),
+      delta('\\n- [ ] write the migration plan\\n- [ ] implement the surfaces\\n- [x] read the brief\\n'),
+      delta('\\n```\\n- [ ] inside the fence, never counts\\n```\\n'),
+      finish('stop'),
+    ], 30, signal);
   return sse([delta('Streamed '), delta('answer '), delta('arrived.'), finish('stop')], 700, signal);
 };
 

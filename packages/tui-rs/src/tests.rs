@@ -453,12 +453,13 @@ fn transcript_scrolls_to_oldest_and_newest() {
     // maximum scroll puts it on the first body row. Width 80 is above the
     // minimap threshold, so the bar rides the second-to-last cell with the
     // minimap outermost.
+    // Body rows start at index 5 (2 header + 3 activity-strip rows).
     let thumb_at = |row: &str| row.chars().nth_back(1) == Some('█');
-    assert!(thumb_at(&bottom[2 + body_budget(24) - 1]));
-    assert!(thumb_at(&top[2]));
-    assert!(bottom[2].chars().nth_back(1) == Some('│'));
+    assert!(thumb_at(&bottom[5 + body_budget(24) - 1]));
+    assert!(thumb_at(&top[5]));
+    assert!(bottom[5].chars().nth_back(1) == Some('│'));
     assert!(
-        bottom[2].ends_with('▮') || bottom[2].ends_with('▯') || bottom[2].ends_with('▸'),
+        bottom[5].ends_with('▮') || bottom[5].ends_with('▯') || bottom[5].ends_with('▸'),
         "minimap occupies the outermost cell: {:?}",
         bottom[2]
     );
@@ -1936,7 +1937,7 @@ fn unknown_slash_commands_never_pass_through() {
 #[test]
 fn status_and_usage_lines_are_honest() {
     let mut state = fixture_state();
-    let lines = status_lines(&state);
+    let lines = status_lines(&state, None);
     let text = lines.join("\n");
     assert!(text.contains("live"));
     assert!(text.contains("sess-1"));
@@ -1948,7 +1949,7 @@ fn status_and_usage_lines_are_honest() {
     state.usage = None;
     state.usage_tokens = None;
     assert!(usage_lines(&state)[0].contains("no usage data"));
-    let lines = status_lines(&state);
+    let lines = status_lines(&state, None);
     assert!(
         lines.join("\n").contains("no usage"),
         "honest absence in status too"
@@ -2104,7 +2105,7 @@ fn palette_selection_moves_within_filtered() {
 fn detail_overlay_renders_status_content_exact_width() {
     use crate::render::overlay_detail_panel;
     let state = fixture_state();
-    let content = status_lines(&state);
+    let content = status_lines(&state, None);
     let frame = frame_of(&state, 80, 24, 0);
     let mut rich: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -3131,6 +3132,10 @@ fn mm_row(seq: u64, kind: &str, wire_type: &str) -> crate::state::TranscriptRow 
         kind: kind.to_string(),
         text: "x".to_string(),
         wire_type: wire_type.to_string(),
+        at: String::new(),
+        run_id: None,
+        payload: None,
+        payload_capped: false,
     }
 }
 
@@ -3342,15 +3347,19 @@ fn minimap_paints_only_at_wide_terminals() {
     );
     let _ = narrow; // width helper shape check below uses frame_lines
     let frame = frame_of(&state, MINIMAP_MIN_WIDTH - 2, 24, 0);
+    // Body rows start at index 5 (2 header + 3 activity-strip rows); the
+    // strip legend carries ▸ in every frame, so rail checks scan the body.
+    let narrow_body = &frame[5..(5 + body_budget(24)).min(frame.len())];
     assert!(
-        !frame
+        !narrow_body
             .iter()
             .any(|row| row.contains('\u{25ae}') || row.contains('\u{25b8}')),
         "narrow frames carry no minimap"
     );
     let wide = frame_of(&state, MINIMAP_MIN_WIDTH + 8, 24, 0);
+    let wide_body = &wide[5..(5 + body_budget(24)).min(wide.len())];
     assert!(
-        wide.iter().any(|row| row.contains('\u{25ae}')
+        wide_body.iter().any(|row| row.contains('\u{25ae}')
             || row.contains('\u{25af}')
             || row.contains('\u{25b8}')),
         "wide frames paint the rail"
@@ -3406,6 +3415,10 @@ fn minimap_paints_exactly_the_outermost_body_column() {
             },
             text: format!("row-{seq:03}"),
             wire_type: String::new(),
+            at: String::new(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
         })
         .collect();
     state.connected = true;
@@ -3414,7 +3427,8 @@ fn minimap_paints_exactly_the_outermost_body_column() {
     let frame = frame_of(&state, width, 24, 0);
     let rail_chars = "\u{25ae}\u{25af}\u{25c6}\u{25cf}\u{25c9}\u{25b2}\u{00b7}\u{25b8}?";
     let mut found = 0;
-    for row in 2..(2 + body_budget(24)) {
+    // Body rows start at index 5 (2 header + 3 activity-strip rows).
+    for row in 5..(5 + body_budget(24)) {
         let line = &frame[row];
         let last = line.chars().last().unwrap_or(' ');
         assert!(
@@ -3458,6 +3472,10 @@ fn minimap_viewport_marker_moves_with_scroll() {
             kind: "assistant".to_string(),
             text: format!("row-{seq:03}"),
             wire_type: String::new(),
+            at: String::new(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
         })
         .collect();
     state.connected = true;
@@ -3556,7 +3574,7 @@ fn usage_totals_reflect_only_measured_records() {
             None,
         ),
     ]);
-    let lines = usage_panel_lines(&state);
+    let lines = usage_panel_lines(&state, false);
     assert!(
         lines
             .iter()
@@ -3582,7 +3600,7 @@ fn usage_unmeasured_wording_when_nothing_measures() {
         None,
         None,
     )]);
-    let lines = usage_panel_lines(&state);
+    let lines = usage_panel_lines(&state, false);
     assert!(
         lines.iter().any(|line| line.contains("tokens unmeasured")),
         "{:?}",
@@ -3603,7 +3621,7 @@ fn usage_unmeasured_wording_when_nothing_measures() {
         Some(0.0),
         Some(0.0),
     )]);
-    let lines = usage_panel_lines(&zero);
+    let lines = usage_panel_lines(&zero, false);
     assert!(
         lines.iter().any(|line| line.contains("0 reported tokens")),
         "a reported zero is a measurement: {:?}",
@@ -3627,7 +3645,7 @@ fn usage_missing_numbers_render_na_never_zero() {
         Some(30.0),
         None,
     )]);
-    let lines = usage_panel_lines(&state);
+    let lines = usage_panel_lines(&state, false);
     let row = lines
         .iter()
         .find(|line| line.contains("10:00"))
@@ -3642,7 +3660,7 @@ fn usage_missing_numbers_render_na_never_zero() {
 fn usage_empty_states_are_honest() {
     // absent panel
     let state = fixture_state();
-    let lines = usage_panel_lines(&state);
+    let lines = usage_panel_lines(&state, false);
     assert!(lines
         .iter()
         .any(|line| line.contains("No usage records yet.")));
@@ -3651,7 +3669,7 @@ fn usage_empty_states_are_honest() {
         .any(|line| line.contains("Provider-reported usage appears after a conversation run.")));
     // zero-record panel
     let zero = direct_usage_state(vec![]);
-    let lines = usage_panel_lines(&zero);
+    let lines = usage_panel_lines(&zero, false);
     assert!(lines
         .iter()
         .any(|line| line.contains("No usage records yet.")));
@@ -3679,7 +3697,7 @@ fn usage_record_rows_newest_last_with_clock_and_model() {
             Some(0.25),
         ),
     ]);
-    let lines = usage_panel_lines(&state);
+    let lines = usage_panel_lines(&state, false);
     let first = lines
         .iter()
         .position(|line| line.contains("first-model"))
@@ -3705,7 +3723,7 @@ fn usage_record_rows_newest_last_with_clock_and_model() {
         Some(1234567.0),
         None,
     )]);
-    let lines = usage_panel_lines(&big);
+    let lines = usage_panel_lines(&big, false);
     assert!(
         lines.iter().any(|line| line.contains("1,234,567")),
         "grouping: {:?}",
@@ -3732,7 +3750,7 @@ fn usage_panel_scroll_clamps_inside_overlay() {
             })
             .collect(),
     );
-    let content = usage_panel_lines(&state);
+    let content = usage_panel_lines(&state, false);
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -8205,4 +8223,694 @@ fn share_overlay_panel_paints_within_bounds() {
         .join("\n");
     assert!(text.contains("PREVIEW REDACTED SESSION SHARE"), "the title paints");
     assert!(text.contains("No network request is made."), "the network line paints");
+}
+
+// ---------------------------------------------------------------------------
+// r41 surface 1: status run-state row, queued-prompt row, risk badges
+// ---------------------------------------------------------------------------
+
+fn state_with_runs(rows: &[(&str, &str, &str, bool)]) -> ClientState {
+    // rows: (run_id, session_id, state, reconcile_required)
+    let mut state = fixture_state();
+    state.runs_panel = Some(crate::protocol::WireRunsPanel {
+        rows: rows
+            .iter()
+            .map(|(run_id, session_id, run_state, reconcile)| crate::protocol::WireRunRow {
+                run_id: run_id.to_string(),
+                session_id: session_id.to_string(),
+                model: "fixture-model".to_string(),
+                provider: None,
+                status: "ready".to_string(),
+                state: run_state.to_string(),
+                progress: None,
+                created_at: "2026-01-01T00:00:00.000Z".to_string(),
+                updated_at: None,
+                duration_ms: None,
+                steps: 0,
+                reconcile_required: *reconcile,
+            })
+            .collect(),
+        total: rows.len() as u64,
+        shown: rows.len() as u64,
+    });
+    state
+}
+
+#[test]
+fn status_run_state_row_matches_active_session() {
+    let state = state_with_runs(&[
+        ("run-2", "sess-1", "running", false),
+        ("run-1", "sess-2", "failed", true),
+    ]);
+    let text = status_lines(&state, None).join("\n");
+    assert!(
+        text.contains("run state   running"),
+        "the active session row prints verbatim: {text}"
+    );
+    assert!(
+        !text.contains("failed | reconciliation required"),
+        "another session's run never leaks in: {text}"
+    );
+}
+
+#[test]
+fn status_run_state_row_flags_reconciliation() {
+    let state = state_with_runs(&[("run-1", "sess-1", "failed", true)]);
+    let text = status_lines(&state, None).join("\n");
+    assert!(
+        text.contains("run state   failed | reconciliation required"),
+        "the TS reconciliation wording verbatim: {text}"
+    );
+}
+
+#[test]
+fn status_run_state_row_is_honest_when_absent() {
+    // No runs panel at all.
+    let state = fixture_state();
+    let text = status_lines(&state, None).join("\n");
+    assert!(
+        text.contains("run state   unavailable (no runs surface on the wire)"),
+        "absent panel is honest absence: {text}"
+    );
+    // Panel present but no row for the active session.
+    let state = state_with_runs(&[("run-1", "sess-elsewhere", "running", false)]);
+    let text = status_lines(&state, None).join("\n");
+    assert!(
+        text.contains("unavailable (no run reported for this session)"),
+        "no matching row is honest absence: {text}"
+    );
+}
+
+#[test]
+fn status_queue_row_threads_queued_state() {
+    let state = fixture_state();
+    let text = status_lines(&state, None).join("\n");
+    assert!(
+        text.contains("queue       No queued prompt."),
+        "empty queue prints the TS none wording: {text}"
+    );
+    let text = status_lines(&state, Some("hello")).join("\n");
+    assert!(
+        text.contains("queue       One prompt is queued for the end of the run."),
+        "queued prints the TS queued wording verbatim: {text}"
+    );
+}
+
+#[test]
+fn approval_risk_badge_maps_wire_classes() {
+    use crate::render::approval_risk_badge;
+    assert_eq!(approval_risk_badge(Some("r0")), "[0] local");
+    assert_eq!(approval_risk_badge(Some("r1")), "[!] external");
+    assert_eq!(approval_risk_badge(Some("r2")), "[!] external");
+    assert_eq!(approval_risk_badge(Some("r3")), "[!] external");
+    assert_eq!(approval_risk_badge(Some("R0")), "[0] local");
+    assert_eq!(approval_risk_badge(Some(" r1 ")), "[!] external");
+    assert_eq!(approval_risk_badge(None), "[?] unclassified");
+    assert_eq!(approval_risk_badge(Some("")), "[?] unclassified");
+    assert_eq!(approval_risk_badge(Some("unknown")), "[?] unclassified");
+}
+
+#[test]
+fn approval_row_carries_risk_badge() {
+    let state = state_with_holds(&["bash"]);
+    let approval = &state.pending_approvals()[0];
+    let row = approval_row(approval, &UNICODE_SYMBOLS, 1_700_000_000_000);
+    // The fixture carries no reversibility class: unclassified, never a
+    // local-looking badge.
+    assert!(row.contains("[?] unclassified"), "absent class is honest: {row}");
+    let classified = crate::protocol::WireApproval {
+        hold_id: "h".to_string(),
+        session_id: Some("sess-1".to_string()),
+        tool: "bash".to_string(),
+        reversibility_class: Some("r0".to_string()),
+        status: "pending".to_string(),
+        expires_at: None,
+    };
+    let row = approval_row(&classified, &UNICODE_SYMBOLS, 0);
+    assert!(row.contains("[0] local"), "r0 reads as local: {row}");
+}
+
+// ---------------------------------------------------------------------------
+// r41 surface 2: usage sparkline + chat activity strip
+// ---------------------------------------------------------------------------
+
+fn state_with_usage_records(totals: &[Option<f64>]) -> ClientState {
+    let mut state = fixture_state();
+    state.usage_panel = Some(crate::protocol::WireUsagePanel {
+        records: totals
+            .iter()
+            .enumerate()
+            .map(|(index, total)| crate::protocol::WireUsageRecord {
+                seq: index as u64 + 1,
+                at: "2026-01-01T00:00:00.000Z".to_string(),
+                model: Some("fixture-model".to_string()),
+                input_tokens: None,
+                output_tokens: None,
+                total_tokens: *total,
+                cost: None,
+            })
+            .collect(),
+        session_id: "sess-1".to_string(),
+        total_tokens: None,
+        total_cost: None,
+        record_count: totals.len() as u64,
+    });
+    state
+}
+
+#[test]
+fn usage_panel_sparkline_series_scaled() {
+    use crate::slash::sparkline_text;
+    // Constant series draws at the middle level, never as zero.
+    let flat = sparkline_text(&[100.0, 100.0, 100.0], 3, false);
+    assert_eq!(flat, "▄▄▄", "constant series reads as a level line");
+    // A series that tripled must NOT read flat: levels differ across it.
+    let tripled = sparkline_text(&[100.0, 300.0], 12, false);
+    assert!(
+        tripled.contains('▁') && tripled.contains('█'),
+        "tripled series spans the scale, got {tripled:?}"
+    );
+    // Ascii preset degrades to printable levels.
+    let ascii = sparkline_text(&[1.0, 9.0], 8, true);
+    assert!(
+        ascii.chars().all(|ch| ch.is_ascii()),
+        "ascii levels are printable, got {ascii:?}"
+    );
+    assert!(!ascii.chars().all(|ch| ch == ascii.chars().next().unwrap()));
+}
+
+#[test]
+fn usage_panel_shows_sparkline_and_peak_median() {
+    let state = state_with_usage_records(&[
+        Some(100.0),
+        Some(300.0),
+        Some(200.0),
+    ]);
+    let text = usage_panel_lines(&state, false).join("\n");
+    assert!(text.contains("tokens per run"), "sparkline label paints: {text}");
+    assert!(
+        text.contains("sparkline scaled to the series, not to zero"),
+        "scaling note paints: {text}"
+    );
+    assert!(text.contains("peak 300 tok / median 200 tok"), "peak/median: {text}");
+    assert!(text.contains("latest vs previous"), "trend row: {text}");
+}
+
+#[test]
+fn usage_panel_omits_sparkline_under_two_measured_totals() {
+    // One measured total: sparkline omitted, peak/median still honest.
+    let one = state_with_usage_records(&[Some(500.0)]);
+    let text = usage_panel_lines(&one, false).join("\n");
+    assert!(
+        !text.contains("tokens per run"),
+        "one measured total omits the sparkline: {text}"
+    );
+    assert!(text.contains("peak 500 tok / median 500 tok"), "peak/median stays: {text}");
+    // Zero measured totals: no sparkline, no peak line.
+    let none = state_with_usage_records(&[None, None]);
+    let text = usage_panel_lines(&none, false).join("\n");
+    assert!(
+        !text.contains("peak"),
+        "no measured totals prints no peak: {text}"
+    );
+}
+
+#[test]
+fn activity_strip_marks_canonical_kinds() {
+    use crate::render::{activity_strip_row, parse_iso_ms};
+    let mut state = fixture_state();
+    state.transcript = [
+        ("user", "2026-01-01T10:00:00.000Z"),
+        ("assistant", "2026-01-01T10:00:30.000Z"),
+        ("tool", "2026-01-01T10:01:00.000Z"),
+        ("error", "2026-01-01T10:01:30.000Z"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, (kind, at))| crate::state::TranscriptRow {
+        seq: index as u64 + 1,
+        kind: kind.to_string(),
+        text: "x".to_string(),
+        wire_type: String::new(),
+        at: at.to_string(),
+        run_id: None,
+        payload: None,
+        payload_capped: false,
+    })
+    .collect();
+    let strip = activity_strip_row(&state.transcript, 40, false);
+    assert!(strip.contains('▸'), "user mark: {strip:?}");
+    assert!(strip.contains('●'), "assistant mark: {strip:?}");
+    assert!(strip.contains('◆'), "tool mark: {strip:?}");
+    assert!(strip.contains('×'), "error mark: {strip:?}");
+    assert!(parse_iso_ms("2026-01-01T10:00:00.000Z").is_some());
+    assert!(parse_iso_ms("not a date").is_none());
+    assert!(parse_iso_ms("").is_none());
+}
+
+#[test]
+fn activity_strip_gap_break_after_five_minutes() {
+    use crate::render::activity_strip_row;
+    let transcript: Vec<crate::state::TranscriptRow> = [
+        (1u64, "2026-01-01T10:00:00.000Z"),
+        (2, "2026-01-01T10:01:00.000Z"),
+        // six minutes later: a visible break
+        (3, "2026-01-01T10:07:00.000Z"),
+    ]
+    .iter()
+    .map(|(seq, at)| crate::state::TranscriptRow {
+        seq: *seq,
+        kind: "assistant".to_string(),
+        text: "x".to_string(),
+        wire_type: String::new(),
+        at: at.to_string(),
+        run_id: None,
+        payload: None,
+        payload_capped: false,
+    })
+    .collect();
+    let strip = activity_strip_row(&transcript, 40, false);
+    assert_eq!(
+        strip.chars().filter(|ch| *ch == '|').count(),
+        1,
+        "exactly one gap break over the threshold: {strip:?}"
+    );
+    // Under the threshold: no break.
+    let tight: Vec<crate::state::TranscriptRow> = transcript
+        .iter()
+        .map(|row| crate::state::TranscriptRow {
+            at: "2026-01-01T10:00:30.000Z".to_string(),
+            ..row.clone()
+        })
+        .collect();
+    let strip = activity_strip_row(&tight, 40, false);
+    assert!(!strip.contains('|'), "close events draw no break: {strip:?}");
+}
+
+#[test]
+fn activity_strip_compression_keeps_newest_with_fold_count() {
+    use crate::render::activity_strip_row;
+    let transcript: Vec<crate::state::TranscriptRow> = (1..=50u64)
+        .map(|seq| crate::state::TranscriptRow {
+            seq,
+            kind: "assistant".to_string(),
+            text: "x".to_string(),
+            wire_type: String::new(),
+            at: String::new(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
+        })
+        .collect();
+    // 20 cells cannot hold 50 marks: compression folds with a +N prefix.
+    let strip = activity_strip_row(&transcript, 20, false);
+    assert!(
+        strip.starts_with('+'),
+        "overflow compresses with a fold count: {strip:?}"
+    );
+    assert!(
+        strip.chars().count() <= 20,
+        "compressed strip fits the width: {strip:?}"
+    );
+    // Untimed events mark ? exactly like TS (no stamp, no claim).
+    assert!(strip.contains('?'), "untimed rows mark as unknown-time");
+}
+
+#[test]
+fn activity_summary_sentence_mirrors_ts() {
+    use crate::render::activity_summary_row;
+    let transcript: Vec<crate::state::TranscriptRow> = vec![
+        crate::state::TranscriptRow {
+            seq: 1,
+            kind: "user".to_string(),
+            text: "x".to_string(),
+            wire_type: String::new(),
+            at: "2026-01-01T10:00:00.000Z".to_string(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
+        },
+        crate::state::TranscriptRow {
+            seq: 2,
+            kind: "assistant".to_string(),
+            text: "x".to_string(),
+            wire_type: String::new(),
+            at: "2026-01-01T10:02:00.000Z".to_string(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
+        },
+    ];
+    let summary = activity_summary_row(&transcript);
+    assert_eq!(
+        summary, "2 events over 2m, last an assistant reply",
+        "the TS sentence shape exactly"
+    );
+    // No timestamps: the no-now TS sentence.
+    let untimed: Vec<crate::state::TranscriptRow> = transcript
+        .iter()
+        .map(|row| crate::state::TranscriptRow {
+            at: String::new(),
+            ..row.clone()
+        })
+        .collect();
+    assert_eq!(
+        activity_summary_row(&untimed),
+        "2 events, last an assistant reply"
+    );
+    assert_eq!(activity_summary_row(&[]), "no activity yet");
+}
+
+// ---------------------------------------------------------------------------
+// r41 surface 3: todos extraction + expand machine
+// ---------------------------------------------------------------------------
+
+fn todo_row(seq: u64, kind: &str, wire_type: &str, text: &str) -> crate::state::TranscriptRow {
+    crate::state::TranscriptRow {
+        seq,
+        kind: kind.to_string(),
+        text: text.to_string(),
+        wire_type: wire_type.to_string(),
+        at: String::new(),
+        run_id: None,
+        payload: None,
+        payload_capped: false,
+    }
+}
+
+fn state_with_transcript(rows: Vec<crate::state::TranscriptRow>) -> ClientState {
+    let mut state = fixture_state();
+    state.transcript = rows;
+    state
+}
+
+#[test]
+fn todos_markdown_extraction_basics() {
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        "Plan:\n- [ ] first task\n- [x] second task\nsome other text",
+    )]);
+    let (todos, structured) = crate::slash::transcript_todos(&state);
+    assert!(!structured);
+    assert_eq!(todos.len(), 2);
+    assert!(!todos[0].done);
+    assert_eq!(todos[0].text, "first task");
+    assert!(todos[1].done);
+}
+
+#[test]
+fn todos_user_event_resets_wholesale() {
+    let state = state_with_transcript(vec![
+        todo_row(1, "assistant", "message.completed", "- [ ] task one"),
+        todo_row(2, "user", "", "next prompt"),
+        todo_row(3, "assistant", "message.completed", "- [ ] task two"),
+    ]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert_eq!(todos.len(), 1, "the user event reset the older list");
+    assert_eq!(todos[0].text, "task two");
+    // A user event with nothing after it: empty, the TS reset exactly.
+    let state = state_with_transcript(vec![
+        todo_row(1, "assistant", "message.completed", "- [ ] task one"),
+        todo_row(2, "user", "", "next prompt"),
+    ]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert!(todos.is_empty(), "reset with no replacement is empty");
+}
+
+#[test]
+fn todos_last_checklist_wins() {
+    let state = state_with_transcript(vec![
+        todo_row(1, "assistant", "message.completed", "- [ ] stale"),
+        todo_row(2, "assistant", "message.completed", "- [x] fresh\n- [ ] also fresh"),
+    ]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert_eq!(todos.len(), 2, "the last message carrying items replaces wholesale");
+    assert_eq!(todos[0].text, "fresh");
+}
+
+#[test]
+fn todos_fences_hide_checklist_items() {
+    // Items inside fenced blocks never count.
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        "```\n- [ ] inside code\n```\n- [ ] outside",
+    )]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert_eq!(todos.len(), 1);
+    assert_eq!(todos[0].text, "outside");
+    // Tilde fences close only with a matching-or-longer run.
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        "~~~~\n- [ ] hidden\n~~~\n- [ ] still hidden\n~~~~\n- [ ] visible",
+    )]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert_eq!(todos.len(), 1, "shorter close never closes the fence");
+    assert_eq!(todos[0].text, "visible");
+    // A closing fence carrying an info string is not a closer.
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        "``` rust\n- [ ] hidden\n``` trailing\n- [ ] also hidden",
+    )]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert!(todos.is_empty(), "a close with info text never closes");
+}
+
+#[test]
+fn todos_text_capped_at_200_chars() {
+    let long = "x".repeat(300);
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        &format!("- [ ] {long}"),
+    )]);
+    let (todos, _) = crate::slash::transcript_todos(&state);
+    assert_eq!(todos[0].text.chars().count(), 200);
+}
+
+#[test]
+fn todos_structured_wins_within_its_run() {
+    let payload = serde_json::json!({
+        "items": [
+            {"text": "structured one", "status": "completed"},
+            {"text": "structured two", "status": "in_progress"}
+        ]
+    });
+    let mut structured_row = todo_row(1, "tool", "todo.updated", "");
+    structured_row.payload = Some(payload);
+    structured_row.run_id = Some("run-a".to_string());
+    // A markdown message in the SAME run cannot replace the structured list.
+    let mut same_run = todo_row(2, "assistant", "message.completed", "- [ ] markdown");
+    same_run.run_id = Some("run-a".to_string());
+    let state = state_with_transcript(vec![structured_row, same_run]);
+    let (todos, structured) = crate::slash::transcript_todos(&state);
+    assert!(structured);
+    assert_eq!(todos.len(), 2);
+    assert_eq!(todos[0].text, "structured one");
+    assert_eq!(todos[1].status.as_deref(), Some("in_progress"));
+    assert!(!todos[1].done);
+}
+
+#[test]
+fn todos_markdown_speaks_again_in_a_new_run() {
+    let payload = serde_json::json!({
+        "items": [{"text": "structured", "status": "pending"}]
+    });
+    let mut structured_row = todo_row(1, "tool", "todo.updated", "");
+    structured_row.payload = Some(payload);
+    structured_row.run_id = Some("run-a".to_string());
+    let mut new_run = todo_row(2, "assistant", "message.completed", "- [ ] new run markdown");
+    new_run.run_id = Some("run-b".to_string());
+    let state = state_with_transcript(vec![structured_row, new_run]);
+    let (todos, structured) = crate::slash::transcript_todos(&state);
+    assert!(!structured, "a new run clears structured ownership");
+    assert_eq!(todos[0].text, "new run markdown");
+}
+
+#[test]
+fn todos_malformed_structured_payload_fails_closed() {
+    // Extra key on an item: the whole event is ignored exactly like TS.
+    let payload = serde_json::json!({
+        "items": [{"text": "ok", "status": "pending", "extra": true}]
+    });
+    assert!(crate::slash::todo_items_from_payload(&payload).is_none());
+    // Unknown status: rejected whole.
+    let payload = serde_json::json!({
+        "items": [{"text": "ok", "status": "bogus"}]
+    });
+    assert!(crate::slash::todo_items_from_payload(&payload).is_none());
+    // Control character in text: rejected whole.
+    let payload = serde_json::json!({
+        "items": [{"text": "bad\u{0007}text", "status": "pending"}]
+    });
+    assert!(crate::slash::todo_items_from_payload(&payload).is_none());
+    // Over the item cap: rejected whole.
+    let items: Vec<serde_json::Value> = (0..51)
+        .map(|i| serde_json::json!({"text": format!("t{i}"), "status": "pending"}))
+        .collect();
+    let payload = serde_json::json!({ "items": items });
+    assert!(crate::slash::todo_items_from_payload(&payload).is_none());
+    // Valid payload passes.
+    let payload = serde_json::json!({
+        "items": [{"text": "ok", "status": "completed"}]
+    });
+    let items = crate::slash::todo_items_from_payload(&payload).expect("valid");
+    assert!(items[0].done);
+    // The malformed event leaves markdown in charge.
+    let mut bad = todo_row(1, "tool", "todo.updated", "");
+    bad.payload = Some(serde_json::json!({"items": [{"text": "x", "status": "wrong"}]}));
+    let state = state_with_transcript(vec![
+        bad,
+        todo_row(2, "assistant", "message.completed", "- [ ] markdown stands"),
+    ]);
+    let (todos, structured) = crate::slash::transcript_todos(&state);
+    assert!(!structured);
+    assert_eq!(todos[0].text, "markdown stands");
+}
+
+#[test]
+fn todos_panel_lines_honest_states() {
+    let state = state_with_transcript(Vec::new());
+    let text = crate::slash::todos_panel_lines(&state, false).join("\n");
+    assert!(
+        text.contains("No checklist in the retained transcript."),
+        "empty state is honest: {text}"
+    );
+    let state = state_with_transcript(vec![todo_row(
+        1,
+        "assistant",
+        "message.completed",
+        "- [ ] one\n- [x] two\n- [x] three",
+    )]);
+    let text = crate::slash::todos_panel_lines(&state, false).join("\n");
+    assert!(text.contains("1 open, 2 done"), "honest counts: {text}");
+    assert!(text.contains("[x]"), "done rows carry the check: {text}");
+    assert!(text.contains("[ ] one"), "open rows carry the box: {text}");
+}
+
+#[test]
+fn expand_mode_cycles_and_words() {
+    use crate::state::ToolActivityMode;
+    assert_eq!(ToolActivityMode::Compact.next(), ToolActivityMode::Details);
+    assert_eq!(ToolActivityMode::Details.next(), ToolActivityMode::Expanded);
+    assert_eq!(ToolActivityMode::Expanded.next(), ToolActivityMode::Compact);
+    assert_eq!(ToolActivityMode::default(), ToolActivityMode::Details);
+    assert_eq!(ToolActivityMode::Expanded.word(), "expanded");
+    // /expand interprets to the one-direction set.
+    let state = fixture_state();
+    assert!(matches!(
+        interpret("/expand", &state, false),
+        SlashAction::ExpandActivity
+    ));
+    assert!(matches!(
+        interpret("/todos", &state, false),
+        SlashAction::OpenTodos
+    ));
+}
+
+#[test]
+fn expand_compact_renders_one_summary_line() {
+    use crate::render::compact_tool_text;
+    let mut row = todo_row(1, "tool", "tool.started", "Requested bash.");
+    row.payload = Some(serde_json::json!({
+        "tool": "bash",
+        "arguments": {"command": "ls -la /tmp"}
+    }));
+    let compact = compact_tool_text(&row);
+    assert_eq!(
+        compact, "Requested · bash · command: ls -la /tmp",
+        "the TS compact shape exactly"
+    );
+}
+
+#[test]
+fn expand_details_render_arguments() {
+    use crate::render::tool_detail_lines;
+    let mut row = todo_row(1, "tool", "tool.started", "Requested bash.");
+    row.payload = Some(serde_json::json!({
+        "tool": "bash",
+        "arguments": {"command": "echo hi", "path": "/tmp/x", "reasoning": "hidden"}
+    }));
+    let lines = tool_detail_lines(&row, false);
+    let text = lines.join("\n");
+    assert!(text.starts_with("Arguments"), "the TS arguments heading: {text}");
+    assert!(
+        text.find("command:").unwrap() < text.find("path:").unwrap(),
+        "priority ordering exactly like TS: {text}"
+    );
+    assert!(!text.contains("hidden"), "private keys never render: {text}");
+}
+
+#[test]
+fn expand_redacts_secret_values() {
+    use crate::render::{redact_tool_detail, tool_detail_lines};
+    assert_eq!(
+        redact_tool_detail("api_key=fixture-secret-123"),
+        "api_key=[redacted]"
+    );
+    assert!(redact_tool_detail("sk-abcdefghijklmnop").contains("[redacted]"));
+    // TS applies the key=value secret regex before the bearer shape, so
+    // "Authorization: Bearer x" redacts the word Bearer as the value first
+    // and the bare token survives - the exact TS ordering artifact.
+    assert_eq!(
+        redact_tool_detail("Authorization: Bearer abcdefghijklmnop"),
+        "Authorization: [redacted] abcdefghijklmnop"
+    );
+    assert_eq!(
+        redact_tool_detail("Bearer abcdefghijklmnop"),
+        "Bearer [redacted]"
+    );
+    let mut row = todo_row(1, "tool", "tool.started", "");
+    row.payload = Some(serde_json::json!({
+        "tool": "bash",
+        "arguments": {"api_key": "whatever", "command": "echo"}
+    }));
+    let text = tool_detail_lines(&row, false).join("\n");
+    assert!(text.contains("api_key: [redacted]"), "secret keys redact whole: {text}");
+}
+
+#[test]
+fn expand_payload_cap_marks_rows_honestly() {
+    use crate::state::retain_payload;
+    let big = serde_json::json!({"data": "x".repeat(20 * 1024)});
+    let (kept, capped) = retain_payload("tool", &Some(big));
+    assert!(kept.is_none() && capped, "oversize payloads drop whole");
+    let small = serde_json::json!({"data": "x"});
+    let (kept, capped) = retain_payload("tool", &Some(small.clone()));
+    assert_eq!(kept, Some(small));
+    assert!(!capped);
+    // Non-tool rows never retain.
+    let (kept, _) = retain_payload("assistant", &Some(serde_json::json!({"a": 1})));
+    assert!(kept.is_none());
+    use crate::render::tool_detail_lines;
+    let mut row = todo_row(1, "tool", "tool.started", "");
+    row.payload_capped = true;
+    let text = tool_detail_lines(&row, false).join("\n");
+    assert!(
+        text.contains("retention cap"),
+        "capped rows say so honestly: {text}"
+    );
+}
+
+#[test]
+fn expand_error_rows_cap_at_six_lines() {
+    use crate::render::transcript_rich_lines;
+    let mut row = todo_row(1, "error", "", &"long error text with detail ".repeat(30));
+    row.payload = None;
+    let mut state = fixture_state();
+    state.transcript = vec![row];
+    let lines = transcript_rich_lines(&state, 24, &UNICODE_SYMBOLS, false);
+    let text: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    assert!(
+        text.iter().any(|line| line.contains("more lines")),
+        "capped error rows name the omission: {text:?}"
+    );
 }

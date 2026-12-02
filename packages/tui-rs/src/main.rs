@@ -659,6 +659,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Detail overlay content for /status and /cost|/usage: (title, rows).
     let mut detail_panel: Option<(String, Vec<String>)> = None;
     let mut usage_panel_scroll: Option<usize> = None;
+    // The /todos checklist overlay (r41): None means closed, Some is the
+    // scroll offset. Session-scoped content, but the overlay does not
+    // close on session change because the transcript it reads resets with
+    // the same event; the panel then honestly shows the new window's list.
+    let mut todos_panel_scroll: Option<usize> = None;
     // The ledger panel is workspace-scoped on the wire, not session-scoped:
     // chains outlive any one session, so a session switch neither closes it
     // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
@@ -1675,13 +1680,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(usage_at) = usage_panel_scroll {
-                let content = slash::usage_panel_lines(&app);
+                let content = slash::usage_panel_lines(&app, symbols.ascii);
                 render::overlay_usage_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     &content,
                     usage_at,
+                    &symbols,
+                );
+            }
+            if let Some(todos_at) = todos_panel_scroll {
+                let content = slash::todos_panel_lines(&app, symbols.ascii);
+                render::overlay_todos_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &content,
+                    todos_at,
                     &symbols,
                 );
             }
@@ -2061,7 +2077,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         } else if let Some(at) = usage_panel_scroll {
                             let max_scroll = {
-                                let rows = slash::usage_panel_lines(&app).len();
+                                let rows = slash::usage_panel_lines(&app, symbols.ascii).len();
                                 let visible = (size.1 as usize).saturating_sub(8).max(1);
                                 rows.saturating_sub(visible)
                             };
@@ -3286,6 +3302,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                // The /todos panel captures every key while it is open
+                // (r41): j/k scroll, Esc or 'x' closes. Read-only, the
+                // checklist is a projection of what the agent wrote, never
+                // operator state, so there is nothing to toggle.
+                if let Some(at) = todos_panel_scroll.as_mut() {
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Char('x') => todos_panel_scroll = None,
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            *at = at.saturating_sub(1);
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            let rows = slash::todos_panel_lines(&app, symbols.ascii).len();
+                            *at = (*at + 1).min(rows.saturating_sub(1));
+                        }
+                        KeyCode::PageUp => {
+                            *at = at.saturating_sub(8);
+                        }
+                        KeyCode::PageDown => {
+                            let rows = slash::todos_panel_lines(&app, symbols.ascii).len();
+                            *at = (*at + 8).min(rows.saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if let Some(at) = usage_panel_scroll.as_mut() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('u') => usage_panel_scroll = None,
@@ -3293,14 +3335,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             *at = at.saturating_sub(1);
                         }
                         KeyCode::Down => {
-                            let rows = slash::usage_panel_lines(&app).len();
+                            let rows = slash::usage_panel_lines(&app, symbols.ascii).len();
                             *at = (*at + 1).min(rows.saturating_sub(1));
                         }
                         KeyCode::PageUp => {
                             *at = at.saturating_sub(8);
                         }
                         KeyCode::PageDown => {
-                            let rows = slash::usage_panel_lines(&app).len();
+                            let rows = slash::usage_panel_lines(&app, symbols.ascii).len();
                             *at = (*at + 8).min(rows.saturating_sub(1));
                         }
                         _ => {}
@@ -3751,8 +3793,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         notice = Some(note);
                                     }
                                     SlashAction::OpenStatus => {
-                                        detail_panel =
-                                            Some(("status".to_string(), slash::status_lines(&app)));
+                                        detail_panel = Some((
+                                            "status".to_string(),
+                                            slash::status_lines(&app, queued_prompt.as_deref()),
+                                        ));
                                         picker = None;
                                         approvals_panel = None;
                                         help_scroll = None;
@@ -3779,6 +3823,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             ));
                                             usage_panel_scroll = None;
                                         }
+                                    }
+                                    SlashAction::OpenTodos => {
+                                        todos_panel_scroll = Some(0);
+                                        picker = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        palette_panel = None;
+                                        detail_panel = None;
+                                    }
+                                    SlashAction::ExpandActivity => {
+                                        // TS exactly: /expand sets expanded
+                                        // in one direction only, Ctrl+O is
+                                        // the cycle; no collapse command.
+                                        app.activity_mode = crate::state::ToolActivityMode::Expanded;
+                                        notice = Some("Agent activity: expanded.".to_string());
                                     }
                                     SlashAction::OpenLedger => {
                                         // Workspace evidence surface: the wire
@@ -5162,6 +5221,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match key.code {
                     KeyCode::Char('q') => break,
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    // r41: Ctrl+O cycles the tool-activity mode exactly like
+                    // TS nextToolActivityMode (compact, details, expanded,
+                    // wrapping). TS gates the cycle on a run being active;
+                    // the rust client cycles unconditionally, divergence
+                    // recorded, because a mode the operator cannot reach
+                    // while idle is a mode they discover too late.
+                    KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        app.activity_mode = app.activity_mode.next();
+                        notice = Some(format!("Agent activity: {}.", app.activity_mode.word()));
+                        redraw = true;
+                    }
                     KeyCode::Char('/') => {
                         search_input = Some(Composer::new());
                         composer = None;

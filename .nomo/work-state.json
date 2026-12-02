@@ -8983,6 +8983,23 @@
         "verify worktree cd packages/tui-rs && cargo build --offline: exit 0, zero warnings",
         "verify worktree python3 scripts/rust-tui-pty/r40_verify.py: 27/27 PASS, production chain PTY with 95 genuine fast seeded turns and over 500 raw transcript events, forcing multi-page transcript assembly; preview overlay names the retained window and redacts the fake secret, n writes nothing, y writes exactly one session-share artifact with no secret bytes, no usage rows and no trailing newline, export notice surfaces, q exits 0 and alternate screen restores"
       ]
+    },
+    {
+      "id": "r41-client-local-surfaces",
+      "title": "Client-local batch wave: status rows, risk badges, sparkline, activity strip, todos, expand (surfaces 1-3)",
+      "status": "in-progress",
+      "dependsOn": [
+        "r40-share-export-variant"
+      ],
+      "evidence": [
+        "Partial delivery at the surface-3 boundary per the brief's risk-management clause: surfaces 1-3 done and verified, surfaces 4 (sessions browser) and 5 (run-detail inspector) deferred to a follow-up wave.",
+        "cargo test --offline in /tmp/nomo-verify: 325 passed, 0 failed (22 new r41 tests covering fence interaction, user-event reset, last-checklist-wins, cap honesty, structured ownership, fail-closed payloads, compact/detail rendering, redaction).",
+        "PTY driver scripts/rust-tui-pty/r41_verify.py: 17/17 PASS including Ctrl+O cycle directions, /expand notice, user-prompt reset honesty, panel j scroll and Esc close.",
+        "Transport tests fail 0; workbench tsc exit 0; cargo build exit 0. Byte-identical mirrors confirmed both trees.",
+        "R44 expand audit confirmed with one correction: Ctrl+O cycles only while a run is active in TS (workspace-runner.ts:537); the rust client cycles unconditionally, divergence recorded in main.rs.",
+        "Deviation recorded: protocol.rs gained optional runId/payload decode fields on WireTranscriptEvent (additive, backward-compatible) because the payload-retention requirement is impossible without decoding them.",
+        "TS correction for the follow-up wave: SESSION_SECTION_ORDER is active, attention, children, archived - the brief's ordering sentence was imprecise."
+      ]
     }
   ]
 }
