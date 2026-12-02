@@ -20,16 +20,34 @@
 - `.agents/skills/`, `.devin/skills/` - the full local skill set, copied for cloud parity
 - `docs/CONTEXT.md`, `docs/DECISIONS.md`, `docs/STANDARDS.md` - authoritative repository contracts
 
-## Verified state after the F2 audit (2026-11-26)
+## Verified state at migration completion (2026-12-02)
 
-- Implementation heads before this handoff refresh: `tui-merge-main` `87044f9c`; `origin/main` `87044f9c`
-- Graph: `.nomo/work-state.json` has 110 nodes, 110 done, including C1-C2, D1-D4, F1-F4, Q1-Q23, H1-H15, H18-H26, R1-R8 and T1-T18 as applicable
-- Latest TUI gate: `pnpm run test:tui` → 549 tests, 549 pass, 0 fail; terminal verifier PASS every scenario at every size
-- Latest typechecks from that gate: `pnpm --filter @nomo/cli typecheck` → exit 0; `pnpm --filter @nomo/workbench typecheck` → exit 0
-- Latest Workbench wide evidence before the test-only TUI repairs: 1434 tests, 1431 pass, 0 fail, 3 skipped
-- HP1 operator-scope promotions and HP2 automatic run-loop compaction are done. C2 retrieval hit accounting is production-reachable as one bounded content-free `harness.retrieval` record per provider turn
-- Oracle eval proves plumbing only, not model capability; R2 is a contextual bandit, not RL
-- Do not trust these numbers without re-running the gate you depend on.
+The Rust TUI migration is complete. The production client is
+`packages/tui-rs` (crossterm + ratatui, ~10k lines), wired through
+`packages/cli/bin/nomo.mjs` with `--frontend rust` as the operator path.
+The TypeScript `WorkspaceTui` is being retired by a separate surgery
+(`docs/plans/2026-12-02-pi-surgery-integration.md`).
+
+- Verified head: `06d7dc54` and later; the parity battery
+  `bash scripts/rust-tui-pty/final_battery.sh` passes all 15 wave drivers
+  (r18-r32) plus the narrow terminal, cargo 209/209, transport 61/61,
+  graph-check 0/0/0 in a clean worktree
+- Waves r0-r32 landed: transcript, composer, slash surface, approvals,
+  markdown, minimap, mouse, model picker, usage, ledger, documents,
+  undo, queue, in-flight join, rewind/recovery, document editing,
+  client-local surfaces
+- The byte-parity spike `scripts/tui-rs-spike` was retired 2026-12-02:
+  byte-parity was experiment proof, never an invariant (DECISIONS.md)
+- r22 reconnect: verdict is NO reconnect surface. Client and server are
+  one process pair joined at lifetime; backpressure already rides
+  streamDebt, a 1 MiB input cap, and bounded batch confirmations
+- Open items: `--frontend rust` default flip (plan written, preconditions
+  not met: pi surgery unlanded); h17 human reward labels (external);
+  rfs-p04-02 Swift harness in TS (environment-blocked: no Xcode)
+- pi surgery: the TypeScript tree rewrite is parked mid-flight in the
+  main worktree. The operator decision lives in
+  `docs/plans/2026-12-02-pi-surgery-integration.md`. pi's work is
+  archived as `.nomo/pi-surgery-backup-2026-12-02.patch` (local, untracked)
 
 ## Product gates status (Track F)
 
