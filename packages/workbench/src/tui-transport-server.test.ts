@@ -2309,6 +2309,175 @@ test("session.model.select rejects unknown sessions with the not-found message",
   );
 });
 
+// --- r44 agent.revoke over the wire --------------------------------------------
+// The revocation mutation mirrors the TS slash handler semantics server-side:
+// session-usage pre-check, already-revoked pre-check, then the real workbench
+// revocation with exactly-once key join semantics.
+
+const revokeOutcome = async (
+  peer: Harness,
+  agentId: string,
+  key: string,
+) => {
+  // Retried keys reuse the same idempotency key by design, so the outcome
+  // must be counted strictly after the intent is sent: reading the stale
+  // acceptance of the first send as the retry's outcome is exactly the
+  // confusion the helper exists to prevent.
+  const outcomesBefore = peer.envelopes.filter(
+    (envelope) =>
+      (envelope.event.type === "intent.accepted" ||
+        envelope.event.type === "intent.rejected") &&
+      envelope.event.idempotencyKey === key,
+  ).length;
+  peer.intent({
+    type: "agent.revoke",
+    agentId,
+    idempotencyKey: key,
+  });
+  await waitFor(
+    () =>
+      peer.envelopes.filter(
+        (envelope) =>
+          (envelope.event.type === "intent.accepted" ||
+            envelope.event.type === "intent.rejected") &&
+          envelope.event.idempotencyKey === key,
+      ).length > outcomesBefore,
+    `the outcome for ${key}`,
+  );
+  const outcomes = peer.envelopes.filter(
+    (envelope) =>
+      (envelope.event.type === "intent.accepted" ||
+        envelope.event.type === "intent.rejected") &&
+      envelope.event.idempotencyKey === key,
+  );
+  const latest = outcomes.at(-1)!;
+  const accepted = latest.event.type === "intent.accepted";
+  const message =
+    latest.event.type === "intent.rejected" ? latest.event.error?.message : undefined;
+  return { accepted, message };
+};
+
+test("agent.revoke applies the revocation and the health surface echoes it", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("revoke seed");
+  });
+  const session = await fixture.app.start("revoke me session", "fixture");
+  await fixture.app.settled();
+  const agent = session.agent;
+  assert.ok(agent, "the fixture session carries an agent identity");
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const outcome = await revokeOutcome(peer, agent!, "revoke-001");
+  assert.equal(outcome.accepted, true, `accepted: ${outcome.message}`);
+  assert.equal(
+    fixture.app.isAgentRevoked(agent!),
+    true,
+    "the agent is really revoked after the mutation",
+  );
+  // The health surface is the success signal exactly like TS: the
+  // republished snapshot carries the agent revocation fail row.
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.health?.checks.some(
+            (check) => check.name === "agent revocation" && check.state === "fail",
+          ) === true,
+      ),
+    "a republished snapshot carrying the revoked-agent fail verdict",
+  );
+  // R30 ordering: the effect crosses before the acceptance.
+  const acceptedIndex = peer.envelopes.findIndex(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === "revoke-001",
+  );
+  const effectIndex = peer.envelopes.findIndex(
+    (envelope) =>
+      envelope.event.type === "snapshot" &&
+      envelope.event.snapshot.health?.checks.some(
+        (check) => check.name === "agent revocation" && check.state === "fail",
+      ) === true,
+  );
+  assert.ok(
+    effectIndex !== -1 && acceptedIndex !== -1 && effectIndex < acceptedIndex,
+    `effect ${effectIndex} precedes acceptance ${acceptedIndex}`,
+  );
+});
+
+test("agent.revoke refuses an already-revoked agent with the TS verbatim message", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("revoke twice seed");
+  });
+  const session = await fixture.app.start("revoke twice session", "fixture");
+  await fixture.app.settled();
+  const agent = session.agent!;
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  await fixture.app.revokeAgent(agent, "tui-operator");
+  const outcome = await revokeOutcome(peer, agent, "revoke-002");
+  assert.equal(outcome.accepted, false);
+  assert.equal(
+    outcome.message,
+    `Agent ${agent} is already revoked locally.`,
+    `TS verbatim already-revoked refusal: ${outcome.message}`,
+  );
+});
+
+test("agent.revoke refuses an agent no session uses with the TS verbatim message", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("no session seed");
+  });
+  await fixture.app.start("some session", "fixture");
+  await fixture.app.settled();
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const outcome = await revokeOutcome(peer, "agent-nobody-uses", "revoke-003");
+  assert.equal(outcome.accepted, false);
+  assert.equal(
+    outcome.message,
+    "No local Workbench session uses that agent identity.",
+    `TS verbatim no-session refusal: ${outcome.message}`,
+  );
+});
+
+test("agent.revoke retries join the completed revocation instead of refusing", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("retry join seed");
+  });
+  const session = await fixture.app.start("retry join session", "fixture");
+  await fixture.app.settled();
+  const agent = session.agent!;
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = await revokeOutcome(peer, agent, "revoke-004");
+  assert.equal(first.accepted, true, `first accepted: ${first.message}`);
+  // The same key joining after completion must be accepted, never hit the
+  // already-revoked refusal its own execution caused.
+  const retry = await revokeOutcome(peer, agent, "revoke-004");
+  assert.equal(retry.accepted, true, "the retried key joins the completion");
+  // A different agent under the same key is reuse across mutations. The
+  // reuse check evaluates before every other pre-check, so the probe needs
+  // no second real agent at all (every fixture session shares the default
+  // identity anyway, and revoked identities cannot start new sessions).
+  const misuse = await revokeOutcome(peer, "a-different-agent-entirely", "revoke-004");
+  assert.equal(misuse.accepted, false);
+  assert.match(
+    misuse.message ?? "",
+    /idempotency key reuse/,
+    `key reuse rejection: ${misuse.message}`,
+  );
+});
+
 // --- r23c session metadata over the wire --------------------------------------
 // Rename/pin/archive/tags ride one intent; project rebinding rejects at the
 // authority boundary even though sessionPatch itself would accept it. The
