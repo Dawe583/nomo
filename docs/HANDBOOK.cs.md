@@ -383,7 +383,11 @@ Konfigurace prostoru: `/policy`, `/tools`, `/models`, `/permissions` (také `/mc
 `/agent-file <cesta.json>`, `/revoke-agent <ID>`.
 
 Poskytovatelé: `/providers`, `/model <přesné-ID>`, `/connect <source-ID>` (také
-`/login`), `/logout`.
+`/login`), `/logout`. `/role` vypíše role modelů, `/role set NÁZEV MODEL-ID`
+přiřadí model roli, `/role remove NÁZEV` jedno přiřazení smaže.
+`/image cesta` vybere lokální PNG, JPEG, GIF nebo WebP k revizi, `/image remove
+[číslo|all]` vybrané obrázky zahodí; soubory se odesílají jen s textovým
+promptem, po revizi a kontrole schopností Workbenche.
 
 Schvalování a obnova: `/approvals`, `/approve [hold-ID] [důvod...]`, `/deny
 [hold-ID] [důvod...]`, `/undo [operation-ID]`, `/rewind`, `/recovery [job-ID]`,

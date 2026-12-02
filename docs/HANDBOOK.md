@@ -476,7 +476,11 @@ Workspace configuration: `/policy`, `/tools`, `/models`, `/permissions` (also
 `/agent <ID>`, `/agent-file <path.json>`, `/revoke-agent <ID>`.
 
 Providers: `/providers`, `/model <exact-ID>`, `/connect <source-ID>` (also
-`/login`), `/logout`.
+`/login`), `/logout`. `/role` lists model roles, `/role set NAME MODEL-ID`
+assigns a model to a role, `/role remove NAME` deletes one assignment.
+`/image path` selects a local PNG, JPEG, GIF or WebP for review, `/image remove
+[number|all]` discards selected images; files are sent only with a text
+prompt, after review and a Workbench capability check.
 
 Approval and recovery: `/approvals`, `/approve [hold-ID] [reason...]`, `/deny
 [hold-ID] [reason...]`, `/undo [operation-ID]`, `/rewind`, `/recovery [job-ID]`,
