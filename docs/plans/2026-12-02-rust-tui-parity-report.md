@@ -31,16 +31,23 @@ waves land; the endgame assessment happens when the queue empties.
 | memory/context/policy+permissions/projects, session.create project+agent | r37 | r37 23/23 |
 | /retry mutation, two-key discipline | r38 | r38 19/19 |
 
-## Waves in flight or queued
+## Waves in flight or queued (updated 2026-12-02 21:40)
 
-- r39 /diff viewer + lazy documents.diff pair (in flight, largest wave)
-- r40 /share export variant
-- r41 client-local batch: todos, expand, sessions browser, status rows,
-  risk badges, usage sparkline, activity strip, run-detail inspector
-- r42 session-scoped model select (small wire wave; picker exists, scope
-  inference verified in workspace-runner.ts)
+- DONE r34-r40: runs, health, tools, memory/context/policy/projects,
+  retry, diff viewer, share export - all pushed.
+- r41 client-local batch: PARTIAL LANDING (commit 7ae6ceaf) - status
+  rows, risk badges, sparkline, activity strip, todos, expand done;
+  sessions browser + run-detail inspector deferred per the brief's
+  partial-delivery clause and re-scoped as wave r45 (in flight).
+- r42 session-scoped model select: SERVER WIRE LANDED (same commit,
+  session.model.select intent + four transport tests); client picker
+  half queued.
 - r43 client cleanup: /find /approve /deny /history /keybindings /theme
-  /pet /vim refusals /learned /harness scores /discover
+  /pet /vim refusals /learned /harness scores /discover /plan - brief
+  complete with verified classification inventory.
+- r44 revoke-agent: reclassified wave candidate by R47 (supersedes the
+  R32 administration-boundary line for this command); brief deepened
+  with verified revocation semantics, queued after r42.
 
 ## TS-only permanently (administration boundary, R27)
 

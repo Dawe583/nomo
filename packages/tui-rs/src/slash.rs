@@ -1035,8 +1035,20 @@ fn duration_text(ms: f64) -> String {
 
 /// Panel rows: header counts, then one row per run newest first exactly as
 /// the wire carries them. Unmeasured progress and duration print as honest
-/// absence wording, never zero.
+/// absence wording, never zero. `selected` marks one run row with the
+/// cursor shape for the r45 inspector interaction (j/k move, Enter
+/// inspects); None renders the pre-r45 unmarked table exactly.
+#[allow(dead_code)] // tests exercise the unmarked table through this wrapper
 pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
+    runs_panel_lines_selected(state, ascii, None)
+}
+
+/// The selection-aware variant the panel keys drive.
+pub fn runs_panel_lines_selected(
+    state: &ClientState,
+    ascii: bool,
+    selected: Option<usize>,
+) -> Vec<String> {
     let mut rows = vec!["RUNS".to_string(), String::new()];
     let Some(panel) = state.runs_panel.as_ref() else {
         rows.push("No runs surface on the wire.".to_string());
@@ -1076,7 +1088,7 @@ pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     // because the table is the reading surface, not the copy surface.
     rows.push("st state             run        model        progr  dur    reconcile".to_string());
     rows.push("-- -----------------  ---------  -----------  -----  -----  ---------".to_string());
-    for row in &panel.rows {
+    for (index, row) in panel.rows.iter().enumerate() {
         let glyph = run_state_glyph(row.state.as_str(), ascii);
         let progress = match row.progress {
             Some(value) if value >= 0.0 && value <= 1.0 => format!("{:>4.0}%", value * 100.0),
@@ -1101,10 +1113,15 @@ pub fn runs_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
             format!("unknown ({})", row.state)
         };
         let short_run: String = row.run_id.chars().take(9).collect();
+        let cursor = if selected == Some(index) { "\u{203a}" } else { " " };
         rows.push(format!(
-            "{}  {:<17.17}  {:<9}  {:<12.12}  {}  {}  {}",
-            glyph, state_text, short_run, row.model, progress, duration, flag
+            "{}{}  {:<17.17}  {:<9}  {:<12.12}  {}  {}  {}",
+            cursor, glyph, state_text, short_run, row.model, progress, duration, flag
         ));
+    }
+    if selected.is_some() {
+        rows.push(String::new());
+        rows.push("j/k select \u{00b7} Enter inspects the run \u{00b7} Esc closes".to_string());
     }
     rows
 }
@@ -2282,4 +2299,1187 @@ pub fn todos_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         rows.push("Read-only: the checklist is what the agent recorded, not operator state.".to_string());
     }
     rows
+}
+
+// ---------------------------------------------------------------------------
+// r45 surface 4: the sessions browser, mirroring the TS browser semantics in
+// workspace.ts (sessionSection :972, sessionRowGlyph :1007,
+// buildSessionBrowser :1206, sessionRowLine :1132, the hint bar :1318 and
+// the chrome :11246-11260) verified against the committed TS 2026-12-02.
+//
+// Wire-scope notes, honest rather than fabricated:
+// - The wire TuiSessionSummary carries no createdAt/updatedAt. TS sorts the
+//   flat list pinned-first then most-recently-updated; the rust client sorts
+//   pinned-first and then preserves the wire order verbatim, because the
+//   only recency truth is server-side. The elapsed fact and the created
+//   timestamp the TS inspector prints derive from those same absent fields:
+//   elapsed never renders, created reads unknown, exactly the words TS
+//   prints for an unparseable timestamp.
+// - parentId DOES ride the wire (protocol.rs WireSession.parent_id), so the
+//   children section and the attention-outranks-parent rule mirror exactly.
+// ---------------------------------------------------------------------------
+
+/// The four sections in the operator's question order, exactly the TS
+/// SESSION_SECTION_ORDER: active, attention, children, archived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionSection {
+    Active,
+    Attention,
+    Children,
+    Archived,
+}
+
+pub const SESSION_SECTION_ORDER: [SessionSection; 4] = [
+    SessionSection::Active,
+    SessionSection::Attention,
+    SessionSection::Children,
+    SessionSection::Archived,
+];
+
+impl SessionSection {
+    pub fn word(self) -> &'static str {
+        match self {
+            SessionSection::Active => "active",
+            SessionSection::Attention => "attention",
+            SessionSection::Children => "children",
+            SessionSection::Archived => "archived",
+        }
+    }
+}
+
+/// A parent link counts exactly like the TS truthiness check: present and
+/// non-empty. An empty-string parentId is falsy in TS and here.
+fn parent_present(parent_id: Option<&str>) -> bool {
+    matches!(parent_id, Some(id) if !id.is_empty())
+}
+
+/// The attention substring set verbatim from TS sessionSection: every test
+/// is a lowercase substring match, so `paus` catches paused/pause and the
+/// hyphenated compounds match with the hyphen.
+const ATTENTION_KEYS: [&str; 9] = [
+    "fail",
+    "error",
+    "queue",
+    "pending",
+    "paus",
+    "block",
+    "await",
+    "rate-limited",
+    "setup-required",
+];
+
+/// The bucket one conversation files under, TS sessionSection exactly:
+/// archived outranks everything, failure and blocked states outrank the
+/// parent link, a running child stays in the working set.
+pub fn session_section(status: &str, archived: bool, parent_id: Option<&str>) -> SessionSection {
+    if archived {
+        return SessionSection::Archived;
+    }
+    let key = status.to_lowercase();
+    if ATTENTION_KEYS.iter().any(|needle| key.contains(needle)) {
+        return SessionSection::Attention;
+    }
+    if key.contains("run") || key.contains("active") {
+        return SessionSection::Active;
+    }
+    if parent_present(parent_id) {
+        return SessionSection::Children;
+    }
+    SessionSection::Active
+}
+
+/// The single-cell row glyph, TS sessionRowGlyph exactly. The children
+/// section marks every row with the spawned-child triangle; the remaining
+/// sections read the status: running/active is the filled dot, failure is
+/// the multiplication sign (U+00D7 deliberately, the heavier ballot glyph
+/// counts two cells under the TS width table), blocked is the half dot and
+/// everything else is the open circle. One cell in every preset, exactly
+/// like TS: the glyph never degrades to ASCII.
+pub fn session_row_glyph(status: &str, section: SessionSection) -> char {
+    if section == SessionSection::Children {
+        return '\u{25b8}'; // ▸
+    }
+    let key = status.to_lowercase();
+    if key.contains("run") || key.contains("active") {
+        return '\u{25cf}'; // ●
+    }
+    if key.contains("fail") || key.contains("error") {
+        return '\u{00d7}'; // ×
+    }
+    if ATTENTION_KEYS[2..].iter().any(|needle| key.contains(needle)) {
+        return '\u{25d0}'; // ◐
+    }
+    '\u{25cb}' // ○
+}
+
+/// The model id without its provider prefix, capped at 18 characters
+/// exactly like TS sessionModelLabel.
+pub fn session_model_label(model: &str) -> String {
+    let clean: String = model
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if clean.is_empty() {
+        return String::new();
+    }
+    let short = match clean.rfind('/') {
+        Some(at) => &clean[at + 1..],
+        None => clean.as_str(),
+    };
+    short.chars().take(18).collect()
+}
+
+/// The token count compacted for a row exactly like TS sessionTokenLabel:
+/// raw below a thousand, one decimal (trailing .0 stripped) below ten
+/// thousand, rounded thousands below a million, one-decimal millions
+/// above. The wire always carries a count so zero prints as 0; absent and
+/// zero are never conflated because absence is impossible on this wire.
+pub fn session_token_label(tokens: u64) -> String {
+    if tokens < 1000 {
+        return format!("{tokens}");
+    }
+    if tokens < 1_000_000 {
+        let thousands = tokens as f64 / 1000.0;
+        if thousands < 10.0 {
+            let fixed = format!("{:.1}", thousands);
+            return format!("{}k", fixed.strip_suffix(".0").unwrap_or(&fixed));
+        }
+        return format!("{}k", thousands.round() as u64);
+    }
+    let millions = tokens as f64 / 1_000_000.0;
+    let fixed = format!("{:.1}", millions);
+    format!("{}M", fixed.strip_suffix(".0").unwrap_or(&fixed))
+}
+
+/// The one-cell fact icons, mirroring TS sessionRowIcons: the unicode
+/// preset uses the TS icon glyphs (every one a single cell, so none fall
+/// back), the ascii preset uses the TS fallbacks verbatim.
+pub struct SessionRowIcons {
+    pub model: &'static str,
+    pub tokens: &'static str,
+    pub children: &'static str,
+    pub created: &'static str,
+}
+
+pub fn session_row_icons(ascii: bool) -> SessionRowIcons {
+    if ascii {
+        SessionRowIcons {
+            model: "m",
+            tokens: "#",
+            children: "a",
+            created: "s",
+        }
+    } else {
+        // TS unicode preset verbatim (theme-config.ts): model ◐, tokens #,
+        // children borrows the agent icon ◆, created borrows the session
+        // icon ◷. Each is one cell, so the TS one-cell guard never fires.
+        SessionRowIcons {
+            model: "\u{25d0}",
+            tokens: "#",
+            children: "\u{25c6}",
+            created: "\u{25f7}",
+        }
+    }
+}
+
+/// One conversation as the browser model keeps it, mirroring the TS
+/// SessionBrowserEntry minus the elapsed fact (the wire carries no
+/// timestamps, so elapsed is impossible, never zero).
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // section rides for tests and future render facts
+pub struct BrowserEntry {
+    pub id: String,
+    pub section: SessionSection,
+    pub status: String,
+    pub title: String,
+    pub glyph: char,
+    pub model: String,
+    pub tokens: String,
+    pub children: usize,
+}
+
+/// One flattened browser row: a section heading or a conversation leaf,
+/// exactly the TS tree's two node shapes.
+#[derive(Clone, Debug)]
+pub enum BrowserRow {
+    Section {
+        id: SessionSection,
+        count: usize,
+    },
+    Entry(BrowserEntry),
+}
+
+/// The filter haystack one session composes, approximating the TS
+/// label-plus-lines text with the fields the wire actually carries:
+/// status, title-or-id, id, model, provider, workspace and the pinned and
+/// archived words when set. Case-insensitive substring matching happens at
+/// the caller exactly like TS.
+fn filter_haystack(session: &crate::protocol::WireSession, title: &str) -> String {
+    format!(
+        "{} {} {} {} {} {}{}",
+        session.status.to_lowercase(),
+        title.to_lowercase(),
+        session.id.to_lowercase(),
+        session.model.to_lowercase(),
+        session.provider.as_deref().unwrap_or("").to_lowercase(),
+        session.workspace.to_lowercase(),
+        if session.pinned == Some(true) {
+            " pinned"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Build the browser grouping: pinned first inside every section (stable,
+/// preserving the wire order within each pinned group), the wire order
+/// verbatim otherwise because the wire carries no per-session timestamps
+/// and inventing a recency order would be a fabricated measurement. Only
+/// non-empty sections survive, exactly like TS. Child counts come from the
+/// unfiltered list exactly like TS childCounts (a filtered-out child still
+/// counts as a child).
+pub fn browser_model(
+    state: &ClientState,
+    filter: &str,
+) -> Vec<(SessionSection, Vec<BrowserEntry>)> {
+    let mut child_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for session in &state.sessions {
+        if parent_present(session.parent_id.as_deref()) {
+            let parent = session.parent_id.as_deref().unwrap_or("");
+            *child_counts.entry(parent).or_insert(0) += 1;
+        }
+    }
+    // The sort is stable: pinned conversations lead, the wire order
+    // survives untouched inside both groups. The TS comparator's recency
+    // key has no wire source; the wire order is the server's own order,
+    // the only honest sequence the client holds.
+    let mut ordered: Vec<&crate::protocol::WireSession> = state.sessions.iter().collect();
+    ordered.sort_by_key(|session| if session.pinned == Some(true) { 0 } else { 1 });
+    let needle = filter.to_lowercase();
+    let mut sections: Vec<(SessionSection, Vec<BrowserEntry>)> = Vec::new();
+    for section_id in SESSION_SECTION_ORDER {
+        let mut entries: Vec<BrowserEntry> = Vec::new();
+        for session in &ordered {
+            let section = session_section(
+                &session.status,
+                session.archived == Some(true),
+                session.parent_id.as_deref(),
+            );
+            if section != section_id {
+                continue;
+            }
+            let title = state.session_label(&session.id).to_string();
+            if !needle.is_empty()
+                && !filter_haystack(session, &title).contains(needle.as_str())
+            {
+                continue;
+            }
+            entries.push(BrowserEntry {
+                id: session.id.clone(),
+                section,
+                status: if session.status.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    session.status.clone()
+                },
+                title,
+                glyph: session_row_glyph(&session.status, section),
+                model: session_model_label(&session.model),
+                tokens: session_token_label(session.run_token_count),
+                children: child_counts.get(session.id.as_str()).copied().unwrap_or(0),
+            });
+        }
+        if !entries.is_empty() {
+            sections.push((section_id, entries));
+        }
+    }
+    sections
+}
+
+/// Flatten the model into visible rows under the expansion state, exactly
+/// the TS flattenTree shape: a collapsed section contributes only its
+/// heading, an expanded one contributes the heading then its rows.
+pub fn flatten_browser(
+    model: &[(SessionSection, Vec<BrowserEntry>)],
+    collapsed: &std::collections::HashSet<String>,
+) -> Vec<BrowserRow> {
+    let mut rows = Vec::new();
+    for (section, entries) in model {
+        rows.push(BrowserRow::Section {
+            id: *section,
+            count: entries.len(),
+        });
+        let key = format!("section:{}", section.word());
+        if collapsed.contains(&key) {
+            continue;
+        }
+        for entry in entries {
+            rows.push(BrowserRow::Entry(entry.clone()));
+        }
+    }
+    rows
+}
+
+/// One browser row line, TS sessionRowLine exactly: glyph, title, then the
+/// facts that still fit joined by middle dots, child count dropping first,
+/// then tokens, then the model. The title never drops in the first pass;
+/// the second pass truncates it once eight cells of room remain.
+pub fn browser_row_line(
+    entry: &BrowserEntry,
+    width: usize,
+    ascii: bool,
+    symbols: &crate::render::Symbols,
+) -> String {
+    let icons = session_row_icons(ascii);
+    let cells = width.max(1);
+    let head = format!("{} ", entry.glyph);
+    let mut facts: Vec<String> = Vec::new();
+    if !entry.model.is_empty() {
+        facts.push(format!("{} {}", icons.model, entry.model));
+    }
+    if !entry.tokens.is_empty() {
+        facts.push(format!("{} {}", icons.tokens, entry.tokens));
+    }
+    if entry.children > 0 {
+        facts.push(format!("{} {}", icons.children, entry.children));
+    }
+    let title_width = crate::render::visible_len(&entry.title);
+    let head_width = crate::render::visible_len(&head);
+    // First pass: the whole title stays while facts drop from the tail.
+    for keep in (0..=facts.len()).rev() {
+        let tail = if keep == 0 {
+            String::new()
+        } else {
+            format!(" · {}", facts[..keep].join(" · "))
+        };
+        let room = cells as isize - head_width as isize - crate::render::visible_len(&tail) as isize;
+        if room >= title_width as isize {
+            return format!("{}{}{}", head, entry.title, tail);
+        }
+    }
+    // Second pass: shorten the title until a readable fragment fits.
+    for keep in (0..=facts.len()).rev() {
+        let tail = if keep == 0 {
+            String::new()
+        } else {
+            format!(" · {}", facts[..keep].join(" · "))
+        };
+        let room = cells as isize - head_width as isize - crate::render::visible_len(&tail) as isize;
+        if room >= 8 {
+            return format!(
+                "{}{}{}",
+                head,
+                crate::render::fit(&entry.title, room.max(0) as usize, symbols),
+                tail
+            );
+        }
+    }
+    crate::render::fit(&format!("{}{}", head, entry.title), cells, symbols)
+}
+
+/// The chevron in front of a section heading, TS sessionSectionChevron
+/// exactly: the ascii preset degrades to the plain pair.
+pub fn session_section_chevron(expanded: bool, ascii: bool) -> &'static str {
+    if ascii {
+        if expanded {
+            "v"
+        } else {
+            ">"
+        }
+    } else if expanded {
+        "\u{25be}" // ▾
+    } else {
+        "\u{25b8}" // ▸
+    }
+}
+
+/// The one-line key bar, TS sessionBrowserHint exactly: the variants drop
+/// from the tail so a narrow frame still reads a whole phrase. The ascii
+/// preset prints ^v because it has no arrow shapes; Enter stays spelled in
+/// both presets.
+pub fn session_browser_hint(width: usize, ascii: bool) -> String {
+    let cells = width.max(1);
+    let arrows = if ascii { "^v" } else { "\u{2191}\u{2193}" };
+    let variants = [
+        format!("{arrows} move · Enter inspect · g group · esc chat"),
+        format!("{arrows} move · Enter inspect · g group · esc"),
+        format!("{arrows} move · Enter inspect · esc chat"),
+        format!("{arrows} move · Enter inspect"),
+        format!("{arrows} Enter inspect"),
+        format!("{arrows} Enter"),
+    ];
+    for line in &variants {
+        if crate::render::visible_len(line) <= cells {
+            return line.clone();
+        }
+    }
+    // The shortest variant always fits the minimum overlay width; a
+    // narrower frame truncates rather than panicking.
+    let last = variants[variants.len() - 1].clone();
+    last.chars().take(cells).collect()
+}
+
+/// The browser's mutable panel state: expansion is inverted storage (the
+/// TS initial state expands ONLY the first section, so the set records
+/// collapses against an expanded default), the cursor indexes the visible
+/// flattened rows, and `inspecting` is the narrow-layout detail contract
+/// exactly like TS: first Enter on a conversation shows its inspector,
+/// second Enter opens it in Chat.
+pub struct SessionBrowser {
+    pub cursor: usize,
+    pub collapsed: std::collections::HashSet<String>,
+    pub filter: String,
+    pub inspecting: Option<String>,
+}
+
+impl SessionBrowser {
+    /// The first frame mirrors initialSessionBrowserState exactly: the
+    /// first section open (collapse-inverted storage means everything
+    /// starts open; sections beyond the first collapse here), the cursor
+    /// on the first conversation rather than the heading above it.
+    pub fn new(state: &ClientState) -> Self {
+        let model = browser_model(state, "");
+        let mut collapsed = std::collections::HashSet::new();
+        for (section, _) in model.iter().skip(1) {
+            collapsed.insert(format!("section:{}", section.word()));
+        }
+        let cursor = if model
+            .first()
+            .map(|(_, entries)| !entries.is_empty())
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
+        SessionBrowser {
+            cursor,
+            collapsed,
+            filter: String::new(),
+            inspecting: None,
+        }
+    }
+
+    pub fn rows(&self, state: &ClientState) -> Vec<BrowserRow> {
+        let model = browser_model(state, &self.filter);
+        flatten_browser(&model, &self.collapsed)
+    }
+
+    /// Cursor movement clamps, never wraps, exactly like the TS tree.
+    pub fn move_cursor(&mut self, delta: isize, state: &ClientState) {
+        let rows = self.rows(state);
+        if rows.is_empty() {
+            self.cursor = 0;
+            return;
+        }
+        let last = rows.len() - 1;
+        let next = self.cursor as isize + delta;
+        self.cursor = next.clamp(0, last as isize) as usize;
+    }
+
+    pub fn clamp_cursor(&mut self, state: &ClientState) {
+        let rows = self.rows(state);
+        if rows.is_empty() {
+            self.cursor = 0;
+        } else if self.cursor >= rows.len() {
+            self.cursor = rows.len() - 1;
+        }
+    }
+
+    /// The section heading row indexes, for the [ / ] section jumps.
+    fn section_positions(&self, state: &ClientState) -> Vec<usize> {
+        self.rows(state)
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| match row {
+                BrowserRow::Section { .. } => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// [ / ] jump to the previous/next section heading, wrapping, and
+    /// expand the landing section exactly like TS cycleSessionGroup.
+    pub fn cycle_section(&mut self, direction: isize, state: &ClientState) {
+        let positions = self.section_positions(state);
+        if positions.is_empty() {
+            return;
+        }
+        let current = positions
+            .iter()
+            .position(|index| *index >= self.cursor)
+            .unwrap_or(0);
+        let next = if direction < 0 {
+            if current == 0 {
+                positions.len() - 1
+            } else {
+                current - 1
+            }
+        } else {
+            (current + 1) % positions.len()
+        };
+        self.cursor = positions[next];
+        if let Some(BrowserRow::Section { id, .. }) = self.rows(state).get(self.cursor) {
+            self.collapsed.remove(&format!("section:{}", id.word()));
+        }
+        self.inspecting = None;
+    }
+}
+
+/// The recent-events lines of the conversation inspector, TS
+/// sessionEventLine exactly: clock minutes or unknown, tool rows name the
+/// tool from the payload with started/completed by event type, the kind
+/// fallbacks spell the words TS spells.
+fn browser_event_line(row: &crate::state::TranscriptRow) -> String {
+    let clock = crate::render::parse_iso_ms(&row.at)
+        .map(|_| {
+            // HH:MM slice exactly like TS slice(11, 16): the wire timestamp
+            // shape is fixed-width ISO, positions 11..16 are HH:MM.
+            row.at.get(11..16).unwrap_or("unknown").to_string()
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    if row.kind == "tool" {
+        let tool = row
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("tool"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("tool");
+        let word = if row.wire_type == "tool.started" {
+            "started"
+        } else {
+            "completed"
+        };
+        return format!("{clock} · {tool} {word}");
+    }
+    match row.kind.as_str() {
+        "error" => format!("{clock} · run error"),
+        "user" => format!("{clock} · prompt submitted"),
+        "assistant" => format!("{clock} · agent response"),
+        other => {
+            let label = if row.wire_type.is_empty() {
+                other
+            } else {
+                row.wire_type.as_str()
+            };
+            format!("{clock} · {label}")
+        }
+    }
+}
+
+/// The conversation inspector for the browser's narrow layout, mirroring
+/// the TS sessionInspectorSpec fields the wire can honestly carry. The
+/// created timestamp reads unknown because the wire summary never carries
+/// it (exactly the TS word for an unparseable timestamp); elapsed is
+/// absent for the same reason, phrased like TS phrases a missing
+/// measurement. Recent events exist only for the active session in this
+/// client (the transcript is session-scoped) and only inside the retained
+/// window; every other session says so in words instead of implying an
+/// empty history.
+pub fn session_inspector_lines(state: &ClientState, session_id: &str, ascii: bool) -> Vec<String> {
+    let icons = session_row_icons(ascii);
+    let Some(session) = state.sessions.iter().find(|row| row.id == session_id) else {
+        return vec!["session no longer in the wire list".to_string()];
+    };
+    let title = state.session_label(&session.id).to_string();
+    let section = session_section(
+        &session.status,
+        session.archived == Some(true),
+        session.parent_id.as_deref(),
+    );
+    let glyph = session_row_glyph(&session.status, section);
+    let mut rows = vec![title, session.id.clone(), String::new()];
+    rows.push("conversation".to_string());
+    rows.push(format!("{glyph} status       {}", session.status));
+    rows.push(format!(
+        "{} model        {}",
+        icons.model,
+        if session.model.is_empty() {
+            "not set"
+        } else {
+            session.model.as_str()
+        }
+    ));
+    rows.push(format!(
+        "{} created      unknown",
+        icons.created
+    ));
+    rows.push(format!(
+        "{} tokens       {} run tokens",
+        icons.tokens, session.run_token_count
+    ));
+    if parent_present(session.parent_id.as_deref()) {
+        // TS borrows the network icon for the parent fact; it is one cell
+        // in the unicode preset and falls back to n in ascii.
+        let parent_icon = if ascii { "n" } else { "\u{2194}" };
+        let parent = session.parent_id.as_deref().unwrap_or("");
+        rows.push(format!("{parent_icon} parent       {parent}"));
+    }
+    let children = state
+        .sessions
+        .iter()
+        .filter(|candidate| candidate.parent_id.as_deref() == Some(session.id.as_str()))
+        .count();
+    if children > 0 {
+        rows.push(format!("{} children     {children} spawned", icons.children));
+    }
+    rows.push(String::new());
+    rows.push("recent events".to_string());
+    if state.session_id == session.id && !state.transcript.is_empty() {
+        let events: Vec<String> = state
+            .transcript
+            .iter()
+            .filter(|row| row.kind != "usage")
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(browser_event_line)
+            .collect();
+        if events.is_empty() {
+            rows.push("No retained events.".to_string());
+        } else {
+            rows.extend(events);
+        }
+    } else if state.session_id == session.id {
+        rows.push("No retained events.".to_string());
+    } else {
+        rows.push(
+            "Events for other conversations are not in the client transcript window.".to_string(),
+        );
+    }
+    rows.push(String::new());
+    rows.push("Enter opens this conversation in Chat.".to_string());
+    rows
+}
+
+/// The whole browser panel content: summary, windowed rows with the cursor
+/// marker, and the hint bar, mirroring the TS chrome. The window keeps the
+/// cursor visible exactly like TS (start = cursor - area + 1 once the
+/// cursor passes the area). When the inspector is open it replaces the
+/// list, the narrow-layout TS contract.
+pub fn browser_panel_lines(
+    state: &ClientState,
+    browser: &SessionBrowser,
+    width: usize,
+    area: usize,
+    ascii: bool,
+    symbols: &crate::render::Symbols,
+) -> Vec<String> {
+    let model = browser_model(state, &browser.filter);
+    let flat = flatten_browser(&model, &browser.collapsed);
+    let running = model
+        .iter()
+        .filter(|(section, _)| *section == SessionSection::Active)
+        .flat_map(|(_, entries)| entries.iter())
+        .filter(|entry| {
+            let key = entry.status.to_lowercase();
+            key.contains("run") || key.contains("active")
+        })
+        .count();
+    let attention = model
+        .iter()
+        .filter(|(section, _)| *section == SessionSection::Attention)
+        .map(|(_, entries)| entries.len())
+        .sum::<usize>();
+    let shown: usize = model.iter().map(|(_, entries)| entries.len()).sum();
+    let summary = if shown == 0 {
+        "SESSIONS · 0 conversations".to_string()
+    } else {
+        format!(
+            "SESSIONS · {} {} · {} running · {} attention",
+            shown,
+            if shown == 1 { "conversation" } else { "conversations" },
+            running,
+            attention
+        )
+    };
+    let mut rows = vec![summary];
+    if shown == 0 {
+        if !browser.filter.is_empty() {
+            rows.push(format!("No matches for {}.", browser.filter));
+            rows.push("Backspace edits the filter. Esc clears it.".to_string());
+        } else {
+            rows.push("No sessions yet. /new starts one.".to_string());
+        }
+        return rows;
+    }
+    if let Some(inspecting) = browser.inspecting.as_deref() {
+        rows.push(String::new());
+        rows.extend(session_inspector_lines(state, inspecting, ascii));
+        return rows;
+    }
+    let area = area.max(1);
+    let cursor = browser.cursor.min(flat.len().saturating_sub(1));
+    let start = if cursor < area {
+        0
+    } else {
+        (cursor + 1).saturating_sub(area).min(flat.len().saturating_sub(1))
+    };
+    let end = (start + area).min(flat.len());
+    let row_width = width.saturating_sub(2).max(1);
+    for (index, row) in flat.iter().enumerate().take(end).skip(start) {
+        // TS exactly: › marks the cursor, ▸ marks a spawned child, the two
+        // shapes never share a meaning on one row.
+        let marker = if index == cursor { "\u{203a} " } else { "  " };
+        match row {
+            BrowserRow::Section { id, count } => {
+                let key = format!("section:{}", id.word());
+                let expanded = !browser.collapsed.contains(&key);
+                rows.push(format!(
+                    "{}{} {} ({count})",
+                    marker,
+                    session_section_chevron(expanded, ascii),
+                    id.word()
+                ));
+            }
+            BrowserRow::Entry(entry) => {
+                rows.push(format!(
+                    "{}{}",
+                    marker,
+                    browser_row_line(entry, row_width, ascii, symbols)
+                ));
+            }
+        }
+    }
+    rows.push(session_browser_hint(width, ascii));
+    rows
+}
+
+// ---------------------------------------------------------------------------
+// r45 surface 5: the run-detail inspector timeline, mirroring TS
+// run-timeline.ts buildTimeline/renderTimeline exactly (verified against
+// the committed TS 2026-12-02). The wire-scope limit is stated in words:
+// the client transcript covers the ACTIVE session's retained window only,
+// so a run of another session, or one whose events paged out, has no event
+// data here and the inspector says so instead of drawing an empty timeline.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // thinking/verifying/settling exist for the full TS phase union even though the mirrored event mapping never constructs them (the TS inspector mapping never carries a status key either)
+pub enum RunPhase {
+    Queued,
+    Starting,
+    Thinking,
+    Tool,
+    Writing,
+    Verifying,
+    Settling,
+    Done,
+    Failed,
+    Unknown,
+}
+
+impl RunPhase {
+    /// The word is the signal, exactly TS phaseLabel.
+    pub fn label(self) -> &'static str {
+        match self {
+            RunPhase::Queued => "queued",
+            RunPhase::Starting => "starting",
+            RunPhase::Thinking => "thinking",
+            RunPhase::Tool => "tool",
+            RunPhase::Writing => "writing",
+            RunPhase::Verifying => "verifying",
+            RunPhase::Settling => "settling",
+            RunPhase::Done => "done",
+            RunPhase::Failed => "failed",
+            RunPhase::Unknown => "unknown",
+        }
+    }
+
+    /// ASCII in every preset, exactly the TS PHASE_ICONS table.
+    pub fn icon(self) -> char {
+        match self {
+            RunPhase::Queued => '+',
+            RunPhase::Starting => '>',
+            RunPhase::Thinking => '~',
+            RunPhase::Tool => '*',
+            RunPhase::Writing => '=',
+            RunPhase::Verifying => 'v',
+            RunPhase::Settling => '-',
+            RunPhase::Done => 'o',
+            RunPhase::Failed => 'x',
+            RunPhase::Unknown => '?',
+        }
+    }
+}
+
+/// TS eventPhase exactly, as the TS inspector actually invokes it: the
+/// mapped event objects carry no `status` key, so a run.status event
+/// always resolves unknown. Null (no step) only when the type itself is
+/// empty, exactly like the TS drop.
+fn event_phase(wire_type: &str) -> Option<RunPhase> {
+    if wire_type.is_empty() {
+        return None;
+    }
+    Some(match wire_type {
+        "tool.started" => RunPhase::Tool,
+        "message.delta" => RunPhase::Writing,
+        "run.queued" => RunPhase::Queued,
+        "run.started" | "run.starting" => RunPhase::Starting,
+        "run.completed" | "run.done" | "run.finished" => RunPhase::Done,
+        "run.failed" | "run.error" => RunPhase::Failed,
+        // run.status reads event.status in TS, but the inspector's mapped
+        // objects never carry that key, so the lookup is undefined and the
+        // phase is unknown. Mirrored, not fixed: parity over improvement.
+        "run.status" => RunPhase::Unknown,
+        _ => RunPhase::Unknown,
+    })
+}
+
+/// The strict ISO round-trip of TS eventTimestamp: the string timestamp is
+/// accepted only when it is already the exact canonical form
+/// `YYYY-MM-DDTHH:MM:SS.sssZ` that Date.toISOString produces. Anything
+/// else (missing milliseconds, a numeric offset, a date-only stamp) is not
+/// a measurement and yields no timestamp, exactly like TS.
+fn strict_iso_ms(at: &str) -> Option<i64> {
+    let bytes = at.as_bytes();
+    if bytes.len() != 24 {
+        return None;
+    }
+    let shape_ok = bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'.'
+        && bytes[23] == b'Z'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit());
+    if !shape_ok {
+        return None;
+    }
+    crate::render::parse_iso_ms(at)
+}
+
+#[derive(Clone, Debug)]
+pub struct TimelineStep {
+    pub phase: RunPhase,
+    /// Milliseconds to the next step's timestamp; absent when either
+    /// neighbour is unstamped, never zero, exactly like TS.
+    pub ms: Option<i64>,
+    pub detail: Option<String>,
+}
+
+pub struct TimelineState {
+    pub steps: Vec<TimelineStep>,
+    pub current: usize,
+}
+
+/// TS buildTimeline exactly: events without a type drop, unrecognized
+/// types become unknown rather than a guess, an empty input yields zero
+/// steps rather than a fabricated one. The detail reads the payload keys
+/// in the TS priority order detail, tool, name; a step's duration measures
+/// to the NEXT step's timestamp, so the last step never carries one.
+pub fn build_timeline(rows: &[&crate::state::TranscriptRow]) -> TimelineState {
+    let mut steps: Vec<TimelineStep> = Vec::new();
+    let mut stamps: Vec<Option<i64>> = Vec::new();
+    for row in rows {
+        // TS maps type = event.type ?? event.kind before building: the wire
+        // type wins, the kind is the fallback.
+        let wire_type = if row.wire_type.is_empty() {
+            row.kind.as_str()
+        } else {
+            row.wire_type.as_str()
+        };
+        let Some(phase) = event_phase(wire_type) else {
+            continue;
+        };
+        let detail = ["detail", "tool", "name"]
+            .iter()
+            .filter_map(|key| {
+                row.payload
+                    .as_ref()
+                    .and_then(|payload| payload.get(*key))
+                    .and_then(|value| value.as_str())
+            })
+            .find(|value| !value.is_empty())
+            .map(|value| value.to_string());
+        steps.push(TimelineStep {
+            phase,
+            ms: None,
+            detail,
+        });
+        stamps.push(strict_iso_ms(&row.at));
+    }
+    let mut timed: Vec<TimelineStep> = Vec::with_capacity(steps.len());
+    for (index, mut step) in steps.into_iter().enumerate() {
+        if let (Some(start), Some(end)) = (stamps.get(index), stamps.get(index + 1)) {
+            if let (Some(start), Some(end)) = (start, end) {
+                if end >= start {
+                    step.ms = Some(end - start);
+                }
+            }
+        }
+        timed.push(step);
+    }
+    let current = timed.len().saturating_sub(1);
+    TimelineState {
+        steps: timed,
+        current,
+    }
+}
+
+/// TS formatDuration exactly: undefined is named, never blanked; under a
+/// second whole milliseconds, under a minute one-decimal seconds, above
+/// that minutes and rounded seconds.
+pub fn timeline_duration(ms: Option<i64>) -> String {
+    let Some(ms) = ms else {
+        return "time unknown".to_string();
+    };
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    if ms < 60_000 {
+        return format!("{:.1}s", ms as f64 / 1000.0);
+    }
+    let minutes = ms / 60_000;
+    let seconds = ((ms - minutes * 60_000) as f64 / 1000.0).round() as i64;
+    format!("{minutes}m {seconds}s")
+}
+
+/// The static bar of TS animatedBar under reduced motion: the lit fraction
+/// is round(value/max * width) cells, lit columns alternate █ and ▓ on
+/// even/odd positions exactly like the TS no-motion fallback, unlit cells
+/// are ░. Unicode in every preset exactly like TS (the blocks are not in
+/// the two-cell dingbat range).
+fn timeline_bar(value: i64, max: i64, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let safe_max = max.max(1);
+    let lit_cells = ((value as f64 / safe_max as f64) * width as f64).round() as usize;
+    let lit_cells = lit_cells.min(width);
+    let mut bar = String::new();
+    for column in 0..width {
+        if column >= lit_cells {
+            bar.push('\u{2591}'); // ░
+        } else if column % 2 == 0 {
+            bar.push('\u{2588}'); // █
+        } else {
+            bar.push('\u{2593}'); // ▓
+        }
+    }
+    bar
+}
+
+/// TS renderTimeline exactly under a static motion context: row zero is
+/// the stepper ([done] <▸ current> future), then one row per step with the
+/// icon, the word, the measured or honestly-unknown duration, the bar in
+/// whatever width remains, the detail and the slowest mark. The output
+/// caps at `height` rows; a zero-step state is the single row "no steps".
+pub fn render_timeline(state: &TimelineState, width: usize, height: usize) -> Vec<String> {
+    let cells = width.max(1);
+    if height == 0 {
+        return Vec::new();
+    }
+    if state.steps.is_empty() {
+        return vec!["no steps".to_string()];
+    }
+    let current = state.current.min(state.steps.len() - 1);
+    let mut stepper_parts: Vec<String> = Vec::new();
+    for (index, step) in state.steps.iter().enumerate() {
+        let label = step.phase.label();
+        if index < current {
+            stepper_parts.push(format!("[{label}]"));
+        } else if index == current {
+            stepper_parts.push(format!("<\u{25b8} {label}>"));
+        } else {
+            stepper_parts.push(format!("  {label}  "));
+        }
+    }
+    let stepper_row: String = {
+        let joined = stepper_parts.join(" ");
+        joined.chars().take(cells).collect()
+    };
+    let mut slowest: Option<usize> = None;
+    let mut top: i64 = -1;
+    for (index, step) in state.steps.iter().enumerate() {
+        if let Some(ms) = step.ms {
+            if ms > top {
+                top = ms;
+                slowest = Some(index);
+            }
+        }
+    }
+    let max_ms = if top > 0 { top } else { 1 };
+    let mut out = vec![stepper_row];
+    for (index, step) in state.steps.iter().enumerate() {
+        let glyph = step.phase.icon();
+        let label = step.phase.label();
+        let duration = timeline_duration(step.ms);
+        let detail = step.detail.clone().unwrap_or_default();
+        let mark = if slowest == Some(index) { " slowest" } else { "" };
+        let head = format!("{glyph} {label} {duration}");
+        let tail = format!(
+            "{}{}",
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" {detail}")
+            },
+            mark
+        );
+        let head_width = crate::render::visible_len(&head);
+        let tail_width = crate::render::visible_len(&tail);
+        let bar_width = (cells as isize - head_width as isize - tail_width as isize - 1).max(0) as usize;
+        let bar = timeline_bar(step.ms.unwrap_or(0), max_ms, bar_width);
+        let line = format!(
+            "{glyph} {label} {duration}{}{}",
+            if bar.is_empty() {
+                String::new()
+            } else {
+                format!(" {bar}")
+            },
+            tail
+        );
+        out.push(line.chars().take(cells).collect());
+    }
+    out.truncate(height);
+    out
+}
+
+/// The run-detail inspector lines, mirroring the TS openSelected runs
+/// branch fields the wire honestly carries. progress is the percentage or
+/// the TS not-reported word; duration the decisecond or time unknown;
+/// reported tokens is always the honest absence because the wire usage
+/// records carry no runId and per-run attribution is impossible. The
+/// RECORDED ACTIVITY timeline renders only when the client transcript
+/// holds events tagged with this run; every other case states the
+/// wire-scope limit in words rather than implying an empty run.
+pub fn run_inspector_lines(
+    state: &ClientState,
+    run: &crate::protocol::WireRunRow,
+    width: usize,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    rows.push(format!("RUN {}", run.state.to_uppercase()));
+    rows.push(run.run_id.clone());
+    rows.push("run".to_string());
+    rows.push(format!("state            {}", run.state));
+    rows.push(format!("provider status  {}", run.status));
+    rows.push(format!("model            {}", run.model));
+    rows.push(format!(
+        "provider         {}",
+        run.provider.as_deref().unwrap_or("not reported")
+    ));
+    rows.push(format!("run id           {}", run.run_id));
+    rows.push("execution".to_string());
+    let progress = match run.progress {
+        Some(value) if value >= 0.0 && value <= 1.0 => format!("{:.0}%", value * 100.0),
+        _ => "not reported".to_string(),
+    };
+    rows.push(format!("progress         {progress}"));
+    rows.push(format!("tool steps       {}", run.steps));
+    let duration = match run.duration_ms {
+        Some(ms) if ms >= 0.0 => format!("{:.1}s", (ms / 100.0).round() / 10.0),
+        _ => "time unknown".to_string(),
+    };
+    rows.push(format!("duration         {duration}"));
+    rows.push(format!(
+        "started          {}",
+        session_timestamp_word(&run.created_at)
+    ));
+    rows.push(format!(
+        "updated          {}",
+        run.updated_at
+            .as_deref()
+            .map(session_timestamp_word)
+            .unwrap_or_else(|| "unknown".to_string())
+    ));
+    // The client transcript is the active session's retained window; a run
+    // of this session whose events survive inside it can be detailed,
+    // everything else states the limit. run_id exact tagging only: the
+    // wire carries no legacy flag, so the TS legacy claim on untagged
+    // events has no honest client-side equivalent.
+    let events: Vec<&crate::state::TranscriptRow> = state
+        .transcript
+        .iter()
+        .filter(|row| row.run_id.as_deref() == Some(run.run_id.as_str()))
+        .collect();
+    rows.push(format!("events           {}", events.len()));
+    rows.push("conversation".to_string());
+    rows.push(format!("id               {}", run.session_id));
+    if let Some(session) = state
+        .sessions
+        .iter()
+        .find(|candidate| candidate.id == run.session_id)
+    {
+        rows.push(format!(
+            "title            {}",
+            state.session_label(&session.id).to_string()
+        ));
+        rows.push(format!("workspace        {}", session.workspace));
+    } else {
+        rows.push("title            not in the wire session list".to_string());
+    }
+    rows.push("usage and recovery".to_string());
+    rows.push("reported tokens  not reported".to_string());
+    rows.push(format!(
+        "reconciliation   {}",
+        if run.reconcile_required {
+            "required"
+        } else {
+            "not required by current state"
+        }
+    ));
+    rows.push(format!("resume           /resume {}", run.session_id));
+    rows.push("\u{25b6} RECORDED ACTIVITY".to_string());
+    if events.is_empty() {
+        let absence = if run.session_id != state.session_id {
+            "No recorded events for this run in the client: the transcript window covers the active conversation only."
+        } else {
+            "No events tagged with this run survived in the retained transcript window."
+        };
+        // The overlay fits content rather than wrapping it: prose rows
+        // split at natural word boundaries here so the honesty sentence
+        // never truncates mid-word inside the 72-cell panel.
+        if crate::render::visible_len(absence) > width.max(1) {
+            for line in split_prose(absence) {
+                rows.push(line);
+            }
+        } else {
+            rows.push(absence.to_string());
+        }
+    } else {
+        let timeline = build_timeline(&events);
+        rows.extend(render_timeline(&timeline, width.max(1), 10));
+    }
+    let footer =
+        "Only recorded run metadata is shown; code and tool output remain in the Chat activity stream.";
+    if footer.len() > width.max(1) {
+        for line in split_prose(footer) {
+            rows.push(line);
+        }
+    } else {
+        rows.push(footer.to_string());
+    }
+    rows
+}
+
+/// Split a prose sentence at the middle word boundary so neither half
+/// truncates inside the panel. Deterministic, never a measured fact.
+fn split_prose(sentence: &str) -> Vec<String> {
+    let words: Vec<&str> = sentence.split(' ').collect();
+    if words.len() < 2 {
+        return vec![sentence.to_string()];
+    }
+    let half = words.len() / 2;
+    vec![
+        words[..half].join(" "),
+        words[half..].join(" "),
+    ]
+}
+
+/// TS sessionTimestamp exactly: the ISO minute precision plus the UTC
+/// word, unknown when the wire value does not parse.
+fn session_timestamp_word(value: &str) -> String {
+    match crate::render::parse_iso_ms(value) {
+        Some(_) => format!("{} UTC", value.get(..16).unwrap_or(value).replace('T', " ")),
+        None => "unknown".to_string(),
+    }
 }

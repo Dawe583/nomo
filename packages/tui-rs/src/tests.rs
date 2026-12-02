@@ -823,94 +823,11 @@ fn history_active_ends_when_entry_is_edited() {
 }
 
 // ---------------------------------------------------------------------------
-// Session picker panel
+// Sessions browser (r45): the picker was replaced by the browser because
+// every picker interaction is subsumed; see the wave report.
 // ---------------------------------------------------------------------------
 
-use crate::render::{overlay_session_panel, status_glyph, SessionPicker};
-
-#[test]
-fn picker_selection_moves_and_clamps() {
-    let mut picker = SessionPicker::new(1);
-    picker.move_up(3);
-    assert_eq!(picker.selected, 0);
-    picker.move_up(3);
-    assert_eq!(picker.selected, 0);
-    picker.move_down(3);
-    assert_eq!(picker.selected, 1);
-    picker.move_down(3);
-    picker.move_down(3);
-    assert_eq!(picker.selected, 2);
-    picker.move_down(0);
-    assert_eq!(picker.selected, 2, "empty list never moves");
-}
-
-#[test]
-fn panel_overlay_is_exact_width_and_shows_sessions() {
-    let state = fixture_state();
-    let frame = frame_of(&state, 80, 24, 0);
-    let rows: Vec<String> = state
-        .sessions
-        .iter()
-        .map(|session| {
-            format!(
-                "{} {} {}",
-                status_glyph(&session.status, &UNICODE_SYMBOLS),
-                session.title.as_deref().unwrap_or(&session.id),
-                session.model
-            )
-        })
-        .collect();
-    let picker = SessionPicker::new(0);
-    let mut rich: Vec<crate::render::FrameRow> = frame
-        .iter()
-        .cloned()
-        .map(crate::render::FrameRow::plain)
-        .collect();
-    overlay_session_panel(&mut rich, 80, 24, &picker, &rows, &UNICODE_SYMBOLS);
-    let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
-    for row in &frame {
-        assert_eq!(visible_len(row), 80, "panel rows stay exact width");
-    }
-    let text = frame.join("\n");
-    assert!(text.contains("sess-1"), "first session visible: {text}");
-    assert!(text.contains("sess-2"), "second session visible");
-    assert!(text.contains("fixture-model"));
-    assert!(text.contains('▸'), "selection marker visible");
-    assert!(text.contains('+'), "panel border visible");
-}
-
-#[test]
-fn panel_overlay_honest_empty_state() {
-    let state = ClientState::new();
-    let frame = frame_of(&state, 80, 24, 0);
-    let picker = SessionPicker::new(0);
-    let mut rich: Vec<crate::render::FrameRow> = frame
-        .iter()
-        .cloned()
-        .map(crate::render::FrameRow::plain)
-        .collect();
-    overlay_session_panel(&mut rich, 80, 24, &picker, &[], &UNICODE_SYMBOLS);
-    assert!(rich
-        .iter()
-        .map(|row| row.text.clone())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .contains("no sessions"));
-    for row in &frame {
-        assert_eq!(visible_len(row), 80);
-    }
-    // tiny frames honestly skip the panel rather than breaking geometry
-    let small = frame_of(&state, 18, 6, 0);
-    let before = small.clone();
-    let mut rich_small: Vec<crate::render::FrameRow> = small
-        .iter()
-        .cloned()
-        .map(crate::render::FrameRow::plain)
-        .collect();
-    overlay_session_panel(&mut rich_small, 18, 6, &picker, &[], &UNICODE_SYMBOLS);
-    let small_after: Vec<String> = rich_small.iter().map(|row| row.text.clone()).collect();
-    assert_eq!(small_after, before);
-}
+use crate::render::status_glyph;
 
 #[test]
 fn status_glyphs_distinguish_states() {
@@ -8913,4 +8830,409 @@ fn expand_error_rows_cap_at_six_lines() {
         text.iter().any(|line| line.contains("more lines")),
         "capped error rows name the omission: {text:?}"
     );
+}
+// ---------------------------------------------------------------------------
+// r45: sessions browser + run-detail inspector
+// ---------------------------------------------------------------------------
+
+use crate::slash::{
+    browser_model, browser_row_line, build_timeline, flatten_browser, render_timeline,
+    run_inspector_lines, session_browser_hint, session_inspector_lines, session_model_label,
+    session_row_glyph, session_section, session_token_label, timeline_duration, BrowserRow,
+    SessionBrowser, SessionSection,
+};
+
+fn browser_snapshot() -> String {
+    // Five sessions exercising every section: a running parent, a failed
+    // session (attention outranks a parent link), a paused child (attention
+    // too), a plain child, a pinned idle session, and an archived one.
+    r#"{"version":1,"event":{"type":"snapshot","snapshot":{
+        "version":1,
+        "session":{"id":"parent-1","workspace":"ws","model":"fixture-model","status":"running","continuationCount":0,"runTokenCount":1500},
+        "sessions":[
+            {"id":"parent-1","workspace":"ws","model":"fixture-model","status":"running","continuationCount":0,"runTokenCount":1500},
+            {"id":"failed-2","workspace":"ws","model":"fixture-model","status":"failed","parentId":"parent-1","continuationCount":0,"runTokenCount":0},
+            {"id":"paused-3","workspace":"ws","model":"fixture-model","status":"paused","parentId":"parent-1","continuationCount":0,"runTokenCount":0},
+            {"id":"child-4","workspace":"ws","model":"fixture-model","status":"idle","parentId":"parent-1","continuationCount":0,"runTokenCount":0},
+            {"id":"pinned-5","workspace":"ws","model":"fixture-model","status":"idle","pinned":true,"continuationCount":0,"runTokenCount":2400000},
+            {"id":"archived-6","workspace":"ws","model":"fixture-model","status":"idle","archived":true,"continuationCount":0,"runTokenCount":0}
+        ],
+        "approvals":[],
+        "provider":{"status":"ready","providerId":"fixture"},
+        "palette":[],
+        "diagnostics":[]
+    }}}"#
+    .to_string()
+}
+
+fn browser_state() -> ClientState {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &browser_snapshot());
+    state
+}
+
+#[test]
+fn section_classification_mirrors_ts_exactly() {
+    // Archived outranks everything, failure and blocked states outrank the
+    // parent link, a running child stays in the working set.
+    assert_eq!(session_section("idle", true, None), SessionSection::Archived);
+    assert_eq!(session_section("running", true, Some("p")), SessionSection::Archived);
+    assert_eq!(session_section("failed", false, Some("p")), SessionSection::Attention);
+    assert_eq!(session_section("error", false, None), SessionSection::Attention);
+    assert_eq!(session_section("queued", false, None), SessionSection::Attention);
+    assert_eq!(session_section("pending", false, None), SessionSection::Attention);
+    assert_eq!(session_section("paused", false, None), SessionSection::Attention);
+    assert_eq!(session_section("blocked", false, None), SessionSection::Attention);
+    assert_eq!(session_section("awaiting-approval", false, None), SessionSection::Attention);
+    assert_eq!(session_section("rate-limited", false, None), SessionSection::Attention);
+    assert_eq!(session_section("setup-required", false, None), SessionSection::Attention);
+    assert_eq!(session_section("running", false, Some("p")), SessionSection::Active);
+    assert_eq!(session_section("active", false, Some("p")), SessionSection::Active);
+    assert_eq!(session_section("idle", false, Some("p")), SessionSection::Children);
+    assert_eq!(session_section("idle", false, None), SessionSection::Active);
+    assert_eq!(session_section("", false, None), SessionSection::Active);
+    // An empty-string parentId is falsy exactly like TS.
+    assert_eq!(session_section("idle", false, Some("")), SessionSection::Active);
+}
+
+#[test]
+fn row_glyphs_mirror_ts_exactly() {
+    assert_eq!(session_row_glyph("idle", SessionSection::Children), '\u{25b8}');
+    assert_eq!(session_row_glyph("running", SessionSection::Active), '\u{25cf}');
+    assert_eq!(session_row_glyph("failed", SessionSection::Attention), '\u{00d7}');
+    assert_eq!(session_row_glyph("paused", SessionSection::Attention), '\u{25d0}');
+    assert_eq!(session_row_glyph("idle", SessionSection::Active), '\u{25cb}');
+    for glyph in ['\u{25b8}', '\u{25cf}', '\u{00d7}', '\u{25d0}', '\u{25cb}'] {
+        assert_eq!(visible_len(&glyph.to_string()), 1, "every glyph is one cell");
+    }
+}
+
+#[test]
+fn token_and_model_labels_mirror_ts() {
+    assert_eq!(session_token_label(0), "0");
+    assert_eq!(session_token_label(999), "999");
+    assert_eq!(session_token_label(1500), "1.5k");
+    assert_eq!(session_token_label(2000), "2k");
+    assert_eq!(session_token_label(15000), "15k");
+    assert_eq!(session_token_label(2_400_000), "2.4M");
+    assert_eq!(session_model_label("openai/gpt-4"), "gpt-4");
+    assert_eq!(session_model_label("plain-model"), "plain-model");
+    assert_eq!(session_model_label(""), "");
+    assert_eq!(session_model_label("x/a-very-long-model-identifier-here").chars().count(), 18);
+}
+
+#[test]
+fn browser_model_sections_order_and_pinned_first() {
+    let state = browser_state();
+    let model = browser_model(&state, "");
+    let order: Vec<SessionSection> = model.iter().map(|(section, _)| *section).collect();
+    assert_eq!(
+        order,
+        vec![
+            SessionSection::Active,
+            SessionSection::Attention,
+            SessionSection::Children,
+            SessionSection::Archived,
+        ],
+        "sections follow the operator's question order"
+    );
+    let active = &model[0].1;
+    // Pinned leads the active section; the wire order survives after it.
+    assert_eq!(active[0].id, "pinned-5");
+    assert_eq!(active[1].id, "parent-1");
+    let attention = &model[1].1;
+    assert_eq!(attention.len(), 2, "failed and paused both file under attention");
+    let children = &model[2].1;
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id, "child-4");
+    // The parent's child count covers every child row, even the ones that
+    // filed elsewhere, exactly like the TS childCounts pass.
+    assert_eq!(active.iter().find(|e| e.id == "parent-1").unwrap().children, 3);
+}
+
+#[test]
+fn browser_filter_is_case_insensitive_substring() {
+    let state = browser_state();
+    let model = browser_model(&state, "PINNED");
+    let total: usize = model.iter().map(|(_, entries)| entries.len()).sum();
+    assert_eq!(total, 1, "the pinned word rides the haystack");
+    assert_eq!(model[0].1[0].id, "pinned-5");
+    let model = browser_model(&state, "fixture-model");
+    let total: usize = model.iter().map(|(_, entries)| entries.len()).sum();
+    assert_eq!(total, 6, "the model matches every session");
+    let empty = browser_model(&state, "zzz-no-match");
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn browser_initial_state_expands_only_first_section() {
+    let state = browser_state();
+    let browser = SessionBrowser::new(&state);
+    assert!(browser.collapsed.contains("section:attention"));
+    assert!(browser.collapsed.contains("section:children"));
+    assert!(browser.collapsed.contains("section:archived"));
+    assert!(!browser.collapsed.contains("section:active"));
+    assert_eq!(browser.cursor, 1, "the cursor starts on the first conversation");
+    let rows = browser.rows(&state);
+    match &rows[0] {
+        BrowserRow::Section { id, .. } => assert_eq!(*id, SessionSection::Active),
+        other => panic!("row zero is the active heading, got {other:?}"),
+    }
+    match &rows[1] {
+        BrowserRow::Entry(entry) => assert_eq!(entry.id, "pinned-5"),
+        other => panic!("row one is the pinned conversation, got {other:?}"),
+    }
+    // Collapsed sections contribute only their headings.
+    let headings = rows
+        .iter()
+        .filter(|row| matches!(row, BrowserRow::Section { .. }))
+        .count();
+    assert_eq!(headings, 4, "every non-empty section keeps its heading row");
+}
+
+#[test]
+fn browser_cursor_clamps_never_wraps() {
+    let state = browser_state();
+    let mut browser = SessionBrowser::new(&state);
+    browser.cursor = 0;
+    browser.move_cursor(-1, &state);
+    assert_eq!(browser.cursor, 0, "no wrapping at the top");
+    let len = browser.rows(&state).len();
+    browser.move_cursor(1000, &state);
+    assert_eq!(browser.cursor, len - 1, "clamped at the tail");
+}
+
+#[test]
+fn row_line_drops_facts_before_the_title() {
+    let state = browser_state();
+    let model = browser_model(&state, "");
+    let entry = model[0].1.iter().find(|e| e.id == "parent-1").unwrap().clone();
+    let wide = browser_row_line(&entry, 72, false, &UNICODE_SYMBOLS);
+    assert!(wide.contains("parent-1"), "the title rides: {wide}");
+    assert!(wide.contains('3'), "the child count survives wide: {wide}");
+    let narrow = browser_row_line(&entry, 24, false, &UNICODE_SYMBOLS);
+    assert!(visible_len(&narrow) <= 24, "the row fits the width");
+    assert!(narrow.contains("parent") || narrow.contains("par"), "the title shrinks last");
+}
+
+#[test]
+fn hint_bar_degrades_exactly_like_ts() {
+    let full = session_browser_hint(60, false);
+    assert_eq!(full, "\u{2191}\u{2193} move · Enter inspect · g group · esc chat");
+    let ascii = session_browser_hint(60, true);
+    assert!(ascii.starts_with("^v"), "the ascii preset has no arrow shapes");
+    let short = session_browser_hint(20, false);
+    assert!(visible_len(&short) <= 20);
+    assert!(short.contains("Enter"), "Enter stays spelled at every width");
+}
+
+#[test]
+fn flatten_respects_collapsed_sections() {
+    let state = browser_state();
+    let model = browser_model(&state, "");
+    let mut collapsed = std::collections::HashSet::new();
+    let flat_open = flatten_browser(&model, &collapsed);
+    let entries_open = flat_open
+        .iter()
+        .filter(|row| matches!(row, BrowserRow::Entry(_)))
+        .count();
+    assert_eq!(entries_open, 6, "every session renders when open");
+    collapsed.insert("section:active".to_string());
+    let flat = flatten_browser(&model, &collapsed);
+    let entries = flat
+        .iter()
+        .filter(|row| matches!(row, BrowserRow::Entry(_)))
+        .count();
+    assert_eq!(entries, 4, "the active rows fold away");
+}
+
+fn timeline_state_with_run_events() -> ClientState {
+    let mut state = browser_state();
+    for (seq, run_id, wire_type, kind, at) in [
+        (1u64, Some("run-aaa"), "run.started", "run", "2026-01-01T00:00:00.000Z"),
+        (2, Some("run-aaa"), "tool.started", "tool", "2026-01-01T00:00:01.500Z"),
+        (3, Some("run-aaa"), "run.completed", "run", "2026-01-01T00:00:04.000Z"),
+        (4, Some("run-bbb"), "run.started", "run", "2026-01-01T00:01:00.000Z"),
+        (5, None, "assistant", "assistant", "2026-01-01T00:02:00.000Z"),
+    ] {
+        let mut row = todo_row(seq, kind, wire_type, "");
+        row.run_id = run_id.map(|id| id.to_string());
+        row.at = at.to_string();
+        if wire_type == "tool.started" {
+            row.payload = Some(serde_json::json!({"tool": "bash"}));
+        }
+        state.transcript.push(row);
+    }
+    state
+}
+
+#[test]
+fn timeline_maps_phases_and_durations_like_ts() {
+    let state = timeline_state_with_run_events();
+    let events: Vec<&crate::state::TranscriptRow> = state
+        .transcript
+        .iter()
+        .filter(|row| row.run_id.as_deref() == Some("run-aaa"))
+        .collect();
+    assert_eq!(events.len(), 3);
+    let timeline = build_timeline(&events);
+    assert_eq!(timeline.steps.len(), 3);
+    assert_eq!(timeline.steps[0].phase, crate::slash::RunPhase::Starting);
+    assert_eq!(timeline.steps[1].phase, crate::slash::RunPhase::Tool);
+    assert_eq!(timeline.steps[2].phase, crate::slash::RunPhase::Done);
+    // Durations measure to the next step's timestamp; the last step never
+    // carries one, exactly like TS.
+    assert_eq!(timeline.steps[0].ms, Some(1500));
+    assert_eq!(timeline.steps[1].ms, Some(2500));
+    assert_eq!(timeline.steps[2].ms, None);
+    assert_eq!(timeline.steps[1].detail.as_deref(), Some("bash"));
+    assert_eq!(timeline.current, 2);
+    // An untyped event drops entirely, exactly like TS.
+    let empty_type = todo_row(9, "", "", "");
+    let dropped = build_timeline(&[&empty_type]);
+    assert!(dropped.steps.is_empty());
+}
+
+#[test]
+fn timeline_strict_iso_roundtrip() {
+    // The canonical form parses; a missing-millis or offset form does not,
+    // exactly the TS toISOString round-trip rule.
+    let state = timeline_state_with_run_events();
+    let mut row = todo_row(1, "run", "run.started", "");
+    row.run_id = Some("run-x".to_string());
+    row.at = "2026-01-01T00:00:00Z".to_string(); // no millis: not canonical
+    let timeline = build_timeline(&[&row]);
+    assert_eq!(timeline.steps.len(), 1);
+    assert_eq!(timeline.steps[0].ms, None, "non-canonical stamps measure nothing");
+    let _ = state;
+}
+
+#[test]
+fn render_timeline_stepper_and_slowest() {
+    let state = timeline_state_with_run_events();
+    let events: Vec<&crate::state::TranscriptRow> = state
+        .transcript
+        .iter()
+        .filter(|row| row.run_id.as_deref() == Some("run-aaa"))
+        .collect();
+    let timeline = build_timeline(&events);
+    let lines = render_timeline(&timeline, 72, 10);
+    assert!(lines[0].contains("<\u{25b8} done>"), "the stepper marks the current phase: {}", lines[0]);
+    assert!(lines[0].contains("[starting]"), "completed steps bracket");
+    let tool_row = lines
+        .iter()
+        .skip(1)
+        .find(|line| line.contains(" tool "))
+        .cloned()
+        .unwrap_or_default();
+    assert!(lines.len() >= 4, "stepper plus one row per step: {lines:?}");
+    assert!(tool_row.contains("slowest"), "the longest step carries the mark: {tool_row}");
+    assert!(tool_row.contains("bash"), "the detail rides the row");
+    assert!(tool_row.contains("2.5s"), "the duration is a measured word");
+    let empty = build_timeline(&[]);
+    assert_eq!(render_timeline(&empty, 72, 10), vec!["no steps".to_string()]);
+}
+
+#[test]
+fn duration_words_mirror_ts() {
+    assert_eq!(timeline_duration(None), "time unknown");
+    assert_eq!(timeline_duration(Some(500)), "500ms");
+    assert_eq!(timeline_duration(Some(2500)), "2.5s");
+    assert_eq!(timeline_duration(Some(65000)), "1m 5s");
+}
+
+fn fixture_run_row(run_id: &str, session_id: &str) -> crate::protocol::WireRunRow {
+    crate::protocol::WireRunRow {
+        run_id: run_id.to_string(),
+        session_id: session_id.to_string(),
+        model: "fixture-model".to_string(),
+        provider: Some("fixture".to_string()),
+        status: "completed".to_string(),
+        state: "idle".to_string(),
+        progress: Some(1.0),
+        created_at: "2026-01-01T00:00:00.000Z".to_string(),
+        updated_at: Some("2026-01-01T00:00:04.000Z".to_string()),
+        duration_ms: Some(4000.0),
+        steps: 1,
+        reconcile_required: false,
+    }
+}
+
+#[test]
+fn run_inspector_renders_timeline_for_tagged_events() {
+    let mut state = timeline_state_with_run_events();
+    state.session_id = "parent-1".to_string();
+    let run = fixture_run_row("run-aaa", "parent-1");
+    let lines = run_inspector_lines(&state, &run, 72);
+    let text = lines.join("\n");
+    assert!(text.contains("RUN IDLE"), "the title is the state uppercase");
+    assert!(text.contains("RECORDED ACTIVITY"), "the activity block renders");
+    assert!(text.contains("events           3"), "the event count is honest: {text}");
+    assert!(text.contains("progress         100%"), "progress formats");
+    assert!(text.contains("duration         4.0s"), "duration formats");
+    assert!(text.contains("reported tokens  not reported"), "per-run tokens are impossible on this wire");
+    assert!(text.contains("not required by current state"), "reconciliation wording");
+    assert!(text.contains("<\u{25b8} done>"), "the timeline renders: {text}");
+}
+
+#[test]
+fn run_inspector_states_wire_scope_limit_for_foreign_runs() {
+    let mut state = timeline_state_with_run_events();
+    state.session_id = "parent-1".to_string();
+    let foreign = fixture_run_row("run-zzz", "other-session");
+    let lines = run_inspector_lines(&state, &foreign, 72);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("the transcript window covers the active conversation only"),
+        "foreign runs state the wire-scope limit instead of an empty timeline: {text}"
+    );
+    assert!(!text.contains("<\u{25b8}"), "no fabricated timeline: {text}");
+    // A run of the active session whose events paged out gets the same
+    // honesty in different words.
+    let paged = fixture_run_row("run-paged", "parent-1");
+    let lines = run_inspector_lines(&state, &paged, 120);
+    let text = lines.join("\n");
+    assert!(text.contains("No events tagged with this run survived in the retained transcript window"));
+    // At panel width the sentence splits at a word boundary instead of
+    // truncating mid-word.
+    let narrow = run_inspector_lines(&state, &paged, 68).join("\n");
+    assert!(narrow.contains("No events tagged with this run"), "first half: {narrow}");
+    assert!(narrow.contains("survived in the retained transcript window."), "second half: {narrow}");
+    assert!(
+        !narrow.contains("transc ript"),
+        "never mid-word: {narrow}"
+    );
+}
+
+#[test]
+fn session_inspector_carries_parent_and_children_facts() {
+    let mut state = browser_state();
+    state.session_id = "parent-1".to_string();
+    let lines = session_inspector_lines(&state, "child-4", false);
+    let text = lines.join("\n");
+    assert!(text.contains("parent       parent-1"), "the parent fact rides: {text}");
+    assert!(
+        text.contains("Events for other conversations are not in the client transcript window"),
+        "the events honesty for non-active sessions: {text}"
+    );
+    let parent_lines = session_inspector_lines(&state, "parent-1", false);
+    let parent_text = parent_lines.join("\n");
+    assert!(parent_text.contains("3 spawned"), "the child count is the full wire count: {parent_text}");
+    assert!(parent_text.contains("created      unknown"), "the wire carries no timestamps");
+}
+
+#[test]
+fn wire_session_decodes_parent_id() {
+    let line = concat!(
+        r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":null,"#,
+        r#""sessions":[{"id":"sess-c","workspace":"ws-a","model":"m","status":"idle","#,
+        r#""parentId":"sess-p","continuationCount":0,"runTokenCount":0}],"transcript":null,"#,
+        r#""approvals":[],"provider":{"status":"unknown"},"palette":[],"diagnostics":[]}}}"#
+    );
+    match crate::protocol::parse_server_line(line) {
+        ServerLine::Event(ServerEvent::Snapshot(snapshot)) => {
+            assert_eq!(snapshot.sessions[0].parent_id.as_deref(), Some("sess-p"));
+        }
+        other => panic!("snapshot parses, got {:?}", std::mem::discriminant(&other)),
+    }
 }

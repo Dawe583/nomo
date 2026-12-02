@@ -1172,3 +1172,16 @@ gathered during the health wave (r35) supersedes that line:
 revoke-agent is therefore wave r44, queued after r42. Fleet-wide revoke
 remains impossible for the reason TS states (no node inventory or
 acknowledgement barrier) and stays out of scope permanently.
+
+# R48 attest disposition, decision record, 2026-12-02
+
+/attest was examined during the endgame inventory. Verdict: DEFERRED, no
+wave scheduled. The command's purpose is producing signed attestation
+evidence for a session's provenance chain; no operator use case exists
+for driving it interactively from the TUI - attestation consumers are
+audit tooling and downstream verifiers that read the ledger directly,
+not an operator mid-conversation. If a concrete use case appears, the
+wave is small: one intent, settled-refusal discipline, evidence append
+through the existing commit path. Until then the TS surface remains the
+only path, exactly like the administration boundary surfaces, and the
+rust client refuses it with the standard honest notice.

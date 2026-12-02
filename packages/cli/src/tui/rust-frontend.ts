@@ -58,6 +58,7 @@ const RUST_PALETTE = [
   ["documents", "Workspace documents and operations"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
+ ["model", "Choose the model for new sessions"],
   ["memory", "Retained local history"],
   ["context", "Session context composition"],
   ["policy", "Connector consent and tool policy"],

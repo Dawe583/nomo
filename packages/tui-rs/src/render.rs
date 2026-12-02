@@ -1579,102 +1579,13 @@ pub fn cells_window(value: &str, skip: usize, width: usize, symbols: &Symbols) -
 // Session picker panel
 // ---------------------------------------------------------------------------
 
-pub struct SessionPicker {
-    pub selected: usize,
-}
-
-impl SessionPicker {
-    pub fn new(current_index: usize) -> Self {
-        Self {
-            selected: current_index,
-        }
-    }
-
-    pub fn move_up(&mut self, count: usize) {
-        if count > 0 {
-            self.selected = self.selected.saturating_sub(1);
-        }
-    }
-
-    pub fn move_down(&mut self, count: usize) {
-        if count > 0 {
-            self.selected = (self.selected + 1).min(count - 1);
-        }
-    }
-}
-
+#[allow(dead_code)] // test-covered and kept for transcript status surfaces
 pub fn status_glyph(status: &str, symbols: &Symbols) -> char {
     match status {
         "running" | "working" => symbols.session_running,
         "idle" | "done" | "completed" => symbols.session_idle,
         _ => symbols.session_other,
     }
-}
-
-/// Overlay a centered session-picker panel onto an exact-width frame in
-/// place. `sessions` are `(glyph, label)` rows already composed; the panel
-/// never overflows the frame and degrades honestly to an empty state.
-pub fn overlay_session_panel(
-    frame: &mut [FrameRow],
-    columns: usize,
-    rows: usize,
-    picker: &SessionPicker,
-    session_rows: &[String],
-    symbols: &Symbols,
-) {
-    if columns < 20 || rows < 8 {
-        return; // honestly too small: no panel rather than a broken one
-    }
-    let inner_width = 52usize.min(columns.saturating_sub(6));
-    let max_visible = rows.saturating_sub(8).min(session_rows.len().max(1));
-    // Window the session list around the selection.
-    let half = max_visible / 2;
-    let mut start = picker.selected.saturating_sub(half);
-    if start + max_visible > session_rows.len() {
-        start = session_rows.len().saturating_sub(max_visible);
-    }
-    let visible: Vec<&String> = if session_rows.is_empty() {
-        Vec::new()
-    } else {
-        session_rows[start..(start + max_visible).min(session_rows.len())]
-            .iter()
-            .collect()
-    };
-
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = visible.len().max(1) + 2;
-    let top = rows.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    if session_rows.is_empty() {
-        panel_lines.push(format!("|{}|", pad(" no sessions", inner_width, symbols)));
-    } else {
-        for (index, row) in visible.iter().enumerate() {
-            let absolute = start + index;
-            let marker = if absolute == picker.selected {
-                symbols.select_marker
-            } else {
-                ' '
-            };
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!("{} {}", marker, row), inner_width, symbols)
-            ));
-        }
-    }
-    panel_lines.push(border);
-
-    splice_panel(
-        frame,
-        columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1696,10 +1607,10 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "i", action: "open the prompt composer" },
     KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
-    KeyHelp { context: "global", keys: "o", action: "session picker panel" },
+    KeyHelp { context: "global", keys: "o", action: "sessions browser, sections and inspector" },
     KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
         KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
-    KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states (R or Esc closes)" },
+    KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states; j/k select, Enter inspects the run, R or Esc closes" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
     KeyHelp { context: "global", keys: "T", action: "tools panel, session-scoped catalog with schemas; j/k select, Enter expands, T or Esc closes" },
     KeyHelp { context: "global", keys: "M", action: "memory panel, workspace memory facts (M or Esc closes)" },
@@ -1732,9 +1643,13 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "composer", keys: "bracketed paste", action: "insert at the cursor" },
     KeyHelp { context: "composer", keys: "Ctrl+Y", action: "copy the draft to the clipboard (OS first, OSC52 fallback)" },
     KeyHelp { context: "composer", keys: "Ctrl+Q", action: "queue the draft while a run is active" },
-    KeyHelp { context: "sessions", keys: "Up/Down k/j", action: "move the selection" },
-    KeyHelp { context: "sessions", keys: "Enter", action: "select the highlighted session and close" },
-    KeyHelp { context: "sessions", keys: "Esc", action: "close without action" },
+    KeyHelp { context: "sessions", keys: "Up/Down Ctrl+P/N", action: "move the cursor, clamped, never wrapping" },
+    KeyHelp { context: "sessions", keys: "type", action: "printable characters narrow the list, the TS type-to-filter" },
+    KeyHelp { context: "sessions", keys: "Backspace", action: "edit the filter" },
+    KeyHelp { context: "sessions", keys: "Enter", action: "fold a section heading; inspect a conversation, second Enter opens it in Chat" },
+    KeyHelp { context: "sessions", keys: "g", action: "fold the section under the cursor (on a heading)" },
+    KeyHelp { context: "sessions", keys: "[ / ]", action: "jump to the previous / next section heading" },
+    KeyHelp { context: "sessions", keys: "Esc", action: "close the inspector, then the filter, then the browser" },
     KeyHelp { context: "approvals", keys: "Up/Down k/j", action: "move the selection" },
     KeyHelp { context: "approvals", keys: "a / d", action: "approve / deny the highlighted hold now" },
     KeyHelp { context: "approvals", keys: "r", action: "decide the highlighted hold with a typed reason" },
@@ -4948,4 +4863,20 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
     } else {
         format!("{verb} · {tool_name} · {text}")
     }
+}
+
+/// Sessions browser overlay (r45): identical chrome to the usage overlay,
+/// the browser is a windowed reading surface too. The content carries its
+/// own cursor-visible window and hint bar (the TS chrome), so the overlay
+/// scroll stays pinned at zero and the position indicator reads the
+/// content's own length honestly.
+pub fn overlay_browser_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+) {
+    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
 }

@@ -44,6 +44,12 @@ pub struct WireSession {
     /// selected one; absent means no agent selection.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Parent session identity when this session was spawned as a child
+    /// (r45): the wire carries parentId verbatim; absent means no parent
+    /// link, never an empty string. The sessions browser's children
+    /// section keys off it exactly like the TS browser.
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 #[allow(dead_code)]

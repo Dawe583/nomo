@@ -10,10 +10,10 @@
 //!   i               open the prompt composer
 //!   s               stop the active run (run.stop)
 //!   [ / ]           cycle sessions (session.select)
-//!   o               session picker panel
+//!   o               sessions browser: sections, filter, inspector
 //!   Ctrl+P          command palette (wire palette commands)
 //!   P               reopen a pending project-access confirmation
-//!   m               model picker, filter, navigate, Enter sets the default
+//!   m               model browser, filter, navigate, Enter sets the default
 //!                   model for NEW sessions (never mutates the running one);
 //!                   the footer shows `next: <id>` while it differs
 //!   u               token activity panel, session-scoped usage records off
@@ -66,7 +66,7 @@
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
 //!   mouse wheel     scrolls the transcript three rows per notch (also while
-//!                   the composer is open); scrolls picker and help content
+//!                   the composer is open); scrolls browser and help content
 //!                   while those panels are open
 //!   a / d           approve / deny the first pending approval hold
 //!   Up/Down k/j     scroll one row
@@ -94,7 +94,7 @@
 //! Slash commands (composer submits starting with / are intercepted before
 //! any intent is created, they never reach the model):
 //!   /new /clear   arm fresh start: next plain prompt creates a new session
-//!   /sessions     open the session picker   /approvals  approvals panel
+//!   /sessions     open the sessions browser  /approvals  approvals panel
 //!   /stop         stop the active run       /bottom     scroll to the tail
 //!   /chat         close every panel         /help       open help
 //!   /status       status detail overlay     /cost /usage  usage overlay
@@ -121,7 +121,7 @@
 //!                 registry ranges, never a clamp
 //!   /rename T     rename the active session (free text verbatim)
 //!   /archive      archive the active session, no confirmation, the TS
-//!                 semantics exactly; the picker opens at acceptance
+//!                 semantics exactly; the browser opens at acceptance
 //!   /compact      compact the active session's context: confirmation with
 //!                 the drift-checked tail seq, y applies, anything else
 //!                 cancels
@@ -132,7 +132,7 @@
 //!                 then confirm the retry prompt against the child: y
 //!                 sends the fixed TS prompt with a fresh key, n or Esc
 //!                 declines and the branch stays, the TS outcome exactly
-//!   /model        open the model picker; /model exact-id sets directly
+//!   /model        open the model browser; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
 //! model. A bare / inside the composer is legitimate text and submits
@@ -161,9 +161,19 @@
 //!   row off while a filter is active. Selection correctness is unaffected
 //!   and clearing the filter realigns immediately.
 //!
-//! Session picker panel (key o): Up/Down or k/j move, Enter selects the
-//! highlighted session and closes, Esc closes without action. While open the
-//! panel captures every key: the composer cannot open and q does not quit.
+//! Sessions browser (key o, /sessions, bare /resume): the TS sessions-tab
+//! tree mirrored client-locally. Sections in the operator's question order
+//! active, attention, children, archived; pinned conversations lead inside
+//! every section and the wire order survives otherwise because the wire
+//! carries no per-session timestamps. Up/Down or Ctrl+P/N move the cursor,
+//! printable characters narrow the list exactly like the TS type-to-filter,
+//! Enter folds a heading or inspects a conversation and opens it in Chat on
+//! the second press, g folds the section under the cursor, [ and ] jump
+//! section headings, Esc walks inspector then filter then panel closed.
+//! The simple picker this replaces was fully subsumed: move, Enter-select
+//! and Esc all exist here with strictly more information on every row.
+//! While open the browser captures every key: the composer cannot open
+//! and q does not quit.
 //!
 //! Scrollback paging: scrolling up to the oldest retained transcript row
 //! while the server reports hasMore emits one in-flight transcript.page
@@ -213,9 +223,9 @@ use render::{
     anchored_scroll, approval_row, body_budget_with_notice, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
-    overlay_palette_panel, overlay_project_panel, overlay_session_panel, overlay_settings_edit,
-    overlay_retry_panel, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
-    FrameOptions, PalettePanel, SessionPicker, UndoConfirmation,
+    overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
+    overlay_retry_panel, overlay_undo_panel, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    FrameOptions, PalettePanel, UndoConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -386,7 +396,7 @@ struct RetryOverlayState {
 }
 
 /// What a pending session.patch was for, the acceptance notice differs
-/// honestly: a rename echoes the title, an archive opens the picker.
+/// honestly: a rename echoes the title, an archive opens the browser.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPatchKind {
     Rename,
@@ -652,7 +662,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = ClientState::new();
     let mut scroll = 0usize;
     let mut composer: Option<Composer> = None;
-    let mut picker: Option<SessionPicker> = None;
+    let mut browser: Option<slash::SessionBrowser> = None;
     let mut approvals_panel: Option<ApprovalsPanel> = None;
     let mut help_scroll: Option<usize> = None;
     let mut palette_panel: Option<PalettePanel> = None;
@@ -673,6 +683,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // outlive any one session, so a session switch neither closes the
     // panel nor resets its scroll. `R` opens, Esc or `R` closes.
     let mut runs_panel_scroll: Option<usize> = None;
+    // The runs panel selection cursor (r45): j/k move it exactly like the
+    // tools panel, Enter opens the read-only run inspector for the run row
+    // under the cursor, mirroring the TS openSelected runs branch. The
+    // inspector state is the run id: the row resolves live each frame so a
+    // snapshot refresh never leaves the inspector reading stale facts.
+    let mut runs_selected: Option<usize> = None;
+    let mut runs_inspect: Option<String> = None;
     // The health panel is workspace-scoped like the runs panel: subsystem
     // health never depends on which session is focused, so a session
     // switch neither closes the panel nor resets its scroll. `h` opens,
@@ -1218,10 +1235,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SessionPatchKind::Archive => {
                                         // TS parity: the archive flow ends
-                                        // in the session picker, the same
+                                        // in the session browser, the same
                                         // semantic as the TS view switch,
                                         // honestly mirrored, no friction.
-                                        picker = Some(SessionPicker::new(0));
+                                        browser = Some(slash::SessionBrowser::new(&app));
                                         notice = Some("session archived".to_string());
                                     }
                                 }
@@ -1412,7 +1429,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // the client never invents offer state.
         if let Some(offer) = app.project_offer.clone() {
             let anything_open = project_panel_open
-                || picker.is_some()
+                || browser.is_some()
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
@@ -1714,7 +1731,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(runs_at) = runs_panel_scroll {
                 let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
-                let content = slash::runs_panel_lines(&app, ascii);
+                // The inspector replaces the list content exactly like the
+                // TS detail pane; a run row that left the wire panel mid-
+                // inspect renders the honest absence instead of stale facts.
+                let inner_width = 72usize.min((size.0 as usize).saturating_sub(6));
+                let content = match runs_inspect.as_deref() {
+                    Some(run_id) => {
+                        match app
+                            .runs_panel
+                            .as_ref()
+                            .and_then(|panel| panel.rows.iter().find(|row| row.run_id == run_id))
+                        {
+                            Some(run) => slash::run_inspector_lines(&app, run, inner_width),
+                            None => vec![
+                                "RUN".to_string(),
+                                String::new(),
+                                "This run left the wire runs panel.".to_string(),
+                                "Esc returns to the runs list.".to_string(),
+                            ],
+                        }
+                    }
+                    None => {
+                        let effective = app
+                            .runs_panel
+                            .as_ref()
+                            .filter(|panel| !panel.rows.is_empty())
+                            .map(|panel| {
+                                runs_selected.unwrap_or(0).min(panel.rows.len() - 1)
+                            });
+                        slash::runs_panel_lines_selected(&app, ascii, effective)
+                    }
+                };
                 render::overlay_runs_panel(
                     &mut lines,
                     size.0 as usize,
@@ -1864,25 +1911,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
-            if let Some(panel) = picker.as_ref() {
-                let session_rows: Vec<String> = app
-                    .sessions
-                    .iter()
-                    .map(|session| {
-                        format!(
-                            "{} {} {}",
-                            status_glyph(&session.status, &symbols),
-                            app.session_label(&session.id),
-                            session.model
-                        )
-                    })
-                    .collect();
-                overlay_session_panel(
+            if let Some(panel) = browser.as_ref() {
+                // The browser projects its own cursor-visible window and
+                // hint bar into the content, the overlay chrome only frames
+                // it. inner width and area mirror the usage chrome exactly:
+                // 72-cell inner (or narrower), rows minus the eight-frame
+                // margin for the visible area, minus the hint bar.
+                let inner_width = 72usize.min((size.0 as usize).saturating_sub(6));
+                let area = (size.1 as usize).saturating_sub(8).max(1);
+                // The content totals summary + windowed rows + hint: the
+                // row area is the overlay viewport minus those two chrome
+                // lines exactly, so the hint never falls off the panel.
+                let content = slash::browser_panel_lines(
+                    &app,
+                    panel,
+                    inner_width,
+                    area.saturating_sub(2).max(1),
+                    symbols.ascii,
+                    &symbols,
+                );
+                render::overlay_browser_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    panel,
-                    &session_rows,
+                    &content,
+                    0,
                     &symbols,
                 );
             }
@@ -2066,14 +2119,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // composer or search input is open.
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                         let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
-                        if picker.is_some() {
-                            let count = app.sessions.len();
-                            if let Some(panel) = picker.as_mut() {
-                                if up {
-                                    panel.move_up(count);
-                                } else {
-                                    panel.move_down(count);
-                                }
+                        if browser.is_some() {
+                            // The wheel moves the browser cursor like the
+                            // arrow keys, one row per notch in threes to
+                            // match the transcript wheel granularity.
+                            if let Some(panel) = browser.as_mut() {
+                                panel.inspecting = None;
+                                panel.move_cursor(if up { -3 } else { 3 }, &app);
                             }
                         } else if let Some(at) = usage_panel_scroll {
                             let max_scroll = {
@@ -2146,7 +2198,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Paste(text) => {
-                if picker.is_none() {
+                if browser.is_none() {
                     if let Some(buffer) = composer.as_mut() {
                         buffer.insert_str(&text);
                         redraw = true;
@@ -3077,14 +3129,67 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(at) = runs_panel_scroll.as_mut() {
+                    // j/k move the selection cursor exactly like the tools
+                    // panel (r45: the row cursor the inspector enters from);
+                    // Up/Down/PgUp/PgDn scroll. Enter opens the read-only
+                    // run inspector for the row under the cursor, the TS
+                    // openSelected runs interaction; while the inspector is
+                    // open Enter and Esc walk back to the list first, the
+                    // TS detail-first precedence.
+                    let run_count = app
+                        .runs_panel
+                        .as_ref()
+                        .map(|panel| panel.rows.len())
+                        .unwrap_or(0);
                     match key.code {
-                        KeyCode::Esc | KeyCode::Char('R') => runs_panel_scroll = None,
-                        KeyCode::Up | KeyCode::Char('k') => {
+                        KeyCode::Esc | KeyCode::Char('R') => {
+                            if runs_inspect.is_some() {
+                                runs_inspect = None;
+                            } else {
+                                runs_panel_scroll = None;
+                                runs_selected = None;
+                            }
+                        }
+                        KeyCode::Char('k') => {
+                            if runs_inspect.is_none() && run_count > 0 {
+                                let current = runs_selected.unwrap_or(0).min(run_count - 1);
+                                runs_selected = Some(current.saturating_sub(1));
+                            }
+                        }
+                        KeyCode::Char('j') => {
+                            if runs_inspect.is_none() && run_count > 0 {
+                                let current = runs_selected.unwrap_or(0).min(run_count - 1);
+                                runs_selected = Some((current + 1).min(run_count - 1));
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if runs_inspect.is_some() {
+                                // The TS inspector is read-only: Enter on
+                                // it returns to the list, never a mutation.
+                                runs_inspect = None;
+                            } else if run_count > 0 {
+                                let current = runs_selected.unwrap_or(0).min(run_count - 1);
+                                runs_selected = Some(current);
+                                if let Some(run) = app
+                                    .runs_panel
+                                    .as_ref()
+                                    .and_then(|panel| panel.rows.get(current))
+                                {
+                                    runs_inspect = Some(run.run_id.clone());
+                                    *at = 0;
+                                }
+                            }
+                        }
+                        KeyCode::Up => {
                             *at = at.saturating_sub(1);
                         }
-                        KeyCode::Down | KeyCode::Char('j') => {
+                        KeyCode::Down => {
                             let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
-                            let rows = slash::runs_panel_lines(&app, ascii).len();
+                            let rows = if runs_inspect.is_some() {
+                                1
+                            } else {
+                                slash::runs_panel_lines_selected(&app, ascii, runs_selected).len()
+                            };
                             *at = (*at + 1).min(rows.saturating_sub(1));
                         }
                         KeyCode::PageUp => {
@@ -3092,7 +3197,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::PageDown => {
                             let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
-                            let rows = slash::runs_panel_lines(&app, ascii).len();
+                            let rows = slash::runs_panel_lines_selected(&app, ascii, runs_selected).len();
                             *at = (*at + 8).min(rows.saturating_sub(1));
                         }
                         _ => {}
@@ -3358,7 +3463,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The model picker captures every key while it is open.
+                // The model browser captures every key while it is open.
                 if let Some(panel) = model_picker.as_mut() {
                     let rows = render::model_rows(app.model_catalog.as_deref().unwrap_or(&[]));
                     // Selection always lands on a selectable row even when
@@ -3537,18 +3642,165 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The session picker captures every key while it is open.
-                if let Some(panel) = picker.as_mut() {
+                // The sessions browser captures every key while it is open,
+                // mirroring the TS sessions-tab contract (r45): movement is
+                // the arrows or Ctrl+P/N because printable characters type
+                // into the filter exactly like the TS type-to-filter tab; g
+                // folds the section under the cursor, [ and ] jump section
+                // headings; Enter folds a heading or inspects a conversation
+                // and the second Enter opens it in Chat; Esc walks back
+                // inspector, filter, panel in that precedence exactly like
+                // the TS detail/filter/chat ladder.
+                if browser.is_some() {
+                    let panel = browser.as_mut().expect("checked above");
                     match key.code {
-                        KeyCode::Esc => picker = None,
-                        KeyCode::Up | KeyCode::Char('k') => panel.move_up(app.sessions.len()),
-                        KeyCode::Down | KeyCode::Char('j') => panel.move_down(app.sessions.len()),
-                        KeyCode::Enter => {
-                            if let Some(session) = app.sessions.get(panel.selected) {
-                                let session_id = session.id.clone();
-                                emit(&mut protocol_out, session_select_intent(&session_id))?;
+                        KeyCode::Esc => {
+                            if panel.inspecting.is_some() {
+                                panel.inspecting = None;
+                            } else if !panel.filter.is_empty() {
+                                panel.filter.clear();
+                                panel.cursor = 0;
+                                panel.inspecting = None;
+                                notice = Some("Filter cleared.".to_string());
+                            } else {
+                                browser = None;
                             }
-                            picker = None;
+                        }
+                        KeyCode::Up => {
+                            panel.inspecting = None;
+                            panel.move_cursor(-1, &app);
+                        }
+                        KeyCode::Down => {
+                            panel.inspecting = None;
+                            panel.move_cursor(1, &app);
+                        }
+                        KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            panel.inspecting = None;
+                            panel.move_cursor(-1, &app);
+                        }
+                        KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            panel.inspecting = None;
+                            panel.move_cursor(1, &app);
+                        }
+                        KeyCode::PageUp | KeyCode::Left => {
+                            panel.inspecting = None;
+                            panel.move_cursor(-8, &app);
+                        }
+                        KeyCode::PageDown | KeyCode::Right => {
+                            panel.inspecting = None;
+                            panel.move_cursor(8, &app);
+                        }
+                        KeyCode::Home => {
+                            panel.inspecting = None;
+                            panel.cursor = 0;
+                        }
+                        KeyCode::End => {
+                            panel.inspecting = None;
+                            let rows = panel.rows(&app);
+                            panel.cursor = rows.len().saturating_sub(1);
+                        }
+                        KeyCode::Enter => {
+                            panel.clamp_cursor(&app);
+                            let rows = panel.rows(&app);
+                            match rows.get(panel.cursor) {
+                                Some(slash::BrowserRow::Section { id, .. }) => {
+                                    // TS exactly: Enter on a heading folds
+                                    // the group instead of opening whatever
+                                    // conversation the operator came for.
+                                    let key_name = format!("section:{}", id.word());
+                                    let word = id.word();
+                                    if panel.collapsed.contains(&key_name) {
+                                        panel.collapsed.remove(&key_name);
+                                        notice = Some(format!("Opened {word}."));
+                                    } else {
+                                        panel.collapsed.insert(key_name);
+                                        notice = Some(format!("Collapsed {word}."));
+                                    }
+                                    panel.inspecting = None;
+                                }
+                                Some(slash::BrowserRow::Entry(entry)) => {
+                                    let entry_id = entry.id.clone();
+                                    match panel.inspecting.as_deref() {
+                                        // The narrow-layout TS contract:
+                                        // first Enter shows the inspector,
+                                        // second Enter opens the
+                                        // conversation in Chat.
+                                        Some(current) if current == entry_id => {
+                                            emit(
+                                                &mut protocol_out,
+                                                session_select_intent(&entry_id),
+                                            )?;
+                                            browser = None;
+                                        }
+                                        _ => {
+                                            panel.inspecting = Some(entry_id);
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        KeyCode::Char('g') if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                            // g folds the section under the cursor only when
+                            // the cursor is on a heading, exactly TS
+                            // toggleSessionGroup; on a conversation row g is
+                            // a filter character like every other letter.
+                            let rows = panel.rows(&app);
+                            if let Some(slash::BrowserRow::Section { id, .. }) =
+                                rows.get(panel.cursor)
+                            {
+                                let key_name = format!("section:{}", id.word());
+                                if panel.collapsed.contains(&key_name) {
+                                    panel.collapsed.remove(&key_name);
+                                } else {
+                                    panel.collapsed.insert(key_name);
+                                }
+                                panel.inspecting = None;
+                            } else {
+                                panel.filter.push('g');
+                                panel.cursor = 0;
+                                panel.inspecting = None;
+                                notice = Some(format!(
+                                    "Filter: {} (Esc clears, Backspace deletes)",
+                                    panel.filter
+                                ));
+                            }
+                        }
+                        KeyCode::Char('[') if key.modifiers == KeyModifiers::NONE => {
+                            panel.cycle_section(-1, &app);
+                        }
+                        KeyCode::Char(']') if key.modifiers == KeyModifiers::NONE => {
+                            panel.cycle_section(1, &app);
+                        }
+                        KeyCode::Backspace => {
+                            if !panel.filter.is_empty() {
+                                panel.filter.pop();
+                                panel.cursor = 0;
+                                panel.inspecting = None;
+                                notice = Some(if panel.filter.is_empty() {
+                                    "Filter cleared.".to_string()
+                                } else {
+                                    format!(
+                                        "Filter: {} (Esc clears, Backspace deletes)",
+                                        panel.filter
+                                    )
+                                });
+                            }
+                        }
+                        KeyCode::Char(ch)
+                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                                && !ch.is_control() =>
+                        {
+                            // Type-to-filter exactly like the TS sessions
+                            // tab: every other printable character narrows
+                            // the list, the selection resets to the top.
+                            panel.filter.push(ch);
+                            panel.cursor = 0;
+                            panel.inspecting = None;
+                            notice = Some(format!(
+                                "Filter: {} (Esc clears, Backspace deletes)",
+                                panel.filter
+                            ));
                         }
                         _ => {}
                     }
@@ -3733,12 +3985,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         notice = Some(text);
                                     }
                                     SlashAction::OpenSessions => {
-                                        let current = app
-                                            .sessions
-                                            .iter()
-                                            .position(|session| session.id == app.session_id)
-                                            .unwrap_or(0);
-                                        picker = Some(SessionPicker::new(current));
+                                        browser = Some(slash::SessionBrowser::new(&app));
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3747,7 +3994,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::OpenApprovals => {
                                         approvals_panel = Some(ApprovalsPanel::new());
-                                        picker = None;
+                                        browser = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         palette_panel = None;
@@ -3762,7 +4009,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         notice = Some("bottom, following the tail".to_string());
                                     }
                                     SlashAction::ClosePanels => {
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3772,7 +4019,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::OpenHelp => {
                                         help_scroll = Some(0);
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         palette_panel = None;
                                         detail_panel = None;
@@ -3780,7 +4027,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     SlashAction::Quit => quit = true,
                                     SlashAction::OpenModels => {
                                         model_picker = Some(render::ModelPicker::new());
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3797,7 +4044,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             "status".to_string(),
                                             slash::status_lines(&app, queued_prompt.as_deref()),
                                         ));
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3809,7 +4056,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // no usagePanel rides the wire yet, the
                                         // flat detail still shows the snapshot
                                         // usage object instead of an empty panel.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         palette_panel = None;
@@ -3826,7 +4073,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::OpenTodos => {
                                         todos_panel_scroll = Some(0);
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         palette_panel = None;
@@ -3844,7 +4091,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // chains are the only verification
                                         // truth; honest absence wording lives
                                         // inside the panel itself.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3859,7 +4106,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // wire rows are the only derived
                                         // truth; honest absence wording
                                         // lives inside the panel itself.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3876,7 +4123,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // the only aggregated truth;
                                         // honest unmeasured wording lives
                                         // inside the panel itself.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3894,7 +4141,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // the filter rides into the panel
                                         // state so T re-opens unfiltered
                                         // while /tools TEXT filters.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3915,7 +4162,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // counts and rows are the only
                                         // truth; honest absence wording
                                         // lives inside the panel itself.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3937,7 +4184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // the wire is the only truth;
                                         // optional numerics print unknown
                                         // inside the panel, never zero.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3958,7 +4205,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // /policy and /permissions both
                                         // land here, the TS redirect: one
                                         // consent surface, never two.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -3979,7 +4226,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // Workspace project rows: the wire
                                         // is the only truth; honest absence
                                         // wording lives inside the panel.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -4080,7 +4327,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::OpenDocuments => {
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -4098,7 +4345,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // /undo in this wave opens the
                                         // documents panel where the undo
                                         // flow lives, no separate flow.
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -4158,7 +4405,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     .to_string(),
                                             );
                                         } else if open.is_empty() {
-                                            picker = None;
+                                            browser = None;
                                             approvals_panel = None;
                                             help_scroll = None;
                                             usage_panel_scroll = None;
@@ -4196,7 +4443,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             } else {
                                                 0
                                             };
-                                            picker = None;
+                                            browser = None;
                                             approvals_panel = None;
                                             help_scroll = None;
                                             usage_panel_scroll = None;
@@ -4258,7 +4505,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::OpenSettings => {
-                                        picker = None;
+                                        browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
@@ -4376,7 +4623,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     SlashAction::ArchiveSession => {
                                         // TS parity: no confirmation, the
                                         // archive applies directly and the
-                                        // flow ends in the session picker
+                                        // flow ends in the session browser
                                         // (opened at acceptance).
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice =
@@ -4806,7 +5053,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 "Use /cancel to discard it.".to_string(),
                                             ],
                                         ));
-                                                picker = None;
+                                                browser = None;
                                                 approvals_panel = None;
                                                 help_scroll = None;
                                                 usage_panel_scroll = None;
@@ -4821,7 +5068,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 "Submit while a run is active and the prompt queues.".to_string(),
                                             ],
                                         ));
-                                                picker = None;
+                                                browser = None;
                                                 approvals_panel = None;
                                                 help_scroll = None;
                                                 usage_panel_scroll = None;
@@ -4842,16 +5089,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         match target {
                                             None => {
                                                 // TS parity: bare /resume
-                                                // opens the picker with the
+                                                // opens the browser with the
                                                 // guidance notice.
-                                                let current = app
-                                                    .sessions
-                                                    .iter()
-                                                    .position(|session| {
-                                                        session.id == app.session_id
-                                                    })
-                                                    .unwrap_or(0);
-                                                picker = Some(SessionPicker::new(current));
+                                                browser = Some(slash::SessionBrowser::new(&app));
                                                 notice = Some(
                                                     "Enter opens a conversation. Use /resume NUMBER or /resume ID to open it directly."
                                                         .to_string(),
@@ -5284,12 +5524,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('o') => {
-                        let current = app
-                            .sessions
-                            .iter()
-                            .position(|session| session.id == app.session_id)
-                            .unwrap_or(0);
-                        picker = Some(SessionPicker::new(current));
+                        browser = Some(slash::SessionBrowser::new(&app));
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5300,7 +5535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('A') => {
                         approvals_panel = Some(ApprovalsPanel::new());
-                        picker = None;
+                        browser = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
                         palette_panel = None;
@@ -5310,7 +5545,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('m') => {
                         model_picker = Some(render::ModelPicker::new());
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5324,7 +5559,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     KeyCode::Char('P') => {
                         if app.project_offer.is_some() {
                             project_panel_open = true;
-                            picker = None;
+                            browser = None;
                             approvals_panel = None;
                             help_scroll = None;
                             usage_panel_scroll = None;
@@ -5342,7 +5577,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // the snapshot, the flat usage detail otherwise, an
                         // operator with no records still sees the measured
                         // run tokens instead of an empty panel.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         palette_panel = None;
@@ -5363,7 +5598,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // no flat fallback, the wire chains are the only
                         // verified truth, and honest absence wording lives
                         // inside the panel itself.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5383,7 +5618,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // this wave. Uppercase because lowercase d denies
                         // approval holds, the binding is documented in the
                         // crate header.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5402,7 +5637,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Harness settings surface: run limits and
                         // selections, read-only. Uppercase because lowercase
                         // s stops the active run.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5424,7 +5659,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // because lowercase r types a decision reason in
                         // the approvals flow; honest absence wording lives
                         // inside the panel itself.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5443,7 +5678,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // lives on '?', and no other binding anywhere in
                         // the keymap claims h. The keymap comment block at
                         // the crate header documents the binding.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5465,7 +5700,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // panel-binding pattern; nothing anywhere in the
                         // keymap claims T. The keymap comment block at the
                         // crate header documents the binding.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5489,7 +5724,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Uppercase M was verified free in this wave; the
                         // keymap comment block at the crate header
                         // documents the binding.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5513,7 +5748,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Context surface: session-scoped context facts
                         // like the usage panel. Uppercase C was verified
                         // free in this wave; the crate header documents it.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5538,7 +5773,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // consent, the same panel /policy and /permissions
                         // open. Uppercase Y was verified free in this wave;
                         // the crate header documents it.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5563,7 +5798,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Uppercase J was verified free in this wave;
                         // lowercase j scrolls, so shift-j carries the
                         // surface exactly like the D/S/R/T pattern.
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
@@ -5585,7 +5820,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('?') => {
                         help_scroll = Some(0);
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         palette_panel = None;
                         detail_panel = None;
@@ -5594,7 +5829,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         palette_panel = Some(PalettePanel::new());
-                        picker = None;
+                        browser = None;
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
