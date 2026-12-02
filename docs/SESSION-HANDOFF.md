@@ -20,6 +20,26 @@
 - `.agents/skills/`, `.devin/skills/` - the full local skill set, copied for cloud parity
 - `docs/CONTEXT.md`, `docs/DECISIONS.md`, `docs/STANDARDS.md` - authoritative repository contracts
 
+## Open blocker for the endgame: the pi surgery decision (2026-12-02)
+
+The pi agent's surgery (14 files in packages/cli/src/tui/ plus
+packages/workbench/src/index.ts, uncommitted, authored 15:17-15:31, idle
+since) deleted the workbench reactivity surface (subscribe plus
+ledgerStatus, ledgerRevision, providerModelsProjection) with no
+replacement: the TS TUI in the main tree cannot run and its tests fail
+(64/64 transport failures on missing subscribe). Her backup patch lives
+at .nomo/pi-surgery-backup-2026-12-02.patch and the original assessment
+is docs/plans/2026-12-02-pi-surgery-integration.md. Three outcomes, all
+human decisions: (1) pi's session resumes and completes the rewrite -
+assessment says the missing reactivity then needs a designed replacement
+in the new architecture; (2) hand-completion by another agent - the
+assessment explicitly recommends against it (invisible design intent);
+(3) revert the surgery wholesale, losing the multimodal work. Until one
+is chosen, ALL wire-wave verification runs in /tmp/nomo-verify per the
+runbook, and criterion 3's "TS frontend stays available" cannot be
+demonstrated in the main tree. Surface this to the user before the flip
+decision; it does not block the wave pipeline itself.
+
 ## Wave pipeline runbook (2026-12-02, for sessions continuing the migration)
 
 The strangler migration runs as serialized waves because every wave owns
