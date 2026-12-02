@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Throwaway r18 PTY verification: usage wire surface in the production
-Rust client chain. pty.fork() gives the chain a controlling terminal —
+Rust client chain. pty.fork() gives the chain a controlling terminal ,
 subprocess start_new_session alone does not, and the Rust client needs
 /dev/tty for raw mode and input."""
 import fcntl
@@ -191,7 +191,7 @@ try:
     check("input 312 visible", "312" in text, tui.dump()[-1200:])
     check("output 87 visible", "87" in text, tui.dump()[-1200:])
 
-    tui.send("\x1b[B")  # Down — scroll key inside the panel
+    tui.send("\x1b[B")  # Down, scroll key inside the panel
     tui.pump(0.4)
     tui.assert_frame_fits()
 

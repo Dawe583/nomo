@@ -7,10 +7,10 @@ terminal screen is asserted against truth the fixture probe reports.
 
 ## Layout
 
-- `base.py` — shared harness: VT100 screen reconstruction, the fixture module
+- `base.py`, shared harness: VT100 screen reconstruction, the fixture module
   source (provider stub, probe state file, ledger seeding through the real
   `editDocument` path), boot helpers. `ROOT` derives from the file location.
-- `rNN_verify.py` — one driver per migration wave. Each boots the chain,
+- `rNN_verify.py`, one driver per migration wave. Each boots the chain,
   exercises the wave's surface, compares what the screen shows against the
   probe's ground truth, and checks the exit path (`q`, exit code 0, the
   alternate-screen restore sequence).
@@ -33,7 +33,7 @@ one PASS line per check and a final `PASS: <wave>` line.
   through the real `editDocument` path so ledger and documents surfaces have
   genuine signed records.
 - Assertions compare against probe truth, never against hardcoded strings
-  the implementation could echo — a panel that prints the right shape with
+  the implementation could echo, a panel that prints the right shape with
   wrong content must fail.
 - Known harness limit: when node is the posix session leader (which every
   PTY arrangement here produces), killing the server delivers SIGHUP to the

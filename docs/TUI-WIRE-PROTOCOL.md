@@ -3,7 +3,7 @@
 The contract between `packages/workbench/src/tui-transport-server.ts` (the
 server, stdio-framed over the in-process workbench) and frontends such as
 the production Rust client in `packages/tui-rs`. The normative source is
-`tui-protocol.ts` — this document is the orientation layer. Where they
+`tui-protocol.ts`, this document is the orientation layer. Where they
 disagree, the code wins.
 
 ## Shape
@@ -11,7 +11,7 @@ disagree, the code wins.
 - One JSON object per line in both directions. Server → client messages
   arrive on the client's stdin; client → server intents leave on stdout.
 - Protocol version: `TUI_PROTOCOL_VERSION = 1`. The initial snapshot is the
-  only version negotiation — a mismatched client refuses rather than guesses.
+  only version negotiation, a mismatched client refuses rather than guesses.
 - UTF-8 framing: input decodes through a StringDecoder so multi-byte
   characters split across pipe chunks cannot corrupt operator text.
 - Input cap: intent bytes without a newline are bounded
@@ -60,8 +60,8 @@ Client → server:
   In-flight joins close the concurrent same-key window: payload identity is
   recorded synchronously before the first await, matching concurrent
   arrivals join the single execution.
-- **Snapshot is the reset surface.** Any doubt — session switch, sequence
-  regression, paging gap, approval vanish — resolves by a fresh full
+- **Snapshot is the reset surface.** Any doubt, session switch, sequence
+  regression, paging gap, approval vanish, resolves by a fresh full
   snapshot, never by guessing. Snapshot-only surfaces (usage/ledger/
   documents) ride a `lastXJson` republish comparison so async server caches
   converge into the next publish.
@@ -72,6 +72,6 @@ Client → server:
 ## Verification
 
 `node --test packages/workbench/src/tui-transport-server.test.ts` (61
-tests, concurrency proofs RED-verified) plus both tsc invocations —
+tests, concurrency proofs RED-verified) plus both tsc invocations ,
 `node --test` does not typecheck. End-to-end: the PTY battery
 `scripts/rust-tui-pty/final_battery.sh` exercises the production chain.

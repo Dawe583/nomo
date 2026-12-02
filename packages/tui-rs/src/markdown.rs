@@ -1,21 +1,21 @@
 //! Deliberately narrow markdown rendering for assistant transcript rows.
 //!
 //! Subset (hand-rolled, no dependencies):
-//! - fenced code blocks ```lang … ``` — delimiters render dim; content is
+//! - fenced code blocks ```lang … ```, delimiters render dim; content is
 //!   verbatim, never inline-parsed, never reflowed beyond the same hard
 //!   width wrap every row gets; an unclosed fence at the streaming tail
 //!   simply remains an open block (there is no close-state to flicker into)
-//! - inline spans in prose: **bold**, *italic*, _italic_, `code` — parsed
+//! - inline spans in prose: **bold**, *italic*, _italic_, `code`, parsed
 //!   left-to-right, NON-NESTED: markers inside a styled span are literal
 //!   text; unmatched markers render literally
-//! - ATX headers #..#### — the line keeps its marker verbatim and renders
+//! - ATX headers #..####, the line keeps its marker verbatim and renders
 //!   bold; no reflow change
-//! - lists `- `/`* `/`N. ` — marker verbatim, line treated as prose
-//! - links [text](url) — render as `text (url)` in the same run
+//! - lists `- `/`* `/`N. `, marker verbatim, line treated as prose
+//! - links [text](url), render as `text (url)` in the same run
 //!
 //! Style choice: bold/italic/code are ratatui MODIFIERS only (BOLD, ITALIC,
 //! DIM). Modifiers are color-independent, so NO_COLOR needs no degradation
-//! path — italic stays italic. Nesting is explicitly out of scope.
+//! path, italic stays italic. Nesting is explicitly out of scope.
 
 use crate::render::{char_cells, sanitize, Symbols};
 use ratatui::style::{Modifier, Style};
@@ -36,12 +36,12 @@ pub fn code_style() -> Style {
 pub type Runs = Vec<(String, Style)>;
 
 /// A parsed GFM pipe table. Cells are raw text (inline-parsed at render
-/// time would nest styling inside fixed-width padding — deliberately out
+/// time would nest styling inside fixed-width padding, deliberately out
 /// of scope; table cells render as plain text runs).
 #[derive(Clone, Debug)]
 pub struct Table {
     pub header: Vec<String>,
-    /// 0 none, 1 left, 2 center, 3 right — per column, from the delimiter.
+    /// 0 none, 1 left, 2 center, 3 right, per column, from the delimiter.
     pub align: Vec<u8>,
     pub rows: Vec<Vec<String>>,
 }
@@ -51,7 +51,7 @@ pub struct Table {
 pub enum MdLine {
     /// Prose/verbatim line, styled runs.
     Runs(Runs),
-    /// A table block — laid out at WRAP time because the grid is
+    /// A table block, laid out at WRAP time because the grid is
     /// width-adaptive: padding drops, then widest columns truncate.
     Table(Table),
 }
@@ -60,7 +60,7 @@ pub fn dim_style() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-/// Add DIM to every run — quoted content mutes without losing bold/italic.
+/// Add DIM to every run, quoted content mutes without losing bold/italic.
 fn dim_runs(runs: Runs) -> Runs {
     runs.into_iter()
         .map(|(text, style)| (text, style.add_modifier(Modifier::DIM)))
@@ -207,7 +207,7 @@ fn delimiter_align(cell: &str) -> Option<u8> {
 
 /// Parse a table starting at `lines[start]`: header row + delimiter row +
 /// body rows. Returns the table and the number of consumed source lines.
-/// Any structural mismatch — delimiter shape, column count, ragged body —
+/// Any structural mismatch, delimiter shape, column count, ragged body ,
 /// yields None and the caller renders those lines as verbatim prose.
 fn parse_table(lines: &[&str], start: usize) -> Option<(Table, usize)> {
     let header = table_cells(lines.get(start)?)?;
@@ -250,7 +250,7 @@ fn parse_table(lines: &[&str], start: usize) -> Option<(Table, usize)> {
     ))
 }
 
-/// True when the line can start a block-level construct — lazy quote
+/// True when the line can start a block-level construct, lazy quote
 /// continuation does not swallow these (GFM paragraph continuation only).
 fn starts_block_construct(line: &str) -> bool {
     let trimmed = line.trim_start();
@@ -420,7 +420,7 @@ pub fn wrap_runs(runs: &Runs, width: usize, symbols: &Symbols) -> Vec<Runs> {
 }
 
 // ---------------------------------------------------------------------------
-// Table layout — width-adaptive grid rendering
+// Table layout, width-adaptive grid rendering
 // ---------------------------------------------------------------------------
 
 use unicode_width::UnicodeWidthStr;
@@ -493,7 +493,7 @@ pub fn render_table(table: &Table, width: usize, symbols: &Symbols) -> Vec<Runs>
 /// role label to the first table row when a table opens the event, and the
 /// grid must still never exceed width.
 /// Returns the grid lines and the budget actually consumed by the grid
-/// itself — the frame needs it to hard-clip a label-prefixed first row at
+/// itself, the frame needs it to hard-clip a label-prefixed first row at
 /// the original width.
 pub fn render_table_reserved(
     table: &Table,
@@ -541,7 +541,7 @@ pub fn render_table_reserved(
             if total_for(&use_widths, sep_width) <= width {
                 break;
             }
-            // Shrink the widest column that is still above the floor —
+            // Shrink the widest column that is still above the floor ,
             // stopping at the first floored column while others remain wide
             // would strand the table over budget.
             let candidate = use_widths

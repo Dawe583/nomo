@@ -65,7 +65,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             # The export dir must be isolated: the child cwd is the repo
             # root, so the default ./nomo-exports would write into the real
-            # repository. The server resolves its own env — exactly as the
+            # repository. The server resolves its own env, exactly as the
             # TS surface does.
             "NOMO_EXPORT_DIR": str(self.directory / "exports"),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -175,7 +175,7 @@ try:
             break
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # Start a session — the fixture seeds ledger writes on session creation.
+    # Start a session, the fixture seeds ledger writes on session creation.
     tui.type("i")
     tui.pump(0.4)
     tui.type("hello terminal")
@@ -190,7 +190,7 @@ try:
 
     export_dir = tui.directory / "exports"
 
-    # Seeding is asynchronous — the fixture writes through real editDocument
+    # Seeding is asynchronous, the fixture writes through real editDocument
     # once the session goes idle. An export before the seed lands would be an
     # honestly empty chain, which is correct behavior but not the wave's
     # proof. The documents panel surfaces the seeded operations over the
@@ -207,7 +207,7 @@ try:
     tui.pump(0.5)
     check("the seeded writes appear over the wire before export", seeded, tui.text()[-400:])
 
-    # --- /export ledger (bare /export defaults to ledger — TS parity) ------
+    # --- /export ledger (bare /export defaults to ledger, TS parity) ------
     tui.type("i")
     tui.pump(0.4)
     tui.type("/export")
@@ -320,7 +320,7 @@ try:
     tui.pump(0.5)
 
     # --- /export document without any selection: honest notice --------------
-    # Selection was made above, so this path is unreachable in one session —
+    # Selection was made above, so this path is unreachable in one session ,
     # the honest check is the export-document form existing at all; the no-
     # selection path is covered client-side in crate tests. Verify instead
     # that a repeated export with a fresh key succeeds (no false in-flight).
@@ -335,14 +335,14 @@ try:
         text = tui.text()
         count = sum(1 for line in text.splitlines() if "Export:" in line)
         if count >= 1 and "already in flight" not in text:
-            # the second export produces its own file — compare directory
+            # the second export produces its own file, compare directory
             import glob as globlib
             exports = globlib.glob(str(export_dir / "ledger-*.jsonl"))
             if len(exports) >= 2:
                 second = True
                 break
     check(
-        "a fresh export key writes its own file — exactly-once is per key",
+        "a fresh export key writes its own file, exactly-once is per key",
         second,
         str(list((export_dir).glob("*")) if export_dir.exists() else "no dir"),
     )

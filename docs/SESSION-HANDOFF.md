@@ -408,30 +408,30 @@ Reviewed `72d40353..b9309db5` across the standalone proxy, proxy forwarding and 
 
 ### Findings and fixes
 
-1. **P2 bug — observe mode refused unbound service tools.** The E10 refusal in `packages/proxy/src/bin.ts:848-855` applied in observe posture, despite observe forwarding policy denials. Refusal is now limited to fail-closed. Regression: `packages/proxy/src/bin.test.ts:369-380` proves a denied service tool is forwarded in observe mode.
-2. **P2 bug — an injected ledger store did not satisfy fail-closed startup.** The guard at `packages/proxy/src/bin.ts:194-202` required `ledgerDir` even when `ledgerStore` was present. It now accepts either. Test at `packages/proxy/src/bin.test.ts:382-418` verifies the refusal is durably signed and the chain verifies.
-3. **P2 bug — invalid capture evidence could enter the recovery manifest.** `packages/proxy/src/legacy-root.ts:161-185` used to write the manifest before the caller validated evidence. The root now validates the constructed evidence before persistence; `packages/proxy/src/legacy-root.test.ts:139-158` proves a digest mismatch leaves the manifest empty.
-4. **P2 bug — cancellation could strand `execute:dispatched`.** A cancellation or pre-dispatch guard failure during the asynchronous dispatch-ledger append could prevent upstream send after the marker had been written, with no terminal outcome. `packages/proxy/src/bin.ts:320-352` now checks before writing the marker and records a validated failed outcome if the post-append check blocks dispatch. `packages/proxy/src/bin.test.ts:1142-1234` deterministically cancels during the append and verifies signed JSONL order `execute:dispatched` → `execute:failed`, valid chain, no upstream call.
-5. **P2 test gap — refusal lacked signed-ledger verification.** Added with finding 2: the regression verifies `allow`, `allow:capture-failed`, zero upstream calls and `store.verify()` success.
-6. **P3 test gap — delete-tool binding tests only checked resolution.** `packages/sdk/src/connector-binding.test.ts:78-130` now runs capture, manifest, dispatch and completed-outcome assertions for Postgres delete and S3 delete, alongside update.
-7. **P3 documentation mismatch — SDK described an unbound fail-closed refusal.** `packages/sdk/src/client.ts:45-50` now states the embedded client's actual envelope-capture and forwarding behavior.
-8. **P3 documentation mismatch — capture-gate JSDoc promised a nullable result.** `packages/proxy/src/forward/tools.ts:334-342` now documents the discriminated result.
+1. **P2 bug, observe mode refused unbound service tools.** The E10 refusal in `packages/proxy/src/bin.ts:848-855` applied in observe posture, despite observe forwarding policy denials. Refusal is now limited to fail-closed. Regression: `packages/proxy/src/bin.test.ts:369-380` proves a denied service tool is forwarded in observe mode.
+2. **P2 bug, an injected ledger store did not satisfy fail-closed startup.** The guard at `packages/proxy/src/bin.ts:194-202` required `ledgerDir` even when `ledgerStore` was present. It now accepts either. Test at `packages/proxy/src/bin.test.ts:382-418` verifies the refusal is durably signed and the chain verifies.
+3. **P2 bug, invalid capture evidence could enter the recovery manifest.** `packages/proxy/src/legacy-root.ts:161-185` used to write the manifest before the caller validated evidence. The root now validates the constructed evidence before persistence; `packages/proxy/src/legacy-root.test.ts:139-158` proves a digest mismatch leaves the manifest empty.
+4. **P2 bug, cancellation could strand `execute:dispatched`.** A cancellation or pre-dispatch guard failure during the asynchronous dispatch-ledger append could prevent upstream send after the marker had been written, with no terminal outcome. `packages/proxy/src/bin.ts:320-352` now checks before writing the marker and records a validated failed outcome if the post-append check blocks dispatch. `packages/proxy/src/bin.test.ts:1142-1234` deterministically cancels during the append and verifies signed JSONL order `execute:dispatched` → `execute:failed`, valid chain, no upstream call.
+5. **P2 test gap, refusal lacked signed-ledger verification.** Added with finding 2: the regression verifies `allow`, `allow:capture-failed`, zero upstream calls and `store.verify()` success.
+6. **P3 test gap, delete-tool binding tests only checked resolution.** `packages/sdk/src/connector-binding.test.ts:78-130` now runs capture, manifest, dispatch and completed-outcome assertions for Postgres delete and S3 delete, alongside update.
+7. **P3 documentation mismatch, SDK described an unbound fail-closed refusal.** `packages/sdk/src/client.ts:45-50` now states the embedded client's actual envelope-capture and forwarding behavior.
+8. **P3 documentation mismatch, capture-gate JSDoc promised a nullable result.** `packages/proxy/src/forward/tools.ts:334-342` now documents the discriminated result.
 
 ### Accepted risks and boundary review
 
-- **P1 data-loss risk — fixed in the P04.04 follow-up:** `jsonlStore()` originally kept its append queue per store instance, so two instances in one Node module could read one tail and append duplicate sequence numbers. The queue now lives at module scope keyed by resolved file path; `store-group-commit.test.ts` verifies the chain across two stores. Separate worker isolates and processes remain unsupported and require Postgres (`packages/ledger/README.md`).
+- **P1 data-loss risk, fixed in the P04.04 follow-up:** `jsonlStore()` originally kept its append queue per store instance, so two instances in one Node module could read one tail and append duplicate sequence numbers. The queue now lives at module scope keyed by resolved file path; `store-group-commit.test.ts` verifies the chain across two stores. Separate worker isolates and processes remain unsupported and require Postgres (`packages/ledger/README.md`).
 - **False alarm / accepted risk:** SDK connector composition imports internal source-level types from sibling packages (`packages/sdk/src/connector-binding.ts:1-8`). These workspaces are private and the repository uses this source-level monorepo convention; there is no published package contract to repair locally. Publication/export scope remains an owner gate.
 - Manifest writes use an exclusive filesystem lock and atomic replacement; local snapshot retention and concurrent protected admissions have dedicated tests. Connector capture and recovery tests exercise Postgres and S3 lifecycle, restart, digest verification, and refusals. Package boundaries and injected executor lifetime remain host-owned as documented.
 
 ### Verification
 
-- `pnpm --filter @nomo/proxy typecheck` — exit 0.
-- `pnpm --filter @nomo/sdk typecheck` — exit 0.
-- `pnpm --filter @nomo/proxy test` — 186 tests, 186 pass, 0 fail.
-- `pnpm --filter @nomo/sdk test` — 20 tests, 20 pass, 0 fail.
-- `pnpm --filter @nomo/connectors test` — 428 tests, 426 pass, 0 fail, 2 skipped.
-- Focused cancellation regression — 1/1 pass; focused proxy binding tests — 51/51 pass; SDK client and connector-binding tests — 19/19 pass.
-- `git diff --check` — exit 0; `node scripts/src/work-graph-check.mjs` — `duplicate ids 0 / dangling deps 0 / done without evidence 0`.
+- `pnpm --filter @nomo/proxy typecheck`, exit 0.
+- `pnpm --filter @nomo/sdk typecheck`, exit 0.
+- `pnpm --filter @nomo/proxy test`, 186 tests, 186 pass, 0 fail.
+- `pnpm --filter @nomo/sdk test`, 20 tests, 20 pass, 0 fail.
+- `pnpm --filter @nomo/connectors test`, 428 tests, 426 pass, 0 fail, 2 skipped.
+- Focused cancellation regression, 1/1 pass; focused proxy binding tests, 51/51 pass; SDK client and connector-binding tests, 19/19 pass.
+- `git diff --check`, exit 0; `node scripts/src/work-graph-check.mjs`, `duplicate ids 0 / dangling deps 0 / done without evidence 0`.
 - No commit, push, deploy, publication, dependency installation or network packaging was performed.
 
 ## 2026-11-28 E15 proxy dispatch checks and fallback refusal
@@ -443,7 +443,7 @@ Both regression assertions failed before the fix. The focused proxy command `pnp
 
 ## 2026-11-28 H16 isolated real inference and corpus intake
 
-The operator opted into new runs with synthetic, non-private tasks in an isolated workspace. An ephemeral Swift adapter called the on-device Apple Foundation Model through the Workbench provider seam. The real `run-eval` path ran four cases with independent exact-answer shell verifiers and signed rewards. The new corpus intake authenticated and froze two train and two held-out measurements. All four passed. The measured run produced corpus digest `sha256:4bea909ce5a2dd581092b3d7e20eed3198193ed1c1cf4b84177ab572b9a4cb8e`. End-to-end time was 476–4,255 ms per case. The adapter, including startup and inference, accounted for 6,052 of 6,384 ms across the four cases. This sample does not compare runtimes or languages.
+The operator opted into new runs with synthetic, non-private tasks in an isolated workspace. An ephemeral Swift adapter called the on-device Apple Foundation Model through the Workbench provider seam. The real `run-eval` path ran four cases with independent exact-answer shell verifiers and signed rewards. The new corpus intake authenticated and froze two train and two held-out measurements. All four passed. The measured run produced corpus digest `sha256:4bea909ce5a2dd581092b3d7e20eed3198193ed1c1cf4b84177ab572b9a4cb8e`. End-to-end time was 476-4,255 ms per case. The adapter, including startup and inference, accounted for 6,052 of 6,384 ms across the four cases. This sample does not compare runtimes or languages.
 
 This is a pipeline pilot on easy tasks. There is no gain estimate, human preference dataset, reward-model validation or model update. The signed ledger was verified during the pilot and the disposable workspace was removed. Technical and language choices are documented in `docs/HARNESS-LEARNING.md`. Use TypeScript for orchestration, Python with MLX for a small Apple silicon fine-tuning pilot and PyTorch/TRL for accelerator training. Keep scope and model activation under the existing operator approval contract.
 
@@ -535,16 +535,16 @@ Final checks after recording the terminal node: `git diff --check` exit 0; `node
 
 ## 2026-11-28 P04.03 Companion runtime-limit audit
 
-Review findings, highest severity first: (1) **security issue, fixed** — the
+Review findings, highest severity first: (1) **security issue, fixed**, the
 server accepted envelope expiries longer than the advertised 900-second replay
 window; it now refuses 900,001 ms while accepting 900,000 ms. (2) **data-loss
-risk, fixed** — idempotency pruning evicted live keys after 500; the store now
+risk, fixed**, idempotency pruning evicted live keys after 500; the store now
 keeps all live keys and refuses a new revoke/pair before any effect at
-capacity. (3) **bug, fixed** — reads did not expire records at 24 hours; a key
+capacity. (3) **bug, fixed**, reads did not expire records at 24 hours; a key
 is now new at the exact deadline. (4) **architecture/security boundary, open**
-— device-count and idempotency read/effect/write are not atomic across separate
+- device-count and idempotency read/effect/write are not atomic across separate
 processes sharing `NOMO_DATA_DIR`; only same-invitation spend uses an exclusive
-claim. (5) **test gap, open** — Swift XCTest cannot run under selected Command
+claim. (5) **test gap, open**, Swift XCTest cannot run under selected Command
 Line Tools; Xcode is absent. Mutation/stream concurrency and grant/recovery
 limits belong to still-unsupported capabilities and are not active controls.
 Sources, line references, P04 limits, and remaining risks are in
@@ -572,7 +572,7 @@ did not produce a parseable answer within 512 tokens, including after one
 prompt/sampling adjustment. Resolve this on train-derived validation data
 before evaluating or training against the official test split.
 
-## 2026-11-28 G5 GSM8K Qwen3.5 math pilot — blocked before training
+## 2026-11-28 G5 GSM8K Qwen3.5 math pilot, blocked before training
 
 Prepared the public OpenAI GSM8K data outside the repository, pinned to commit
 `3101c7d5072418e28b9008a6636bde82a006892c` (MIT). Dataset hashes, conversion,
@@ -712,18 +712,18 @@ Task graph node `m1-main-consolidation` records the exact evidence.
 The R-series proof-of-concept chain is now production wiring on `main`, per the
 protocol boundary plan's strangler pattern:
 
-- **rs1 transport server** `packages/workbench/src/tui-transport-server.ts` —
+- **rs1 transport server** `packages/workbench/src/tui-transport-server.ts` ,
   executes validated R0 intents against a real Workbench over one stdio pipe
   pair; event-driven only, completeness-proving incremental transcript
   streaming with full-snapshot fallback on any doubt. 9/9 tests, typecheck exit 0.
-- **rs2 Rust client** `packages/tui-rs/` — new crate (`nomo-tui`); protocol over
+- **rs2 Rust client** `packages/tui-rs/`, new crate (`nomo-tui`); protocol over
   stdin/stdout, terminal through `/dev/tty` (crossterm use-dev-tty). cargo test
   29/29, build exit 0. Honest limits: no markdown/panels/minimap/palette;
   transcript capped at the newest 100 rows (no paging intent exists in R0).
-- **rs3 CLI wiring** `nomo tui --frontend rust` — experimental; TS-only flags
+- **rs3 CLI wiring** `nomo tui --frontend rust`, experimental; TS-only flags
   are refused rather than silently dropped; `NOMO_TUI_RS_BIN` override, else
   `packages/tui-rs/target/{debug,release}/nomo-tui`.
-- **rs4 PTY proof** — a scripted composer typed "hello integration test" through
+- **rs4 PTY proof**, a scripted composer typed "hello integration test" through
   the full chain; the provider answered in Czech and the transcript painted;
   alternate screen entered and restored; exit 0.
 - **Workbench repair found by rs4**: legacy snapshots restore missing
@@ -740,7 +740,7 @@ The two product ideas archived with no committed equivalent are now wired:
   `/model role NAME`; Models rows carry `roles …` badges; availability is
   checked against the connected catalog and shown honestly.
 - `/share`: preview-first redacted local-only export of the selected
-  conversation — timestamps, roles, redacted text, first 6 events, never
+  conversation, timestamps, roles, redacted text, first 6 events, never
   payloads/IDs/provider settings/usage/decision tokens; 0600, never overwrites;
   explicit confirmation before anything is written.
 - Verification: both typechecks exit 0; caller tests 128+9+131+18 pass; visual
@@ -754,7 +754,7 @@ The g5 resume condition is met. Model weights re-verified against the pinned
 SHA-256 before the provenance file was reconstructed; GSM8K re-pinned at commit
 3101c7d… (train 7090 / valid 383 / held-out 1319, disjoint). Route attempts on
 24 deterministic validation cases (non-thinking, 512 cap, seed 42): concise
-zero-shot 0/24, fewshot-1 4/24, **fewshot4 6/24 strict exact, zero truncation —
+zero-shot 0/24, fewshot-1 4/24, **fewshot4 6/24 strict exact, zero truncation ,
 selected**, fewshot4stop 3/24. Failures are genuine 0.8B capability limits, not
 route failures. Raw completions retained owner-only under
 `runs/gsm8k-math-20261130/route-baseline/`. No training ran; base unchanged.
@@ -763,21 +763,21 @@ route failures. Raw completions retained owner-only under
 
 User chose to extend the Rust client gradually. Landed since rs1-rs4:
 
-- **r7 transcript paging protocol** — `transcript.page` intent +
+- **r7 transcript paging protocol**, `transcript.page` intent +
   `transcript.paged` event close the missing paging vocabulary the rs1 review
   recorded. Production smoke: consecutive pages do not overlap, hasMore truthful.
-- **r8 client paging/composer/picker** — scrollback paging with single-in-flight
+- **r8 client paging/composer/picker**, scrollback paging with single-in-flight
   discipline, transcript cap 2000, composer word-movement/Ctrl+K/in-memory
   history, session picker panel. 43 cargo tests, PTY-verified through production.
-- **r9 approvals panel/footer/help** — per-hold decision targeting with reason
+- **r9 approvals panel/footer/help**, per-hold decision targeting with reason
   flow (Enter approve-with-reason, Ctrl+D deny-with-reason in the reason line),
   one-row footer strip, drift-proof help generated from the key catalog.
   55 cargo tests, PTY-verified.
-- **Wire contract tightening** — prompt-derived session titles no longer cross
+- **Wire contract tightening**, prompt-derived session titles no longer cross
   static metadata (adoption gate: prompt content is transcript-only). The
   contract test asserts title absence; rust client labels degrade to ids until
   r10's transcript-derived labels land.
-- **r10 in flight** — hand-rolled markdown subset for assistant rows +
+- **r10 in flight**, hand-rolled markdown subset for assistant rows +
   transcript-derived session labels.
 
 GSM8K LoRA training in progress (resumed from the iter-200 checkpoint after an
@@ -789,7 +789,7 @@ the final measurement compares multiple checkpoints, not just the final adapter)
 The user-directed GSM8K LoRA measurement is complete. Base 6/24 strict exact
 vs adapter-iter100 2/24 vs adapter-final 5/24 (2 truncated) on the same 24
 validation cases. Format trained perfectly (`####` everywhere) but arithmetic
-regressed — the binding constraint is 0.8B capability, confirmed. All adapters
+regressed, the binding constraint is 0.8B capability, confirmed. All adapters
 inactive; base fewshot4 route stands. Full analysis in docs/HARNESS-LEARNING.md.
 
 ## 2026-11-30 evening: wire surfaces extended (omp session)
@@ -805,7 +805,7 @@ r11/r13 client robustness: slash interception (no slash text reaches the
 model), Ctrl+P palette over wire metadata, panic-safe restore with visible
 panic reporting, transcript search, mouse wheel. cargo test 95/95.
 
-r15 server side: wire `modelCatalog` — attached provider carries models, idle
+r15 server side: wire `modelCatalog`, attached provider carries models, idle
 providers are zero-cost rows. Production smoke verified 4 providers/83 models.
 
 PTY matrix note: one Undo-scenario crash appeared mid-afternoon while the
@@ -830,9 +830,9 @@ TUI completion), --once (snapshot mode is TS-only by design).
 
 r16 markdown tables+quotes and r17 minimap close the last documented rendering
 gaps in the Rust client. cargo test 125/125. The strangler migration state:
-the Rust client is a feature-coherent chat surface — streaming, paging,
+the Rust client is a feature-coherent chat surface, streaming, paging,
 composer, sessions, approvals, project access, palette, search, models,
-minimap, mouse — verified end-to-end through the production chain in repeated
+minimap, mouse, verified end-to-end through the production chain in repeated
 PTY proofs. Remaining gaps are wire surfaces, not rendering: ledger,
 documents/diff, usage-history and settings panels each need their own
 server-side projection; reconnect/backpressure policy unwritten;
@@ -857,7 +857,7 @@ except surfaces deliberately documented as non-goals in
 `docs/plans/2026-11-26-tui-protocol-boundary.md` (R32-R36 decision records):
 clipboard copy (native mouse selection covers it), provider administration
 (CLI-level permanently), session rename/delete (no such wire or TS surface
-exists), client auto-reconnect (impossible by architecture — the transport
+exists), client auto-reconnect (impossible by architecture, the transport
 server is a stdio layer over an in-process workbench; its death means the
 session state died with it).
 
@@ -865,7 +865,7 @@ session state died with it).
 
 - `cd packages/tui-rs && cargo test --offline`: **209/209**
 - `node --test packages/workbench/src/tui-transport-server.test.ts`: **61/61**
-- `bash scripts/rust-tui-pty/final_battery.sh`: **15/15 drivers PASS** — the
+- `bash scripts/rust-tui-pty/final_battery.sh`: **15/15 drivers PASS**, the
   migration's parity proof artifact, now honestly gating (any transport,
   graph, or diff-check failure fails the sweep)
 - `cargo fmt --check` / `cargo check --locked`: exit 0
@@ -894,9 +894,9 @@ text before JSON parsing.
   forbidden by its stop condition.
 - **rfs-p04-02-readonly-mutation-contract**: TS verifiers green (envelope
   16/16, fixtures 8/8), implementation committed in `ab57acc7`. Blocked
-  solely on `swift test` — XCTest does not exist in this environment without
+  solely on `swift test`, XCTest does not exist in this environment without
   a full Xcode install. Re-verified 2026-12-02, unchanged.
-- **runtime_exit_smoke** (desktop): pre-existing failure, environmental —
+- **runtime_exit_smoke** (desktop): pre-existing failure, environmental ,
   the desktop resources pipeline (pinned Node download + esbuild backend
   bundle) has never run in this environment; the test exercises real
   resources, not mocks.
@@ -907,7 +907,7 @@ A **pi agent** session works in this same worktree on a large TypeScript
 workbench/API refactor (`workspace.ts`, `workbench/src/index.ts` rewritten,
 thousands of lines moved). As of 2026-12-02 01:35 it is mid-flight: the
 worktree does NOT typecheck and transport tests fail at runtime BECAUSE OF
-pi's in-progress surgery, not because of any migration defect — HEAD is
+pi's in-progress surgery, not because of any migration defect, HEAD is
 green. Coordination rules that protected us: one writer per path (pi owns
 TS/workbench surgery, omp owns `packages/tui-rs` + wire protocol + PTY
 battery + `apps/desktop` closeouts), never `git stash` unscoped in a shared
@@ -919,7 +919,7 @@ evaluating migration health.
 
 ### How to verify claims in this document
 
-Never trust session reports — re-run the gate. The canonical battery for
+Never trust session reports, re-run the gate. The canonical battery for
 TUI migration health is `bash scripts/rust-tui-pty/final_battery.sh` (~3
 minutes serially). For the wire protocol: `node --test
 packages/workbench/src/tui-transport-server.test.ts` plus both tsc

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Throwaway r21 PTY verification: settings wire surface in the production
-Rust client chain. pty.fork() gives the chain a controlling terminal —
+Rust client chain. pty.fork() gives the chain a controlling terminal ,
 subprocess start_new_session alone does not, and the Rust client needs
 /dev/tty for raw mode and input."""
 import fcntl
@@ -158,7 +158,7 @@ try:
     # the fixture runs compiled defaults: maxTurns 20 with bounds 1-20
     check("Turns per run label visible", "Turns per run" in text, tui.dump()[-1200:])
     check("maxTurns default 20 visible", " 20" in text, tui.dump()[-1200:])
-    check("bounds 1-20 visible", "1–20" in text or "1-20" in text, tui.dump()[-1200:])
+    check("bounds 1-20 visible", "1-20" in text or "1-20" in text, tui.dump()[-1200:])
     check("no changed marking on defaults", "·changed" not in text, tui.dump()[-1200:])
     check("Output tokens label visible", "Output tokens per request" in text, tui.dump()[-1200:])
     # scroll keys inside the panel must not corrupt the frame; the table is
@@ -190,7 +190,7 @@ try:
     tui.pump(0.5)
 
     # honest absence: a fresh client state before chains would print absence
-    # wording — verified structurally in the crate tests; here confirm the
+    # wording, verified structurally in the crate tests; here confirm the
     # boot screen never fabricated counts
     tui.assert_frame_fits()
 

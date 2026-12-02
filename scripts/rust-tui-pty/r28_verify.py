@@ -66,7 +66,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             # The export dir must be isolated: the child cwd is the repo
             # root, so the default ./nomo-exports would write into the real
-            # repository. The server resolves its own env — exactly as the
+            # repository. The server resolves its own env, exactly as the
             # TS surface does.
             "NOMO_EXPORT_DIR": str(self.directory / "exports"),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -200,7 +200,7 @@ try:
 
     # --- second submit while one is queued refuses honestly ------------------
     # Fired immediately: the fixture stream is still mid-flight, so the
-    # session is provably busy — no settle race.
+    # session is provably busy, no settle race.
     tui.type("i")
     tui.type("second would-be prompt")
     tui.send("\r")
@@ -304,7 +304,7 @@ try:
         tui.pump(0.4)
     check("the child session appears in the probe truth", child_seen,
           "before %s" % sessions_before)
-    # Auto-switch: the branch flow sends session.select for the child — the
+    # Auto-switch: the branch flow sends session.select for the child, the
     # probe documents surface for the child workspace must carry the snapshot.
     deadline = time.monotonic() + 10
     snapshot_ok = False

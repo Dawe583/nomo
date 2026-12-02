@@ -193,7 +193,7 @@ try:
         text[-500:],
     )
 
-    # /rename free text verbatim — the title carries spaces and punctuation.
+    # /rename free text verbatim, the title carries spaces and punctuation.
     tui.type("i")
     tui.pump(0.4)
     tui.type("/rename operator's chosen label")
@@ -220,7 +220,7 @@ try:
         text[-500:],
     )
 
-    # The picker carries the renamed title too — R31 wire proof.
+    # The picker carries the renamed title too, R31 wire proof.
     tui.type("o")
     tui.pump(1.0)
     text = tui.text()
@@ -233,7 +233,7 @@ try:
     tui.pump(0.5)
 
     # --- r23c: archive -----------------------------------------------------
-    # TS parity: no confirmation — the picker opens at acceptance.
+    # TS parity: no confirmation, the picker opens at acceptance.
     tui.type("i")
     tui.pump(0.4)
     tui.type("/archive")
@@ -257,7 +257,7 @@ try:
     # --- r24: compact ------------------------------------------------------
     # First a second session so compact targets something live: the archived
     # session stays the active one in this client (no auto-switch exists),
-    # which is honest — compact acts on the active session regardless.
+    # which is honest, compact acts on the active session regardless.
     tui.type("i")
     tui.pump(0.4)
     tui.type("/compact")
@@ -309,7 +309,7 @@ try:
         text[-300:],
     )
 
-    # Esc-cancel path: reopen and cancel — nothing compacts.
+    # Esc-cancel path: reopen and cancel, nothing compacts.
     tui.type("i")
     tui.pump(0.4)
     tui.type("/compact")

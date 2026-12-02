@@ -52,7 +52,7 @@ def boot(directory):
     # The shell wrapper mirrors production: the operator's shell is the
     # session leader, node is a child in the foreground group. Without the
     # wrapper the forked node IS the session leader and its death delivers
-    # SIGHUP to the client before stdin EOF — a harness artifact, not the
+    # SIGHUP to the client before stdin EOF, a harness artifact, not the
     # production death mode. No `exec`: the shell must stay alive as leader.
     argv = ["sh", "-c",
             "node --import '%s' packages/cli/bin/nomo.mjs tui --frontend rust" % module.FIXTURE_PATH]
@@ -116,7 +116,7 @@ try:
     # The server-death exit path is verified by r22b_eof_verify.py (direct
     # stdin-EOF verification, 5/5 PASS): the full chain cannot drive it
     # honestly because posix session leadership makes node the foreground
-    # leader in every pty.fork arrangement — its death delivers SIGHUP to
+    # leader in every pty.fork arrangement, its death delivers SIGHUP to
     # the client before stdin EOF, killing it without running the exit
     # path. See the graph evidence for r22b-bounded-write-queue.
 

@@ -30,7 +30,7 @@ import {
 } from "./tui-protocol.ts";
 
 /** Threat-model note (F5, security review 2026-12-01): concurrent intent
- * execution is unbounded and each publish re-projects the full snapshot —
+ * execution is unbounded and each publish re-projects the full snapshot ,
  * a client flooding intents costs CPU and memory in proportion. This is a
  * known self-inflicted exposure accepted under the current threat model:
  * the client is the operator's own child process on the same machine, the
@@ -147,7 +147,7 @@ export type TuiTransportWorkbench = {
     | undefined
   >;
   /** Session metadata mutation (rename/pin/archive/tags). Sync, validates
-   * through sessionPatch — throws unknown session, returns the updated
+   * through sessionPatch, throws unknown session, returns the updated
    * view. Absent on a workbench that cannot mutate sessions. */
   patchSession?(id: string, body: Record<string, unknown>): unknown;
   planRecoveryJob?(
@@ -182,7 +182,7 @@ export type TuiTransportWorkbench = {
     operator: "tui-operator",
   ): Promise<unknown>;
   /** Strict ledger verification read: THROWS when the chain fails
-   * verification — that throw IS the export gate's refusal. Returns
+   * verification, that throw IS the export gate's refusal. Returns
    * verified entries plus the verification report. Undefined when the
    * workspace has no managed documents at all. */
   ledger?(workspace: string): Promise<
@@ -192,7 +192,7 @@ export type TuiTransportWorkbench = {
       }
     | undefined
   >;
-  /** Document content read: documentView shape — content is null when the
+  /** Document content read: documentView shape, content is null when the
    * document does not exist, never invented. */
   document?(
     id: string,
@@ -202,7 +202,7 @@ export type TuiTransportWorkbench = {
     readonly bytes: number;
     readonly revision: string | null;
   };
-  /** Context compaction. Sync (never async — the summary path is a
+  /** Context compaction. Sync (never async, the summary path is a
    * separate call the wire does not expose); throws on unknown session or
    * an active run. Returns the CompactionResult shape. */
   compact?(id: string): {
@@ -214,7 +214,7 @@ export type TuiTransportWorkbench = {
   /** The undo preview the operator surfaces confirm against, exactly the
    * read the TypeScript surface runs before `/undo`. Async because it
    * verifies signed evidence; throws on evidence mismatch. Absent on a
-   * workbench that cannot run workspace mutations — undo intents are then
+   * workbench that cannot run workspace mutations, undo intents are then
    * rejected honestly rather than pretending a mutation path exists. */
   undoPreview?(
     sessionId: string,
@@ -236,12 +236,12 @@ export type TuiTransportWorkbench = {
     operator?: "web-operator" | "tui-operator",
   ): Promise<unknown>;
   /** Numeric harness limit patch. The workbench validates keys and CLAMPS
-   * values silently — the transport therefore validates ranges against the
+   * values silently, the transport therefore validates ranges against the
    * HARNESS_SETTINGS spec itself before calling, so out-of-range input is
    * rejected rather than clamped into a different value than the operator
    * typed. Absent on a workbench that cannot mutate harness state. */
   patchHarnessSettings?(body: Record<string, unknown>): unknown;
-  /** Text selection patch (currently refinementModel). Validates strictly —
+  /** Text selection patch (currently refinementModel). Validates strictly ,
    * empty string is the honest unset selection, never a rejection. Absent
    * under the same rule as patchHarnessSettings. */
   patchHarnessTextSettings?(body: Record<string, unknown>): unknown;
@@ -260,8 +260,8 @@ export type TuiTransportServerOptions = {
   readonly initialSessionId?: string;
   readonly palette?: readonly TuiPaletteCommand[];
   readonly diagnostics?: readonly string[];
-  /** A pending project-access offer. The server keeps the full material —
-   * including skill content — in memory and publishes only the display-safe
+  /** A pending project-access offer. The server keeps the full material ,
+   * including skill content, in memory and publishes only the display-safe
    * projection on the wire. The offer leaves the snapshot when the operator
    * decides through `project.decide`: confirmed executes
    * `confirmProjectAccess` with the held material, refused drops the offer.
@@ -336,12 +336,12 @@ const bounded = (error: unknown): string =>
  * event originates in a Workbench invalidation or an executed intent. */
 /** Maximum queued wire bytes before the server drops a client that cannot
  * keep up (R25): the alternative is memory growing invisibly for the length
- * of a stuck client, and dropping superseded events is not available — the
+ * of a stuck client, and dropping superseded events is not available, the
  * streaming invariant requires either a full snapshot or every granular
  * event. Exported so tests can pump to the cap without magic numbers. */
 export const TUI_WIRE_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
 /** Inbound pending-input cap (F1, security review 2026-12-01): output had
- * the stream-debt cap since r22b but input accumulation was unbounded — a
+ * the stream-debt cap since r22b but input accumulation was unbounded, a
  * newline-less stream or one giant line grew memory until the host died.
  * 1 MiB is generous: the largest legitimate intent is a session.create
  * prompt at TUI_DEFAULT_PROMPT_MAX_CHARACTERS (32000) plus envelope, and
@@ -395,18 +395,18 @@ export function createTuiTransportServer(
   // The queue is bounded (R25): a client that cannot keep up is dropped
   // explicitly rather than buffered without bound. 8 MiB of queued wire
   // bytes is two orders of magnitude above anything an interactive session
-  // produces — only the pathological case (a stopped or stalled client)
+  // produces, only the pathological case (a stopped or stalled client)
   // ever hits it. Nothing is dropped under the cap: the drain discipline
   // above stands unchanged.
   const closeForOverflow = () => {
     // One final best-effort direct write, bypassing the queue: a client
     // that is merely slow may still read the reason before the close; a
     // client that is truly stuck never reads it, and the write failing
-    // changes nothing — close either way.
+    // changes nothing, close either way.
     try {
       const line = serializeTuiProtocolMessage({
         type: "diagnostic",
-        message: "wire queue overflow — client not keeping up, connection closed",
+        message: "wire queue overflow, client not keeping up, connection closed",
       });
       parseTuiProtocolMessage(line);
       output.write(`${line}
@@ -477,7 +477,7 @@ export function createTuiTransportServer(
   // The model catalog rides every snapshot rather than a dedicated event:
   // it changes only when the provider attachment changes, which already
   // forces a full publish, so a granular catalog event would add a second
-  // truth for the same fact. Only the attached provider carries models —
+  // truth for the same fact. Only the attached provider carries models ,
   // idle providers are picker rows, not payload.
   const catalogWire = () => {
     const probe = app.providerModelsProjection;
@@ -579,7 +579,7 @@ export function createTuiTransportServer(
   // refresh keyed on the workbench's ledgerRevision fills a cache, and the
   // synchronous wire read renders only the cache. This module uses
   // ledgerStatus rather than the strict ledger() read because the wire type
-  // is designed around per-record verdicts — unverified records under a
+  // is designed around per-record verdicts, unverified records under a
   // keyError are carried honestly instead of hiding the chain.
   //
   // Cache states:
@@ -601,8 +601,8 @@ export function createTuiTransportServer(
 
   // Record rows per chain are bounded at the newest 50. The wire records
   // are evidence indexes (id/seq/hash/status), never bodies; the bound
-  // mirrors the panel's reading shape — newest records are what an operator
-  // inspects live — without shipping unbounded history down a line-based
+  // mirrors the panel's reading shape, newest records are what an operator
+  // inspects live, without shipping unbounded history down a line-based
   // protocol on every republish.
   const LEDGER_WIRE_RECORD_LIMIT = 50;
 
@@ -724,11 +724,11 @@ export function createTuiTransportServer(
   // cache, and the completion republishes.
   //
   // Cache key: the projected session plus the newest operation id and the
-  // operation count — an append or an undo invalidates exactly, and a
+  // operation count, an append or an undo invalidates exactly, and a
   // session switch drops the whole surface rather than showing the previous
   // workspace's documents.
   // Recovery bounding: plans can carry many steps; the wire carries a
-  // bounded window with honest truncation flags — the planDigest covers the
+  // bounded window with honest truncation flags, the planDigest covers the
   // FULL canonical plan regardless, so the drift check never weakens.
   const RECOVERY_STEPS_WIRE_CAP = 100;
   const RECOVERY_RESIDUALS_WIRE_CAP = 100;
@@ -747,7 +747,7 @@ export function createTuiTransportServer(
   let documentsRefreshWanted = false;
 
   // Small bounded unified diff for wire previews: display only, the ledger
-  // stays authoritative — same discipline as the TS surface's unifiedDiff.
+  // stays authoritative, same discipline as the TS surface's unifiedDiff.
   // O(n*m) Myers over lines, bounded because workspace documents cap at
   // 256 KB per file and previews cut at 200 lines / 16 KB regardless.
   const previewDiff = (
@@ -832,7 +832,7 @@ export function createTuiTransportServer(
       sized.push(line);
     }
     if (truncated)
-      sized.push("... diff preview truncated at the wire bound — full content stays in the workspace, never on the wire");
+      sized.push("... diff preview truncated at the wire bound, full content stays in the workspace, never on the wire");
     return { diff: sized, truncated };
   };
 
@@ -944,8 +944,8 @@ export function createTuiTransportServer(
 
   // --- Settings wire surface ------------------------------------------------
   // Harness run limits and selections. Unlike ledger and documents these
-  // reads are synchronous shallow copies of in-memory state — trivially
-  // cheap — so there is no async cache here: the rows project the server's
+  // reads are synchronous shallow copies of in-memory state, trivially
+  // cheap, so there is no async cache here: the rows project the server's
   // own view helpers directly inside the synchronous snapshot path, exactly
   // like usageWire. Workbench-scoped, not session-scoped: the limits govern
   // every run. Read-only in this wave.
@@ -1001,8 +1001,8 @@ export function createTuiTransportServer(
   // Incremental streaming state. The invariant: the client has either a full
   // snapshot newer than every mutation the server knows about, or a snapshot
   // plus every granular event needed to reconstruct the projection. Any doubt
-  // — session switch, sequence regression, a gap in the page window, an
-  // approval vanishing — is resolved by a fresh full snapshot, never by a
+  //, session switch, sequence regression, a gap in the page window, an
+  // approval vanishing, is resolved by a fresh full snapshot, never by a
   // guess.
   let initialized = false;
   let streamSessionId: string | undefined;
@@ -1076,8 +1076,8 @@ export function createTuiTransportServer(
       }
       const offerJson = JSON.stringify(snapshot.projectOffer ?? null);
       if (offerJson !== lastOfferJson) {
-        // There is no granular project.offer event: any change — arrival,
-        // confirmation or refusal — republishes the full snapshot rather than
+        // There is no granular project.offer event: any change, arrival,
+        // confirmation or refusal, republishes the full snapshot rather than
         // leaving the client rendering a decided offer.
         publishFull(snapshot);
         return;
@@ -1095,7 +1095,7 @@ export function createTuiTransportServer(
       if (ledgerJson !== lastLedgerJson) {
         // Ledger entries arrive mid-session through workspace operations and
         // there is no granular ledger event: the chains are snapshot-only,
-        // so a change — including the verification-pending absence window —
+        // so a change, including the verification-pending absence window ,
         // republishes the full snapshot, same discipline as the usage panel.
         publishFull(snapshot);
         return;
@@ -1105,7 +1105,7 @@ export function createTuiTransportServer(
       if (settingsJson !== lastSettingsJson) {
         // Settings patch through patchHarnessSettings/patchHarnessTextSettings
         // persist and invalidate like any mutation; there is no granular
-        // settings event, so a change republishes the full snapshot — same
+        // settings event, so a change republishes the full snapshot, same
         // discipline as usage, ledger and documents.
         publishFull(snapshot);
         return;
@@ -1115,7 +1115,7 @@ export function createTuiTransportServer(
       if (documentsJson !== lastDocumentsJson) {
         // Workspace operations arrive mid-session through document edits;
         // there is no granular documents event, so a change republishes the
-        // full snapshot — same discipline as usage and ledger.
+        // full snapshot, same discipline as usage and ledger.
         publishFull(snapshot);
         return;
       }
@@ -1198,7 +1198,7 @@ export function createTuiTransportServer(
   const undoInflight = new Map<string, Promise<void>>();
   // F2 (security review 2026-12-01): completion records carry the payload
   // identity, never just the key. A key-only record accepted a DIFFERENT
-  // payload under a reused key — an acceptance of a mutation that never
+  // payload under a reused key, an acceptance of a mutation that never
   // happened. Match joins; mismatch rejects with reuse wording.
   const undoCompleted = new Map<
     string,
@@ -1220,13 +1220,13 @@ export function createTuiTransportServer(
     }
   >();
   // session.compact dedupe: the retry discipline of session.create because
-  // compaction is NOT naturally idempotent — compact twice compacts
+  // compaction is NOT naturally idempotent, compact twice compacts
   // differently. The execution is synchronous, so an in-flight join is only
   // ever theoretical inside one drain; the case that matters is the retry
   // after completion, which returns the recorded outcome rather than
   // compacting again.
   // F2: payload identity, same as undo. F3: NO eviction within the
-  // connection lifetime — eviction would convert a legitimate retry into a
+  // connection lifetime, eviction would convert a legitimate retry into a
   // false drift rejection because compaction moves the tail seq by design.
   // The volume justification: compaction is an operator-paced action on a
   // small session registry; even a pathological operator cannot produce
@@ -1241,7 +1241,7 @@ export function createTuiTransportServer(
       readonly confirmedTailSeq: number;
     }
   >();
-  // Recovery apply completion cache: payload identity bound, NO eviction —
+  // Recovery apply completion cache: payload identity bound, NO eviction ,
   // recovery applies are rare, operator-paced events and the apply is NOT
   // convergent underneath (the runtime tracks job execution state).
   const recoveryCompleted = new Map<string, {
@@ -1259,7 +1259,7 @@ export function createTuiTransportServer(
     readonly expectedRevision: string | null;
   }>();
   // session.export completion cache: payload identity bound (F2 discipline)
-  // and NO eviction within the connection lifetime — a retried key must
+  // and NO eviction within the connection lifetime, a retried key must
   // never write a second file (wx means a duplicate artifact is real), and
   // unlike undo there is no convergence underneath to make eviction safe.
   // Volume is operator-small: exports are deliberate, rare actions.
@@ -1278,7 +1278,7 @@ export function createTuiTransportServer(
   // In-flight joins for the three async mutation intents, mirroring the
   // undo discipline exactly (P2-2 closeout, 2026-12-02): handleIntent is
   // async, so two same-key intents inside one drain could both pass the
-  // completed-cache check before the first awaited — executing the mutation
+  // completed-cache check before the first awaited, executing the mutation
   // twice. A duplicate export writes a real second artifact (wx), a
   // duplicate document edit double-applies, a duplicate recovery apply
   // rewinds twice. The in-flight promise is the single execution truth:
@@ -1297,7 +1297,7 @@ export function createTuiTransportServer(
     readonly documentPath?: string;
   }>();
   // The recovery outcome shape one execution resolves to: the wire payload
-  // verbatim, success or unconfirmed-error alike — a joiner must receive
+  // verbatim, success or unconfirmed-error alike, a joiner must receive
   // exactly what the executor received, never a fabricated replay.
   type RecoveryApplyOutcome = {
     readonly jobId: string;
@@ -1331,26 +1331,26 @@ export function createTuiTransportServer(
    * of the same operation fails preview honestly". Audited truth in
    * workspace.ts: previewWorkspaceUndo for an already-undone operation
    * RETURNS {canApply: false, reason: 'Operation has already been undone.'}
-   * rather than throwing, and app.undo does not throw for it either — the
+   * rather than throwing, and app.undo does not throw for it either, the
    * `undoes` exemption plus duplicate() replay makes it a silent no-op
    * success. Meanwhile the digest gate fires before any of that, because
    * the recomputed preview after a successful undo can never match the
    * confirmed digest (the operator confirmed a canApply=true transition;
    * the settled truth is canApply=false with a different before/after
    * pair). A bare gate would therefore answer a legitimate retry with
-   * "no change applied" about a change the server itself applied — a lie
+   * "no change applied" about a change the server itself applied, a lie
    * on the wire. The resolution:
    *
    *   1. Already-undone converges to accepted BEFORE the digest check.
    *      The undo outcome already holds in the workspace regardless of
    *      which key or digest arrives; the signed evidence says so. This is
-   *      also the crash-recovery path — an undo that committed but whose
+   *      also the crash-recovery path, an undo that committed but whose
    *      acceptance never reached the client retries into exactly this.
    *   2. Digest mismatch otherwise rejects with drift wording: the
    *      operator confirmed a particular transition, not whatever state
    *      exists when the intent arrives.
    *   3. A digest-matched but non-applicable preview rejects with the
-   *      preview's own reason — never the silent no-op acceptance
+   *      preview's own reason, never the silent no-op acceptance
    *      app.undo's duplicate replay would produce, because a client
    *      confirming a canApply=false transition must hear the truth.
    */
@@ -1363,7 +1363,7 @@ export function createTuiTransportServer(
     const execution = (async () => {
       if (typeof app.undo !== "function" || typeof app.undoPreview !== "function")
         throw new Error(
-          "this workbench cannot run workspace undo — no mutation path exists to execute honestly",
+          "this workbench cannot run workspace undo, no mutation path exists to execute honestly",
         );
       if (!app.allViews().some((view) => view.id === sessionId))
         throw new Error(`unknown session ${sessionId}`);
@@ -1380,7 +1380,7 @@ export function createTuiTransportServer(
       const digest = await sha256Hex(canonicalJson(preview));
       if (digest !== confirmedPreviewDigest)
         throw new Error(
-          "the preview changed — refresh and request again, no change applied",
+          "the preview changed, refresh and request again, no change applied",
         );
       if (!preview.canApply)
         throw new Error(preview.reason ?? "undo cannot be applied");
@@ -1395,7 +1395,7 @@ export function createTuiTransportServer(
         undoInflightPayloads.delete(idempotencyKey);
         undoCompleted.set(idempotencyKey, payload);
         // Bounded retention: only completed keys evict, and only the
-        // oldest. An in-flight key is never evicted — dropping it would
+        // oldest. An in-flight key is never evicted, dropping it would
         // break the exactly-once join the cache exists to provide. Evicted
         // completed keys stay correct anyway because the already-undone
         // convergence above is workspace truth, not cache memory.
@@ -1415,7 +1415,7 @@ export function createTuiTransportServer(
   /** Execute one export exactly once under its idempotency key. The
    * completion record is written INSIDE the execution promise before it
    * resolves, so a joining intent that awaits the same promise always finds
-   * the completed truth afterwards — a joiner reading the cache empty after
+   * the completed truth afterwards, a joiner reading the cache empty after
    * a resolved execution would be a server defect, and the emit below never
    * invents an outcome for it. A rejected execution clears the in-flight
    * entry without recording completion: the operator retrying a genuinely
@@ -1430,8 +1430,8 @@ export function createTuiTransportServer(
     const execution = (async () => {
       // The write discipline mirrors the TS surface exactly: server-side
       // env resolution, recursive 0700 mkdir, generated filename, wx/0600.
-      // The server resolves its own environment — never anything the
-      // client supplies — so the export lands where the host operator
+      // The server resolves its own environment, never anything the
+      // client supplies, so the export lands where the host operator
       // configured it, and a client can never steer the path.
       const folder = resolve(process.env.NOMO_EXPORT_DIR ?? "nomo-exports");
       await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -1442,14 +1442,14 @@ export function createTuiTransportServer(
       let entriesCount: number | undefined;
       if (kind === "ledger") {
         // The verification gate: strict app.ledger THROWS on a chain that
-        // fails verification, and that throw is the refusal — caught here
+        // fails verification, and that throw is the refusal, caught here
         // into rejection with the TS wording verbatim. Undefined means the
         // workspace has no managed documents at all; the TS surface exports
         // an empty chain without complaint in that case, so the wire does
         // the same rather than inventing strictness TS lacks.
         if (typeof app.ledger !== "function")
           throw new Error(
-            "this workbench cannot read ledger evidence — no export path exists to answer honestly",
+            "this workbench cannot read ledger evidence, no export path exists to answer honestly",
           );
         const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
         let entries: readonly unknown[] = [];
@@ -1459,7 +1459,7 @@ export function createTuiTransportServer(
         } catch {
           throw new Error("Export refused: a ledger has not been verified.");
         }
-        // The workspace chain carries proxy-sourced records already — the
+        // The workspace chain carries proxy-sourced records already, the
         // workbench's syncStdio commits them verified into the same chain,
         // so this jsonl is the complete deduplicated evidence picture, not
         // a partial one. No proxy section exists or is needed.
@@ -1475,7 +1475,7 @@ export function createTuiTransportServer(
       } else {
         if (typeof app.document !== "function")
           throw new Error(
-            "this workbench cannot read documents — no export path exists to answer honestly",
+            "this workbench cannot read documents, no export path exists to answer honestly",
           );
         const view = app.document(sessionId, documentPath!);
         if (view.content === null)
@@ -1526,7 +1526,7 @@ export function createTuiTransportServer(
 
   /** Execute one recovery apply exactly once under its idempotency key.
    * The promise resolves to the wire outcome VERBATIM for success and
-   * apply-error alike — TS parity means an apply throw is unconfirmed,
+   * apply-error alike, TS parity means an apply throw is unconfirmed,
    * never a rejection, and a joining intent must receive exactly what the
    * executor received rather than a fabricated replay. Completion records
    * only the confirmed success: the unconfirmed outcome deliberately leaves
@@ -1576,7 +1576,7 @@ export function createTuiTransportServer(
         };
       } catch (error) {
         // TS parity exactly: an apply ERROR is UNCONFIRMED, never a
-        // refusal — the recovery may have partially applied, and the
+        // refusal, the recovery may have partially applied, and the
         // only honest surface is reconciliation. The intent was
         // processed; acceptance is correct, the outcome carries the
         // uncertainty.
@@ -1771,7 +1771,7 @@ export function createTuiTransportServer(
       if (intent.type === "workspace.undo-preview") {
         if (typeof app.undoPreview !== "function")
           throw new Error(
-            "this workbench cannot preview workspace undo — no mutation path exists to answer honestly",
+            "this workbench cannot preview workspace undo, no mutation path exists to answer honestly",
           );
         if (!app.allViews().some((view) => view.id === intent.sessionId))
           throw new Error(`unknown session ${intent.sessionId}`);
@@ -1789,7 +1789,7 @@ export function createTuiTransportServer(
         const previewDigest = await sha256Hex(canonicalJson(preview));
         // The reversal transition diffed the way the confirmation reads it:
         // current content (preview.before) toward restored content
-        // (preview.after), bounded exactly like the documents previews —
+        // (preview.after), bounded exactly like the documents previews ,
         // content never crosses raw, only through the bounded rows.
         const boundedDiff = previewDiff(preview.before, preview.after);
         emit({
@@ -1809,7 +1809,7 @@ export function createTuiTransportServer(
       if (intent.type === "workspace.undo") {
         // F2: payload identity decides what a reused key means. A matching
         // payload is the retry the cache exists for; a mismatch is key
-        // reuse across different mutations — rejected explicitly, never
+        // reuse across different mutations, rejected explicitly, never
         // silently accepted and never executed.
         const undoPayloadMatches = (stored: {
           readonly sessionId: string;
@@ -1826,7 +1826,7 @@ export function createTuiTransportServer(
           (completedPayload !== undefined && !undoPayloadMatches(completedPayload))
         )
           throw new Error(
-            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different undo — a key names one mutation, never two`,
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different undo, a key names one mutation, never two`,
           );
         let execution = undoInflight.get(intent.idempotencyKey);
         if (execution === undefined && completedPayload !== undefined) {
@@ -1851,7 +1851,7 @@ export function createTuiTransportServer(
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload-identity binding (F2): a reused key for a different export
-      // rejects; the same export retries with the recorded outcome — never
+      // rejects; the same export retries with the recorded outcome, never
       // a second file, because wx makes duplicates real artifacts. The
       // in-flight join closes the concurrent-drain hole the completed
       // cache cannot see: two same-key intents inside one drain used to
@@ -1869,12 +1869,12 @@ export function createTuiTransportServer(
             completed.documentPath !== intent.documentPath))
       )
         throw new Error(
-          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export — a key names one mutation, never two`,
+          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export, a key names one mutation, never two`,
         );
       let execution = exportInflight.get(intent.idempotencyKey);
       if (execution === undefined && completed !== undefined) {
         // The completed replay: a retried key reports the SAME recorded
-        // outcome — the recorded file, never a duplicate artifact.
+        // outcome, the recorded file, never a duplicate artifact.
         emit({
           type: "session.export-result",
           result: {
@@ -1897,7 +1897,7 @@ export function createTuiTransportServer(
           intent.idempotencyKey,
         );
       // The in-flight join: executor and joiner alike emit the outcome the
-      // single execution produced — the joiner never invents one, and a
+      // single execution produced, the joiner never invents one, and a
       // rejected execution rejects both intents with the same truth.
       const outcome = await execution;
       emit({
@@ -1926,7 +1926,7 @@ export function createTuiTransportServer(
       // Replanning with the same jobId converges: the job record keyed
       // `${sessionId}:${jobId}` is overwritten with the identical
       // request, and the runtime recomputes the same signed plan. The
-      // key discipline is still payload-bound below via the apply cache —
+      // key discipline is still payload-bound below via the apply cache ,
       // for plans the jobId itself is the identity.
       const plan = await app.planRecoveryJob(intent.sessionId, {
         jobId: intent.jobId,
@@ -1947,7 +1947,7 @@ export function createTuiTransportServer(
         }[];
         residuals: readonly unknown[];
       };
-      // The digest is the FULL canonical plan's identity — bounding the
+      // The digest is the FULL canonical plan's identity, bounding the
       // display never weakens what the operator confirms.
       const stepsTruncated = shaped.steps.length > RECOVERY_STEPS_WIRE_CAP;
       const steps = shaped.steps
@@ -1988,7 +1988,7 @@ export function createTuiTransportServer(
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload identity binding (r26 F2 discipline): a reused key with
-      // a different job or digest is idempotency-key-reuse rejection — in
+      // a different job or digest is idempotency-key-reuse rejection, in
       // flight or completed alike, because the mutation one key names is
       // fixed from its first arrival, not only after completion.
       const inflightPayload = recoveryInflightPayloads.get(intent.idempotencyKey);
@@ -2013,7 +2013,7 @@ export function createTuiTransportServer(
         return;
       }
       // The in-flight join: executor and joiner alike emit the outcome the
-      // single execution produced — verbatim, including the unconfirmed
+      // single execution produced, verbatim, including the unconfirmed
       // shape when the apply threw, because a joiner handed a fabricated
       // replay would misreport an unresolved mutation as settled truth.
       const execution =
@@ -2052,7 +2052,7 @@ export function createTuiTransportServer(
       const detailJson = JSON.stringify(shaped);
       if (detailJson.length > RECOVERY_DETAIL_MAX_BYTES)
         throw new Error(
-          "the recovery detail exceeds the wire bound — read it in the TS surface",
+          "the recovery detail exceeds the wire bound, read it in the TS surface",
         );
       emit({
         type: "workspace.recovery-status-result",
@@ -2104,7 +2104,7 @@ export function createTuiTransportServer(
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload identity binding (r26 F2): a reused key with a different
-      // edit is idempotency-key-reuse rejection — in flight or completed
+      // edit is idempotency-key-reuse rejection, in flight or completed
       // alike. The in-flight identity carries the sha256 of the content,
       // never the content itself; the completed record is the full payload
       // because it IS the exact mutation the key names.
@@ -2161,7 +2161,7 @@ export function createTuiTransportServer(
       if (!parent) throw new Error(`unknown session ${intent.sessionId}`);
       // Default seq mirrors TS exactly: the newest user event when the
       // intent carries none. An absent transcript means there is nothing
-      // to branch from — the honest refusal, not a guess.
+      // to branch from, the honest refusal, not a guess.
       let seq = intent.seq;
       if (seq === undefined) {
         const newest = [...parent.events]
@@ -2172,7 +2172,7 @@ export function createTuiTransportServer(
         seq = newest.seq;
       }
       // Idempotency is the workbench's own: branch keys by
-      // (idempotencyKey, payload) through this.request — a retried key with
+      // (idempotencyKey, payload) through this.request, a retried key with
       // the same payload returns the SAME child without duplicating, a
       // reused key with a different payload throws inside the domain. The
       // transport adds nothing because adding anything would be looser or
@@ -2182,7 +2182,7 @@ export function createTuiTransportServer(
         snapshotDocuments: true,
         idempotencyKey: intent.idempotencyKey,
       })) as { id: string };
-      publish(); // the child joins the sessions list — R30 ordering
+      publish(); // the child joins the sessions list, R30 ordering
       emit({
         type: "session.branched",
         result: { parentId: intent.sessionId, childId: child.id, seq },
@@ -2196,11 +2196,11 @@ export function createTuiTransportServer(
           typeof app.patchHarnessTextSettings !== "function"
         )
           throw new Error(
-            "this workbench cannot mutate harness settings — no mutation path exists to execute honestly",
+            "this workbench cannot mutate harness settings, no mutation path exists to execute honestly",
           );
         // Validation is fully upfront so the patch applies atomically: a
         // mixed patch never half-applies. The transport validates ranges
-        // itself because patchHarnessSettings CLAMPS silently — the wire
+        // itself because patchHarnessSettings CLAMPS silently, the wire
         // contract is that out-of-range input is rejected with the bounds
         // named, never clamped into a different value than the operator
         // typed.
@@ -2209,7 +2209,7 @@ export function createTuiTransportServer(
         for (const [key, value] of Object.entries(intent.patch)) {
           if (key === "permissionMode")
             throw new Error(
-              "permissionMode is server-controlled authority, not a preference — the wire is not a path around that",
+              "permissionMode is server-controlled authority, not a preference, the wire is not a path around that",
             );
           if (Object.hasOwn(HARNESS_SETTINGS, key)) {
             const spec = HARNESS_SETTINGS[key as HarnessSettingKey];
@@ -2219,7 +2219,7 @@ export function createTuiTransportServer(
               );
             if (value < spec.min || value > spec.max)
               throw new Error(
-                `${key} must be between ${spec.min} and ${spec.max}; got ${value} — nothing applied.`,
+                `${key} must be between ${spec.min} and ${spec.max}; got ${value}, nothing applied.`,
               );
             if (spec.precision === undefined && !Number.isInteger(value))
               throw new Error(
@@ -2250,7 +2250,7 @@ export function createTuiTransportServer(
         }
         // Naturally idempotent and synchronous: applying the same patch
         // twice converges to the same resolved state, so the intent key
-        // needs no execution cache — the republished panel echoing the
+        // needs no execution cache, the republished panel echoing the
         // resolved value is the honesty loop closing.
         if (numericEntries.length)
           app.patchHarnessSettings(Object.fromEntries(numericEntries));
@@ -2258,7 +2258,7 @@ export function createTuiTransportServer(
           app.patchHarnessTextSettings(Object.fromEntries(textEntries));
         // Audit note: persist() inside both patch paths ends in
         // notifyStateListeners(), so the reactive publish fires on a
-        // microtask — but the explicit publish here is synchronous-order
+        // microtask, but the explicit publish here is synchronous-order
         // insurance exactly like executeUndo, and the comparison-based
         // republish discipline makes the duplicate a no-op when nothing
         // further changed.
@@ -2269,18 +2269,18 @@ export function createTuiTransportServer(
       if (intent.type === "session.patch") {
       if (typeof app.patchSession !== "function")
         throw new Error(
-          "this workbench cannot mutate session metadata — no mutation path exists to answer honestly",
+          "this workbench cannot mutate session metadata, no mutation path exists to answer honestly",
         );
       // The wire never carries `project`: rebinding a session's project is
       // an authority-relevant action (the binding gates filesystem access
       // through projectAccess confirmation flows) and deserves its own
-      // boundary analysis — same discipline as permissionMode in settings.
+      // boundary analysis, same discipline as permissionMode in settings.
       // sessionPatch itself would accept it; the wire is not a path around
       // that decision.
       const keys = Object.keys(intent.patch);
       if (keys.includes("project"))
         throw new Error(
-          "project rebinding is an authority decision, not wire metadata — the wire carries title, pinned, archived and tags only",
+          "project rebinding is an authority decision, not wire metadata, the wire carries title, pinned, archived and tags only",
         );
       const unknown = keys.filter(
         (key) => !["title", "pinned", "archived", "tags"].includes(key),
@@ -2290,7 +2290,7 @@ export function createTuiTransportServer(
           `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived and tags.`,
         );
       // A thrown patchSession (unknown session, invalid value shapes) is
-      // rejection, not a crash — the validation verdict is the answer.
+      // rejection, not a crash, the validation verdict is the answer.
       app.patchSession(intent.sessionId, intent.patch);
       // R30 ordering: publish before acceptance so the snapshot carrying
       // the renamed/archived session precedes intent.accepted on the wire.
@@ -2301,7 +2301,7 @@ export function createTuiTransportServer(
     if (intent.type === "session.compact") {
       if (typeof app.compact !== "function")
         throw new Error(
-          "this workbench cannot compact sessions — no mutation path exists to answer honestly",
+          "this workbench cannot compact sessions, no mutation path exists to answer honestly",
         );
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
@@ -2312,11 +2312,11 @@ export function createTuiTransportServer(
           completedPayload.confirmedTailSeq !== intent.confirmedTailSeq
         )
           throw new Error(
-            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different compaction — a key names one mutation, never two`,
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different compaction, a key names one mutation, never two`,
           );
         // A retried key with the same payload returns the recorded outcome:
         // compaction is not idempotent, so executing again would silently
-        // compact twice. Acceptance either way — the first execution did it.
+        // compact twice. Acceptance either way, the first execution did it.
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
@@ -2408,7 +2408,7 @@ export function createTuiTransportServer(
     incoming +=
       typeof chunk === "string" ? chunk : decoder.write(chunk);
     // F1: the pending-input cap mirrors closeForOverflow's discipline
-    // exactly — one best-effort diagnostic, then close. The check runs
+    // exactly, one best-effort diagnostic, then close. The check runs
     // BEFORE newline consumption so a giant single line is caught at the
     // same bound as a newline-less stream; legitimately sized intents are
     // two orders of magnitude below the cap, so no real flow can trip it.
@@ -2417,7 +2417,7 @@ export function createTuiTransportServer(
         const line = serializeTuiProtocolMessage({
           type: "diagnostic",
           message:
-            "wire input overflow — intent bytes without a newline exceeded the cap, connection closed",
+            "wire input overflow, intent bytes without a newline exceeded the cap, connection closed",
         });
         parseTuiProtocolMessage(line);
         output.write(`${line}\n`);

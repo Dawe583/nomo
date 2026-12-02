@@ -676,7 +676,7 @@ fn page_request_discipline_never_two_in_flight_never_same_twice() {
     apply_line(&mut state, &page);
     assert_eq!(state.page_request_needed(), Some(40));
     state.note_page_requested(40);
-    // server answers without advancing the cursor: no rows, same beforeSeq —
+    // server answers without advancing the cursor: no rows, same beforeSeq ,
     // the same page must never be re-requested.
     let empty = paged_line("sess-1", &[], true, Some(40));
     apply_line(&mut state, &empty);
@@ -997,7 +997,7 @@ fn reason_flow_emits_typed_reason_and_omits_empty() {
     let value: serde_json::Value = serde_json::from_str(&line).expect("json");
     assert_eq!(value["intent"]["reason"], "reviewed the diff");
     assert_eq!(value["intent"]["decision"], "approved");
-    // empty reason is omitted entirely — never sent as an empty string
+    // empty reason is omitted entirely, never sent as an empty string
     let typed = "  ".trim();
     let line = approval_decide_intent(
         &hold.hold_id,
@@ -1909,7 +1909,7 @@ fn unknown_slash_commands_never_pass_through() {
             _ => panic!("{command} must produce the unsupported notice"),
         }
     }
-    // known commands NEVER pass through either — interception is total
+    // known commands NEVER pass through either, interception is total
     for command in ["/new", "/exit", "/help", "/status"] {
         assert!(
             !matches!(interpret(command, &state, false), SlashAction::Passthrough),
@@ -2040,7 +2040,7 @@ fn palette_overlay_exact_width_and_empty_honesty() {
     for row in &rich {
         assert_eq!(visible_len(&row.text), 80);
     }
-    // honest empty wire palette — never a fabricated list
+    // honest empty wire palette, never a fabricated list
     let mut rich: Vec<crate::render::FrameRow> = frame
         .iter()
         .cloned()
@@ -2138,7 +2138,7 @@ fn notice_row_replaces_footer_prompt_area() {
             composer: None,
             color: false,
             notice: Some(
-                "/vim is not available in the Rust frontend yet — use nomo tui (TypeScript) for it",
+                "/vim is not available in the Rust frontend yet, use nomo tui (TypeScript) for it",
             ),
             search: None,
             search_hits: None,
@@ -2179,7 +2179,7 @@ fn panic_capture_records_once_and_takes() {
     record_panic("first".to_string());
     record_panic("second must not overwrite".to_string());
     let captured = take_panic().expect("captured");
-    assert_eq!(captured, "first", "first panic wins — it caused the unwind");
+    assert_eq!(captured, "first", "first panic wins, it caused the unwind");
     assert!(take_panic().is_none(), "take drains the slot");
 }
 
@@ -2279,7 +2279,7 @@ fn scroll_to_line_places_match_at_viewport_top() {
     assert_eq!(
         scroll_to_line(100, 10, 95),
         0,
-        "start clamps at zero — tail rows already visible"
+        "start clamps at zero, tail rows already visible"
     );
     // oldest line at the viewport top means maximal scrollback
     assert_eq!(scroll_to_line(100, 10, 0), 90);
@@ -2293,7 +2293,7 @@ fn search_hit_rows_get_gutter_marker() {
     let state = transcript_with(&["alpha one", "beta two", "alpha three"]);
     let width = 76;
     let lines = crate::render::transcript_rich_lines(&state, width, &UNICODE_SYMBOLS, false);
-    // seq 1 is 'alpha one' — first row of the transcript lines
+    // seq 1 is 'alpha one', first row of the transcript lines
     assert_eq!(line_index_of_seq(&lines, 1), Some(0));
     let beta_at = line_index_of_seq(&lines, 2).expect("seq 2 present");
     assert!(beta_at > 0);
@@ -2420,7 +2420,7 @@ fn wire_parses_snapshot_with_and_without_offer() {
     assert_eq!(offer.drifted[0].locked_hash, "abc");
     assert_eq!(offer.drifted[0].actual_hash, "def");
     assert_eq!(offer.sandbox, "podman some-image");
-    // snapshot WITHOUT the field clears it — offer decided server-side
+    // snapshot WITHOUT the field clears it, offer decided server-side
     let without = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
     apply_line(&mut state, without);
     assert!(
@@ -2513,7 +2513,7 @@ fn no_offer_means_no_panel_content() {
     let state = fixture_state();
     assert!(
         state.project_offer.is_none(),
-        "fixture carries no offer — nothing renders, no invented state"
+        "fixture carries no offer, nothing renders, no invented state"
     );
 }
 
@@ -2580,7 +2580,7 @@ fn wire_parses_model_catalog_present_absent_partial() {
     );
     assert!(!catalog[1].attached);
     assert!(catalog[1].models.is_empty());
-    // absent entirely — None, honestly distinct from empty
+    // absent entirely, None, honestly distinct from empty
     let without = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"s","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
     let mut bare = ClientState::new();
     apply_line(&mut bare, without);
@@ -2765,7 +2765,7 @@ fn model_panel_overlay_honest_states_and_exact_width() {
     for row in &rich {
         assert_eq!(visible_len(&row.text), 90);
     }
-    // absent catalog — honest empty state, never fabricated rows
+    // absent catalog, honest empty state, never fabricated rows
     let bare = fixture_state();
     let frame = frame_of(&bare, 90, 26, 0);
     let mut rich: Vec<crate::render::FrameRow> = frame
@@ -2792,7 +2792,7 @@ fn status_strip_shows_next_model_only_when_different() {
         strip.contains("next: 01-ai/yi-large"),
         "pending selection visible: {strip}"
     );
-    // same as the active model — noise suppressed
+    // same as the active model, noise suppressed
     state.pending_model = Some(state.model.clone());
     let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
     assert!(
@@ -2921,7 +2921,7 @@ fn table_width_compression_never_exceeds_budget() {
 fn table_separator_line_and_ascii_preset() {
     let state = table_state("| a |\n|---|\n| b |");
     let rows = md_render(&state, 80);
-    // row order: labeled header, separator, body — find separator by shape
+    // row order: labeled header, separator, body, find separator by shape
     let sep = rows.iter().nth(1).expect("separator row");
     assert!(
         sep.text
@@ -2930,7 +2930,7 @@ fn table_separator_line_and_ascii_preset() {
         "separator is rules only: {:?}",
         sep.text
     );
-    // ascii preset — two columns so inter-column separators exist at all
+    // ascii preset, two columns so inter-column separators exist at all
     let rows = crate::render::transcript_rich_lines(
         &table_state("| a | c |\n|---|---|\n| b | d |"),
         80,
@@ -3195,7 +3195,7 @@ fn minimap_position_math_edges() {
         glyphs
     );
     // total == height maps every event exactly: row/(height-1) endpoints
-    // inclusive — row0 -> event0, last row -> final event.
+    // inclusive, row0 -> event0, last row -> final event.
     let rows = render_minimap_rows(&eight, 8, None, true, &ASCII_SYMBOLS);
     let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
     assert_eq!(glyphs, vec!['#', 'x', '#', '*', '#', '^', '#', '!']);
@@ -3479,7 +3479,7 @@ fn record(
 
 #[test]
 fn usage_totals_reflect_only_measured_records() {
-    // mixed: one record measures, two do not — the total covers the measured
+    // mixed: one record measures, two do not, the total covers the measured
     // one only and names the coverage honestly.
     let state = direct_usage_state(vec![
         record(
@@ -3709,7 +3709,7 @@ fn usage_panel_scroll_clamps_inside_overlay() {
 #[test]
 fn usage_panel_resets_when_session_changes() {
     // the reset logic lives in main.rs and is structural: verify the state
-    // surface is session-scoped by feeding a snapshot for another session —
+    // surface is session-scoped by feeding a snapshot for another session ,
     // the usage panel swaps wholesale with the snapshot.
     let mut state = fixture_state();
     state.usage_panel = Some(crate::protocol::WireUsagePanel {
@@ -3975,7 +3975,7 @@ fn ledger_survives_session_switch_snapshot() {
         state.ledger_chains.is_some(),
         "chains apply with the snapshot regardless of session"
     );
-    // a snapshot without the ledger field clears the surface — absence is
+    // a snapshot without the ledger field clears the surface, absence is
     // not a reason to keep rendering stale verification.
     let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
     apply_line(&mut state, bare);
@@ -4408,7 +4408,7 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         .find(|line| line.contains("Turns per run"))
         .expect("row");
     assert!(default_row.contains("20"), "value rides: {default_row}");
-    assert!(default_row.contains("1–20"), "bounds ride: {default_row}");
+    assert!(default_row.contains("1-20"), "bounds ride: {default_row}");
     assert!(
         !default_row.contains("changed"),
         "unchanged rows carry no marking: {default_row}"
@@ -4451,7 +4451,7 @@ fn settings_workbench_scoped_survives_session_switch() {
         text: vec![],
     });
     // a snapshot for another session carrying no settings field clears the
-    // surface — but workspace semantics mean the same workbench settings
+    // surface, but workspace semantics mean the same workbench settings
     // would ride again on the next full snapshot.
     let bare = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-2","workspace":"ws-b","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}}}}"#;
     apply_line(&mut state, bare);
@@ -4671,7 +4671,7 @@ fn undo_preview_intent_shape_carries_no_key() {
     assert_eq!(value["intent"]["operationId"], "op-42");
     assert!(
         value["intent"].get("idempotencyKey").is_none(),
-        "a preview is a read — no idempotency key"
+        "a preview is a read, no idempotency key"
     );
     assert!(undo_preview_intent("sess-1", "").is_none());
 }
@@ -4706,7 +4706,7 @@ fn undo_overlay_lines_capture_digest_and_transition() {
         "{:?}",
         rows
     );
-    // The digest never renders — it is the confirmation's identity on the
+    // The digest never renders, it is the confirmation's identity on the
     // wire, not display content.
     let digest = "a".repeat(64);
     assert!(
@@ -4830,7 +4830,7 @@ fn documents_footer_guides_the_undo_flow() {
     );
     assert!(
         !lines.iter().any(|line| line.contains("read-only")),
-        "the read-only claim is gone — the wave is a mutation wave"
+        "the read-only claim is gone, the wave is a mutation wave"
     );
 }
 
@@ -4884,7 +4884,7 @@ fn settings_patch_intent_shape_carries_patch_and_key() {
     // An empty patch never emits: a no-op mutation is client error, not wire traffic.
     assert!(settings_patch_intent(&serde_json::Map::new(), "patch-key-0001").is_none());
     assert!(settings_patch_intent(&patch, "short").is_none());
-    // Text values ride as strings unexamined — conversion is server domain.
+    // Text values ride as strings unexamined, conversion is server domain.
     let mut text_patch = serde_json::Map::new();
     text_patch.insert(
         "refinementModel".to_string(),
@@ -4955,7 +4955,7 @@ fn settings_footer_guides_the_write_flow() {
     );
     assert!(
         !lines.iter().any(|line| line.contains("read-only")),
-        "the read-only claim is gone — this wave is a mutation wave"
+        "the read-only claim is gone, this wave is a mutation wave"
     );
 }
 
@@ -5141,7 +5141,7 @@ fn wire_session_decodes_optional_metadata() {
         }
         other => panic!("snapshot parses, got {:?}", std::mem::discriminant(&other)),
     }
-    // Absence stays absence — serde defaults never invent flags.
+    // Absence stays absence, serde defaults never invent flags.
     let bare = line.replace(
         r#""title":"chosen name","archived":true,"pinned":false,"tags":["a"],"#,
         "",
@@ -5183,7 +5183,7 @@ fn wire_title_overrides_derived_label_in_state() {
         "the wire title wins over the derivation"
     );
     // Elision erases the override: the next snapshot without a title falls
-    // back to derivation — the honest rendering of a no-op rename edge.
+    // back to derivation, the honest rendering of a no-op rename edge.
     let bare = snapshot.replace(r#""title":"operator chose this","#, "");
     apply_line(&mut state, &bare);
     assert_eq!(state.session_label("sess-1"), "the original prompt text");
@@ -5325,7 +5325,7 @@ fn session_export_intent_shapes_and_guards() {
         value["intent"].get("documentPath").is_none(),
         "ledger never carries a path"
     );
-    // Document exports must carry the path — the server never guesses.
+    // Document exports must carry the path, the server never guesses.
     assert!(session_export_intent("document", "sess-1", None, "export-key-0002").is_none());
     let line = session_export_intent("document", "sess-1", Some("notes.md"), "export-key-0003")
         .expect("valid");
@@ -5374,7 +5374,7 @@ fn export_result_event_parses() {
 #[test]
 fn slash_export_defaults_to_ledger_and_parses_kinds() {
     let state = fixture_state();
-    // /export bare is ledger — the TS surface's `arg || "ledger"` exactly.
+    // /export bare is ledger, the TS surface's `arg || "ledger"` exactly.
     match crate::slash::interpret("/export", &state, false) {
         crate::slash::SlashAction::ExportSession { kind } => assert_eq!(kind, "ledger"),
         other => panic!(
@@ -5447,7 +5447,7 @@ fn recovery_intent_shapes_and_guards() {
     let value: serde_json::Value = serde_json::from_str(&apply).unwrap();
     assert_eq!(value["intent"]["type"], "workspace.recovery-apply");
     assert_eq!(value["intent"]["confirmedPlanDigest"], "a".repeat(64));
-    // A malformed digest never emits — the server's drift check is not a
+    // A malformed digest never emits, the server's drift check is not a
     // substitute for a shape check.
     assert!(
         recovery_apply_intent("sess-1", "job-abc", "not-a-digest", "recovery-key-0005").is_none()
@@ -5590,7 +5590,7 @@ fn branch_intent_shapes_and_guards() {
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["intent"]["type"], "session.branch");
     assert_eq!(value["intent"]["seq"], 7);
-    // seq absent rides absent — the server resolves the newest user event.
+    // seq absent rides absent, the server resolves the newest user event.
     let bare = session_branch_intent("sess-1", None, "branch-key-000002").expect("valid");
     let value: serde_json::Value = serde_json::from_str(&bare).unwrap();
     assert!(
@@ -5681,7 +5681,7 @@ fn slash_queue_resume_open_branch_parse() {
 
 #[test]
 fn slash_busy_status_names_match_the_wire() {
-    // The queue trigger keys off the wire status strings exactly — running
+    // The queue trigger keys off the wire status strings exactly, running
     // and queued are the values the server publishes for a busy session.
     // Anything else (paused, unknown, idle) never queues silently.
     let busy = ["running", "queued"];
@@ -5694,7 +5694,7 @@ fn slash_busy_status_names_match_the_wire() {
 
 #[test]
 fn queue_restore_join_shape_matches_ts() {
-    // Alt+Up restores prepended before the draft, blank-line joined — the
+    // Alt+Up restores prepended before the draft, blank-line joined, the
     // TS restore shape exactly, never a destructive overwrite.
     let queued = "first thought";
     let draft = "second thought";
@@ -5705,7 +5705,7 @@ fn queue_restore_join_shape_matches_ts() {
 #[test]
 fn queue_restore_merge_prepends_blank_line_joined() {
     // The TS restore merge exactly: queued "hello" plus draft "world"
-    // yields "hello\n\nworld" — never a destructive overwrite of either
+    // yields "hello\n\nworld", never a destructive overwrite of either
     // side.
     assert_eq!(
         crate::state::queue_restore_merge("hello", "world"),
@@ -5718,7 +5718,7 @@ fn queue_restore_merge_empty_draft_yields_queued_alone() {
     // TS filters out blank sides before joining: an empty composer means
     // the restored text is exactly the queued prompt, no trailing newline.
     assert_eq!(crate::state::queue_restore_merge("hello", ""), "hello");
-    // A whitespace-only draft is blank in the TS sense too — it never
+    // A whitespace-only draft is blank in the TS sense too, it never
     // contributes a dangling blank-line seam.
     assert_eq!(crate::state::queue_restore_merge("hello", "   "), "hello");
 }
@@ -5727,7 +5727,7 @@ fn queue_restore_merge_empty_draft_yields_queued_alone() {
 fn queue_restore_merge_nothing_queued_is_a_noop() {
     // Nothing queued is the TS no-op: the restore key is consumed and the
     // composer is unchanged. In main.rs the take() returns None before any
-    // merge, so the merge helper is never even consulted — the empty-input
+    // merge, so the merge helper is never even consulted, the empty-input
     // shape documents why that is safe.
     assert_eq!(crate::state::queue_restore_merge("", "world"), "world");
 }

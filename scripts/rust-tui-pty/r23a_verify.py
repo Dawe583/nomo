@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Throwaway r23a PTY verification: workspace undo over the wire in the
-production Rust client chain — the first mutation wave. pty.fork() gives
-the chain a controlling terminal — subprocess start_new_session alone does
+production Rust client chain, the first mutation wave. pty.fork() gives
+the chain a controlling terminal, subprocess start_new_session alone does
 not, and the Rust client needs /dev/tty for raw mode and input.
 
 The flow under test: two seeded workspace writes (real editDocument path,
@@ -239,7 +239,7 @@ try:
     # --- server-computed refusal: the older write is superseded ------------
     # k moves the cursor to the older write, whose preview the server
     # computes as canApply=false because a newer change exists. The answer
-    # surfaces as an honest notice — no dead-end overlay.
+    # surfaces as an honest notice, no dead-end overlay.
     tui.type("k")
     tui.pump(0.5)
     tui.type("u")
@@ -277,7 +277,7 @@ try:
         if len(operations) >= 3:
             done = True
             break
-    check("undo applied — the operation log grows", done,
+    check("undo applied, the operation log grows", done,
           "operations=%r" % [op.get("kind") for op in (tui.operations() or [])])
     if done:
         undo_row = operations[2]
@@ -304,7 +304,7 @@ try:
             break
     check("acceptance notice surfaces", notice, tui.dump()[-900:])
 
-    # the republished panel carries the undo row — scroll down if the panel
+    # the republished panel carries the undo row, scroll down if the panel
     # is longer than the viewport
     deadline = time.monotonic() + 10
     republished = False

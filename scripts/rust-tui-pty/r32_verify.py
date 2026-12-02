@@ -66,7 +66,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             # The export dir must be isolated: the child cwd is the repo
             # root, so the default ./nomo-exports would write into the real
-            # repository. The server resolves its own env — exactly as the
+            # repository. The server resolves its own env, exactly as the
             # TS surface does.
             "NOMO_EXPORT_DIR": str(self.directory / "exports"),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -202,7 +202,7 @@ try:
           len([o for o in ops if o.get("path") == "probe-evidence.md"]) >= 2, str(len(ops)))
 
     # /filter narrows the documents panel rows. Slash commands fire with NO
-    # panel open — panels capture keys before the composer (r28 discipline).
+    # panel open, panels capture keys before the composer (r28 discipline).
     tui.type("D")
     tui.pump(0.4)
     check("the documents panel carries seeded operations", "probe-evidence" in tui.text(),
@@ -220,7 +220,7 @@ try:
     tui.type("D")
     tui.pump(0.4)
     # The honest check: operation rows drop out of the PANEL region. The
-    # transcript still shows the seeded writes by design — filter narrows
+    # transcript still shows the seeded writes by design, filter narrows
     # list panels, never history (TS semantics exactly).
     panel_lines = [line for line in tui.text().split("\n") if "probe-evidence" in line and "DOCUMENTS" not in line]
     # distinguish panel rows (right side, after the |) from transcript rows
@@ -256,13 +256,13 @@ try:
     check("the verify notice reports wire-carried counts", "Verified chains ride the wire" in tui.text() or "verified" in tui.text(),
           repr(tui.text()[-160:]))
     # The standalone recheck path is longer than one terminal row at this
-    # width — the honest check is the visible prefix, not a wrapped guess.
+    # width, the honest check is the visible prefix, not a wrapped guess.
     check("the verify notice names the standalone recheck path", "third parties recheck exports" in tui.text(),
           repr(tui.text()[-160:]))
     tui.send("\x1b")
     tui.pump(0.3)
 
-    # SIGHUP survival (R28 decision): the RUST client ignores SIGHUP — the
+    # SIGHUP survival (R28 decision): the RUST client ignores SIGHUP, the
     # disposition installs in the rust binary, so the honest probe signals
     # the rust process itself (signalling the node parent tests node's
     # handlers, not ours).

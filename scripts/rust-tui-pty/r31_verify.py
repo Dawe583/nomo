@@ -66,7 +66,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             # The export dir must be isolated: the child cwd is the repo
             # root, so the default ./nomo-exports would write into the real
-            # repository. The server resolves its own env — exactly as the
+            # repository. The server resolves its own env, exactly as the
             # TS surface does.
             "NOMO_EXPORT_DIR": str(self.directory / "exports"),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -176,7 +176,7 @@ try:
             break
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # The session is created through the composer — seeding only lands once
+    # The session is created through the composer, seeding only lands once
     # a session exists and is idle.
     tui.type("i")
     tui.pump(0.3)
@@ -213,7 +213,7 @@ try:
     tui.type("e")
     # The composer-as-editor opens once the document-read round-trips: the
     # honest readiness signal is the composer's own prompt prefix carrying
-    # the content (the panel diff preview would match sooner — keys process
+    # the content (the panel diff preview would match sooner, keys process
     # before server events in the same poll window, so premature keys lose).
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -239,7 +239,7 @@ try:
     check("the editor carries the seeded content verbatim", composer_open,
           "already verified by the composer-open probe")
 
-    # Enter (CR) inserts the newline while editing — a raw LF byte is ctrl-j
+    # Enter (CR) inserts the newline while editing, a raw LF byte is ctrl-j
     # on the wire and never reaches the composer as a newline.
     tui.send("\r")
     tui.pump(0.2)
@@ -279,7 +279,7 @@ try:
     check("the edit lands in the probe truth with the edited content", found,
           str(list((tui.state().get("documents") or {}).values()))[:200])
 
-    # The documents panel swallows q while open — the honest quit is Esc
+    # The documents panel swallows q while open, the honest quit is Esc
     # first (panel close), then q.
     tui.send("\x1b")
     tui.pump(0.3)

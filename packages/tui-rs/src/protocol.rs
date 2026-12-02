@@ -22,7 +22,7 @@ pub struct WireSession {
     pub id: String,
     pub workspace: String,
     pub model: String,
-    /// Operator-chosen title — present only when it differs from the
+    /// Operator-chosen title, present only when it differs from the
     /// create-time derivation (R31). Absent means derive-or-underivable,
     /// never untitled.
     pub title: Option<String>,
@@ -92,7 +92,7 @@ pub struct WireDriftedSkill {
     pub actual_hash: String,
 }
 
-#[allow(dead_code)] // wire contract fidelity — `name` renders when distinct
+#[allow(dead_code)] // wire contract fidelity, `name` renders when distinct
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireModelEntry {
@@ -173,7 +173,7 @@ pub struct WireUsagePanel {
 }
 
 /// One signed chain record as the wire carries it: position, stored digest
-/// and verification verdict. The record body never crosses the wire — the
+/// and verification verdict. The record body never crosses the wire, the
 /// ledger is evidence, not content.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -217,7 +217,7 @@ pub struct WireDocumentFile {
 
 /// One workspace operation as the wire carries it: mutation metadata plus,
 /// for the newest operations, a bounded unified diff preview. before/after
-/// content never crosses raw — only through the bounded diff rows.
+/// content never crosses raw, only through the bounded diff rows.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,7 +237,7 @@ pub struct WireDocumentOperation {
 
 /// The operator documents surface: managed workspace documents and their
 /// operation history for the projected session. Session-scoped like the
-/// usage panel — a session change drops it.
+/// usage panel, a session change drops it.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,7 +307,7 @@ pub struct WireSnapshot {
     /// Absent when there is no pending offer or it was already decided.
     #[serde(rename = "projectOffer")]
     pub project_offer: Option<WireProjectOffer>,
-    /// Absent on older servers or when there is no projection — the picker
+    /// Absent on older servers or when there is no projection, the picker
     /// then shows the honest empty state, never fabricated rows.
     #[serde(rename = "modelCatalog")]
     pub model_catalog: Option<Vec<WireProviderCatalog>>,
@@ -318,7 +318,7 @@ pub struct WireSnapshot {
     /// Workspace-scoped ledger chains surface. Workspace-scoped, not
     /// session-scoped: chains outlive any one session, so a session switch
     /// is not a reason to drop them. Absent when the server does not project
-    /// chains or verification is pending — never fabricated rows.
+    /// chains or verification is pending, never fabricated rows.
     #[serde(rename = "ledger")]
     pub ledger: Option<Vec<WireLedgerChain>>,
     /// Session-scoped documents surface; absent when the server does not
@@ -326,14 +326,14 @@ pub struct WireSnapshot {
     #[serde(rename = "documents")]
     pub documents: Option<WireDocumentsPanel>,
     /// Harness settings surface; absent when the server does not project
-    /// one — never fabricated rows.
+    /// one, never fabricated rows.
     #[serde(rename = "settings")]
     pub settings: Option<WireSettingsPanel>,
 }
 
 /// The undo-preview answer as the wire carries it: one operation's
 /// reversal transition as bounded diff rows plus the digest the operator
-/// confirms against. before/after content never crosses raw — only
+/// confirms against. before/after content never crosses raw, only
 /// through the bounded diff rows.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -724,7 +724,7 @@ pub fn run_stop_intent(session_id: &str) -> Option<String> {
     })))
 }
 
-/// project.decide — exactly-once server state, no idempotency key.
+/// project.decide, exactly-once server state, no idempotency key.
 /// `decision` is "confirmed" or "refused"; a second decide is rejected
 /// server-side, so the client emits exactly one per keypress.
 pub fn project_decide_intent(decision: &str) -> Option<String> {
@@ -760,7 +760,7 @@ pub fn approval_decide_intent(
     Some(envelope(intent))
 }
 
-/// workspace.undo-preview — asks the server to recompute one operation's
+/// workspace.undo-preview, asks the server to recompute one operation's
 /// reversal. No idempotency key: a preview is a read, and the answer event
 /// is not keyed. `sessionId`/`operationId` validate against the wire's
 /// bounds exactly like the other intents.
@@ -775,7 +775,7 @@ pub fn undo_preview_intent(session_id: &str, operation_id: &str) -> Option<Strin
     })))
 }
 
-/// workspace.undo — the mutation intent. Carries the digest the operator
+/// workspace.undo, the mutation intent. Carries the digest the operator
 /// confirmed plus a fresh idempotency key: the server recomputes the
 /// preview, rejects drift rather than applying blindly, and a retried key
 /// returns the same accepted outcome.
@@ -806,10 +806,10 @@ pub fn undo_intent(
     })))
 }
 
-/// settings.patch — the settings mutation intent. One intent covers both
+/// settings.patch, the settings mutation intent. One intent covers both
 /// numeric limits and text selections; the server routes each key by
 /// registry membership. Naturally idempotent: the same patch converges, so
-/// the key only dedupes retries. Values pass unexamined here — type, range
+/// the key only dedupes retries. Values pass unexamined here, type, range
 /// and shape are the server's domain validation, and a client that guessed
 /// them would duplicate the registry with worse error messages.
 pub fn settings_patch_intent(
@@ -832,7 +832,7 @@ pub fn settings_patch_intent(
     })))
 }
 
-/// session.patch — session metadata mutation: title, pinned, archived or
+/// session.patch, session metadata mutation: title, pinned, archived or
 /// tags. `project` never crosses: rebinding is an authority decision, not
 /// wire metadata. Naturally convergent, so the key dedupes retries only.
 pub fn session_patch_intent(
@@ -862,7 +862,7 @@ pub fn session_patch_intent(
     })))
 }
 
-/// session.compact — context compaction drift-checked by tail seq. The seq
+/// session.compact, context compaction drift-checked by tail seq. The seq
 /// is the newest transcript row the client has SEEN, not the server's
 /// truth: drift means events arrived the operator never reviewed. The
 /// server compares against the live tail and rejects with the TS wording.
@@ -885,10 +885,10 @@ pub fn session_compact_intent(
     })))
 }
 
-/// session.export — server-side export with the TS write discipline exactly:
+/// session.export, server-side export with the TS write discipline exactly:
 /// the server resolves the directory, generates the filename, writes wx/0600.
 /// The client never supplies a host path. Document exports carry the path of
-/// the document selected in the documents panel — the server never guesses.
+/// the document selected in the documents panel, the server never guesses.
 pub fn session_export_intent(
     kind: &str,
     session_id: &str,
@@ -984,7 +984,7 @@ pub struct WireRecoveryStatus {
     pub detail_json: String,
 }
 
-/// workspace.recovery-plan — the client mints the job id (TS parity: the TS
+/// workspace.recovery-plan, the client mints the job id (TS parity: the TS
 /// surface passes randomUUID()); replanning the same job converges.
 pub fn recovery_plan_intent(
     session_id: &str,
@@ -1017,7 +1017,7 @@ pub fn recovery_plan_intent(
     })))
 }
 
-/// workspace.recovery-apply — the digest is the operator-confirmed plan's
+/// workspace.recovery-apply, the digest is the operator-confirmed plan's
 /// identity; the server reloads the signed plan and compares, which IS the
 /// drift gate. The approval is inherent in the intent: sending it is the
 /// operator's confirmation (input.approved !== true throws server-side).
@@ -1043,7 +1043,7 @@ pub fn recovery_apply_intent(
     })))
 }
 
-/// workspace.recovery-status — the read-only refresh. No key: a read mutates
+/// workspace.recovery-status, the read-only refresh. No key: a read mutates
 /// nothing.
 pub fn recovery_status_intent(session_id: &str, job_id: &str) -> Option<String> {
     if session_id.trim().is_empty() || job_id.trim().is_empty() {
@@ -1056,7 +1056,7 @@ pub fn recovery_status_intent(session_id: &str, job_id: &str) -> Option<String> 
     })))
 }
 
-/// session.branch — deep-copies the conversation at a transcript seq with
+/// session.branch, deep-copies the conversation at a transcript seq with
 /// documents snapshotted. seq absent means the server resolves the newest
 /// user event, mirroring TS exactly. Idempotency is the workbench's own
 /// (key + payload) dedupe; the wire passes the key through untouched.

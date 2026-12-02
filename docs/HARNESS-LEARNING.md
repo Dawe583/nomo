@@ -393,7 +393,7 @@ in a terminal before connecting NOMO:
 
 It serves the pinned local base checkpoint at `http://127.0.0.1:8080/v1`.
 For a different free port, set `NOMO_QWEN35_PORT` to an integer from 1024 to
-65535. `NOMO_QWEN35_MAX_TOKENS` accepts 1–2048 and defaults to 512. The
+65535. `NOMO_QWEN35_MAX_TOKENS` accepts 1-2048 and defaults to 512. The
 launcher fixes the bind address to IPv4 loopback, disables Hugging Face network
 access, sets deterministic temperature 0, and sends no command-line arguments
 to MLX from the caller. It passes an empty allowed-origin list; browser pages
@@ -519,15 +519,15 @@ Three bounded attempts on the same 24 deterministic validation cases, non-thinki
 | fewshot4 (3 examples) | 6/24 | 0 | 100.2 | best route; errors are arithmetic/reasoning slips |
 | fewshot4stop (3 examples + stop instruction) | 3/24 | 0 | 105.3 | regression; model treats "write nothing" as license to stop mid-solution |
 
-Selected route: **fewshot4** — three worked arithmetic examples, non-thinking, temp 0.6, presence penalty 1.5, seed 42, 512-token cap. Zero truncations across all non-thinking attempts; the strict verifier (final marker-only line, nothing trailing) passes. Failures are genuine capability limits of the 0.8B model (multi-step arithmetic slips, hallucinated next-problem continuations), not route failures. Raw completions are retained under `runs/gsm8k-math-20261130/route-baseline/` (owner-only).
+Selected route: **fewshot4**, three worked arithmetic examples, non-thinking, temp 0.6, presence penalty 1.5, seed 42, 512-token cap. Zero truncations across all non-thinking attempts; the strict verifier (final marker-only line, nothing trailing) passes. Failures are genuine capability limits of the 0.8B model (multi-step arithmetic slips, hallucinated next-problem continuations), not route failures. Raw completions are retained under `runs/gsm8k-math-20261130/route-baseline/` (owner-only).
 
-This is a validation sample, not an official GSM8K score; the official test split remains untouched. No training ran in this step, base weights unchanged, no adapter activated. Honest expectation: 6/24 is a weak base signal; whether QLoRA can lift it is exactly what a bounded adapter experiment would measure — but G8 already showed the 60-step adapter regressed (4/24) against the base (11/24 on the g8 measurement route), so further training investment needs a clear hypothesis first.
+This is a validation sample, not an official GSM8K score; the official test split remains untouched. No training ran in this step, base weights unchanged, no adapter activated. Honest expectation: 6/24 is a weak base signal; whether QLoRA can lift it is exactly what a bounded adapter experiment would measure, but G8 already showed the 60-step adapter regressed (4/24) against the base (11/24 on the g8 measurement route), so further training investment needs a clear hypothesis first.
 
 ## 2026-11-30 G5B LoRA measurement: format yes, capability no
 
 The bounded adapter measurement is complete. Training: fewshot4-format-matched
 GSM8K train data (prompts byte-identical to the inference surface, calculator
-annotations stripped — the G8 format lesson applied), LoRA 8 layers, lr 5e-5,
+annotations stripped, the G8 format lesson applied), LoRA 8 layers, lr 5e-5,
 batch 1, grad-accumulation 8, grad-checkpoint, max-seq 1024, seed 42. First run
 was externally interrupted around iteration 200; training resumed from the
 surviving checkpoint and completed 1000/1000 with saves every 100 iterations.
@@ -542,15 +542,15 @@ Strict verifier on the same 24 deterministic validation cases (non-thinking,
 | adapter final | 5/24 | 2 | 120.2 |
 
 Validation loss stayed flat and volatile across the entire run (0.520 → 0.581
-→ 0.424 → 0.518) while train loss halved — memorizing solutions without
+→ 0.424 → 0.518) while train loss halved, memorizing solutions without
 generalizable reasoning. Per-case, the final adapter gains 4 cases the base
 misses but loses 5 the base answers: churn, not improvement. Adapter outputs
-end with `#### N` consistently — the format surface trained perfectly; the
+end with `#### N` consistently, the format surface trained perfectly; the
 regression is arithmetic correctness on multi-step problems.
 
 **Verdict: all adapters remain INACTIVE. The unchanged base fewshot4 route is
 the inference path.** Format-matching training data is necessary but not
 sufficient: a 0.8B model does not buy multi-step arithmetic reliability from
-LoRA at this scale. The next hypothesis needs a different lever — a larger
-local model, tool-use arithmetic, or verifier-in-the-loop — not more
+LoRA at this scale. The next hypothesis needs a different lever, a larger
+local model, tool-use arithmetic, or verifier-in-the-loop, not more
 iterations of the same recipe.

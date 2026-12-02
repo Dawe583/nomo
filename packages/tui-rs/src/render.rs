@@ -227,7 +227,7 @@ impl Composer {
         self.text.truncate(self.cursor);
     }
 
-    /// Word-aware movement. Boundary choice: whitespace-delimited words —
+    /// Word-aware movement. Boundary choice: whitespace-delimited words ,
     /// documented, simple and predictable; unicode segmentation is out of
     /// scope for a single-line composer.
     pub fn word_left(&mut self) {
@@ -322,7 +322,7 @@ use ratatui::style::Style as RatatuiStyle;
 #[derive(Clone)]
 pub struct FrameRow {
     pub text: String,
-    /// (byte_start, byte_end, style) — end-exclusive byte ranges into `text`.
+    /// (byte_start, byte_end, style), end-exclusive byte ranges into `text`.
     pub spans: Vec<(usize, usize, RatatuiStyle)>,
     /// Wire seq of the transcript event this row belongs to, when any.
     /// Search highlighting and scroll-to-match key off this; every
@@ -405,7 +405,7 @@ pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
 // ---------------------------------------------------------------------------
 
 /// The minimap rail paints only at terminals this wide or wider, mirroring
-/// the TypeScript CHAT_MINIMAP_MIN_WIDTH — below it the transcript body is
+/// the TypeScript CHAT_MINIMAP_MIN_WIDTH, below it the transcript body is
 /// already minimal and the rail yields its column back.
 pub const MINIMAP_MIN_WIDTH: usize = 72;
 
@@ -413,7 +413,7 @@ pub const MINIMAP_MIN_WIDTH: usize = 72;
 /// column of transcript width when active, so full-width wrapped lines
 /// never flow underneath it; the scrollback bar rides inside the rail's
 /// freed column beside it. Shared by the frame, tail growth and every
-/// scroll computation — they must never disagree.
+/// scroll computation, they must never disagree.
 pub fn transcript_width(columns: usize) -> usize {
     let reserved = if columns >= MINIMAP_MIN_WIDTH { 5 } else { 4 };
     columns.saturating_sub(reserved).max(1)
@@ -456,7 +456,7 @@ pub fn anchored_scroll(
 }
 
 // ---------------------------------------------------------------------------
-// Footer status strip — exactly one row, muted at paint time. Carries only
+// Footer status strip, exactly one row, muted at paint time. Carries only
 // facts the wire actually delivers: blank segments never fabricate values.
 // ---------------------------------------------------------------------------
 
@@ -479,7 +479,7 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
         parts.push(format!("{tokens} tokens"));
     }
     if let Some(next) = &state.pending_model {
-        // Only shown when it differs from the active session's model — the
+        // Only shown when it differs from the active session's model, the
         // selection is for NEW sessions, so mirroring the current one is noise.
         if next != &state.model {
             parts.push(format!("next: {next}"));
@@ -543,7 +543,7 @@ impl MarkdownCache {
         if !self.entries.contains_key(&key) {
             if self.entries.len() >= MARKDOWN_CACHE_CAP {
                 // bounded eviction: drop everything rather than LRU
-                // bookkeeping — a full refill is the worst case once per
+                // bookkeeping, a full refill is the worst case once per
                 // eviction, not per frame
                 self.entries.clear();
             }
@@ -557,7 +557,7 @@ impl MarkdownCache {
 /// Build the wrapped rich rows for one assistant event: parse markdown
 /// blocks, label the first output row, wrap prose lines through the shared
 /// width wrapper, and lay tables out width-adaptively. THE single source of
-/// truth — the cache and the uncached path both build rows exclusively
+/// truth, the cache and the uncached path both build rows exclusively
 /// through this, so scroll math can never diverge from what is painted.
 pub(crate) fn assistant_event_rows(
     seq: u64,
@@ -605,7 +605,7 @@ pub(crate) fn assistant_event_rows(
                 let (mut table_rows, _grid_width) =
                     crate::markdown::render_table_reserved(&table, width, reserve, symbols);
                 // The event label rides the first table row when the table
-                // opens the event — degrading to no-label would hide which
+                // opens the event, degrading to no-label would hide which
                 // role produced the grid. The grid was laid out narrower by
                 // exactly the label width, so label + grid never exceeds
                 // the budget; the final clip in fit_rich is the backstop.
@@ -614,7 +614,7 @@ pub(crate) fn assistant_event_rows(
                     first.insert(0, (label.clone(), label_style));
                     // Degenerate widths: the label alone can exceed the
                     // budget before any grid content fits. Hard-clip the
-                    // composite — width honesty beats partial grid content.
+                    // composite, width honesty beats partial grid content.
                     let clipped = crate::markdown::clip_runs_to_width(first, width);
                     *first = clipped;
                 }
@@ -741,7 +741,7 @@ pub struct FrameOptions<'a> {
     /// Open transcript-search input, rendered in the footer with its own
     /// `find>` prompt distinct from the composer.
     pub search: Option<&'a Composer>,
-    /// Wire seqs of transcript events matching the active search — rows
+    /// Wire seqs of transcript events matching the active search, rows
     /// carrying one get a gutter marker glyph, never color-only meaning.
     pub search_hits: Option<&'a std::collections::HashSet<u64>>,
     /// Color resolution happens at build time so role spans are fixed in the
@@ -803,7 +803,7 @@ fn frame_lines_impl(
             if state.has_active_session() {
                 "no transcript rows yet".to_string()
             } else {
-                "no active session — press i and Enter to create one".to_string()
+                "no active session, press i and Enter to create one".to_string()
             }
         } else {
             "waiting for server snapshot on stdin".to_string()
@@ -850,7 +850,7 @@ fn frame_lines_impl(
 
     for line in body.drain(..) {
         // Search-hit rows get a visible gutter marker in place of the blank
-        // indent — glyph meaning, never color-only.
+        // indent, glyph meaning, never color-only.
         let hit = match (line.source, options.search_hits) {
             (Some(seq), Some(hits)) => hits.contains(&seq),
             _ => false,
@@ -1017,7 +1017,7 @@ pub fn styled_line(line: &str, color: bool) -> Line<'static> {
 /// Paint rich rows; `muted_row` (the footer status strip) renders entirely
 /// dim. Rows carrying spans render exactly those spans; spanless rows fall
 /// back to legacy role-label detection so plain callers keep role colors.
-/// No background is ever painted — muted means modifier-only dimming.
+/// No background is ever painted, muted means modifier-only dimming.
 pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], color: bool, muted_row: Option<usize>) {
     let rows = lines
         .iter()
@@ -1189,7 +1189,7 @@ pub fn overlay_session_panel(
 }
 
 // ---------------------------------------------------------------------------
-// Key catalog — the single source of truth for what keys do. The help panel
+// Key catalog, the single source of truth for what keys do. The help panel
 // and the header hints line are both generated from this catalog so they
 // cannot drift from each other. (Dispatch itself remains hand-written in
 // main.rs; the catalog is documentation, honestly generated rather than
@@ -1209,8 +1209,8 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
     KeyHelp { context: "global", keys: "o", action: "session picker panel" },
     KeyHelp { context: "global", keys: "P", action: "reopen a pending project-access confirmation" },
-        KeyHelp { context: "global", keys: "u", action: "token activity panel — provider-reported usage records" },
-    KeyHelp { context: "global", keys: "m", action: "model picker — choose the default model for new sessions" },
+        KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
+    KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
     KeyHelp { context: "global", keys: "?", action: "this help panel" },
@@ -1258,7 +1258,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "documents", keys: "j / k", action: "move the operation selection cursor (scroll follows)" },
     KeyHelp { context: "documents", keys: "u", action: "request an undo preview for the selected operation" },
     KeyHelp { context: "documents", keys: "Esc / D", action: "close the panel" },
-    KeyHelp { context: "undo", keys: "y", action: "confirm the undo — the server re-verifies the preview digest before applying" },
+    KeyHelp { context: "undo", keys: "y", action: "confirm the undo, the server re-verifies the preview digest before applying" },
     KeyHelp { context: "undo", keys: "Esc", action: "cancel without sending" },
     KeyHelp { context: "help", keys: "Esc / ?", action: "close this panel" },
 ];
@@ -1330,7 +1330,7 @@ impl ApprovalsPanel {
 }
 
 /// Human-readable expiry age label from the wire `expiresAt` (unix epoch
-/// seconds or milliseconds — the workbench carries ms). Returns None when
+/// seconds or milliseconds, the workbench carries ms). Returns None when
 /// the wire carries nothing derivable: the row honestly shows no age.
 pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> {
     let raw = expires_at?;
@@ -1648,7 +1648,7 @@ impl PalettePanel {
 }
 
 /// Overlay the palette panel: filter line at the top, rows below. Empty wire
-/// palette is honest — no fabricated fallback commands.
+/// palette is honest, no fabricated fallback commands.
 pub fn overlay_palette_panel(
     frame: &mut [FrameRow],
     columns: usize,
@@ -1703,7 +1703,7 @@ pub fn overlay_palette_panel(
             } else {
                 ' '
             };
-            let label = format!("/{} — {}", command.command, command.description);
+            let label = format!("/{}, {}", command.command, command.description);
             panel_lines.push(format!(
                 "|{}|",
                 pad(&format!("{} {}", marker, label), inner_width, symbols)
@@ -1723,7 +1723,7 @@ pub fn overlay_palette_panel(
 }
 
 // ---------------------------------------------------------------------------
-// Detail overlay — small read-only panel for /status and /cost|/usage
+// Detail overlay, small read-only panel for /status and /cost|/usage
 // ---------------------------------------------------------------------------
 
 /// Overlay a generic titled detail panel. Rows are pre-composed content;
@@ -1786,7 +1786,7 @@ pub fn line_index_of_seq(lines: &[FrameRow], seq: u64) -> Option<usize> {
 use crate::protocol::WireProjectOffer;
 
 /// Content rows mirroring the TypeScript workspace confirmation copy
-/// exactly — this decision is too important for paraphrase.
+/// exactly, this decision is too important for paraphrase.
 pub fn project_offer_lines(offer: &WireProjectOffer) -> Vec<String> {
     let mut lines = vec![
         format!("Canonical project: {}", offer.root),
@@ -1895,7 +1895,7 @@ pub fn overlay_project_panel(
 //
 // One-row composer-style edit prompt for the settings panel: pre-filled
 // with the row's current value, Enter sends the patch, Esc cancels. The
-// input is the shared Composer — never a parallel line editor.
+// input is the shared Composer, never a parallel line editor.
 
 /// Content rows for the settings edit overlay. Pure for testing.
 pub fn settings_edit_lines(
@@ -1907,9 +1907,9 @@ pub fn settings_edit_lines(
 ) -> Vec<String> {
     let mut rows = vec![format!("EDIT {}", label), format!("setting {key}")];
     if numeric {
-        rows.push("numeric limit — the server validates against the registry bounds".to_string());
+        rows.push("numeric limit, the server validates against the registry bounds".to_string());
     } else {
-        rows.push("selection — empty input clears to the unset default".to_string());
+        rows.push("selection, empty input clears to the unset default".to_string());
     }
     rows.push(String::new());
     rows.push(format!("▏{}", buffer.display(symbols)));
@@ -1969,7 +1969,7 @@ pub fn overlay_settings_edit(
 // Compact confirmation overlay
 // ---------------------------------------------------------------------------
 //
-// The TS copy is the contract — verbatim: token savings unknown, no
+// The TS copy is the contract, verbatim: token savings unknown, no
 // provider summarization promised, transcript/documents/ledger unchanged.
 
 /// Content rows for the compact confirmation overlay. Pure for testing.
@@ -2030,7 +2030,7 @@ pub fn overlay_compact_panel(
 }
 
 /// Content rows for the compaction result overlay: the TS detail panel's
-/// shape — counts, bounded retained ids, summary. Pure for testing.
+/// shape, counts, bounded retained ids, summary. Pure for testing.
 pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<String> {
     let mut rows = vec![
         "CONTEXT COMPACTION RESULT".to_string(),
@@ -2040,7 +2040,7 @@ pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<
             "Retained message IDs ({}{}):",
             result.retained_count,
             if result.retained_truncated {
-                format!(" — first {} shown", result.retained_message_ids.len())
+                format!(", first {} shown", result.retained_message_ids.len())
             } else {
                 String::new()
             }
@@ -2055,7 +2055,7 @@ pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<
         rows.push(result.summary.clone());
         if result.summary_truncated {
             rows.push(
-                "... summary truncated at the wire bound — the verbatim record stays server-side"
+                "... summary truncated at the wire bound, the verbatim record stays server-side"
                     .to_string(),
             );
         }
@@ -2116,8 +2116,8 @@ pub fn overlay_compact_result(
 //
 // The first mutation the wire carries: the operator confirms one operation's
 // reversal transition exactly as the server previewed it. The digest never
-// renders — it is the confirmation's identity on the wire, not display
-// content — but it is captured client-side at overlay open and rides the
+// renders, it is the confirmation's identity on the wire, not display
+// content, but it is captured client-side at overlay open and rides the
 // workspace.undo intent verbatim.
 
 use crate::protocol::WireUndoPreviewResult;
@@ -2150,7 +2150,7 @@ pub fn undo_overlay_lines(confirmation: &UndoConfirmation) -> Vec<String> {
     ];
     if result.can_apply {
         rows.push(
-            "recoverable — the drift check re-runs server-side before anything applies".to_string(),
+            "recoverable, the drift check re-runs server-side before anything applies".to_string(),
         );
     } else {
         rows.push(format!(
@@ -2180,7 +2180,7 @@ pub fn undo_overlay_lines(confirmation: &UndoConfirmation) -> Vec<String> {
     }
     rows.push(String::new());
     if confirmation.in_flight {
-        rows.push("undo in flight — waiting for the server".to_string());
+        rows.push("undo in flight, waiting for the server".to_string());
     } else if result.can_apply {
         rows.push("y confirm undo · Esc cancel".to_string());
     } else {
@@ -2190,7 +2190,7 @@ pub fn undo_overlay_lines(confirmation: &UndoConfirmation) -> Vec<String> {
 }
 
 /// Modal overlay for the undo confirmation: same chrome discipline as the
-/// project panel — content hard-wraps inside the panel width and the panel
+/// project panel, content hard-wraps inside the panel width and the panel
 /// grows downward but never past the frame.
 pub fn overlay_undo_panel(
     frame: &mut [FrameRow],
@@ -2240,7 +2240,7 @@ pub fn overlay_undo_panel(
 use crate::protocol::WireProviderCatalog;
 
 /// One selectable row in the model picker: a model under an attached
-/// provider. Provider rows themselves are never selectable — unattached
+/// provider. Provider rows themselves are never selectable, unattached
 /// providers are honest information, not choices.
 #[derive(Clone)]
 pub struct ModelRow {
@@ -2304,7 +2304,7 @@ pub fn model_rows(catalog: &[WireProviderCatalog]) -> Vec<ModelRow> {
 
 pub struct ModelPicker {
     pub filter: String,
-    /// Index into the FILTERED row list, counting only rows as displayed —
+    /// Index into the FILTERED row list, counting only rows as displayed ,
     /// navigation skips non-selectable rows (see move helpers).
     pub selected: usize,
 }
@@ -2318,7 +2318,7 @@ impl ModelPicker {
     }
 
     /// Case-insensitive substring over the row display text, provider name,
-    /// and model id — same discipline as the palette filter.
+    /// and model id, same discipline as the palette filter.
     pub fn filtered<'a>(&self, rows: &'a [ModelRow]) -> Vec<&'a ModelRow> {
         let needle = self.filter.to_lowercase();
         rows.iter()
@@ -2456,13 +2456,13 @@ pub fn overlay_model_panel(
             {
                 let row = *row;
                 if row.model_id.is_none() {
-                    // Unattached providers are single honest rows — no group
+                    // Unattached providers are single honest rows, no group
                     // header, no selectable marker, never pretend attach.
                     panel_lines.push(format!(
                         "|{}|",
                         pad(
                             &format!(
-                                " {} {} — {}",
+                                " {} {}, {}",
                                 symbols.session_idle, row.provider_name, row.display
                             ),
                             inner_width,
@@ -2497,7 +2497,7 @@ pub fn overlay_model_panel(
         }
     }
     panel_lines.push(border);
-    // Center against the REAL row count — group headers add rows beyond
+    // Center against the REAL row count, group headers add rows beyond
     // the visible-row budget estimate.
     let total_rows = panel_lines.len();
     let top = rows_count.saturating_sub(total_rows) / 2;
@@ -2726,7 +2726,7 @@ pub fn overlay_settings_panel(
     overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
 }
 
-/// Documents panel overlay: identical chrome to the usage overlay — the
+/// Documents panel overlay: identical chrome to the usage overlay, the
 /// operations history is a scrollable evidence table too.
 pub fn overlay_documents_panel(
     frame: &mut [FrameRow],
@@ -2813,10 +2813,10 @@ pub fn overlay_usage_panel(
 }
 
 // ---------------------------------------------------------------------------
-// Recovery overlay — plan review, outcome, and the read-only status surface
+// Recovery overlay, plan review, outcome, and the read-only status surface
 // ---------------------------------------------------------------------------
 
-/// Content rows for the recovery overlay: plan steps, residuals, outcome —
+/// Content rows for the recovery overlay: plan steps, residuals, outcome ,
 /// the TS detail panel's information exactly, in overlay form. Pure for
 /// testing. The copy carries the contract verbatim where TS does.
 pub fn recovery_overlay_lines(
@@ -2850,7 +2850,7 @@ pub fn recovery_overlay_lines(
         }
         if plan.steps_truncated {
             rows.push(format!(
-                "  ... {} steps total; showing {} — the rest stay server-side, the digest covers the full plan",
+                "  ... {} steps total; showing {}, the rest stay server-side, the digest covers the full plan",
                 plan.step_count,
                 plan.steps.len()
             ));
@@ -2879,7 +2879,7 @@ pub fn recovery_overlay_lines(
                 .map(|verdict| format!(" · status {verdict}"))
                 .unwrap_or_default()
         ));
-        // The detail JSON is the full server-side shape — the operator reads
+        // The detail JSON is the full server-side shape, the operator reads
         // truth, never a client-side summary of it.
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&status.detail_json) {
             rows.push(String::new());
@@ -2929,7 +2929,7 @@ pub fn recovery_overlay_lines(
         );
         rows.push("Esc closes.".to_string());
     } else if in_flight {
-        rows.push("applying — every key is captured until the outcome lands".to_string());
+        rows.push("applying, every key is captured until the outcome lands".to_string());
     } else if outcome.is_some() {
         rows.push("No automatic retry. Unknown outcomes require reconciliation.".to_string());
         rows.push(format!("/recovery {job_id} refreshes status only."));
@@ -2970,7 +2970,7 @@ pub fn overlay_recovery_panel(
     if columns < 30 || rows_count < 10 {
         return;
     }
-    // Recovery rows carry long contract sentences — the overlay takes the
+    // Recovery rows carry long contract sentences, the overlay takes the
     // width it needs rather than clipping the operator's only copy of the
     // mutation contract.
     let inner_width = 110usize.min(columns.saturating_sub(6));
@@ -2978,7 +2978,7 @@ pub fn overlay_recovery_panel(
     let border = format!("+{}+", "-".repeat(inner_width));
     let mut panel_lines: Vec<String> = vec![border.clone()];
     // The overlay caps its height: long plans scroll off honestly rather
-    // than swallowing the screen — the digest is what the confirmation binds.
+    // than swallowing the screen, the digest is what the confirmation binds.
     let max_rows = rows_count.saturating_sub(4).max(6);
     let mut content: Vec<String> = Vec::new();
     for row in lines {

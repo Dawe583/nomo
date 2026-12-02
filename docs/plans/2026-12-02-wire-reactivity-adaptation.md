@@ -3,22 +3,22 @@
 ## The problem waiting for us
 Pi's in-flight workbench surgery deletes `Workbench.subscribe` with no
 replacement event surface visible yet. The transport server couples
-reactivity at exactly one point: `app.subscribe(publish)` at line 2380 —
+reactivity at exactly one point: `app.subscribe(publish)` at line 2380 ,
 every snapshot/stream emission originates there (the other 15 publish()
 calls are direct consequences of intents: undo completion, refresh
-completion, recovery outcomes — those need no subscription).
+completion, recovery outcomes, those need no subscription).
 
 ## Adaptation options in preference order
 
 1. **Pi exposes a replacement event surface** (most likely outcome once
-   his refactor converges — watch for `on`/`watch`/`events`/`notify` in
+   his refactor converges, watch for `on`/`watch`/`events`/`notify` in
    the final index.ts). Adaptation: one-line shape change at the single
    subscribe call site plus the TuiTransportWorkbench structural type at
    line 71. Cost: trivial.
 
 2. **Polling fallback** (only if pi ships genuinely no signal): the
    snapshot republish discipline already computes per-surface JSON
-   comparisons — a bounded-interval poll (200-500ms) reusing exactly that
+   comparisons, a bounded-interval poll (200-500ms) reusing exactly that
    machinery converges correctly with zero protocol change. Cost: latency
    regression on streaming output (transcript chunks arrive in poll
    quanta instead of instantly). This is a degradation, not a correctness
@@ -42,5 +42,5 @@ completion, recovery outcomes — those need no subscription).
 
 ## Verification when adaptation happens
 Transport suite 61/61 must pass against the FINAL pi workbench (the tests
-exercise streaming reactivity end to end — they are the exact detector of
+exercise streaming reactivity end to end, they are the exact detector of
 this coupling), plus tsc exit 0, plus the full PTY battery.

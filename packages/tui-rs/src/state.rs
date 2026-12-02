@@ -8,7 +8,7 @@
 //!
 //! Scroll anchoring note: the viewport scroll offset is measured from the
 //! bottom, so head growth (paging) and head drops (capping) never move the
-//! content the operator is reading — only tail growth does. Rows appended at
+//! content the operator is reading, only tail growth does. Rows appended at
 //! the tail are therefore tracked in `tail_appended` so the event loop can
 //! anchor precisely; head changes need no adjustment.
 
@@ -44,7 +44,7 @@ pub struct ClientState {
     pub run_tokens: u64,
     /// Tokens exactly as the wire carries them: totalTokens preferred,
     /// runTokenCount otherwise. None when the snapshot carries no usage
-    /// object at all — the footer strip stays honestly blank then.
+    /// object at all, the footer strip stays honestly blank then.
     pub usage_tokens: Option<u64>,
     pub latest_seq: u64,
     pub transcript: Vec<TranscriptRow>,
@@ -52,17 +52,17 @@ pub struct ClientState {
     pub approvals: Vec<WireApproval>,
     pub provider_status: String,
     /// Pending project-access offer straight from the wire. Absent means
-    /// none was offered or it was decided — the client never invents one.
+    /// none was offered or it was decided, the client never invents one.
     pub project_offer: Option<WireProjectOffer>,
     /// Wire model catalog. `None` means the server does not project one at
-    /// all (older server); `Some(vec![])` means an empty catalog — distinct
+    /// all (older server); `Some(vec![])` means an empty catalog, distinct
     /// honest states for the picker.
     pub model_catalog: Option<Vec<WireProviderCatalog>>,
     /// Session-scoped usage panel surface; cloned per snapshot, absent when
     /// the wire does not carry one.
     pub usage_panel: Option<WireUsagePanel>,
     /// Workspace-scoped ledger chains surface; cloned per snapshot. Chains
-    /// outlive any one session — unlike the usage panel there is no
+    /// outlive any one session, unlike the usage panel there is no
     /// session-change reset here, because the wire surface is
     /// workspace-scoped: a session switch does not invalidate evidence.
     /// Absent when the wire carries no chains or verification is pending.
@@ -82,7 +82,7 @@ pub struct ClientState {
     pub pending_model: Option<String>,
     pub palette_len: usize,
     /// Palette command metadata exactly as the wire carries it. May be
-    /// empty — the palette panel then shows the honest empty state.
+    /// empty, the palette panel then shows the honest empty state.
     pub palette: Vec<WirePaletteCommand>,
     /// Full usage object when the wire carries one, for detail panels.
     pub usage: Option<WireUsage>,
@@ -103,7 +103,7 @@ pub struct ClientState {
     tail_appended: Vec<TranscriptRow>,
     /// Session display labels derived client-side from the earliest user
     /// transcript row ever seen per session (seq, label). Survives session
-    /// switches because transcripts for other sessions are never retained —
+    /// switches because transcripts for other sessions are never retained ,
     /// this memo is the only place their text persists. Sessions without
     /// any loaded user rows honestly show their id.
     session_labels: HashMap<String, (u64, String)>,
@@ -112,7 +112,7 @@ pub struct ClientState {
 }
 
 /// First line of the prompt, truncated to at most 40 characters at a char
-/// boundary. NOTE: char boundaries, not full grapheme clusters — a
+/// boundary. NOTE: char boundaries, not full grapheme clusters, a
 /// trailing combining mark can theoretically split (no grapheme crate in
 /// the pinned dependency set); documented, practically invisible.
 pub fn derive_label(text: &str) -> String {
@@ -286,7 +286,7 @@ impl ClientState {
             ServerEvent::UndoPreviewResult(_) => {
                 // The undo overlay is UI state owned by the event loop; the
                 // client model deliberately carries no copy of it. The
-                // preview answer is transient — the documents surface is
+                // preview answer is transient, the documents surface is
                 // the durable truth and it republishes on its own channel.
             }
             ServerEvent::DocumentContent(_) => {
@@ -294,21 +294,21 @@ impl ClientState {
             }
             ServerEvent::Branched(_) => {
                 // The branched event is correlation input for the event
-                // loop's auto-switch — the child session itself arrives
+                // loop's auto-switch, the child session itself arrives
                 // through the snapshot.
             }
             ServerEvent::RecoveryPlanResult(_)
             | ServerEvent::RecoveryOutcome(_)
             | ServerEvent::RecoveryStatusResult(_) => {
                 // Recovery surfaces are transient interaction state owned by
-                // the event loop — overlays there consume them.
+                // the event loop, overlays there consume them.
             }
             ServerEvent::ExportResult(_) => {
                 // Export outcomes are transient UI state owned by the event
-                // loop — the notice there consumes path and bytes.
+                // loop, the notice there consumes path and bytes.
             }
             ServerEvent::CompactResult(_) => {
-                // The compact outcome is UI state owned by the event loop —
+                // The compact outcome is UI state owned by the event loop ,
                 // the confirmation overlay there consumes the counts.
             }
             ServerEvent::Diagnostic(message) => {
@@ -333,7 +333,7 @@ impl ClientState {
         self.connected = true;
         self.sessions = snapshot.sessions.clone();
         // R31 titles ride the sessions list: absence erases the override
-        // because elided means derived — the derivation already shows.
+        // because elided means derived, the derivation already shows.
         let titled: Vec<(String, Option<String>)> = snapshot
             .sessions
             .iter()
@@ -434,7 +434,7 @@ impl ClientState {
     }
 
     /// Display label for a session: the wire title when the server carried
-    /// one (R31 — present means operator-chosen), then the derived
+    /// one (R31, present means operator-chosen), then the derived
     /// first-prompt label, otherwise the honest bare id.
     pub fn session_label<'a>(&'a self, session_id: &'a str) -> &'a str {
         if let Some(title) = self.session_titles.get(session_id) {
@@ -448,7 +448,7 @@ impl ClientState {
 
     /// Record the wire-title state for one session row. `None` erases the
     /// override: R31 absence means the title matches the derivation or is
-    /// underivable, never that the session lost a chosen title — except on
+    /// underivable, never that the session lost a chosen title, except on
     /// the exact no-op rename edge, which invisibility renders honestly.
     fn note_wire_title(&mut self, session_id: &str, title: Option<&str>) {
         match title {
@@ -492,7 +492,7 @@ impl ClientState {
     }
 }
 
-/// True when `id` is a model of an ATTACHED provider in the catalog —
+/// True when `id` is a model of an ATTACHED provider in the catalog ,
 /// unattached providers carry no models, so the check is honest either way.
 pub fn model_exists(catalog: &Option<Vec<crate::protocol::WireProviderCatalog>>, id: &str) -> bool {
     catalog

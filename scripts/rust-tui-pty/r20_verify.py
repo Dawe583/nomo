@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Throwaway r20 PTY verification: documents wire surface in the production
-Rust client chain. pty.fork() gives the chain a controlling terminal —
+Rust client chain. pty.fork() gives the chain a controlling terminal ,
 subprocess start_new_session alone does not, and the Rust client needs
 /dev/tty for raw mode and input."""
 import fcntl
@@ -228,7 +228,7 @@ try:
         check("documents truth available for assertions", False, "probe never reported operations")
 
     # honest absence: a fresh client state before chains would print absence
-    # wording — verified structurally in the crate tests; here confirm the
+    # wording, verified structurally in the crate tests; here confirm the
     # boot screen never fabricated counts
     tui.assert_frame_fits()
 

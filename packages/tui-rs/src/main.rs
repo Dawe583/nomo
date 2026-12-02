@@ -13,26 +13,26 @@
 //!   o               session picker panel
 //!   Ctrl+P          command palette (wire palette commands)
 //!   P               reopen a pending project-access confirmation
-//!   m               model picker — filter, navigate, Enter sets the default
+//!   m               model picker, filter, navigate, Enter sets the default
 //!                   model for NEW sessions (never mutates the running one);
 //!                   the footer shows `next: <id>` while it differs
-//!   u               token activity panel — session-scoped usage records off
+//!   u               token activity panel, session-scoped usage records off
 //!                   the wire usage surface; absent metrics print n/a and
 //!                   unmeasured totals say so, never fabricated zeros; panel
 //!                   state resets when the session changes
-//!   l               ledger evidence panel — workspace chains with
+//!   l               ledger evidence panel, workspace chains with
 //!                   verification-output counts and bounded record rows;
 //!                   workspace-scoped, so it survives session switches
-//!   D               documents panel — managed workspace documents and
+//!   D               documents panel, managed workspace documents and
 //!                   operation history with diff previews; session-scoped,
 //!                   resets on session change. Uppercase because lowercase d
 //!                   denies approval holds. Inside the panel: j/k move an
 //!                   operation selection cursor (Up/Down/PgUp/PgDn still
 //!                   scroll), u requests an undo preview for the selected
 //!                   operation, and the confirmation overlay's y applies it
-//!                   — the server re-verifies the preview digest before
+//!                  , the server re-verifies the preview digest before
 //!                   anything mutates
-//!   S               settings panel — harness run limits and selections with
+//!   S               settings panel, harness run limits and selections with
 //!                   a j/k row cursor; e opens the edit prompt pre-filled
 //!                   with the current value, Enter sends settings.patch.
 //!                   Workbench-scoped, survives session switches. Uppercase
@@ -58,13 +58,13 @@
 //!   Left/Right/Home/End, Backspace/Delete, Ctrl+U  editing
 //!   Alt+Left/Right  move by whitespace-delimited words
 //!   Ctrl+K          kill from cursor to end of line
-//!   Up/Down         prompt history — only while the buffer is empty or
+//!   Up/Down         prompt history, only while the buffer is empty or
 //!                   still holds the unedited recalled entry; typing or
 //!                   horizontal cursor movement ends history navigation
 //!   bracketed paste inserts at the cursor
 //!
 //! Slash commands (composer submits starting with / are intercepted before
-//! any intent is created — they never reach the model):
+//! any intent is created, they never reach the model):
 //!   /new /clear   arm fresh start: next plain prompt creates a new session
 //!   /sessions     open the session picker   /approvals  approvals panel
 //!   /stop         stop the active run       /bottom     scroll to the tail
@@ -72,13 +72,13 @@
 //!   /status       status detail overlay     /cost /usage  usage overlay
 //!   /ledger       ledger evidence overlay (same surface as the l key)
 //!   /documents    documents overlay (same surface as the D key)
-//!   /undo         documents overlay plus guidance — select an operation
+//!   /undo         documents overlay plus guidance, select an operation
 //!                 with j/k, then u for its undo preview
 //!   /settings     settings overlay, or /settings key value to write a
-//!                 setting directly — the server validates against the
+//!                 setting directly, the server validates against the
 //!                 registry ranges, never a clamp
 //!   /rename T     rename the active session (free text verbatim)
-//!   /archive      archive the active session — no confirmation, the TS
+//!   /archive      archive the active session, no confirmation, the TS
 //!                 semantics exactly; the picker opens at acceptance
 //!   /compact      compact the active session's context: confirmation with
 //!                 the drift-checked tail seq, y applies, anything else
@@ -87,11 +87,11 @@
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
 //! model. A bare / inside the composer is legitimate text and submits
-//! normally — outside the composer, / opens transcript search instead.
+//! normally, outside the composer, / opens transcript search instead.
 //!
 //! Project access: when the snapshot carries a projectOffer the
 //! confirmation panel opens automatically (nothing else open). y emits
-//! project.decide confirmed, n refused — exactly once, no idempotency key;
+//! project.decide confirmed, n refused, exactly once, no idempotency key;
 //! Esc dismisses without deciding (latched per root so it never loops), P
 //! reopens while the offer is pending. The client never invents offer
 //! state: no wire offer, no panel.
@@ -109,7 +109,7 @@
 //! intent for nextBeforeSeq; a page is never requested twice. Paged rows
 //! prepend into the transcript deduplicated by seq. Because the scroll
 //! offset is measured from the bottom, prepending older rows and dropping
-//! capped rows at the head can never move the content under the viewport —
+//! capped rows at the head can never move the content under the viewport ,
 //! only live tail appends need anchoring, and those are tracked exactly.
 //!
 //! Environment:
@@ -191,10 +191,10 @@ fn open_ui_output() -> Result<Box<dyn Write + Send>, Box<dyn std::error::Error>>
 // ---------------------------------------------------------------------------
 //
 // A panic inside the UI loop unwinds through TerminalGuard's Drop, so the
-// terminal restores — but the panic text would vanish into the alternate
+// terminal restores, but the panic text would vanish into the alternate
 // screen. The hook (installed before raw mode) records payload + location
 // here; the normal exit path prints it AFTER restore, where the operator
-// can actually read and copy it. Cargo.toml has no `panic = "abort"` —
+// can actually read and copy it. Cargo.toml has no `panic = "abort"` ,
 // unwinding is what makes guard Drop run at all.
 static PANIC_CAPTURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -257,11 +257,11 @@ impl Drop for TerminalGuard {
 /// operator last saw, whether the intent is already away.
 /// Recovery interaction state: plan review, apply in flight, outcome, and
 /// the status read surface. The overlay renders from these fields exactly
-/// like the undo confirmation does — one session owns it, a switch drops it.
+/// like the undo confirmation does, one session owns it, a switch drops it.
 struct RecoveryState {
     session_id: String,
     job_id: String,
-    /// The confirmed plan digest — the drift-checked identity of what the
+    /// The confirmed plan digest, the drift-checked identity of what the
     /// operator approved. Present once the plan result lands.
     plan_digest: Option<String>,
     plan: Option<crate::protocol::WireRecoveryPlan>,
@@ -269,7 +269,7 @@ struct RecoveryState {
     status: Option<crate::protocol::WireRecoveryStatus>,
     /// Apply in flight: keys are captured and never interpreted.
     in_flight: bool,
-    /// Read-only mode (/recovery) — no apply keys exist there.
+    /// Read-only mode (/recovery), no apply keys exist there.
     read_only: bool,
 }
 
@@ -280,7 +280,7 @@ struct CompactState {
     in_flight: bool,
 }
 
-/// What a pending session.patch was for — the acceptance notice differs
+/// What a pending session.patch was for, the acceptance notice differs
 /// honestly: a rename echoes the title, an archive opens the picker.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPatchKind {
@@ -304,10 +304,10 @@ fn emit_settings_patch(
     if numeric {
         let value: f64 = match raw.trim().parse() {
             Ok(value) => value,
-            Err(_) => return Ok(Some(format!("{raw} is not a number — nothing sent"))),
+            Err(_) => return Ok(Some(format!("{raw} is not a number, nothing sent"))),
         };
         if !value.is_finite() {
-            return Ok(Some(format!("{raw} is not a finite number — nothing sent")));
+            return Ok(Some(format!("{raw} is not a finite number, nothing sent")));
         }
         // Integer-valued input rides as an integer literal: 8192.0 IS 8192,
         // and the canonical form keeps the wire honest to what the operator
@@ -332,7 +332,7 @@ fn emit_settings_patch(
             Ok(None)
         }
         None => Ok(Some(
-            "the patch intent would not validate — nothing sent".to_string(),
+            "the patch intent would not validate, nothing sent".to_string(),
         )),
     }
 }
@@ -359,7 +359,7 @@ fn emit_export(
             Ok(None)
         }
         None => Ok(Some(
-            "the export intent would not validate — nothing sent".to_string(),
+            "the export intent would not validate, nothing sent".to_string(),
         )),
     }
 }
@@ -412,8 +412,8 @@ fn tail_growth(rows: &[state::TranscriptRow], width: usize, symbols: &render::Sy
         .filter(|row| !row.text.trim().is_empty())
         .map(|row| {
             if row.kind == "assistant" {
-                // The same row construction the frame uses — table layout
-                // and quote gutters included — so anchor math counts exactly
+                // The same row construction the frame uses, table layout
+                // and quote gutters included, so anchor math counts exactly
                 // what the renderer will paint. Style choice is irrelevant
                 // to counts, so the default label style is honest here.
                 render::assistant_event_rows(
@@ -535,7 +535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut usage_panel_scroll: Option<usize> = None;
     // The ledger panel is workspace-scoped on the wire, not session-scoped:
     // chains outlive any one session, so a session switch neither closes it
-    // nor resets its scroll — unlike the usage panel. `l` opens, Esc or `l`
+    // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
     // closes.
     let mut ledger_panel_scroll: Option<usize> = None;
     // The documents panel is session-scoped like usage: documents belong to
@@ -548,26 +548,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // scoped exactly like the panel itself.
     let mut documents_selected: Option<usize> = None;
     // The undo confirmation overlay: the server's preview answer plus
-    // in-flight latching. Opens only for a canApply preview — a refused
+    // in-flight latching. Opens only for a canApply preview, a refused
     // preview is an honest notice, not a dead-end overlay. Captures every
     // key while open.
     let mut undo_overlay: Option<UndoConfirmation> = None;
     // The compact flow: the confirmation captures the tail seq the operator
-    // last saw at open time (the honest drift anchor — events that arrive
+    // last saw at open time (the honest drift anchor, events that arrive
     // later are ones they never reviewed). `in_flight` latches at confirm
     // until the outcome event or rejection closes it.
     let mut compact_overlay: Option<CompactState> = None;
     let mut recovery_overlay: Option<RecoveryState> = None;
-    // In-flight plan/apply idempotency keys for correlation — exactly-once
+    // In-flight plan/apply idempotency keys for correlation, exactly-once
     // client-side, like every other mutation intent.
     let mut recovery_pending: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut recovery_notice_job: Option<String> = None;
-    // The client-side prompt queue — TS parity exactly: ONE queued prompt
+    // The client-side prompt queue, TS parity exactly: ONE queued prompt
     // maximum, global (not session-scoped, matching the TS queuedPrompt),
     // submitted automatically when the active session goes idle with a
     // FRESH idempotency key. None means nothing queued; the wire is never
-    // shadowed — queuedPrompt/queuedImages are server-side TS state that
+    // shadowed, queuedPrompt/queuedImages are server-side TS state that
     // does not apply to the rust client's own queue.
     let mut queued_prompt: Option<String> = None;
     // Branch flow: the key in flight, so the branched event can trigger the
@@ -593,7 +593,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::collections::HashMap::new();
     // In-flight export keys: exactly-once client-side. The result event
     // carries no key, so the latest result rides `export_last_result` and
-    // the acceptance consumes it — the server's emit order guarantees
+    // the acceptance consumes it, the server's emit order guarantees
     // result-before-accepted per key, and a single operator never overlaps
     // exports.
     let mut export_pending: Option<String> = None;
@@ -612,12 +612,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // active run), Esc or `S` closes.
     let mut settings_panel_scroll: Option<usize> = None;
     // The unified settings row cursor: numeric limits first, then
-    // selections — the order settings_row_infos returns. j/k move it with
+    // selections, the order settings_row_infos returns. j/k move it with
     // scroll-follow, e opens the edit prompt; scroll keys still scroll.
     // Workbench-scoped like the panel itself: no session-change reset.
     let mut settings_selected: Option<usize> = None;
     // The settings edit prompt: (row key, label, numeric flag, composer).
-    // The composer is pre-filled with the current value — the shared line
+    // The composer is pre-filled with the current value, the shared line
     // editor, never a parallel input.
     let mut settings_edit: Option<(String, String, bool, Composer)> = None;
     // In-flight settings.patch idempotency keys: the rejection notice is
@@ -637,7 +637,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut project_panel_open = false;
     let mut project_dismissed: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Transcript search: the input editor is a reused Composer (minimal line
-    // editor — same insertion/backspace/left-right mechanics); the active
+    // editor, same insertion/backspace/left-right mechanics); the active
     // search result state lives separately so n/N navigate after the input
     // closes.
     let mut search_input: Option<Composer> = None;
@@ -666,7 +666,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // before the generic state application: the preview
                     // answer opens the confirmation overlay, the acceptance
                     // closes it, and a rejection surfaces as an operator-
-                    // visible notice — all in addition to the diagnostics
+                    // visible notice, all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
                         protocol::ServerEvent::DocumentContent(result) => {
@@ -693,7 +693,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if branch_pending.is_some() {
                                 branch_pending = None;
                                 // TS parity: the operator follows the branch
-                                // automatically — the select intent fires as
+                                // automatically, the select intent fires as
                                 // soon as the child is known.
                                 if let Some(line) = session_select_intent(&result.child_id) {
                                     let _ = protocol_out
@@ -734,12 +734,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         protocol::ServerEvent::ExportResult(result) => {
                             // Held until the matching acceptance consumes
-                            // it — the result carries no idempotency key.
+                            // it, the result carries no idempotency key.
                             export_last_result = Some(result.clone());
                         }
                         protocol::ServerEvent::CompactResult(result) => {
                             // The outcome closes the confirmation and opens
-                            // the result surface — counts the operator reads
+                            // the result surface, counts the operator reads
                             // once, then dismisses.
                             compact_overlay = None;
                             compact_result_overlay = Some(result.clone());
@@ -758,7 +758,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 .unwrap_or(false);
                             if !operation_known {
                                 // The answer belongs to no operation the
-                                // panel renders — a session switch or a stale
+                                // panel renders, a session switch or a stale
                                 // wire order. No fabricated overlay.
                                 notice = Some(
                                     "undo preview arrived for an operation no longer in the panel"
@@ -787,16 +787,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 recovery_overlay = None;
                                 undo_accept_key = None;
                                 notice = Some(
-                                    "undo completed and signed — history is preserved".to_string(),
+                                    "undo completed and signed, history is preserved".to_string(),
                                 );
                             }
                             if settings_patches_pending.remove(key.as_str()) {
                                 // The applied state echoes through the
-                                // republished settings panel — the operator
+                                // republished settings panel, the operator
                                 // sees what the harness actually resolved,
                                 // which is the honesty loop closing.
                                 notice = Some(
-                                    "settings patch applied — the panel echoes the resolved value"
+                                    "settings patch applied, the panel echoes the resolved value"
                                         .to_string(),
                                 );
                             }
@@ -834,7 +834,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     None => {
                                         notice = Some(
-                                            "export accepted — the result event is still in flight"
+                                            "export accepted, the result event is still in flight"
                                                 .to_string(),
                                         );
                                     }
@@ -844,13 +844,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 match kind {
                                     SessionPatchKind::Rename => {
                                         notice = Some(
-                                            "session renamed — the label echoes on republish"
+                                            "session renamed, the label echoes on republish"
                                                 .to_string(),
                                         );
                                     }
                                     SessionPatchKind::Archive => {
                                         // TS parity: the archive flow ends
-                                        // in the session picker — the same
+                                        // in the session picker, the same
                                         // semantic as the TS view switch,
                                         // honestly mirrored, no friction.
                                         picker = Some(SessionPicker::new(0));
@@ -870,7 +870,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 .unwrap_or(false)
                                 && undo_accept_key.as_deref() == idempotency_key.as_deref()
                             {
-                                // The server refused the apply — drift
+                                // The server refused the apply, drift
                                 // wording included. The overlay closes: the
                                 // operator must re-preview because the
                                 // confirmed transition is gone.
@@ -882,7 +882,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(key) = idempotency_key.as_deref() {
                                 if settings_patches_pending.remove(key) {
                                     // The validation message is the server
-                                    // truth — bounds and key names included.
+                                    // truth, bounds and key names included.
                                     notice = Some(format!("settings patch refused: {message}"));
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
@@ -914,7 +914,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     .map(|overlay| overlay.in_flight)
                                     .unwrap_or(false)
                                 {
-                                    // Drift or refusal — the confirmation
+                                    // Drift or refusal, the confirmation
                                     // closes; the operator must re-check.
                                     compact_overlay = None;
                                     notice = Some(format!("compact refused: {message}"));
@@ -944,7 +944,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        // Queue dispatch — TS parity exactly: the queued prompt sends when
+        // Queue dispatch, TS parity exactly: the queued prompt sends when
         // the active session is idle, with a FRESH idempotency key. The
         // confirmation the operator sees is the transcript event itself;
         // there is no client-side echo.
@@ -961,7 +961,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                 }
                 None => {
-                    // The wire would refuse the shape — re-queue honestly
+                    // The wire would refuse the shape, re-queue honestly
                     // rather than drop operator text.
                     queued_prompt = Some(prompt);
                 }
@@ -993,7 +993,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 redraw = true;
             }
         } else if project_panel_open {
-            // Offer left the snapshot (decided server-side or withdrawn) —
+            // Offer left the snapshot (decided server-side or withdrawn) ,
             // an open panel must never keep showing a dead offer.
             project_panel_open = false;
             redraw = true;
@@ -1004,7 +1004,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // Anchoring: only rows appended at the tail can push content down.
-        // Paged rows prepend at the head, and cap drops happen at the head —
+        // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
         let tail_rows = app.take_tail_appended();
         let total = transcript_len(&app, body_width, &symbols, color, &mut markdown_cache);
@@ -1143,7 +1143,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(documents_at) = documents_panel_scroll {
-                // An unset cursor means the newest operation — the row an
+                // An unset cursor means the newest operation, the row an
                 // undo most often aims at. A cursor past a shrunken
                 // operation list clamps rather than pointing at nothing.
                 let count = app
@@ -1305,7 +1305,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // The minimap rail owns its painted column over the body
                 // rows: clicks and drags jump the viewport proportionally,
                 // the wheel scrolls exactly as over the transcript, and the
-                // hit bounds are exactly the painted column and rows — one
+                // hit bounds are exactly the painted column and rows, one
                 // column off or outside the band does nothing. Panels draw
                 // over the rail but the hit-test is positional, matching the
                 // TS reading; the rail never starts text selection (the
@@ -1408,7 +1408,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         {
                             // Bottom-relative offset: wheel up moves toward
                             // older rows and disengages tail-follow; back to
-                            // zero re-engages it — same as the keyboard keys.
+                            // zero re-engages it, same as the keyboard keys.
                             if up {
                                 scroll = (scroll + 3).min(max_scroll);
                             } else {
@@ -1442,7 +1442,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 // The compact confirmation: y sends the drift-checked
-                // intent exactly once, anything else cancels — the TS
+                // intent exactly once, anything else cancels, the TS
                 // semantics mirrored.
                 if compact_overlay.is_some() {
                     enum CompactKey {
@@ -1476,7 +1476,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 None => {
                                     compact_overlay = None;
                                     notice = Some(
-                                        "the compact intent would not validate — nothing sent"
+                                        "the compact intent would not validate, nothing sent"
                                             .to_string(),
                                     );
                                 }
@@ -1484,7 +1484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         CompactKey::Cancel => {
                             compact_overlay = None;
-                            notice = Some("compact cancelled — nothing changed".to_string());
+                            notice = Some("compact cancelled, nothing changed".to_string());
                         }
                         CompactKey::Ignored => {}
                     }
@@ -1585,7 +1585,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
 
-                // The undo confirmation captures every key while open — it
+                // The undo confirmation captures every key while open, it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
                     // Keys decide an action first so no borrow of the
@@ -1624,14 +1624,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     emit(&mut protocol_out, Some(line))?;
                                 }
                                 // A None line means the wire would reject
-                                // the shape anyway — the honest outcome is
+                                // the shape anyway, the honest outcome is
                                 // no intent and an explanation, not a fake.
                                 None => {
                                     undo_overlay = None;
                                     recovery_overlay = None;
                                     undo_accept_key = None;
                                     notice = Some(
-                                        "undo intent would not validate — nothing sent".to_string(),
+                                        "undo intent would not validate, nothing sent".to_string(),
                                     );
                                 }
                             }
@@ -1640,7 +1640,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             undo_overlay = None;
                             recovery_overlay = None;
                             undo_accept_key = None;
-                            notice = Some("undo cancelled — nothing sent".to_string());
+                            notice = Some("undo cancelled, nothing sent".to_string());
                         }
                         UndoKey::Ignored => {}
                     }
@@ -1648,7 +1648,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 // The project-access confirmation captures every key while
-                // open — it is a security decision, nothing leaks through.
+                // open, it is a security decision, nothing leaks through.
                 if project_panel_open {
                     match key.code {
                         KeyCode::Char('y') => {
@@ -1690,11 +1690,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // unlike the usage panel there is no session-change reset.
                 // The documents panel captures every key while it is open. It is
                 // session-scoped on the wire, so a session change closes and resets
-                // it — same semantics as the usage panel.
+                // it, same semantics as the usage panel.
                 // The settings panel captures every key while it is open.
                 // Workbench-scoped: no session-change reset.
                 // The settings edit prompt captures every key while it is open: it
-                // is a Composer — the shared line editor, same mechanics as the
+                // is a Composer, the shared line editor, same mechanics as the
                 // prompt composer. Enter emits the patch and closes, Esc cancels.
                 if settings_edit.is_some() {
                     enum EditKey {
@@ -1751,7 +1751,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 settings_edit.take().expect("checked");
                             if numeric && buffer.text.trim().is_empty() {
                                 notice =
-                                    Some("empty input is not a number — nothing sent".to_string());
+                                    Some("empty input is not a number, nothing sent".to_string());
                             } else {
                                 match emit_settings_patch(
                                     &mut protocol_out,
@@ -1770,7 +1770,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         EditKey::Cancel => {
                             settings_edit = None;
-                            notice = Some("edit cancelled — nothing sent".to_string());
+                            notice = Some("edit cancelled, nothing sent".to_string());
                         }
                         EditKey::Ignored => {}
                     }
@@ -1839,7 +1839,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         SettingsKey::Edit => {
                             if row_count == 0 {
                                 notice = Some(
-                                    "no settings rows to edit — the wire carries no settings"
+                                    "no settings rows to edit, the wire carries no settings"
                                         .to_string(),
                                 );
                             } else {
@@ -1871,7 +1871,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // j/k move the operation selection cursor (and the scroll
                     // follows so the cursor is never off-screen); Up/Down/PgUp/PgDn
                     // keep their plain scrolling semantics. `u` previews an undo of
-                    // the selected operation — the first mutation the wire carries.
+                    // the selected operation, the first mutation the wire carries.
                     enum DocumentsKey {
                         Export,
                         Edit,
@@ -1903,7 +1903,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         DocumentsKey::Close => {
                             documents_panel_scroll = None;
                             // The selection survives a close: /export document and a
-                            // later reopening both read it — it is operator context,
+                            // later reopening both read it, it is operator context,
                             // not panel furniture.
                         }
                         DocumentsKey::Edit => {
@@ -1970,7 +1970,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         DocumentsKey::Export => {
                             // x exports the document behind the selected operation
-                            // row — the selection-based document export mirroring
+                            // row, the selection-based document export mirroring
                             // the TS editTarget flow. The server writes host-side.
                             if export_pending.is_some() {
                                 notice = Some("an export is already in flight".to_string());
@@ -1993,9 +1993,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 match path {
                                     None => {
                                         notice = Some(
-                                    "no document selected — the panel carries no operations"
-                                        .to_string(),
-                                );
+                                            "no document selected, the panel carries no operations"
+                                                .to_string(),
+                                        );
                                     }
                                     Some(path) => {
                                         if app.session_id.is_empty() {
@@ -2003,20 +2003,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 Some("no active session to export".to_string());
                                         } else {
                                             match emit_export(
-                                        &mut protocol_out,
-                                        &mut export_pending,
-                                        "document",
-                                        &app.session_id.clone(),
-                                        Some(&path),
-                                    ) {
-                                        Ok(Some(problem)) => notice = Some(problem),
-                                        Ok(None) => {
-                                            notice = Some(format!(
-                                                "exporting document {path} — server writes host-side"
+                                                &mut protocol_out,
+                                                &mut export_pending,
+                                                "document",
+                                                &app.session_id.clone(),
+                                                Some(&path),
+                                            ) {
+                                                Ok(Some(problem)) => notice = Some(problem),
+                                                Ok(None) => {
+                                                    notice = Some(format!(
+                                                "exporting document {path}, server writes host-side"
                                             ))
-                                        }
-                                        Err(error) => return Err(error),
-                                    }
+                                                }
+                                                Err(error) => return Err(error),
+                                            }
                                         }
                                     }
                                 }
@@ -2034,7 +2034,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         DocumentsKey::Select(delta) => {
                             if operation_count > 0 {
                                 // Default selection when none exists yet: the newest
-                                // operation — the row an operator most likely aims
+                                // operation, the row an operator most likely aims
                                 // an undo at. The order is the panel order (newest
                                 // last), so the newest is the highest index.
                                 let current = documents_selected.unwrap_or(operation_count - 1);
@@ -2079,7 +2079,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             match operation {
                                 None => {
                                     notice = Some(
-                                        "no operation selected — the panel carries no operations"
+                                        "no operation selected, the panel carries no operations"
                                             .to_string(),
                                     );
                                 }
@@ -2093,14 +2093,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // the honest answer is the settled state itself.
                                     let recovery = operation.recoverable.clone();
                                     notice = Some(match recovery.as_str() {
-                                        "kept" => "already settled — nothing to undo".to_string(),
+                                        "kept" => "already settled, nothing to undo".to_string(),
                                         "already-undone" => {
                                             "undo operations cannot themselves be undone"
                                                 .to_string()
                                         }
-                                        _ => format!(
-                                            "not recoverable — nothing to undo ({recovery})"
-                                        ),
+                                        _ => {
+                                            format!("not recoverable, nothing to undo ({recovery})")
+                                        }
                                     });
                                 }
                                 Some(operation) => {
@@ -2113,7 +2113,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         ));
                                     } else {
                                         notice = Some(
-                                            "undo preview intent would not validate — nothing sent"
+                                            "undo preview intent would not validate, nothing sent"
                                                 .to_string(),
                                         );
                                     }
@@ -2198,7 +2198,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Enter => {
                             let filtered = panel.filtered(&rows);
                             // Enter on a non-selectable row (or empty list) is
-                            // an honest no-op — unattached providers are not
+                            // an honest no-op, unattached providers are not
                             // choices.
                             if let Some(model) = panel.chosen_model(&filtered) {
                                 let id = model.to_string();
@@ -2236,7 +2236,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Enter => {
                             let filtered = panel.filtered(&app.palette);
                             if let Some(command) = filtered.get(panel.selected) {
-                                // Inject into the composer for confirmation —
+                                // Inject into the composer for confirmation ,
                                 // never execute blind. The composer submit
                                 // path applies slash interception from there.
                                 let mut buffer = Composer::new();
@@ -2463,7 +2463,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // exactly: while the active session
                                         // is busy (running/queued) a
                                         // follow-up prompt queues client-
-                                        // side — at most ONE, the second
+                                        // side, at most ONE, the second
                                         // refuses with the TS wording. The
                                         // server would reject the send with
                                         // "not ready for another message"
@@ -2484,7 +2484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     prompt.chars().take(32000).collect();
                                                 if capped.len() < prompt.len() {
                                                     notice = Some(
-                                                        "the prompt exceeds 32000 characters — only the cap was queued"
+                                                        "the prompt exceeds 32000 characters, only the cap was queued"
                                                             .to_string(),
                                                     );
                                                 } else {
@@ -2559,7 +2559,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::ScrollBottom => {
                                         scroll = 0;
-                                        notice = Some("bottom — following the tail".to_string());
+                                        notice = Some("bottom, following the tail".to_string());
                                     }
                                     SlashAction::ClosePanels => {
                                         picker = None;
@@ -2652,7 +2652,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     SlashAction::OpenUndo => {
                                         // /undo in this wave opens the
                                         // documents panel where the undo
-                                        // flow lives — no separate flow.
+                                        // flow lives, no separate flow.
                                         picker = None;
                                         approvals_panel = None;
                                         help_scroll = None;
@@ -2685,7 +2685,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // TS parity: a direct patch without
                                         // opening the panel. Key validation
                                         // client-side when the rows ride the
-                                        // wire — an unknown key is a notice
+                                        // wire, an unknown key is a notice
                                         // rather than a guaranteed rejection.
                                         let rows = slash::settings_row_infos(&app);
                                         let row = rows.iter().find(|row| row.key == key);
@@ -2714,14 +2714,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     .map(|row| row.key.as_str())
                                                     .collect();
                                                 notice = Some(format!(
-                                                    "unknown setting {key} — the wire carries: {}",
+                                                    "unknown setting {key}, the wire carries: {}",
                                                     known.join(", ")
                                                 ));
                                             }
                                             None => {
                                                 // No settings surface yet:
                                                 // the server is the single
-                                                // authority — the value type
+                                                // authority, the value type
                                                 // is the parse's best honest
                                                 // guess and the registry
                                                 // rejects a mismatch with its
@@ -2746,7 +2746,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::RenameSession { title } => {
                                         // The active session is the only
-                                        // honest target — TS parity. The
+                                        // honest target, TS parity. The
                                         // title is free text verbatim.
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice =
@@ -2774,7 +2774,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                                 None => {
                                                     notice = Some(
-                                                        "the rename intent would not validate — nothing sent"
+                                                        "the rename intent would not validate, nothing sent"
                                                             .to_string(),
                                                     );
                                                 }
@@ -2782,7 +2782,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::ArchiveSession => {
-                                        // TS parity: no confirmation — the
+                                        // TS parity: no confirmation, the
                                         // archive applies directly and the
                                         // flow ends in the session picker
                                         // (opened at acceptance).
@@ -2810,7 +2810,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                                 None => {
                                                     notice = Some(
-                                                        "the archive intent would not validate — nothing sent"
+                                                        "the archive intent would not validate, nothing sent"
                                                             .to_string(),
                                                     );
                                                 }
@@ -2977,7 +2977,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // TS editTarget parity: the export
                                         // reads the surviving documents-panel
                                         // selection. No selection ever made
-                                        // is the honest refusal — mirroring
+                                        // is the honest refusal, mirroring
                                         // TS's "Select a document first."
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice =
@@ -3016,7 +3016,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                         Ok(Some(problem)) => notice = Some(problem),
                                                         Ok(None) => {
                                                             notice = Some(format!(
-                                                                "exporting document {path} — server writes host-side"
+                                                                "exporting document {path}, server writes host-side"
                                                             ))
                                                         }
                                                         Err(error) => return Err(error),
@@ -3032,7 +3032,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         } else if app.status == "running" || app.status == "queued"
                                         {
                                             // The workbench refuses recovery
-                                            // while a run is live — the honest
+                                            // while a run is live, the honest
                                             // client mirrors it before sending.
                                             notice = Some(
                                                 "wait for the agent to stop before recovery"
@@ -3076,7 +3076,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                                 None => {
                                                     notice = Some(
-                                                        "the recovery plan intent would not validate — nothing sent"
+                                                        "the recovery plan intent would not validate, nothing sent"
                                                             .to_string(),
                                                     );
                                                 }
@@ -3144,7 +3144,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     SlashAction::ShowQueue => {
                                         // TS /queue parity: the detail
                                         // surface. The rust mirror is the
-                                        // notice surface — the queued text
+                                        // notice surface, the queued text
                                         // itself, never a summary of it.
                                         match queued_prompt.as_ref() {
                                             Some(queued) => {
@@ -3285,7 +3285,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             "running" | "queued"
                                         ) {
                                             // TS throws "Wait for cancellation
-                                            // to finish" while running — the
+                                            // to finish" while running, the
                                             // workbench refuses with its own
                                             // wording too; mirroring the honest
                                             // client gate first.
@@ -3326,7 +3326,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                                 None => {
                                                     notice = Some(
-                                                        "the branch intent would not validate — nothing sent"
+                                                        "the branch intent would not validate, nothing sent"
                                                             .to_string(),
                                                     );
                                                 }
@@ -3348,7 +3348,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 Ok(Some(problem)) => notice = Some(problem),
                                                 Ok(None) => {
                                                     notice = Some(format!(
-                                                        "exporting {kind} — server writes host-side"
+                                                        "exporting {kind}, server writes host-side"
                                                     ))
                                                 }
                                                 Err(error) => return Err(error),
@@ -3359,7 +3359,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         // Alt+Up or Shift+Up restores the queued prompt into
-                        // the composer — the TS binding exactly: prepended
+                        // the composer, the TS binding exactly: prepended
                         // before the current draft, blank-line joined, queue
                         // cleared. It must outrank the history arm below
                         // (which ignores modifiers) or Alt+Up on an empty
@@ -3425,7 +3425,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 edit_confirmation = Some((path, original, edited, revision));
                             }
                         }
-                        // Ctrl+Q queues the draft while a run is active —
+                        // Ctrl+Q queues the draft while a run is active ,
                         // the TS binding exactly, one queued prompt maximum.
                         KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             let draft = buffer.text.trim().to_string();
@@ -3567,7 +3567,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('u') => {
                         // Usage surface: the wire records panel when it rides
-                        // the snapshot, the flat usage detail otherwise — an
+                        // the snapshot, the flat usage detail otherwise, an
                         // operator with no records still sees the measured
                         // run tokens instead of an empty panel.
                         picker = None;
@@ -3588,7 +3588,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     KeyCode::Char('l') => {
                         // Ledger evidence surface: workspace chains with
                         // verification-output counts. Unlike usage there is
-                        // no flat fallback — the wire chains are the only
+                        // no flat fallback, the wire chains are the only
                         // verified truth, and honest absence wording lives
                         // inside the panel itself.
                         picker = None;
@@ -3606,7 +3606,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Documents surface: managed workspace documents and
                         // operation history with recovery state. Read-only in
                         // this wave. Uppercase because lowercase d denies
-                        // approval holds — the binding is documented in the
+                        // approval holds, the binding is documented in the
                         // crate header.
                         picker = None;
                         approvals_panel = None;
@@ -3735,7 +3735,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// The stderr lines the process prints after the terminal is restored.
 /// Extracted so the message path is testable without a PTY: the operator
 /// must never see the TUI vanish unexplained, and the composition is the
-/// whole contract. stderr, never stdout — the protocol stream stays clean
+/// whole contract. stderr, never stdout, the protocol stream stays clean
 /// NDJSON. Exit code stays 0 for a server close: a server shutdown is not a
 /// client failure.
 pub fn exit_stderr_lines(server_gone: bool, exit_error: Option<&str>) -> Vec<String> {

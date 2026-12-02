@@ -39,7 +39,7 @@ export type TuiSessionSummary = {
   readonly id: string;
   readonly workspace: string;
   readonly model: string;
-  /** Operator-chosen session metadata — present only when it differs from
+  /** Operator-chosen session metadata, present only when it differs from
    * the create-time derivation (R31): a title equal to the derived first
    * prompt stays absent and the client derives it as today. Absent never
    * means untitled; it means derived-or-underivable. */
@@ -116,7 +116,7 @@ export type TuiUsagePanel = {
 
 /** One signed chain record as the operator needs to read it: position,
  *  stored digest and the verdict verification returned. The record body
- *  itself never crosses the wire — the ledger is evidence, not content. */
+ *  itself never crosses the wire, the ledger is evidence, not content. */
 export type TuiLedgerRecord = {
   readonly id: string;
   readonly seq: number;
@@ -141,7 +141,7 @@ export type TuiLedgerChain = {
   readonly keyError?: string;
 };
 
-/** One managed document as the panel lists it: path and size only — the
+/** One managed document as the panel lists it: path and size only, the
  *  content itself never crosses the wire in the panel surface; diffs ride
  *  the operation rows instead. */
 export type TuiDocumentFile = {
@@ -152,7 +152,7 @@ export type TuiDocumentFile = {
 
 /** One workspace operation on the wire: the mutation metadata plus, for the
  *  newest operations, a bounded unified diff preview. `before`/`after`
- *  content never crosses raw — only through the bounded diff rows. */
+ *  content never crosses raw, only through the bounded diff rows. */
 export type TuiDocumentOperation = {
   readonly id: string;
   readonly kind: "write" | "delete" | "undo";
@@ -174,7 +174,7 @@ export type TuiDocumentOperation = {
 
 /** The operator documents surface: managed workspace documents and their
  *  operation history for the projected session. Session-scoped like the
- *  usage panel — documents belong to the session workspace. Read-only in
+ *  usage panel, documents belong to the session workspace. Read-only in
  *  this wave: recovery state is rendered, undo intents are not carried. */
 export type TuiDocumentsPanel = {
   readonly sessionId?: string;
@@ -184,7 +184,7 @@ export type TuiDocumentsPanel = {
 };
 
 /** One numeric harness limit row as the wire carries it: the projection of
- *  harnessSettingsView — label, bounds, resolved value and honest
+ *  harnessSettingsView, label, bounds, resolved value and honest
  *  changed-marking against the compiled default. */
 export type TuiSettingsNumericRow = {
   readonly key: string;
@@ -213,7 +213,7 @@ export type TuiSettingsTextRow = {
 };
 
 /** The operator settings surface: harness run limits and selections,
- *  read-only in this wave. Workbench-scoped, not session-scoped — the
+ *  read-only in this wave. Workbench-scoped, not session-scoped, the
  *  limits govern every run regardless of which session is projected. */
 export type TuiSettingsPanel = {
   readonly numeric: readonly TuiSettingsNumericRow[];
@@ -288,7 +288,7 @@ export type TuiModelEntry = {
   readonly capabilities?: readonly string[];
 };
 
-/** The wire model catalog. Only the attached provider carries models —
+/** The wire model catalog. Only the attached provider carries models ,
  * configured-but-idle providers are rows in the picker, not payload. */
 export type TuiProviderCatalog = {
   readonly id: string;
@@ -310,7 +310,7 @@ export type TuiClientContext = {
 
 /** A pending project-access offer. The wire carries only what the operator
  * must read to decide: the canonical root, skill ids and lock-drift hashes,
- * and the sandbox label. Skill content never crosses the wire — the server
+ * and the sandbox label. Skill content never crosses the wire, the server
  * holds the material in memory and executes the confirmation itself. */
 export type TuiProjectOffer = {
   readonly root: string;
@@ -540,7 +540,7 @@ export type TuiIntent =
  * like the documents panel previews; `previewDigest` is sha256 over the
  * canonical JSON of the full preview result, so the operator confirms a
  * particular transition, not whatever state exists when the apply intent
- * arrives. Content never crosses raw — only through the bounded diff rows. */
+ * arrives. Content never crosses raw, only through the bounded diff rows. */
 export type TuiUndoPreviewResult = {
   readonly operationId: string;
   readonly path: string;
@@ -552,11 +552,11 @@ export type TuiUndoPreviewResult = {
 };
 
 /** The compaction outcome the operator reads: counts and bounded identity
- * lists, mirroring the TS detail panel. `retainedMessageIds` caps at 50 —
+ * lists, mirroring the TS detail panel. `retainedMessageIds` caps at 50 ,
  * the operator's question is how much context moved, not a complete
  * enumeration; the full picture never leaves the transcript channel.
  * `summary` is the compaction's own text, bounded to 2000 characters with
- * `summaryTruncated` — the verbatim truth lives in the session compaction
+ * `summaryTruncated`, the verbatim truth lives in the session compaction
  * record server-side, and the operator either reads a faithful summary or
  * is told it was truncated, never silently cut. */
 export type TuiCompactResult = {
@@ -571,7 +571,7 @@ export type TuiCompactResult = {
 };
 
 /** The export outcome the operator reads: the host path (display string
- * only — the client never types or resolves it) and the byte count, plus
+ * only, the client never types or resolves it) and the byte count, plus
  * the entry count for ledger exports. The content itself never crosses
  * the wire: it was written host-side with wx/0600 exactly as the TS
  * surface writes it. */
@@ -584,7 +584,7 @@ export type TuiExportResult = {
 
 /** Recovery plan preview: the steps and residuals the operator reviews,
  * bounded like diffs. `planDigest` covers the FULL canonical plan regardless
- * of bounding — the server validates it at apply time, so the truncated
+ * of bounding, the server validates it at apply time, so the truncated
  * display never weakens the drift check. Absent counts are never invented:
  * truncation flags tell the operator exactly what the wire carried. */
 export type TuiRecoveryPlan = {
@@ -606,7 +606,7 @@ export type TuiRecoveryPlan = {
  readonly residualsTruncated: boolean;
 };
 /** Recovery outcome: status exactly as the runtime reports. `unconfirmed`
- * is the crash-honest shape — an apply error means the recovery may have
+ * is the crash-honest shape, an apply error means the recovery may have
  * partially applied; it is never reported as a clean refusal. TS parity:
  * the TS surface treats every apply throw as unconfirmed. */
 export type TuiRecoveryOutcome = {
@@ -618,7 +618,7 @@ export type TuiRecoveryOutcome = {
  readonly residuals?: readonly unknown[];
  readonly pause?: { readonly code: string; readonly operationId: string };
 };
-/** Recovery status read: whichever shape the runtime currently holds —
+/** Recovery status read: whichever shape the runtime currently holds ,
  * a plan-shaped digest status or a terminal result. */
 export type TuiRecoveryStatus = {
  readonly jobId: string;
@@ -642,7 +642,7 @@ export type TuiDocumentContent = {
 };
 
 /** The branch outcome: parent and child identities. The child session
- * itself arrives through the normal snapshot republish — this event carries
+ * itself arrives through the normal snapshot republish, this event carries
  * only the correlation the operator's client needs to follow it. */
 export type TuiBranchResult = {
  readonly parentId: string;
@@ -804,7 +804,7 @@ export function parseTuiIntent(
       if (!key.trim() || key.length > 80)
         invalid("patch keys must be non-empty strings of at most 80 characters");
       // Values deliberately pass unexamined: the numeric/text registry
-      // semantics — type, range, precision, shape — are server-side domain
+      // semantics, type, range, precision, shape, are server-side domain
       // validation, and a wire validator that guessed them would duplicate
       // the registry with worse error messages.
     }
@@ -939,7 +939,7 @@ export function parseTuiIntent(
       invalid("kind must be ledger, chat or document");
     const documentPath = optionalText(value.documentPath, "documentPath", 400);
     if (value.kind === "document" && documentPath === undefined)
-      invalid("document exports carry the document path — the server never guesses which document");
+      invalid("document exports carry the document path, the server never guesses which document");
     if (value.kind !== "document" && documentPath !== undefined)
       invalid("documentPath only rides document exports");
     return {
@@ -1032,14 +1032,14 @@ function wireTranscriptEvent(value: unknown, field: string): void {
   wireText(event.kind, `${field}.kind`, 80);
   if (typeof event.text !== "string")
     invalidProtocolMessage(`${field}.text must be a string`);
-  // F4 (security review 2026-12-01): the cap is generous by design — it
+  // F4 (security review 2026-12-01): the cap is generous by design, it
   // protects the client from server defects, never legitimate content.
   // User prompts cap at 32000 chars; provider output rows have no hard
   // system bound, so the cap sits at 1 MiB: two orders past anything a
   // real event carries, low enough that a defect producing unbounded text
   // fails here in-process rather than at the client's allocator. The
   // correct response to a legitimate event exceeding this is raising the
-  // cap to match the real bound — never truncation, because a cut row is
+  // cap to match the real bound, never truncation, because a cut row is
   // a lie about what the transcript holds.
   if ((event.text as string).length > 1024 * 1024)
     invalidProtocolMessage(`${field}.text exceeds the 1 MiB wire cap`);
@@ -1054,7 +1054,7 @@ function wireTranscriptEvent(value: unknown, field: string): void {
     wireInteger(event.schemaVersion, `${field}.schemaVersion`, 1);
   // payload is deliberately unexamined beyond record-ness: it is the
   // structured catch-all whose shapes belong to each kind, and a closed
-  // validation here would reject kinds added after this codec version —
+  // validation here would reject kinds added after this codec version ,
   // exactly the forward-compat the envelope versioning exists to allow.
   if (event.payload !== undefined && !isRecord(event.payload))
     invalidProtocolMessage(`${field}.payload must be an object`);
@@ -1338,7 +1338,7 @@ function wireSnapshot(value: unknown, field: string): void {
       const entry = wireRecord(row, `${field}.settings.text.${index}`);
       wireText(entry.key, `${field}.settings.text.${index}.key`, 80);
       wireText(entry.label, `${field}.settings.text.${index}.label`, 200);
-      // Empty is the legitimate unset selection — wireText's non-empty rule
+      // Empty is the legitimate unset selection, wireText's non-empty rule
       // would reject the honest default state, so the value validates as a
       // bounded string only.
       const value = entry.value;
@@ -1570,13 +1570,13 @@ export function parseTuiProtocolMessage(line: string): TuiProtocolMessage {
 }
 
 export function tuiSessionSummary(view: SessionView): TuiSessionSummary {
-  // R31: a title carries when it differs from the create-time derivation —
+  // R31: a title carries when it differs from the create-time derivation ,
   // the first user prompt trimmed to 80 characters, exactly the workbench's
   // own `prompt.trim().slice(0, 80)`. A title equal to the derivation is
   // prompt content placement and stays absent (the client derives it); a
   // differing title is metadata someone chose, and no transcript row could
   // ever carry it. The derivation reads the same session events the wire
-  // already projects — no second source. When the first user row fell out
+  // already projects, no second source. When the first user row fell out
   // of the retained event window the derivation is impossible; the title
   // then carries unconditionally, because absence would render an
   // operator-chosen title invisible and wrong.

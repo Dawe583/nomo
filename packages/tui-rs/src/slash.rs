@@ -2,7 +2,7 @@
 //!
 //! Correctness boundary: any composer input starting with `/` and longer
 //! than one character is intercepted BEFORE any session/prompt intent is
-//! created — it is never sent to the model. A bare `/` is legitimate text
+//! created, it is never sent to the model. A bare `/` is legitimate text
 //! and passes through as a normal prompt. Unknown commands produce an honest
 //! notice, never a fake success and never a silent pass-through.
 //!
@@ -44,44 +44,44 @@ pub enum SlashAction {
     OpenLedger,
     /// Open the documents/operations overlay.
     OpenDocuments,
-    /// /undo — opens the documents panel with guidance to select an
+    /// /undo, opens the documents panel with guidance to select an
     /// operation; the undo flow itself lives there in this wave.
     OpenUndo,
-    /// /settings key value — a direct settings patch without opening the
+    /// /settings key value, a direct settings patch without opening the
     /// panel (TS parity). `raw` is the unconverted value text; numeric
     /// rows parse at send time.
     PatchSettings { key: String, raw: String },
-    /// /rename TITLE — renames the active session. The title is free text
+    /// /rename TITLE, renames the active session. The title is free text
     /// (everything after the command), matching the TS arg semantics.
     RenameSession { title: String },
-    /// /archive — archives the active session without confirmation, then
+    /// /archive, archives the active session without confirmation, then
     /// opens the session picker (mirroring the TS view switch honestly).
     ArchiveSession,
-    /// /compact — opens the compaction confirmation overlay for the active
+    /// /compact, opens the compaction confirmation overlay for the active
     /// session, capturing the tail seq the operator last saw.
     CompactSession,
-    /// /export ledger|chat — direct export intents.
+    /// /export ledger|chat, direct export intents.
     ExportSession { kind: String },
-    /// /export document — exports the document selected in the documents
+    /// /export document, exports the document selected in the documents
     /// panel (the selection survives panel close, mirroring the TS
     /// editTarget flow); no selection means an honest notice, no intent.
     ExportDocument,
-    /// /rewind ID [ID...] — recovery planning over explicit operation ids
+    /// /rewind ID [ID...], recovery planning over explicit operation ids
     /// (TS parity exactly). The plan preview overlay reviews before apply.
     RewindOperations { operation_ids: Vec<String> },
-    /// /recovery [JOB-ID] — the read-only status refresh surface.
+    /// /recovery [JOB-ID], the read-only status refresh surface.
     RecoveryStatus { job_id: Option<String> },
-    /// /queue — the queued-prompt inspection overlay.
+    /// /queue, the queued-prompt inspection overlay.
     ShowQueue,
-    /// /cancel — discards the queued prompt (TS parity exactly; the rust
+    /// /cancel, discards the queued prompt (TS parity exactly; the rust
     /// client has no separate run-cancel binding on this command yet).
     CancelQueue,
-    /// /resume [N|ID] — opens the picker bare, or selects by reversed-row
+    /// /resume [N|ID], opens the picker bare, or selects by reversed-row
     /// number / exact id mirroring TS.
     ResumeSession { target: Option<String> },
-    /// /open N|ID — the no-bare-arg sibling of /resume (TS parity).
+    /// /open N|ID, the no-bare-arg sibling of /resume (TS parity).
     OpenSession { target: String },
-    /// /branch [SEQ] — deep-copy branch with documents snapshotted.
+    /// /branch [SEQ], deep-copy branch with documents snapshotted.
     BranchSession { seq: Option<u64> },
     /// /edit - opens the selected document in the editing surface (the
     /// documents-panel selection, mirroring TS editTarget).
@@ -98,7 +98,7 @@ pub enum SlashAction {
 }
 
 const UNSUPPORTED_NOTE: &str =
-    "is not available in the Rust frontend yet — use nomo tui (TypeScript) for it";
+    "is not available in the Rust frontend yet, use nomo tui (TypeScript) for it";
 
 /// Decide what a composer submit means. `text` is the raw composer buffer.
 pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> SlashAction {
@@ -106,7 +106,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         return SlashAction::Passthrough;
     }
     // Command = first whitespace-delimited token; extra tokens are arguments.
-    // The supported subset takes no arguments — arguments are honestly
+    // The supported subset takes no arguments, arguments are honestly
     // ignored with the same effect, documented in the crate behavior.
     let command = text
         .split_whitespace()
@@ -118,15 +118,15 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "new" | "clear" => {
             if fresh_start_armed {
                 SlashAction::Notice(
-                    "fresh start already armed — the next prompt creates a new session".to_string(),
+                    "fresh start already armed, the next prompt creates a new session".to_string(),
                 )
             } else if !state.has_active_session() {
                 SlashAction::Notice(
-                    "no active session — the next prompt already creates a new session".to_string(),
+                    "no active session, the next prompt already creates a new session".to_string(),
                 )
             } else {
                 SlashAction::ArmFreshStart(format!(
-                    "/{canonical}: fresh start armed — the next prompt creates a new session"
+                    "/{canonical}: fresh start armed, the next prompt creates a new session"
                 ))
             }
         }
@@ -142,17 +142,17 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 }
             } else if state.model_catalog.is_none() {
                 SlashAction::Notice(
-                    "no model catalog on the wire — cannot validate model ids".to_string(),
+                    "no model catalog on the wire, cannot validate model ids".to_string(),
                 )
             } else {
                 SlashAction::Notice(format!(
-                    "unknown model '{argument}' — /model opens the catalog browser"
+                    "unknown model '{argument}', /model opens the catalog browser"
                 ))
             }
         }
         "rename" => {
             // The TS surface takes everything after the command as the
-            // title verbatim — never whitespace-split.
+            // title verbatim, never whitespace-split.
             let title = text.strip_prefix("/rename").unwrap_or("").trim();
             if title.is_empty() {
                 SlashAction::Notice("/rename needs a title".to_string())
@@ -174,7 +174,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 // TS bare-/rewind parity: the TS surface guides the operator
                 // into its recovery surface rather than planning nothing.
                 SlashAction::Notice(
-                    "rewind needs explicit operation ids — the documents panel (D) lists operations with their digests; /rewind ID [ID...] plans a review"
+                    "rewind needs explicit operation ids, the documents panel (D) lists operations with their digests; /rewind ID [ID...] plans a review"
                         .to_string(),
                 )
             } else {
@@ -192,12 +192,12 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             match text.split_whitespace().nth(1) {
                 None => SlashAction::ShowQueue,
                 Some("resume") => {
-                    // TS /queue resume clears the recovery pause — the rust
+                    // TS /queue resume clears the recovery pause, the rust
                     // client has no paused queue state, so the honest answer
                     // is the inspection surface itself.
                     SlashAction::ShowQueue
                 }
-                Some(_) => SlashAction::Notice("/queue — inspects the queued prompt".to_string()),
+                Some(_) => SlashAction::Notice("/queue, inspects the queued prompt".to_string()),
             }
         }
         "cancel" => SlashAction::CancelQueue,
@@ -220,7 +220,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 Some(token) => match token.parse::<u64>() {
                     Ok(seq) if seq > 0 => SlashAction::BranchSession { seq: Some(seq) },
                     _ => SlashAction::Notice(
-                        "/branch SEQ — the seq must be a positive integer".to_string(),
+                        "/branch SEQ, the seq must be a positive integer".to_string(),
                     ),
                 },
             }
@@ -238,7 +238,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "verify" => SlashAction::Verify,
         "export" => {
-            // /export with no argument defaults to ledger — the TS surface
+            // /export with no argument defaults to ledger, the TS surface
             // does exactly this (`arg || "ledger"`).
             let kind = text.split_whitespace().nth(1).unwrap_or("ledger");
             match kind {
@@ -262,10 +262,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             {
                 SlashAction::StopRun
             } else if !state.has_active_session() {
-                SlashAction::Notice("no active session — nothing to stop".to_string())
+                SlashAction::Notice("no active session, nothing to stop".to_string())
             } else {
                 SlashAction::Notice(format!(
-                    "nothing is running — session status is {}",
+                    "nothing is running, session status is {}",
                     state.status
                 ))
             }
@@ -281,7 +281,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "undo" => SlashAction::OpenUndo,
         "settings" => {
             // Whitespace-delimited tokens: key is the first argument, the
-            // value the second — a value with spaces is never a valid model
+            // value the second, a value with spaces is never a valid model
             // id or number anyway, so anything past it is honestly ignored.
             let key = text.split_whitespace().nth(1).unwrap_or("");
             let raw = text.split_whitespace().nth(2).unwrap_or("");
@@ -289,7 +289,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 SlashAction::OpenSettings
             } else if raw.is_empty() {
                 SlashAction::Notice(format!(
-                    "/settings {key} needs a value — /settings alone opens the panel"
+                    "/settings {key} needs a value, /settings alone opens the panel"
                 ))
             } else {
                 SlashAction::PatchSettings {
@@ -354,14 +354,14 @@ pub fn status_lines(state: &ClientState) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Usage panel — the session-scoped wire usage surface
+// Usage panel, the session-scoped wire usage surface
 // ---------------------------------------------------------------------------
 //
 // Honesty discipline mirrors the TypeScript usage-visual surface: absent is
 // not zero. Numbers the provider never reported print n/a or the unmeasured
 // wording, never a fabricated zero.
 
-/// A count as a measurement, or None — negative and non-finite wire values
+/// A count as a measurement, or None, negative and non-finite wire values
 /// are not measurements either (mirrors TS usageReportedNumber).
 fn reported(value: Option<f64>) -> Option<f64> {
     value.filter(|number| number.is_finite() && *number >= 0.0)
@@ -387,7 +387,7 @@ fn thousands(value: f64) -> String {
 }
 
 /// Cost text for one value: integer costs print bare, fractional rounded
-/// to 1e-6 — mirrors TS usageCostText.
+/// to 1e-6, mirrors TS usageCostText.
 fn cost_text(value: f64) -> String {
     if value.fract() == 0.0 {
         format!("{}", value as u64)
@@ -397,12 +397,12 @@ fn cost_text(value: f64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Flat usage detail — the snapshot usage object without the records surface
+// Flat usage detail, the snapshot usage object without the records surface
 // ---------------------------------------------------------------------------
 //
 // The session-scoped panel is the primary usage surface, but it is built
 // from per-run records. When the wire carries only the snapshot usage
-// object — no usagePanel yet — the flat detail still shows what was
+// object, no usagePanel yet, the flat detail still shows what was
 // measured. Same honesty discipline: absent prints n/a or the unmeasured
 // wording, never a fabricated zero.
 
@@ -418,7 +418,7 @@ pub fn usage_lines(state: &ClientState) -> Vec<String> {
         return vec![
             "no usage data".to_string(),
             String::new(),
-            "The wire carried no usage object yet — provider-reported".to_string(),
+            "The wire carried no usage object yet, provider-reported".to_string(),
             "figures appear after a conversation run.".to_string(),
         ];
     };
@@ -466,7 +466,7 @@ pub fn usage_lines(state: &ClientState) -> Vec<String> {
 }
 
 /// Short clock from an ISO-ish wire timestamp: HH:MM when the shape is
-// recognizable, the raw string trimmed otherwise — never fabricated.
+// recognizable, the raw string trimmed otherwise, never fabricated.
 fn short_clock(at: &str) -> String {
     // ISO 8601: ...T HH:MM:SS... Byte-length guards alone do not make the
     // slices safe: a malformed-but-parseable wire timestamp carrying a
@@ -573,7 +573,7 @@ pub fn usage_panel_lines(state: &ClientState) -> Vec<String> {
 
 // ---------------------------------------------------------------------------
 // Ledger evidence overlay: chain summaries plus bounded record rows.
-// Everything printed is verification output computed server-side — the
+// Everything printed is verification output computed server-side, the
 // client never recomputes, estimates or flattens absent counts to zero.
 pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
     let mut rows = vec!["LEDGER EVIDENCE".to_string(), String::new()];
@@ -591,7 +591,7 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
         rows.push(format!("workspace {}", chain.workspace));
         if let Some(key_error) = chain.key_error.as_ref() {
             rows.push(format!(
-                "  key unresolved — records unverified: {}",
+                "  key unresolved, records unverified: {}",
                 key_error
             ));
         }
@@ -647,11 +647,11 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Documents overlay: managed workspace documents plus operation history.
 // The mutation wave surface: j/k move an operation selection cursor (never
-// the scroll — Up/Down/PgUp/PgDn still scroll), u asks the server for an
+// the scroll, Up/Down/PgUp/PgDn still scroll), u asks the server for an
 // undo preview on the selected operation, and the footer says so.
 /// The full rendering: content rows plus, for every operation, the content
 /// line index where its row starts. `selected` is the operation index the
-/// cursor sits on — the row gains the selection marker in place of the two
+/// cursor sits on, the row gains the selection marker in place of the two
 /// leading spaces, never shifting the table. Selection indexes follow the
 /// panel order (newest last), so the newest operation is the highest index.
 pub fn documents_panel_render(
@@ -733,11 +733,11 @@ pub fn documents_panel_render(
                 undoes
             ));
             if selected_row {
-                // The full operation id rides the selected row — /rewind ID
+                // The full operation id rides the selected row, /rewind ID
                 // needs it verbatim, and a shortened digest can never serve
                 // as the exact identity a signed mutation requires.
                 rows.push(format!(
-                    "    id {} — /rewind {} plans a recovery review",
+                    "    id {}, /rewind {} plans a recovery review",
                     operation.id, operation.id
                 ));
             }
@@ -756,7 +756,7 @@ pub fn documents_panel_render(
                 }
                 None => {
                     rows.push(
-                        "    (no diff preview — older than the newest preview window)".to_string(),
+                        "    (no diff preview, older than the newest preview window)".to_string(),
                     );
                 }
             }
@@ -769,16 +769,16 @@ pub fn documents_panel_render(
     (rows, operation_lines)
 }
 
-/// Content rows without selection tracking — the plain surface.
+/// Content rows without selection tracking, the plain surface.
 pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
     documents_panel_render(state, None).0
 }
 
 // ---------------------------------------------------------------------------
 // Settings overlay: harness run limits and selections, read-only. Every row
-// is the server's own view projection — value, compiled default, bounds and
+// is the server's own view projection, value, compiled default, bounds and
 // honest changed-marking; the client never recomputes or re-derives.
-/// One selectable settings row: numeric limits first, then selections —
+/// One selectable settings row: numeric limits first, then selections ,
 /// the unified order the selection cursor walks. `value` is formatted for
 /// the edit prompt pre-fill: numeric rows bare, text rows raw.
 #[derive(Clone, Debug)]
@@ -816,7 +816,7 @@ pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
 
 /// The full rendering: content rows plus, for every selectable setting,
 /// the content line index where its row starts. `selected` is the unified
-/// selection index into `settings_row_infos` — the row gains the cursor
+/// selection index into `settings_row_infos`, the row gains the cursor
 /// marker in place of the leading glyph spacing, never widening.
 pub fn settings_panel_render(
     state: &ClientState,
@@ -845,7 +845,7 @@ pub fn settings_panel_render(
         // The cursor marker reuses the icon slot's leading cell: the row
         // stays exactly as wide, and the icon still rides after it.
         rows.push(format!(
-            "{}{} {:<28} {:>8}  {:>8}  {}–{}{}",
+            "{}{} {:<28} {:>8}  {:>8}  {}-{}{}",
             if selected == Some(index) { "▸" } else { " " },
             row.icon,
             row.label,
@@ -863,7 +863,7 @@ pub fn settings_panel_render(
         for (index, row) in panel.text.iter().enumerate() {
             let unified = panel.numeric.len() + index;
             let display = if row.value.is_empty() {
-                "(unset — the conversation's own model)".to_string()
+                "(unset, the conversation's own model)".to_string()
             } else {
                 row.value.clone()
             };
@@ -889,7 +889,7 @@ pub fn settings_panel_render(
     (rows, row_lines)
 }
 
-/// Content rows without selection tracking — the plain surface.
+/// Content rows without selection tracking, the plain surface.
 pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
     settings_panel_render(state, None).0
 }

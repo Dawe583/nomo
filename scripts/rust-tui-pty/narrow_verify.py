@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Narrow-terminal panel degradation verification: every wire panel must
 render at 40x14 without frame overflow. Honest degradation means clipped or
-simplified content — never corrupted frames or control-sequence bleed."""
+simplified content, never corrupted frames or control-sequence bleed."""
 import fcntl
 import importlib.util
 import os

@@ -23,7 +23,7 @@ def check(label, condition, detail=""):
 pid, m = pty.fork()
 if pid == 0:
     devnull = os.open("/dev/null", os.O_RDONLY)
-    os.dup2(devnull, 0)  # stdin EOF immediately — the dead server's pipe state
+    os.dup2(devnull, 0)  # stdin EOF immediately, the dead server's pipe state
     r, w = os.pipe()
     os.dup2(w, 1)
     os.close(r)

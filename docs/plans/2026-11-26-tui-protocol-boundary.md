@@ -239,14 +239,14 @@ one-row footer strip, and a drift-proof help panel generated from its key
 catalog. Composer gained word movement, kill-to-end and in-memory history.
 Session labels derive client-side from the first user transcript row because
 the wire contract tightening removed prompt-derived titles from static
-metadata entirely — the adoption gate's "no prompt content in static
+metadata entirely, the adoption gate's "no prompt content in static
 metadata" now holds exactly, verified by the updated contract test.
 cargo test: 70 passed. PTY-verified end-to-end after each wave.
 
 ## R19 operator surface extensions, 2026-11-30
 
 The wire protocol now carries project access end-to-end (r14): the snapshot
-may carry `projectOffer` with only display-safe metadata — canonical root,
+may carry `projectOffer` with only display-safe metadata, canonical root,
 skill ids, lock-drift hashes and the sandbox label; skill content never
 crosses the wire because the server holds the material in memory and executes
 `confirmProjectAccess` itself. The client decides through the exactly-once
@@ -254,7 +254,7 @@ crosses the wire because the server holds the material in memory and executes
 full-snapshot trigger, since no granular offer event exists. CLI flags
 `--session`, `--project` and `--skill` are now supported by
 `--frontend rust`; `--import-provider` and `--once` remain refused. The
-client additionally gained slash command interception (r11 — slash text never
+client additionally gained slash command interception (r11, slash text never
 reaches the model), a Ctrl+P command palette over wire palette metadata,
 panic-safe terminal restore with operator-visible panic reporting, transcript
 search over the retained window, and mouse wheel scrollback (r13).
@@ -263,7 +263,7 @@ search over the retained window, and mouse wheel scrollback (r13).
 
 The snapshot now carries `modelCatalog`: every configured provider as a
 picker row (id, name, attached flag, catalog status) with models only on the
-attached provider — idle providers are rows, not payload, so the wire cost of
+attached provider, idle providers are rows, not payload, so the wire cost of
 an unconnected catalog is a few bytes per provider. Validation pins the shape
 (positive integer context windows, bounded text fields). Client-side model
 selection stays client-owned render context: a chosen model is forwarded on
@@ -274,12 +274,12 @@ conversations.
 
 The client now ships a model picker over the wire catalog (r15): provider
 grouping with glyph markers, filter narrowing, `/model` slash command, and
-selection forwarding strictly into `session.create` — mirroring the TS
+selection forwarding strictly into `session.create`, mirroring the TS
 `/model` new-conversation semantics, never mutating a running conversation.
 cargo test 103/103. Open rendering gaps remaining for full parity: markdown
 tables and blockquotes, the minimap, mouse hit-testing beyond the wheel, and
 the deferred wire surfaces (ledger panel, documents/diff, usage history,
-settings, reconnect/backpressure policy) — each a strangler wave of its own.
+settings, reconnect/backpressure policy), each a strangler wave of its own.
 
 ## R22 rendering parity closes, 2026-11-30
 
@@ -323,7 +323,7 @@ NDJSON pipes are the only channel. Death modes: when the client dies the
 pipes close, the server write path throws or closes, the runner settles the
 frontend exit code and the CLI exits; when the server dies the client's
 stdin reaches EOF, the input thread raises ServerGone and the client exits
-after restoring the terminal. There is no third party to reconnect to —
+after restoring the terminal. There is no third party to reconnect to ,
 the workbench state dies with the process that owns it. True reconnection
 would require a daemon architecture where the server outlives any client,
 which is exactly the socket-and-authentication surface the in-process
@@ -335,7 +335,7 @@ server's ordered write queue (`pendingWrites` in the transport server) is
 unbounded: when the stream is full the lines stay queued and resume on
 drain, which is honest delivery but no bound. A client process stopped
 (SIGTSTP) or stalled while a long streaming run continues makes the queue
-grow for the run's duration — at model-streaming event rates this is small
+grow for the run's duration, at model-streaming event rates this is small
 per second but unbounded in total. Coalescing queued granular events is not
 available: the streaming invariant requires the client to hold either a
 full snapshot newer than every mutation or every granular event since the
@@ -344,15 +344,15 @@ last one, so dropping a superseded delta silently breaks reconstruction.
 **Decision: bounded queue with honest disconnect.** A cap (order: 8 MiB of
 queued wire bytes) at which the server closes the connection rather than
 buffering without bound. A client that cannot keep up is dropped explicitly
-— the close is itself the honest signal, surfaced to the operator as the
-client's ServerGone exit — instead of memory growing invisibly. The cap is
+- the close is itself the honest signal, surfaced to the operator as the
+client's ServerGone exit, instead of memory growing invisibly. The cap is
 two orders of magnitude above anything an interactive session produces, so
 only the pathological case ever hits it. Implementation is a wave-sized
 change to the transport server's flush path plus a server test and a client
 exit-path check; scheduled after the read surfaces close.
 
 **Correction, r22b implementation, 2026-12-01**: the implementation
-discovered the exposure's true shape — node streams consume chunks even when
+discovered the exposure's true shape, node streams consume chunks even when
 `write()` returns false, so the write queue itself can never grow without
 bound. What grows is the stream debt: bytes handed to the stream that never
 drain. The cap therefore tracks debt-since-last-drain rather than queue
@@ -378,7 +378,7 @@ a particular transition, not whatever state is current when the intent
 arrives. The intent therefore carries the preview digest the operator
 confirmed (`confirmedPreviewDigest`); the server recomputes the preview,
 compares, and rejects with a drift error rather than applying blindly.
-Idempotency: the key discipline of session.create applies — an undo is a
+Idempotency: the key discipline of session.create applies, an undo is a
 signed ledger append, so a retried key must return the same accepted outcome
 without double-applying. The client side is a confirmation overlay fed by a
 preview the server projects into the documents surface; the digest never
@@ -389,7 +389,7 @@ leaves the channel as content, only as hash.
 patches surface as intent.rejected with the validation message, never
 silently clamped into a different value than the operator typed. The
 settings panel republish echoes the applied state, so the operator sees what
-the harness actually resolved. `permissionMode` stays refused — authority is
+the harness actually resolved. `permissionMode` stays refused, authority is
 not a preference, and the wire must not become a path around that.
 
 **Provider operations.** The TS surface's deep provider machinery
@@ -409,34 +409,34 @@ cost of a silently stuck client.
 The earlier audit undercounted: the TypeScript TUI's slash registry is far
 wider than the read surfaces. The honest inventory, classified:
 
-**Wire surfaces in progress or done** — transcript, approvals, models,
+**Wire surfaces in progress or done**, transcript, approvals, models,
 project offer, usage (r18), ledger (r19), documents (r20), settings read
 (r21 running).
 
-**Mutations, TS-only so far, scheduled after the bounded queue** — `/undo`
+**Mutations, TS-only so far, scheduled after the bounded queue**, `/undo`
 and `/rewind` (signed workspace mutations, drift-checked, R26 analysis),
 `/settings` writes, `/rename` (session metadata mutation, trivial but a wire
 intent), `/compact` (server-side compaction with its own re-check
 discipline, workspace.ts prepareCompact), `/recovery` (recovery job
 lifecycle), `/export` (ledger/chat/document export; the TS surface gates
-ledger export on verification success — the wire must carry that gate, never
+ledger export on verification success, the wire must carry that gate, never
 export unverified chains silently).
 
-**Conversation surfaces, TS-only so far** — `/queue` (queued prompt
+**Conversation surfaces, TS-only so far**, `/queue` (queued prompt
 inspection and resume), `/branch` (branch at sequence), `/resume` and
 `/open` (session navigation beyond the picker the Rust client already has),
 `/document` and `/open` deep links into the documents surface.
 
-**Client-owned render context, no wire ever** — `/theme` and `/keybindings`
+**Client-owned render context, no wire ever**, `/theme` and `/keybindings`
 (render preferences; the Rust client keeps its own fixed render behavior for
 now, parity here means implementing client-local configuration, not a wire
 surface), `/filter` (client-side transcript filtering).
 
-**TS-only by design, permanently** — `--import-provider`, `--once`,
+**TS-only by design, permanently**, `--import-provider`, `--once`,
 `/connect` and `/login` (provider credential flows crossing the deepest
 authority boundary), `/mcp`, `/conformance`, `/agent-file`, `/policy-file`,
 `/hook-file`, `/connector-file`, `/project-file`, `/revoke-agent`, `/role`,
-`/subagent`, `/harness` cloud operations — deep provider/agent/harness
+`/subagent`, `/harness` cloud operations, deep provider/agent/harness
 machinery whose migration is not planned; the Rust client is the operator
 surface, not the administration surface. If any of these is ever scheduled,
 it requires its own boundary analysis first.
@@ -452,14 +452,14 @@ by its pipes, not its controlling terminal: stdin EOF is the death signal
 that matters, because the pipes are the only channel and the workbench dies
 with the process that owns them. SIGHUP exists for terminal hangup, and the
 client's terminal (/dev/tty) is a display device here, not a session
-lifeline — when the terminal itself closes, writes to it start failing and
+lifeline, when the terminal itself closes, writes to it start failing and
 the client's error path exits anyway, so no SIGHUP semantics is needed for
 that case either.
 
 **Decision: the client ignores SIGHUP.** In the wrapper scenarios where the
 node parent is the posix session leader, the client then survives the
 parent's abnormal death long enough to read stdin EOF, run its exit path,
-restore the terminal and print the server-closed line — the operator always
+restore the terminal and print the server-closed line, the operator always
 gets the explanation. In normal operation nothing changes: EOF was already
 the signal. The change is one line of client signal setup plus a crate test
 that the handler is installed before the input thread starts; no wire or
@@ -480,11 +480,11 @@ Wave sequence fixed by dependency depth, each with its brief or analysis:
 4. **r24 compact**: drift key is the transcript tail sequence the client
    last saw; the TS confirmation copy is the contract verbatim ("token
    savings are unknown, no provider summarization is promised"). Brief: r24.
-5. **r25 export**: server-side export recommended over wiring the content —
+5. **r25 export**: server-side export recommended over wiring the content ,
    the analysis in the export note: the verification gate lives server-side,
    generated filenames with wx+0600 mirror TS exactly, no client-supplied
    path ever. Host filesystem write authorization analysed there.
-6. **r26+ rewind and recovery**: the heaviest surface — operation-set
+6. **r26+ rewind and recovery**: the heaviest surface, operation-set
    selection with dependency warnings, durable crash state, recovery jobs.
    Not analyzed in detail yet; the undo wave's machinery is its prerequisite
    and its operator flow deserves its own R-section when scheduled.
@@ -506,7 +506,7 @@ statement), so `patchSession`, `patchHarnessSettings`, and `compact` all
 propagate through the normal subscribe/publish path with no help. The error
 came from reading the mutation methods' own bodies and missing that the
 notification lives one frame deeper, inside persist. The corrected
-discipline: reactive propagation exists and works, but it is asynchronous —
+discipline: reactive propagation exists and works, but it is asynchronous ,
 the subscribe callback schedules a publish that races the intent response.
 A wire intent handler therefore still calls `publish()` explicitly after
 applying, not because the echo would otherwise never arrive, but to order
@@ -522,7 +522,7 @@ reshape it.
 The rename wave surfaced a contract question. `tuiSessionSummary` omits
 `title` deliberately: titles are derived from prompt text at creation, and
 the protocol keeps prompt content out of static metadata. The derivation is
-create-time only — a title is never overwritten by later prompts — so an
+create-time only, a title is never overwritten by later prompts, so an
 operator-set title through `/rename` is durable session metadata, not prompt
 content. The minimization argument is weaker than it looks: the transcript
 channel already carries the full prompt, so a derived title adds no new
@@ -533,29 +533,29 @@ derivation, keep eliding it when it matches.** The derivation is computable
 server-side without any new state: the derived title is the first user
 prompt's text trimmed to 80 characters, and the transport reads the same
 session events the workbench holds. A title that differs from that
-derivation cannot be prompt content placement — it is metadata someone
-chose — so carrying it violates no minimization; a title that matches stays
+derivation cannot be prompt content placement, it is metadata someone
+chose, so carrying it violates no minimization; a title that matches stays
 absent and the client derives from transcript rows as today. Branch titles
 (`parent title + " (branch)"`) differ from the first-prompt derivation and
 ride along, which is correct: they are chosen structure, not prompt text.
-The edge case — an operator renaming a session to exactly its derived
-title — is a true no-op rename and invisibility is the honest rendering of
+The edge case, an operator renaming a session to exactly its derived
+title, is a true no-op rename and invisibility is the honest rendering of
 it. This needs no workbench change, no per-connection tracking, survives
 restarts, and works for renames made through any surface, because the
 distinction is computed from truth rather than remembered from intents.
 
-## R32 endgame — parity definition and default-flip criteria, 2026-12-01
+## R32 endgame, parity definition and default-flip criteria, 2026-12-01
 
 The migration is nearly exhausted. What "parity" means, precisely:
 
-**Done on the wire (waves r18–r28):** transcript + paging, approvals,
+**Done on the wire (waves r18-r28):** transcript + paging, approvals,
 models/provider status, project offer, usage, ledger, documents/diff,
 settings read+write, undo, session metadata, compact, export,
 rewind/recovery, queue/resume/open/branch. Bounded write queue with honest
 disconnect. Wire input/output byte caps. Idempotency payload-identity
 binding across every mutation.
 
-**Landing next:** document editing (r31), client-local surfaces — SIGHUP
+**Landing next:** document editing (r31), client-local surfaces, SIGHUP
 ignore, /filter, /verify decision (r32).
 
 **Client-local permanently (no wire by design):** terminal.* / theme.* /
@@ -573,11 +573,11 @@ operator surface, never the administration surface.
 1. All operator-surface waves landed, green across the PTY battery.
 2. TS-only flag refusals documented in `--help`: an operator hitting them
    gets directed to `--frontend ts` explicitly.
-3. The TS frontend stays available through a deprecation window — the
+3. The TS frontend stays available through a deprecation window, the
    strangler keeps both until real usage (not enthusiasm) shows the rust
    surface covers what operators need.
 4. The wire protocol version discipline means mixed-version chains fail
-   loudly — the flip changes only which client spawns, never the protocol.
+   loudly, the flip changes only which client spawns, never the protocol.
 5. **The flip itself is a human product decision, not an autonomous one.**
    These waves prepare the technical ground; the operator of the repository
    decides when.
@@ -589,23 +589,23 @@ The audit posture stays: every future mutation wave implements the R30
 propagation discipline, every surface carries honest absence rather than
 fabricated zeros, and the PTY battery gates every wave end-to-end.
 
-# R33 server-death and respawn semantics — decision record, 2026-12-02
+# R33 server-death and respawn semantics, decision record, 2026-12-02
 
 The r22 audit asked whether the rust client should auto-reconnect when the
 transport server dies. Decided: **no reconnect on the client, honest exit is
 the correct and final posture**, because the reconnect premise does not
 exist in this architecture.
 
-Evidence. The transport server is not a network peer — it is a stdio
+Evidence. The transport server is not a network peer, it is a stdio
 framing layer around the workbench object living inside the CLI host
 process (`rust-frontend.ts` wires `createTuiTransportServer` to the child
-stdin/stdout of one in-process workbench). Session state — transcript,
-approvals, queued prompts, undo history — lives in that host process, not
+stdin/stdout of one in-process workbench). Session state, transcript,
+approvals, queued prompts, undo history, lives in that host process, not
 in any durable store the wire could reattach to. When the server dies the
 host process died with it; there is nothing alive to reconnect to. A
 respawned host starts with EMPTY state, so a "reconnected" client would
 either print a fabricated continuation of a dead session or silently drop
-the operator into a fresh session — both are lies the honest-absence
+the operator into a fresh session, both are lies the honest-absence
 discipline exists to prevent.
 
 What the wire does instead (verified by r22b PTY in the production-faithful
@@ -613,16 +613,16 @@ topology): server death reaches the client as stdin EOF; the client
 restores the terminal FIRST, prints the honest stderr line naming the lost
 connection, and exits rc 0. The recovery surface for genuinely interrupted
 work is the workbench's own recovery journal (`workspace.recovery-status`,
-r27), which survives process death because the journal is durable — the
+r27), which survives process death because the journal is durable, the
 next session surfaces the interrupted job honestly rather than pretending
 the old one continued.
 
 Operator-facing consequence: `q`/EOF/server-death all converge on the same
 exit discipline. The workspace-runner level respawn question (should the
-CLI restart a crashed frontend child) is settled the same way — no silent
+CLI restart a crashed frontend child) is settled the same way, no silent
 respawn, because the respawned child would connect to a stateless workbench.
 
-# R34 provider operations — decision record, 2026-12-02
+# R34 provider operations, decision record, 2026-12-02
 
 The migration plan's r23 mutation-wave analysis listed "provider
 operations" as a candidate wire surface. Audited against the TS tree:
@@ -632,20 +632,20 @@ to migrate and the wave is vacuous.
 Evidence. Provider administration in NOMO is CLI-command-level:
 `nomo provider add|list|remove` (argv.ts command registry), the
 `--import-provider` and `--once` flags, and the models catalog picker. The
-TUI's provider surface is read-only status — `providerRows`/`providerGlyph`
+TUI's provider surface is read-only status, `providerRows`/`providerGlyph`
 render connection state; the rust client's `/model` picker sets the default
 model through the session-metadata wire (r23c) and catalog reads ride the
 snapshot. No TS TUI keybinding or slash command pauses, retires, or
-reconfigures a provider — grep across `packages/cli/src/tui/` finds no
+reconfigures a provider, grep across `packages/cli/src/tui/` finds no
 such mutation path.
 
 Decision: provider administration stays CLI-only permanently; it is
 TS-only-by-design in the exact sense the plan already applied to
 `--import-provider` and `--once`. The rust TUI is feature-complete for
 provider interaction when it can read catalog + status and select the
-session model — all three are wired and PTY-verified.
+session model, all three are wired and PTY-verified.
 
-# R35 clipboard copy — decision record, 2026-12-02
+# R35 clipboard copy, decision record, 2026-12-02
 
 The TS TUI copies transcript selections to the system clipboard through
 OS commands (pbcopy/darwin family), with an OSC 52 primitive as bounded
@@ -653,26 +653,26 @@ user-initiated fallback (audits U5a/U5b in the completion audit).
 Assessed for the rust client: **deferred permanently, decision recorded.**
 
 Rationale. Clipboard copy is a terminal-escape surface, not a wire surface
-— the rust client could implement OSC 52 identically without any protocol
+- the rust client could implement OSC 52 identically without any protocol
 change. The cost-benefit does not close: the transcript the operator sees
 is already selectable with native terminal mouse selection in every
 terminal the rust client targets (the client never enables mouse capture,
-deliberately — drag-select stays native), and tmux/screen users have their
+deliberately, drag-select stays native), and tmux/screen users have their
 own copy-mode. OSC 52 acceptance is silently dropped by terminals that do
 not acknowledge it, which makes the feature unverifiable in the PTY battery
-— an unverifiable surface violates the wave discipline that every shipped
+- an unverifiable surface violates the wave discipline that every shipped
 surface carries end-to-end proof.
 
 The honest posture stands: no clipboard keybinding exists in the rust
 client, `/help` does not promise one, and the mouse-selection path is the
 documented copy mechanism.
 
-# R36 queue restore recovery-gating — decision record, 2026-12-02
+# R36 queue restore recovery-gating, decision record, 2026-12-02
 
 The queue-restore keybinding wave (r32 completion) surfaced one wire
 question: the TS TUI refuses queue restore while a recovery pause gates the
 session (`queueBlockedByRuntime` consults per-run states `unknown`,
-`stopping`, `paused`). The wire carries no per-run state — `WireSession`
+`stopping`, `paused`). The wire carries no per-run state, `WireSession`
 exposes a session-level status string only.
 
 Decided: **no wire extension; the workbench is the authoritative gate and
@@ -680,11 +680,11 @@ that is sufficient.**
 
 Reasoning. The gate in TS protects the operator from restoring a prompt
 whose immediate submission would collide with recovery machinery. But
-restoration itself mutates nothing — it is composer text. The collision
+restoration itself mutates nothing, it is composer text. The collision
 point is the SUBMIT, and the submit path is already gated authoritatively:
 recovery pause states reject or queue the submission at the workbench,
 which owns the truth regardless of which client frontend is attached. A
-client-side refusal would be a convenience hint, not a safety property —
+client-side refusal would be a convenience hint, not a safety property ,
 and hints that must mirror authoritative state are exactly the duplication
 class the wire boundary exists to eliminate. The rust client therefore
 restores unconditionally when a queued prompt exists; if the operator
@@ -692,7 +692,7 @@ submits during a genuine recovery pause, the workbench's own gating answers
 honestly, identical to what a TS client pasting the same text manually
 would experience.
 
-Cost accounted: one cosmetic divergence — TS shows "Queued prompt is
+Cost accounted: one cosmetic divergence, TS shows "Queued prompt is
 paused after recovery" at restore time, rust shows nothing until submit.
 Accepted deliberately: the divergence is a notice-timing difference, never
 a state-truth difference.

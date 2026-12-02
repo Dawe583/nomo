@@ -88,12 +88,12 @@ type Harness = {
   readonly close: () => void;
   readonly intent: (intent: TuiIntent) => void;
   readonly raw: (line: string) => void;
-  /** Write bytes without any newline framing — the overflow probes need
+  /** Write bytes without any newline framing, the overflow probes need
    * exact control over what the server's input accumulation sees. */
   readonly sendRaw: (bytes: string) => void;
   /** True once the server closed the connection (input destroyed). */
   readonly closed: boolean;
-  /** The raw output chunks exactly as delivered — diagnostic probes read
+  /** The raw output chunks exactly as delivered, diagnostic probes read
    * the wire bytes, not the parsed envelopes, because overflow closes may
    * race framing. */
   readonly delivered: string[];
@@ -124,7 +124,7 @@ const connect = (
   output.on("data", (chunk: Buffer | string) => {
     delivered.push(chunk.toString());
   });
-  // The server closes by ending output, never by touching input — closure
+  // The server closes by ending output, never by touching input, closure
   // detection watches the output lifecycle, not input.destroyed.
   output.on("finish", () => {
     serverClosed = true;
@@ -245,7 +245,7 @@ test("transcript rows stream incrementally as transcript.appended after one snap
           envelope.event.type === "snapshot" &&
           envelope.event.snapshot.session?.status === "idle",
       ),
-    "the idle state to arrive — a usage republish can absorb the incremental session.updated when both changes land in the same window",
+    "the idle state to arrive, a usage republish can absorb the incremental session.updated when both changes land in the same window",
   );
 
   const snapshots = eventsOf(peer.envelopes, "snapshot");
@@ -274,7 +274,7 @@ test("transcript rows stream incrementally as transcript.appended after one snap
   );
   // A usage republish restarts the incremental channel from a full snapshot,
   // which can absorb the tail chunks into the snapshot itself: every chunk
-  // must arrive, but the channel — granular event or snapshot page — is not
+  // must arrive, but the channel, granular event or snapshot page, is not
   // fixed by the protocol, only completeness is.
   const snapshotTexts = snapshots.flatMap((envelope) =>
     envelope.event.type === "snapshot"
@@ -922,7 +922,7 @@ test("a workbench without ledger access sends no ledger field rather than fabric
   assert.equal(
     first.event.snapshot.ledger,
     undefined,
-    "absent means no access — never fabricated rows",
+    "absent means no access, never fabricated rows",
   );
 });
 
@@ -953,8 +953,8 @@ test("a session without workspace writes reports no chain rather than a fabricat
     )
     .at(-1)!;
   if (carrier.event.type !== "snapshot") return;
-  // The workbench itself treats a never-written workspace as no chain — the
-  // ledger read is undefined for it — so the wire omits it rather than
+  // The workbench itself treats a never-written workspace as no chain, the
+  // ledger read is undefined for it, so the wire omits it rather than
   // inventing a zero-count chain the verification never produced.
   assert.equal(
     await fixture.app.ledgerStatus(session.workspace),
@@ -1096,7 +1096,7 @@ test("a workbench without workspace access sends no documents field", async (t) 
   assert.equal(
     first.event.snapshot.documents,
     undefined,
-    "absent means no access — never fabricated rows",
+    "absent means no access, never fabricated rows",
   );
 });
 
@@ -1223,7 +1223,7 @@ test("a workbench without settings access sends no settings field", async (t) =>
   assert.equal(
     first.event.snapshot.settings,
     undefined,
-    "absent means no access — never fabricated rows",
+    "absent means no access, never fabricated rows",
   );
 });
 
@@ -1242,7 +1242,7 @@ test("the write queue is bounded: a client that never drains is closed at the by
   const fakeOutput = {
     write(chunk: string) {
       written.push(chunk);
-      return false; // never accepts — a client that cannot keep up
+      return false; // never accepts, a client that cannot keep up
     },
     end() {
       closedFired = true;
@@ -1286,7 +1286,7 @@ test("the write queue is bounded: a client that never drains is closed at the by
     "the final write names the reason honestly",
   );
   // Boundedness: everything the server ever wrote stays within cap plus one
-  // final direct write — nothing buffered without bound.
+  // final direct write, nothing buffered without bound.
   const total = written.reduce((sum, chunk) => sum + chunk.length, 0);
   assert.ok(
     total < TUI_WIRE_QUEUE_MAX_BYTES + 4 * 1024 * 1024,
@@ -1304,7 +1304,7 @@ test("a stream that drains late loses nothing: order and completeness under back
 
   // Honest stream semantics: write() consumes the chunk into internal
   // buffering even when it reports full (exactly like a Node stream), so
-  // nothing is lost — delivery happens when the reader catches up and the
+  // nothing is lost, delivery happens when the reader catches up and the
   // drain event fires.
   const input = new PassThrough();
   const buffering: string[] = [];
@@ -1313,7 +1313,7 @@ test("a stream that drains late loses nothing: order and completeness under back
   const fakeOutput = {
     write(chunk: string) {
       buffering.push(chunk);
-      return false; // full — the reader is behind
+      return false; // full, the reader is behind
     },
     end() {},
     on(event: string, listener: () => void) {
@@ -1349,7 +1349,7 @@ test("a stream that drains late loses nothing: order and completeness under back
   }
   assert.ok(
     lines[0]!.includes('"snapshot"'),
-    "the first line is the initial snapshot — order preserved",
+    "the first line is the initial snapshot, order preserved",
   );
   assert.ok(
     lines.some((line) => line.includes('"snapshot"')),
@@ -1520,7 +1520,7 @@ test("undo with the confirmed digest is accepted and the operation log grows the
   );
 
   // The workspace really mutated: an undo row appended, the write is kept,
-  // and the document content is restored — verified against workbench truth.
+  // and the document content is restored, verified against workbench truth.
   const operations = fixture.app.workspace(session.id).operations;
   assert.equal(operations.length, 3, "two writes plus one undo row");
   const undoRow = operations.at(-1)!;
@@ -1580,7 +1580,7 @@ test("undo with a stale digest rejects with drift wording and appends nothing", 
   const doc = await fixture.app.document(session.id, "undo-target.md");
   await fixture.app.editDocument(session.id, {
     path: "undo-target.md",
-    content: "version three — drifted",
+    content: "version three, drifted",
     expectedRevision: doc.revision,
   });
   const operationsBefore = fixture.app.workspace(session.id).operations.length;
@@ -1615,7 +1615,7 @@ test("undo with a stale digest rejects with drift wording and appends nothing", 
   if (rejection.event.type !== "intent.rejected") return;
   assert.match(
     rejection.event.error.message,
-    /the preview changed — refresh and request again, no change applied/,
+    /the preview changed, refresh and request again, no change applied/,
     "the drift wording mirrors the TS surface copy",
   );
   assert.equal(
@@ -1630,7 +1630,7 @@ test("undo with a stale digest rejects with drift wording and appends nothing", 
   );
   assert.equal(
     fixture.app.workspace(session.id).files["undo-target.md"],
-    "version three — drifted",
+    "version three, drifted",
     "the drifted content stands untouched",
   );
 });
@@ -1758,7 +1758,7 @@ test("undo retries with one idempotency key apply exactly once", async (t) => {
 // The second mutation wave: numeric and text harness settings ride one
 // intent, validated atomically server-side. The transport validates ranges
 // against the HARNESS_SETTINGS spec itself because patchHarnessSettings
-// clamps silently — out-of-range input must never become a different value
+// clamps silently, out-of-range input must never become a different value
 // than the operator typed.
 
 const settingsFixture = async (
@@ -1844,7 +1844,7 @@ test("a valid numeric patch is accepted and the republished snapshot echoes chan
 
   // The honesty echo: a snapshot published after the patch carries the new
   // value with changed:true against the compiled default. This is the
-  // propagation the operator reads — not just the mutated state.
+  // propagation the operator reads, not just the mutated state.
   await waitFor(
     () =>
       eventsOf(peer.envelopes, "snapshot").some(
@@ -1872,7 +1872,7 @@ test("out-of-range numeric patches reject naming min and max, state unchanged", 
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  // maxOutputTokens bounds: 256–32768. Above the max.
+  // maxOutputTokens bounds: 256-32768. Above the max.
   const high = await patchOutcome(
     peer,
     { maxOutputTokens: 65536 },
@@ -1887,7 +1887,7 @@ test("out-of-range numeric patches reject naming min and max, state unchanged", 
   assert.equal(
     fixture.app.harnessSettings().maxOutputTokens,
     4096,
-    "no silent clamp — the default stands untouched",
+    "no silent clamp, the default stands untouched",
   );
 
   // Below the min.
@@ -1920,7 +1920,7 @@ test("out-of-range numeric patches reject naming min and max, state unchanged", 
   assert.equal(fixture.app.harnessSettings().maxTurns, 20);
 });
 
-test("unknown keys reject atomically — no partial application of mixed patches", async (t) => {
+test("unknown keys reject atomically, no partial application of mixed patches", async (t) => {
   const { fixture } = await settingsFixture(t);
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -1941,11 +1941,11 @@ test("unknown keys reject atomically — no partial application of mixed patches
   assert.equal(
     fixture.app.harnessSettings().maxOutputTokens,
     4096,
-    "the valid half never applied — atomicity holds",
+    "the valid half never applied, atomicity holds",
   );
 });
 
-test("permissionMode is rejected explicitly — the wire is not a path around authority", async (t) => {
+test("permissionMode is rejected explicitly, the wire is not a path around authority", async (t) => {
   const { fixture } = await settingsFixture(t);
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -2002,7 +2002,7 @@ test("text selection patches apply and empty string clears to the unset default 
   );
 
   // Empty string is the honest unset selection per the registry semantics
-  // (harnessTextSettingRejection returns null for "") — never a rejection.
+  // (harnessTextSettingRejection returns null for ""), never a rejection.
   const cleared = await patchOutcome(
     peer,
     { refinementModel: "" },
@@ -2042,7 +2042,7 @@ test("text selection patches apply and empty string clears to the unset default 
   assert.equal(fixture.app.harnessSettings().maxOutputTokens, 1024);
   assert.equal(fixture.app.harnessTextSettings().refinementModel, "fixture-model");
 
-  // Natural idempotency: the same patch converges — reapplication is the
+  // Natural idempotency: the same patch converges, reapplication is the
   // same resolved state, accepted again.
   const again = await patchOutcome(
     peer,
@@ -2127,7 +2127,7 @@ test("session.patch rename is accepted and the republished snapshot carries the 
     "the truth really renamed",
   );
 
-  // R30 ordering: the effect crosses before the acceptance — as either a
+  // R30 ordering: the effect crosses before the acceptance, as either a
   // full snapshot or the granular session.updated the incremental publisher
   // prefers; both carry the same wireSession shape.
   const acceptedIndex = peer.envelopes.findIndex(
@@ -2379,7 +2379,7 @@ test("a drifted tail seq rejects with the TS wording and compacts nothing", asyn
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
   const before = fixture.app.allViews().find((view) => view.id === session.id)!.events.length;
-  // The client captured this seq one event ago — the conversation moved on.
+  // The client captured this seq one event ago, the conversation moved on.
   const staleSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq - 1;
   peer.intent({
     type: "session.compact",
@@ -2441,7 +2441,7 @@ test("a retried compaction key never compacts twice", async (t) => {
   const firstCreatedAt = (firstCompaction as Record<string, unknown> | undefined)?.createdAt;
 
   // The retry: same key, same outcome, no second compaction. Compaction is
-  // NOT naturally idempotent — without the cache this would compact again.
+  // NOT naturally idempotent, without the cache this would compact again.
   peer.intent({
     type: "session.compact",
     sessionId: session.id,
@@ -2461,7 +2461,7 @@ test("a retried compaction key never compacts twice", async (t) => {
   assert.equal(
     secondCompaction?.createdAt,
     firstCreatedAt,
-    "the retry never compacted twice — the compaction record is the first one",
+    "the retry never compacted twice, the compaction record is the first one",
   );
 });
 
@@ -2521,7 +2521,7 @@ test("F1: one giant single line hits the same cap and closes", async (t) => {
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  // One JSON line of 1.5 MiB — parsed never, because the cap fires first.
+  // One JSON line of 1.5 MiB, parsed never, because the cap fires first.
   peer.sendRaw(
     JSON.stringify({
       version: 1,
@@ -2547,7 +2547,7 @@ test("F1: a legitimate maximum-size prompt passes under the cap", async (t) => {
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  // 32000 chars is the protocol's own prompt maximum — orders below the cap.
+  // 32000 chars is the protocol's own prompt maximum, orders below the cap.
   peer.intent({
     type: "session.create",
     prompt: "legitimate ".repeat(2900).slice(0, 32000),
@@ -2616,7 +2616,7 @@ test("F2: a reused undo key for a different operation rejects without executing"
   );
 
   // Now the reuse: SAME key, DIFFERENT operation. Before F2 this accepted
-  // without executing — an acceptance of a mutation that never happened.
+  // without executing, an acceptance of a mutation that never happened.
   peer.intent({
     type: "workspace.undo",
     sessionId: session.id,
@@ -2645,7 +2645,7 @@ test("F2: a reused undo key for a different operation rejects without executing"
   // Beta was never undone: the file content stands.
   const workspace = fixture.app.workspace(session.id);
   assert.equal(workspace.files["beta.md"], "beta one", "beta never mutated");
-  // And the true retry still joins: same key, SAME payload — accepted.
+  // And the true retry still joins: same key, SAME payload, accepted.
   peer.intent({
     type: "workspace.undo",
     sessionId: session.id,
@@ -2690,7 +2690,7 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
 
   // F3: the compaction itself moved the tail seq (the context.compacted
   // transcript event). A retried key with the ORIGINAL seq would now fail
-  // the drift gate if re-evaluated — but completion identity short-circuits
+  // the drift gate if re-evaluated, but completion identity short-circuits
   // before the gate. This is the false-drift the eviction-free design fixes.
   peer.intent({
     type: "session.compact",
@@ -2708,7 +2708,7 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
     "the post-compaction retry acceptance",
   );
 
-  // F2: same key, different payload (a different tail seq — as a confused
+  // F2: same key, different payload (a different tail seq, as a confused
   // or hostile client might send) rejects explicitly.
   peer.intent({
     type: "session.compact",
@@ -2738,7 +2738,7 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
 
 // --- r25 export over the wire -------------------------------------------------
 // Server-side export with the TS write discipline exactly: env-resolved dir,
-// generated filename, wx/0600. The verification gate is strict app.ledger —
+// generated filename, wx/0600. The verification gate is strict app.ledger ,
 // its throw is the refusal. Payload-bound completion cache, no eviction.
 
 
@@ -2765,7 +2765,7 @@ const exportOutcome = async (
   key: string,
 ) => {
   // Retried keys accumulate acceptances in the stream, so outcome reading
-  // only considers envelopes that arrive AFTER this send — anything older
+  // only considers envelopes that arrive AFTER this send, anything older
   // belongs to an earlier attempt.
   const before = peer.envelopes.length;
   peer.intent({ ...intent, idempotencyKey: key } as never);
@@ -2923,7 +2923,7 @@ test("a retried export key never writes a second file; cross-payload reuse rejec
     "export-retry-00001",
   );
   assert.equal(retry.accepted, true, "the retry accepts");
-  assert.equal(retry.result!.path, firstPath, "the retry reports the SAME file — never a duplicate artifact");
+  assert.equal(retry.result!.path, firstPath, "the retry reports the SAME file, never a duplicate artifact");
 
   // Same key, different kind: F2-style rejection.
   const reuse = await exportOutcome(
@@ -2942,7 +2942,7 @@ test("an unverifiable chain refuses with the TS wording; unknown sessions reject
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  // A workspace with no tampering exports fine — the refusal needs a real
+  // A workspace with no tampering exports fine, the refusal needs a real
   // verification failure, which the fixture cannot produce without corrupting
   // the chain. Test the gate wiring instead: a workbench whose ledger throws.
   const sabotaged = {
@@ -3044,7 +3044,7 @@ test("recovery-plan returns steps and the full-plan digest; bounding flags hones
   const wider = await planRecovery(peer, session.id, [first.id, second.id], planKey("000002"));
   assert.ok(wider!.stepCount >= 2, "both operations plan");
   // Unknown operation ids: the DOMAIN plans honestly with zero steps and a
-  // "missing" residual — the wire mirrors that truth rather than inventing
+  // "missing" residual, the wire mirrors that truth rather than inventing
   // a rejection the domain does not have (validation never stricter).
   const unknownPlan = await planRecovery(peer, session.id, ["op-never-existed"], planKey("000003"));
   assert.ok(unknownPlan, "the unknown plan rides");
@@ -3107,7 +3107,7 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   // The workspace reflects the reversal through the REAL probe.
   const contentAfter = await fixture.app.document(session.id, "undo-target.md");
   // Recovery rewinds the selected operations through their signed inverses:
-  // both writes reversed means the file returns to its pre-existence state —
+  // both writes reversed means the file returns to its pre-existence state ,
   // content null, exactly what documentView reports for an absent document.
   assert.equal(
     contentAfter.content,
@@ -3138,7 +3138,7 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
       (envelope) => envelope.event.type === "workspace.recovery-outcome",
     ).length,
     0,
-    "no second outcome — the retry never re-executes",
+    "no second outcome, the retry never re-executes",
   );
 
   // Same key, different payload: idempotency-key-reuse rejection.
@@ -3179,7 +3179,7 @@ test("a stale plan digest refuses at apply time with the server drift wording", 
   const plan = await planRecovery(peer, session.id, [first.id], planKey("000201"));
   assert.ok(plan, "plan rides");
 
-  // A fabricated digest: the server reloads the signed plan and compares —
+  // A fabricated digest: the server reloads the signed plan and compares ,
   // this IS the wire drift gate, and the refusal is an unconfirmed outcome
   // per TS parity (apply throws are never clean rejections).
   const before = peer.envelopes.length;
@@ -3304,7 +3304,7 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
 
 
 // --- r28 conversation surfaces: session.branch over the wire ----------------
-// The workbench dedupes by (idempotencyKey, payload) internally — the
+// The workbench dedupes by (idempotencyKey, payload) internally, the
 // transport passes through because anything added would be looser or
 // stricter than the domain truth.
 
@@ -3376,7 +3376,7 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
   assert.equal(childDoc.content, "carried into the branch", "the documents snapshot rides");
 
   // Retry the same key + payload: the workbench's own dedupe returns the
-  // SAME child — no second child ever.
+  // SAME child, no second child ever.
   const retryBefore = peer.envelopes.length;
   peer.intent({
     type: "session.branch",
@@ -3403,7 +3403,7 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
       ? retryBranched!.event.result.childId
       : undefined,
     branched!.childId,
-    "the same child — the workbench dedupe is the authority",
+    "the same child, the workbench dedupe is the authority",
   );
 });
 
@@ -3679,7 +3679,7 @@ const rejectedWithKey = (peer: Harness, key: string) =>
       envelope.event.idempotencyKey === key,
   );
 
-test("concurrent same-key same-payload exports join one execution — exactly one file", async (t) => {
+test("concurrent same-key same-payload exports join one execution, exactly one file", async (t) => {
   const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-inflight-"));
   const { fixture, session } = await exportFixture(t, exportDir);
   const peer = connect(fixture.app);
@@ -3703,7 +3703,7 @@ test("concurrent same-key same-payload exports join one execution — exactly on
   assert.equal(acceptedWithKey(peer, key).length, 2, "both intents accept");
   const files = await readdir(exportDir);
   assert.equal(files.length, 1, `exactly one export file, got ${files.join(",")}`);
-  // Both export results report the SAME file — the single execution's truth.
+  // Both export results report the SAME file, the single execution's truth.
   const results = eventsOf(peer.envelopes, "session.export-result");
   assert.equal(results.length, 2, "both intents receive the outcome");
   assert.ok(
@@ -3735,7 +3735,7 @@ test("concurrent same-key mismatched exports: the second rejects without writing
     sessionId: session.id,
     idempotencyKey: key,
   } as never);
-  // Same key, different payload inside the SAME drain — rejected with the
+  // Same key, different payload inside the SAME drain, rejected with the
   // key-reuse wording while the first execution is still in flight.
   peer.intent({
     type: "session.export",
@@ -3765,7 +3765,7 @@ test("concurrent same-key mismatched exports: the second rejects without writing
   );
 });
 
-test("concurrent same-key same-payload document edits join one execution — one operation row", async (t) => {
+test("concurrent same-key same-payload document edits join one execution, one operation row", async (t) => {
   const { fixture, session } = await seedUndoFixture(t);
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -3792,7 +3792,7 @@ test("concurrent same-key same-payload document edits join one execution — one
   assert.equal(
     fixture.app.workspace(session.id).operations.length,
     operationsBefore + 1,
-    "exactly one application — the join never double-applies",
+    "exactly one application, the join never double-applies",
   );
   const truth = await fixture.app.document(session.id, "undo-target.md");
   assert.equal(truth.content, "concurrent joined edit", "the single edit landed");

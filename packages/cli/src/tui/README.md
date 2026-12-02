@@ -225,8 +225,8 @@ background tasks, image paste, and Vim editing have no NOMO equivalent.
 `/role` lists operator-named model roles with their availability against the
 connected catalog; `/role set NAME MODEL-ID` assigns one, `/role remove NAME`
 deletes it, and `/model role NAME` selects a role's model for new
-conversations. Roles are labels for new conversations only — they never
-change an existing conversation's model — and at most 32 roles are
+conversations. Roles are labels for new conversations only, they never
+change an existing conversation's model, and at most 32 roles are
 configured. Models rows carry `roles …` badges for the models roles point at.
 `/share` previews a redacted local-only export of the selected conversation;
 nothing is written before the explicit confirmation, the export carries
@@ -263,16 +263,16 @@ client speaks the versioned R0 protocol over its stdin/stdout pipes and owns
 the terminal itself through `/dev/tty`. The binary resolves from
 `NOMO_TUI_RS_BIN` when set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui`
 (build it with `cd packages/tui-rs && cargo build --offline`). Flags that only
-the TypeScript workspace implements — `--project`, `--skill`,
-`--import-provider`, `--once` — are refused rather than silently
+the TypeScript workspace implements, `--project`, `--skill`,
+`--import-provider`, `--once`, are refused rather than silently
 dropped; `--session ID` is supported and projects that conversation from the
 start, falling back to the newest session when the id no longer exists.
 `--project PATH` and `--skill ID` are supported: the project-access offer
 arrives over the wire and the client renders the confirmation panel mirroring
-the workspace decision surface — `y` confirms, `n` refuses, Esc dismisses
+the workspace decision surface, `y` confirms, `n` refuses, Esc dismisses
 without deciding and `P` reopens while the offer is pending. The
 transcript pages back through the retained in-memory window only, and the
-wire does not carry ledger, documents, diff or settings surfaces — the
+wire does not carry ledger, documents, diff or settings surfaces, the
 TypeScript workspace remains the full operator surface. Assistant rows render a narrow markdown subset
 (fenced code blocks, inline bold/italic/code, ATX headers, links flattened to
 text (url)); user and tool rows render verbatim. Composer input starting with

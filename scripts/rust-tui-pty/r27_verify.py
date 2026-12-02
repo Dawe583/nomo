@@ -66,7 +66,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             # The export dir must be isolated: the child cwd is the repo
             # root, so the default ./nomo-exports would write into the real
-            # repository. The server resolves its own env — exactly as the
+            # repository. The server resolves its own env, exactly as the
             # TS surface does.
             "NOMO_EXPORT_DIR": str(self.directory / "exports"),
             "NVIDIA_API_KEY": "local-fixture-credential",
@@ -176,7 +176,7 @@ try:
             break
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # Start a session — the fixture seeds two workspace writes.
+    # Start a session, the fixture seeds two workspace writes.
     tui.type("i")
     tui.pump(0.4)
     tui.type("hello terminal")
@@ -199,7 +199,7 @@ try:
             break
     check("the seeded writes appear in the documents panel", seeded, tui.text()[-400:])
 
-    # The full operation id rides the selected row — the rewind workflow's
+    # The full operation id rides the selected row, the rewind workflow's
     # exact identity. The default selection is the newest operation.
     deadline = time.monotonic() + 10
     operation_id = None
@@ -233,7 +233,7 @@ try:
             break
         tui.pump(0.4)
     check("the probe sees the seeded operations", len(seeded_ops) >= 2, str(len(before_ops)))
-    # The selected operation is the newest — the second seeded write.
+    # The selected operation is the newest, the second seeded write.
     newest = seeded_ops[-1] if seeded_ops else {}
     if operation_id:
         check(
@@ -330,7 +330,7 @@ try:
     # The job id is client-minted; the notice pipeline tracked it. The
     # operator-facing flow: /recovery needs the id. Extract it from the
     # probe-free surface: it was in the preview line "Job: ...". Since the
-    # overlay is closed, use the job that the client minted — replay a plan
+    # overlay is closed, use the job that the client minted, replay a plan
     # line scrape: the transcript surface doesn't carry it. Honest approach:
     # the driver asserts the read-only surface using the LAST job id the
     # client remembers (bare /recovery falls back to it).

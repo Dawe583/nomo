@@ -48,7 +48,7 @@ WorkbenchClass.prototype.allViews = function () {
   return realAllViews.call(this);
 };
 """
-# ESM has no require — use dynamic import instead in the probe.
+# ESM has no require, use dynamic import instead in the probe.
 block_new = block_new.replace("require('node:fs')", "globalThis.__fsProbe")
 block_new = ("globalThis.__fsProbe = await import('node:fs');\n" + block_new)
 

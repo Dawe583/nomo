@@ -175,7 +175,7 @@ try:
             break
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # S opens the settings panel — the r21 truth must ride unchanged.
+    # S opens the settings panel, the r21 truth must ride unchanged.
     tui.type("S")
     tui.pump(1.2)
     text = tui.text()
@@ -183,7 +183,7 @@ try:
     check("maxTurns row visible", "Turns per run" in text, text[-800:])
     check("default maxTurns 20 rides", "20" in text, text[-800:])
     check("defaults carry no changed marking", "changed" not in text)
-    # The footer guidance rows sit at the panel bottom — past the scroll fold
+    # The footer guidance rows sit at the panel bottom, past the scroll fold
     # at this viewport. PageDown toward the bottom and verify they render.
     deadline = time.monotonic() + 10
     footer_seen = False
@@ -207,12 +207,12 @@ try:
         if tui.text() == before:
             break
     check(
-        "the read-only claim is gone — this wave is a mutation wave",
+        "the read-only claim is gone, this wave is a mutation wave",
         "read-only panel" not in text,
     )
 
     # maxTurns is the first registry row: the default cursor already rests
-    # on it — pressing j would move AWAY, so this verifies the initial state
+    # on it, pressing j would move AWAY, so this verifies the initial state
     # first, then one j/k round trip for the movement itself.
     text = tui.text()
     cursor_lines = [line for line in text.splitlines() if "\u25b8" in line]
@@ -305,13 +305,13 @@ try:
     )
     maxturns_lines = [line for line in text.splitlines() if "Turns per run" in line]
     check(
-        "the refused patch mutates nothing — 10 stands",
+        "the refused patch mutates nothing, 10 stands",
         bool(maxturns_lines) and "10" in maxturns_lines[0] and "12" not in maxturns_lines[0],
         maxturns_lines[0][:120] if maxturns_lines else text[-400:],
     )
 
     # /settings key value writes directly without the overlay. The open
-    # panel captures keys, so close it first — same discipline as /undo.
+    # panel captures keys, so close it first, same discipline as /undo.
     tui.send("\x1b")
     tui.pump(0.5)
     tui.type("i")
@@ -319,7 +319,7 @@ try:
     tui.type("/settings maxTurns 12")
     tui.send("\r")
     tui.pump(2.0)
-    # Reopen the panel — the echo rides the republished snapshot, and the
+    # Reopen the panel, the echo rides the republished snapshot, and the
     # rows only render while the panel is open.
     tui.type("S")
     tui.pump(1.0)
@@ -333,7 +333,7 @@ try:
             break
         tui.pump(0.4)
     check(
-        "/settings key value writes directly — the panel echoes 12",
+        "/settings key value writes directly, the panel echoes 12",
         direct,
         maxturns_lines[0][:150] if maxturns_lines else text[-400:],
     )

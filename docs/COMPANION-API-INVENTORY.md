@@ -80,20 +80,20 @@ executor for them.
 
 ### Review findings, sorted by severity
 
-1. **Security issue — fixed:** `apps/control-plane/api/companion/envelope.ts:558-563`
+1. **Security issue, fixed:** `apps/control-plane/api/companion/envelope.ts:558-563`
    accepted an `expiresAt` arbitrarily later than the advertised 900-second
    replay window. The root-cause fix rejects windows longer than 900 seconds;
    the live endpoint proves the exact boundary and +1 ms.
-2. **Data-loss risk — fixed:** `apps/control-plane/api/companion/idempotency.ts:69-73`
+2. **Data-loss risk, fixed:** `apps/control-plane/api/companion/idempotency.ts:69-73`
    truncated live retry records at 500, allowing an old key to disappear
    inside its promised 24-hour window. It now preserves all live records and
    `envelope.ts:299-305,355-360` refuses new mutations at capacity before
    revocation or invitation consumption.
-3. **Bug — fixed:** `apps/control-plane/api/companion/idempotency.ts:87-91`
+3. **Bug, fixed:** `apps/control-plane/api/companion/idempotency.ts:87-91`
    ignored the 24-hour expiry and treated old keys as replay/conflict forever.
    It now treats a key as new at the exact retention deadline and uses the
    pruned live count for capacity decisions.
-4. **Architecture/boundary issue — open:**
+4. **Architecture/boundary issue, open:**
    `idempotency.ts:78-105` and `devices.ts:100-127,134-136` split the check,
    effect and file replacement across an unlocked read/modify/write;
    `store.ts:62-84` makes each replacement atomic, not the transaction.
@@ -101,7 +101,7 @@ executor for them.
    is the exception (`invitations.ts:60-69`): its `.spent` marker uses exclusive
    creation. Resolve process ownership or design an atomic durable claim before
    claiming multi-process safety; one-process tests do not cover this case.
-5. **Test gap — open:** the Swift client response boundary and XCTest suite
+5. **Test gap, open:** the Swift client response boundary and XCTest suite
    cannot be verified on this host because XCTest is unavailable under the
    selected Command Line Tools and Xcode is not installed. The affected client
    bound is `apps/apple/CompanionProtocolKit/Tests/CompanionProtocolKitTests/SecurityRegressionTests.swift:110-117`.
