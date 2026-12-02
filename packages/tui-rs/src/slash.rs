@@ -178,6 +178,11 @@ pub enum SlashAction {
     /// /discover, the static command catalog browser derived from the
     /// crate's own command table.
     OpenDiscover,
+    /// /revoke-agent ID, the local agent revocation review: opens the TS
+    /// verbatim confirmation overlay. Bare, unknown-agent and
+    /// already-revoked inputs are refused with the TS verbatim sentences
+    /// before any overlay opens, exactly like the TS pre-checks.
+    RevokeAgent { agent_id: String },
 }
 
 const UNSUPPORTED_NOTE: &str =
@@ -534,6 +539,39 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "plan" => SlashAction::EnterPlanMode,
         "pet" => SlashAction::PetNotice,
         "discover" => SlashAction::OpenDiscover,
+        "revoke-agent" => {
+            // TS workspace.ts:9578 exactly: the argument is everything after
+            // the command verbatim, trimmed. The pre-checks mirror the TS
+            // order (bare usage, then sessions-using, then already-revoked)
+            // with the TS verbatim sentences. They are best-effort
+            // client-side mirrors: the wire session rows and the health
+            // panel are the client's truth for them, and the server owns
+            // the authoritative refusals on the same verbatim wording.
+            let argument = text
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            if argument.is_empty() {
+                SlashAction::Notice("/revoke-agent agent-id".to_string())
+            } else if !state
+                .sessions
+                .iter()
+                .any(|session| session.agent.as_deref() == Some(argument))
+            {
+                SlashAction::Notice(
+                    "No local Workbench session uses that agent identity.".to_string(),
+                )
+            } else if agent_revoked_in_health(state, argument) {
+                SlashAction::Notice(format!(
+                    "Agent {argument} is already revoked locally."
+                ))
+            } else {
+                SlashAction::RevokeAgent {
+                    agent_id: argument.to_string(),
+                }
+            }
+        }
         // TS refuses these verbatim from the same branch (workspace.ts:9269);
         // the command word in the sentence is the one the operator typed,
         // lowercased like TS's cmd.
@@ -575,6 +613,28 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
+
+/// Whether the workspace health panel carries the fail verdict for this
+/// exact agent: the server's own verdict read back verbatim, never a
+/// client-side revocation guess. The health projection covers the newest
+/// run-scoped identity server-side, so a revoked agent that is not the
+/// newest one is invisible here and falls through to the server's own
+/// authoritative refusal on the same verbatim wording, never a false pass.
+pub fn agent_revoked_in_health(state: &ClientState, agent_id: &str) -> bool {
+    let detail = format!("Agent {agent_id} is revoked on this node;");
+    state
+        .health_panel
+        .as_ref()
+        .map(|panel| {
+            panel.checks.iter().any(|check| {
+                check.name == "agent revocation"
+                    && check.state == "fail"
+                    && check.detail.starts_with(&detail)
+            })
+        })
+        .unwrap_or(false)
+}
+
 
 /// Content rows for the status detail overlay: facts already in client
 /// state, honestly absent when the wire does not carry them. `queued`
@@ -3968,6 +4028,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/approve", "Approve a pending hold"),
     ("/deny", "Deny a pending hold"),
     ("/stop", "Stop the active run"),
+    ("/revoke-agent", "Review local agent revocation"),
     ("/help", "Help"),
     ("/rename", "Rename the active session"),
     ("/archive", "Archive the active session"),
@@ -3999,7 +4060,7 @@ fn discovery_group_for(id: &str) -> &'static str {
         ("starting", &["new", "resume", "sessions", "chat", "bottom", "clear"]),
         ("reading", &["documents", "context", "ledger", "history", "runs", "find", "todos", "memory", "cost", "usage", "keybindings", "help", "diff"]),
         ("writing", &["edit", "undo", "approve", "deny", "compact", "expand", "export", "filter", "archive"]),
-        ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify"]),
+        ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify", "revoke-agent"]),
         ("watching", &["status", "health", "policy", "permissions", "tools", "models", "settings", "discover"]),
         ("sharing", &["projects", "project", "share"]),
         ("configuring", &["model", "theme", "pet", "vim", "terminal-setup", "output-style", "login", "connect", "logout", "providers", "agent", "exit", "quit"]),

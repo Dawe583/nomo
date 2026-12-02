@@ -2834,6 +2834,136 @@ pub fn overlay_undo_panel(
 }
 
 // ---------------------------------------------------------------------------
+// Local agent revocation confirmation overlay (r44)
+// ---------------------------------------------------------------------------
+//
+// The operator's decision surface before one agent.revoke intent crosses
+// the wire. The copy mirrors the TS confirmation verbatim (workspace.ts
+// revoke-agent handler): title, Agent/Principal/Workspace/Run rows, the
+// sessions count sentence, the three-sentence consequence paragraph and
+// the fleet-wide disclaimer. The facts the client cannot derive (revocation
+// state, server-wide session truth) are never fabricated: the pre-checks
+// are best-effort client-side over the wire session rows and the health
+// panel, and the server owns the authoritative refusals.
+
+/// The TS verbatim constant LOCAL_AGENT_PRINCIPAL_ID
+/// (workbench/src/agent-identity.ts:6), never configured client-side.
+pub const LOCAL_AGENT_PRINCIPAL_ID: &str = "workbench-local";
+
+/// One open revocation confirmation: everything the overlay displays plus
+/// the in-flight latch. `in_flight` latches after `y` so a second keypress
+/// never double-emits; the overlay closes on the server's acceptance or
+/// rejection verdict, exactly like the undo confirmation.
+#[derive(Clone, Debug)]
+pub struct RevokeConfirmation {
+    pub agent_id: String,
+    pub workspace: String,
+    pub run_id: Option<String>,
+    pub session_count: usize,
+    pub workspace_count: usize,
+    pub in_flight: bool,
+}
+
+impl RevokeConfirmation {
+    pub fn new(
+        agent_id: String,
+        workspace: String,
+        run_id: Option<String>,
+        session_count: usize,
+        workspace_count: usize,
+    ) -> Self {
+        Self {
+            agent_id,
+            workspace,
+            run_id,
+            session_count,
+            workspace_count,
+            in_flight: false,
+        }
+    }
+}
+
+/// Overlay content rows mirroring the TS confirmation lines verbatim
+/// (workspace.ts cmd === "revoke-agent"): title, the identity rows, the
+/// counts sentence, the consequence paragraph and the fleet disclaimer.
+/// The key footer rides the TS verbatim grammar "y confirm · n reject ·
+/// Esc cancel" as the last row so the decision keys are where the operator
+/// finishes reading. Pure for testing.
+pub fn revoke_overlay_lines(confirmation: &RevokeConfirmation) -> Vec<String> {
+    let agent = &confirmation.agent_id;
+    let mut rows = vec![
+        format!("LOCAL AGENT REVOKE {agent}?"),
+        format!("Agent: {agent}"),
+        format!("Principal: {LOCAL_AGENT_PRINCIPAL_ID}"),
+        format!("Workspace: {}", confirmation.workspace),
+        format!(
+            "Run: {}",
+            confirmation.run_id.as_deref().unwrap_or("none")
+        ),
+        format!(
+            "Known local sessions: {} in {} workspace(s).",
+            confirmation.session_count, confirmation.workspace_count
+        ),
+        String::new(),
+        "This local Workbench will stop its sessions for the agent, drop every local grant,"
+            .to_string(),
+        "refuse new grants and new runs for it, and append signed agent_revoke evidence."
+            .to_string(),
+        "This does not revoke the agent on any other node. Fleet-wide revoke is unavailable"
+            .to_string(),
+        "because NOMO has no node inventory or acknowledgement barrier.".to_string(),
+        String::new(),
+    ];
+    if confirmation.in_flight {
+        rows.push("revocation in flight, waiting for the server".to_string());
+    } else {
+        rows.push("y confirm · n reject · Esc cancel".to_string());
+    }
+    rows
+}
+
+/// Modal overlay for the revocation confirmation: same chrome discipline
+/// as the undo confirmation, content hard-wraps inside the panel width and
+/// the panel grows downward but never past the frame.
+pub fn overlay_revoke_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    confirmation: &RevokeConfirmation,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 66usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in revoke_overlay_lines(confirmation) {
+        for piece in wrap_cells(&row, content_width, symbols) {
+            panel_lines.push(format!(
+                "|{}|",
+                pad(&format!(" {}", piece), inner_width, symbols)
+            ));
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Model picker panel
 // ---------------------------------------------------------------------------
 

@@ -226,6 +226,7 @@ use render::{
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
     overlay_retry_panel, overlay_undo_panel, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
     FrameOptions, PalettePanel, UndoConfirmation,
+    overlay_revoke_panel, RevokeConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -813,6 +814,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // when y emits it so the matching acceptance/rejection can be told
     // apart from unrelated intent traffic.
     let mut undo_accept_key: Option<String> = None;
+    // The agent revocation confirmation overlay (r44): the TS verbatim
+    // decision surface built at /revoke-agent time from the wire session
+    // rows. Workspace-scoped unlike the undo confirmation: revocation
+    // never depends on the focused session, so a session change neither
+    // closes nor resets it. Captures every key while open.
+    let mut revoke_overlay: Option<RevokeConfirmation> = None;
+    // The idempotency key of the in-flight agent.revoke intent, captured
+    // when y emits it so the matching acceptance/rejection correlates
+    // exactly like undo_accept_key.
+    let mut revoke_pending: Option<String> = None;
     // The interactive diff review (/diff, /diff-next): session-scoped like
     // the documents panel it derives from. `index` is the position in the
     // client-derived open-operations list (newest last, index 0 = first
@@ -1199,6 +1210,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     "this conversation now uses model {model_id}"
                                 ));
                             }
+                            if revoke_pending.as_deref() == Some(key.as_str()) {
+                                revoke_pending = None;
+                                revoke_overlay = None;
+                                // The wire acceptance envelope carries no
+                                // counts, so the count-rich TS notice is
+                                // impossible here without extending the
+                                // wire: the health surface fail row is the
+                                // revocation evidence exactly like the TS
+                                // republish, and the notice says so honestly.
+                                notice = Some(
+                                    "revocation accepted, the health panel fail row carries the verdict"
+                                        .to_string(),
+                                );
+                            }
                             if edit_pending.as_deref() == Some(key.as_str()) {
                                 edit_pending = None;
                                 // TS parity: the announcement copy verbatim -
@@ -1294,6 +1319,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // The server owns the refusal reason
                                     // verbatim: settle state, provider
                                     // identity or catalog membership.
+                                    notice = Some(message.clone());
+                                }
+                                if revoke_pending.as_deref() == Some(key) {
+                                    revoke_pending = None;
+                                    revoke_overlay = None;
+                                    // The server owns the refusal reason
+                                    // verbatim: unknown agent, already
+                                    // revoked or a mutation-path absence.
                                     notice = Some(message.clone());
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
@@ -2091,6 +2124,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            // The revocation confirmation paints with the undo overlay:
+            // it is a mutation decision, and nothing may cover it.
+            if let Some(overlay) = revoke_overlay.as_ref() {
+                overlay_revoke_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    overlay,
+                    &symbols,
+                );
+            }
             if retry_overlay.is_some() {
                 overlay_retry_panel(
                     &mut lines,
@@ -2621,6 +2665,65 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                // The revocation confirmation captures every key while open,
+                // it is a mutation decision, nothing leaks through. The key
+                // grammar mirrors the TS confirmation exactly: y confirms,
+                // n rejects and Esc cancels, with in_flight latching so a
+                // second y never double-emits.
+                if revoke_overlay.is_some() {
+                    enum RevokeKey {
+                        Confirm,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = {
+                        let overlay = revoke_overlay.as_ref().expect("checked");
+                        match key.code {
+                            KeyCode::Char('y') if !overlay.in_flight => RevokeKey::Confirm,
+                            KeyCode::Char('n') | KeyCode::Esc if !overlay.in_flight => {
+                                RevokeKey::Cancel
+                            }
+                            _ => RevokeKey::Ignored,
+                        }
+                    };
+                    match action {
+                        RevokeKey::Confirm => {
+                            let overlay = revoke_overlay.as_mut().expect("checked");
+                            let key_out = next_idempotency_key();
+                            let line = crate::protocol::agent_revoke_intent(
+                                &overlay.agent_id,
+                                &key_out,
+                            );
+                            match line {
+                                Some(line) => {
+                                    overlay.in_flight = true;
+                                    revoke_pending = Some(key_out);
+                                    emit(&mut protocol_out, Some(line))?;
+                                }
+                                // A None line means the wire would reject
+                                // the shape anyway, the honest outcome is
+                                // no intent and an explanation, not a fake.
+                                None => {
+                                    revoke_overlay = None;
+                                    notice = Some(
+                                        "revocation intent would not validate, nothing sent"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        RevokeKey::Cancel => {
+                            revoke_overlay = None;
+                            // TS reject() verbatim: the cancel notice is
+                            // the TS confirmation rejection sentence.
+                            notice = Some("Rejected. Nothing was applied.".to_string());
+                        }
+                        RevokeKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+
                 // The undo confirmation captures every key while open, it
                 // is a mutation decision, nothing leaks through.
                 if undo_overlay.is_some() {
@@ -4923,6 +5026,56 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     );
                                                 }
                                             }
+                                        }
+                                    }
+                                    SlashAction::RevokeAgent { agent_id } => {
+                                        // The confirmation facts derive
+                                        // from the wire session rows exactly
+                                        // like the TS handler derives them
+                                        // from allViews: the sessions using
+                                        // the agent, the latest one in wire
+                                        // order (TS sessions.at(-1) over the
+                                        // same ordering) and the distinct
+                                        // workspace count. Facts absent on
+                                        // the wire (runId) ride Option,
+                                        // never a fabricated "none".
+                                        let mut using: Vec<&crate::protocol::WireSession> = app
+                                            .sessions
+                                            .iter()
+                                            .filter(|session| {
+                                                session.agent.as_deref() == Some(agent_id.as_str())
+                                            })
+                                            .collect();
+                                        // interpret() already refused the
+                                        // no-session case, so `using` is
+                                        // never empty here unless the wire
+                                        // changed between command and
+                                        // dispatch; in that race the honest
+                                        // outcome is the TS refusal, never
+                                        // a fabricated overlay.
+                                        if let Some(latest) = using.pop() {
+                                            let workspace_count = {
+                                                let mut distinct: Vec<&str> = using
+                                                    .iter()
+                                                    .map(|session| session.workspace.as_str())
+                                                    .collect();
+                                                distinct.push(latest.workspace.as_str());
+                                                distinct.sort();
+                                                distinct.dedup();
+                                                distinct.len()
+                                            };
+                                            revoke_overlay = Some(RevokeConfirmation::new(
+                                                agent_id,
+                                                latest.workspace.clone(),
+                                                latest.run_id.clone(),
+                                                using.len() + 1,
+                                                workspace_count,
+                                            ));
+                                        } else {
+                                            notice = Some(
+                                                "No local Workbench session uses that agent identity."
+                                                    .to_string(),
+                                            );
                                         }
                                     }
                                     SlashAction::ShareSession => {

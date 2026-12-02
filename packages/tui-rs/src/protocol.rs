@@ -26,6 +26,11 @@ pub struct WireSession {
     /// create-time derivation (R31). Absent means derive-or-underivable,
     /// never untitled.
     pub title: Option<String>,
+    /// The run id of the session's newest run as the wire carries it
+    /// (runId in the TS TuiSession type); absent means no run binding on
+    /// the wire, never fabricated.
+    #[serde(default)]
+    pub run_id: Option<String>,
     #[serde(default)]
     pub archived: Option<bool>,
     #[serde(default)]
@@ -1316,6 +1321,25 @@ pub fn session_export_intent(
         intent["confirmedShareDigest"] = serde_json::Value::String(digest.to_string());
     }
     Some(envelope(intent))
+}
+
+/// agent.revoke, the operator revocation mutation: the server drops the
+/// agent's local grants, stops its sessions and signs agent_revoke
+/// evidence. Revocation is NOT convergent (the second execution refuses
+/// already-revoked), so the idempotency key is the exactly-once anchor
+/// through the server's completion cache, never a retry hint.
+pub fn agent_revoke_intent(agent_id: &str, idempotency_key: &str) -> Option<String> {
+    if agent_id.trim().is_empty() || agent_id.len() > 240 {
+        return None;
+    }
+    if !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "agent.revoke",
+        "agentId": agent_id,
+        "idempotencyKey": idempotency_key,
+    })))
 }
 
 // ---------------------------------------------------------------------------

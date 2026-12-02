@@ -9739,3 +9739,233 @@ fn transcript_event_lines_tool_header_shape() {
     assert_eq!(rows[0], "a");
     assert_eq!(rows[1], "b");
 }
+
+// ---------------------------------------------------------------------------
+// r44: /revoke-agent, the local agent revocation mutation surface
+// ---------------------------------------------------------------------------
+
+/// One snapshot whose sessions carry agent identities exactly like the
+/// wire TuiSession rows do: agent, workspace and runId ride verbatim.
+fn revoke_fixture_state() -> ClientState {
+    let mut state = ClientState::new();
+    let line = r#"{"version":1,"event":{"type":"snapshot","snapshot":{
+        "version":1,
+        "session":{"id":"sess-1","workspace":"ws-one","model":"fixture-model","status":"idle","continuationCount":0,"runTokenCount":0,"agent":"agent-alpha","runId":"run-9"},
+        "sessions":[
+            {"id":"sess-1","workspace":"ws-one","model":"fixture-model","status":"idle","continuationCount":0,"runTokenCount":0,"agent":"agent-alpha","runId":"run-9"},
+            {"id":"sess-2","workspace":"ws-two","model":"fixture-model","status":"idle","continuationCount":0,"runTokenCount":0,"agent":"agent-alpha"},
+            {"id":"sess-3","workspace":"ws-one","model":"fixture-model","status":"idle","continuationCount":0,"runTokenCount":0,"agent":"agent-beta"}
+        ],
+        "approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"}
+    }}}"#;
+    apply_line(&mut state, line);
+    state
+}
+
+#[test]
+fn wire_session_carries_agent_and_run_id() {
+    let state = revoke_fixture_state();
+    let first = state
+        .sessions
+        .iter()
+        .find(|session| session.id == "sess-1")
+        .expect("sess-1 on the wire");
+    assert_eq!(first.agent.as_deref(), Some("agent-alpha"));
+    assert_eq!(first.run_id.as_deref(), Some("run-9"));
+    let second = state
+        .sessions
+        .iter()
+        .find(|session| session.id == "sess-2")
+        .expect("sess-2 on the wire");
+    assert_eq!(second.agent.as_deref(), Some("agent-alpha"));
+    assert_eq!(second.run_id, None, "absent runId is never fabricated");
+}
+
+#[test]
+fn slash_revoke_agent_bare_refuses_with_ts_verbatim_usage() {
+    let state = revoke_fixture_state();
+    match interpret("/revoke-agent", &state, false) {
+        SlashAction::Notice(note) => assert_eq!(note, "/revoke-agent agent-id"),
+        other => panic!("bare /revoke-agent must refuse, got {:?}", variant_name(&other)),
+    }
+    // Whitespace-only argument is the same bare refusal exactly like the
+    // TS trimmed arg.
+    match interpret("/revoke-agent   ", &state, false) {
+        SlashAction::Notice(note) => assert_eq!(note, "/revoke-agent agent-id"),
+        other => panic!("blank /revoke-agent must refuse, got {:?}", variant_name(&other)),
+    }
+}
+
+fn variant_name(action: &SlashAction) -> &'static str {
+    std::any::type_name_of_val(action)
+}
+
+#[test]
+fn slash_revoke_agent_unknown_refuses_with_ts_verbatim() {
+    let state = revoke_fixture_state();
+    match interpret("/revoke-agent agent-never-seen", &state, false) {
+        SlashAction::Notice(note) => {
+            assert_eq!(note, "No local Workbench session uses that agent identity.")
+        }
+        other => panic!("unknown agent must refuse, got {:?}", variant_name(&other)),
+    }
+}
+
+#[test]
+fn slash_revoke_agent_already_revoked_refuses_with_ts_verbatim() {
+    let mut state = revoke_fixture_state();
+    state.health_panel = Some(WireHealthPanel {
+        checks: vec![health_check(
+            "agent revocation",
+            "integrations",
+            "fail",
+            "Agent agent-alpha is revoked on this node; fleet-wide revocation is not checked here.",
+        )],
+    });
+    match interpret("/revoke-agent agent-alpha", &state, false) {
+        SlashAction::Notice(note) => {
+            assert_eq!(note, "Agent agent-alpha is already revoked locally.")
+        }
+        other => panic!("revoked agent must refuse, got {:?}", variant_name(&other)),
+    }
+    // A DIFFERENT revoked agent does not taint this one: the detail binds
+    // the exact identity, never a substring guess.
+    match interpret("/revoke-agent agent-beta", &state, false) {
+        SlashAction::RevokeAgent { agent_id } => assert_eq!(agent_id, "agent-beta"),
+        other => panic!("unrevoked agent must review, got {:?}", variant_name(&other)),
+    }
+}
+
+#[test]
+fn slash_revoke_agent_ok_health_row_never_blocks() {
+    let mut state = revoke_fixture_state();
+    state.health_panel = Some(WireHealthPanel {
+        checks: vec![health_check(
+            "agent revocation",
+            "integrations",
+            "ok",
+            "Agent agent-alpha is not revoked on this node; fleet-wide revocation is not checked here.",
+        )],
+    });
+    match interpret("/revoke-agent agent-alpha", &state, false) {
+        SlashAction::RevokeAgent { agent_id } => assert_eq!(agent_id, "agent-alpha"),
+        other => panic!("live agent must review, got {:?}", variant_name(&other)),
+    }
+}
+
+#[test]
+fn slash_revoke_agent_known_agent_opens_review() {
+    let state = revoke_fixture_state();
+    match interpret("/revoke-agent agent-alpha", &state, false) {
+        SlashAction::RevokeAgent { agent_id } => assert_eq!(agent_id, "agent-alpha"),
+        other => panic!("known agent must review, got {:?}", variant_name(&other)),
+    }
+    // The command word is case-insensitive exactly like every other
+    // command; the argument rides verbatim (agent ids are case-exact).
+    match interpret("/Revoke-Agent agent-alpha", &state, false) {
+        SlashAction::RevokeAgent { agent_id } => assert_eq!(agent_id, "agent-alpha"),
+        other => panic!("case-insensitive command, got {:?}", variant_name(&other)),
+    }
+}
+
+#[test]
+fn revoke_overlay_lines_mirror_the_ts_confirmation_copy() {
+    use crate::render::{revoke_overlay_lines, RevokeConfirmation};
+    let overlay = RevokeConfirmation::new(
+        "agent-alpha".to_string(),
+        "ws-one".to_string(),
+        Some("run-9".to_string()),
+        2,
+        2,
+    );
+    let rows = revoke_overlay_lines(&overlay);
+    assert_eq!(rows[0], "LOCAL AGENT REVOKE agent-alpha?");
+    assert_eq!(rows[1], "Agent: agent-alpha");
+    assert_eq!(rows[2], "Principal: workbench-local");
+    assert_eq!(rows[3], "Workspace: ws-one");
+    assert_eq!(rows[4], "Run: run-9");
+    assert_eq!(rows[5], "Known local sessions: 2 in 2 workspace(s).");
+    assert_eq!(rows[6], "");
+    assert_eq!(
+        rows[7],
+        "This local Workbench will stop its sessions for the agent, drop every local grant,"
+    );
+    assert_eq!(
+        rows[8],
+        "refuse new grants and new runs for it, and append signed agent_revoke evidence."
+    );
+    assert_eq!(
+        rows[9],
+        "This does not revoke the agent on any other node. Fleet-wide revoke is unavailable"
+    );
+    assert_eq!(
+        rows[10],
+        "because NOMO has no node inventory or acknowledgement barrier."
+    );
+    assert_eq!(rows[rows.len() - 1], "y confirm · n reject · Esc cancel");
+}
+
+#[test]
+fn revoke_overlay_absent_run_reads_none_like_ts() {
+    use crate::render::{revoke_overlay_lines, RevokeConfirmation};
+    let overlay = RevokeConfirmation::new(
+        "agent-alpha".to_string(),
+        "ws-one".to_string(),
+        None,
+        1,
+        1,
+    );
+    let rows = revoke_overlay_lines(&overlay);
+    // TS latest.runId ?? "none" exactly: the wire-absent run reads the
+    // same word the TS surface prints.
+    assert_eq!(rows[4], "Run: none");
+    assert_eq!(rows[5], "Known local sessions: 1 in 1 workspace(s).");
+}
+
+#[test]
+fn revoke_overlay_in_flight_latches_the_footer() {
+    use crate::render::{revoke_overlay_lines, RevokeConfirmation};
+    let mut overlay = RevokeConfirmation::new(
+        "agent-alpha".to_string(),
+        "ws-one".to_string(),
+        None,
+        1,
+        1,
+    );
+    overlay.in_flight = true;
+    let rows = revoke_overlay_lines(&overlay);
+    assert_eq!(
+        rows[rows.len() - 1],
+        "revocation in flight, waiting for the server"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("y confirm")),
+        "no live decision keys while the verdict is in flight"
+    );
+}
+
+#[test]
+fn agent_revoke_intent_wire_shape_is_exact() {
+    use crate::protocol::agent_revoke_intent;
+    let line = agent_revoke_intent("agent-alpha", "cli-1000000-1").expect("valid shape");
+    let value: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["intent"]["type"], "agent.revoke");
+    assert_eq!(value["intent"]["agentId"], "agent-alpha");
+    assert_eq!(value["intent"]["idempotencyKey"], "cli-1000000-1");
+    // Empty or oversized agent ids never cross: the wire bounds are
+    // enforced client-side exactly like the other intents.
+    assert!(agent_revoke_intent("", "cli-1000000-1").is_none());
+    assert!(agent_revoke_intent("   ", "cli-1000000-1").is_none());
+    assert!(agent_revoke_intent(&"a".repeat(241), "cli-1000000-1").is_none());
+    assert!(agent_revoke_intent("agent-alpha", "not a valid key!!").is_none());
+}
+
+#[test]
+fn discover_catalog_carries_revoke_agent() {
+    use crate::slash::COMMAND_ROWS;
+    assert!(
+        COMMAND_ROWS.iter().any(|(id, _)| *id == "/revoke-agent"),
+        "the /revoke-agent row rides the discover catalog"
+    );
+}
