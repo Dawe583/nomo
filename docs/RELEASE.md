@@ -106,9 +106,13 @@ Wave 5 source status, pending integrated verification:
    is configured. Never put tokens in a manifest, shell transcript, log, test,
    or release document. GitHub Packages uses the repository `GITHUB_TOKEN` in
    its manually dispatched workflow; that workflow has not been run.
-2. **Hosted npmjs publish workflow retired.** The separate GitHub Packages
+2. **Hosted publish workflow retired.** The separate GitHub Packages
    workflow publishes only when manually dispatched from `main`; tags and
    GitHub Releases do not trigger it. The owner must dispatch it to publish.
+   The publishing identity is `@dawe583/nomo`, matching the repository owner:
+   the internal workspace package stays `@nomo/cli`, the npmjs `nomo` name is
+   somebody else's, and claiming any future `@nomo` scope is a separate,
+   explicit migration (decision: GitHub Packages CLI identity, 2026-11-30).
 3. **Installable CLI artifact prepared, consumer install unverified.**
    `scripts/src/package-github-cli.mjs` bundles the CLI as `@dawe583/nomo` with
    its runtime dependencies, license and required runtime assets. A local
