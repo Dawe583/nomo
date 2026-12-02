@@ -10353,3 +10353,17 @@ Two bounded completion waves finished the migration's remaining repair-class wor
 ## 2026-12-02, continuation pass: crate hygiene, desktop closeouts, documentation
 
 Beyond the migration completion: the rust client is now clippy-clean (zero warnings; dead code, redundant guards and manual indexing removed with honest-preserving merges). The desktop crate sheds its dead-code warnings via precise cfg(any(windows, test)) gating that keeps the cross-platform credential naming rule testable everywhere. The runtime_exit_smoke integration test, failing since its introduction, now passes end to end after a real defect was found and fixed: runtime.mjs resolved its dev control-plane backend relative to a location the copied layout never satisfies, so every dev-mode desktop boot died in the setup hook. Documentation catches up with reality: the session handoff records the migration completion state and the multi-agent shared-tree coordination rules, the operator manual documents the rust frontend, and the wire protocol gains its orientation document. Hazard recorded in the graph: the pi agent's in-flight workbench surgery deleted Workbench.subscribe (the wire server's reactivity spine) in the dirty shared tree, HEAD is green; when pi lands, the transport server will need a reactivity adaptation pass.
+
+## 2026-12-02 continuation: verification gates repair (omp session)
+
+Repaired the long-red repository gates one by one after the r18-r32 migration waves. Evidence per fix lives in the commit messages:
+
+- doc-truth decision pin updated to the 2026-11-30 GitHub Packages CLI identity section (9/9).
+- release evidence matrix: P04.01 leaves the unwitnessed list (inventory done with quoted source evidence), P04.02-P04.05 gate cells rewritten to lead with the honest Open status (8/8).
+- handbook covers /role in both editions (missing since before HEAD) plus /image preemptively for the concurrent workbench surgery (14/14).
+- release runbook names the publishing identity @dawe583/nomo (29/29).
+- em/en dash purge: 764 violations across docs, the rust crate, the wire protocol and PTY drivers; the gate now lists only the two files owned by concurrent surgery (cargo 209/209, fmt clean).
+- Rust help spike retired with its parity gate and both spike PTY verifiers: the experiment was answered when the production client grew out of it, and byte parity with the TypeScript renderer was never an adoption invariant. Decision recorded in the protocol boundary document.
+- ui-layout browser gate runs end to end on this machine for the first time (30/30 in 154s) after fixing the playwright headless-shell lookup path in cdp.mjs.
+
+Not fixable from this side: the harness/module-inventory/env-var failures are caused by the concurrent workbench surgery deleting Workbench methods mid-flight (recordHarnessReward, subscribe, ledgerStatus). They heal when that work lands. Ledger 144/144, proxy 111/111, sdk 20/20 confirmed green. graph-check 0/0/0.
