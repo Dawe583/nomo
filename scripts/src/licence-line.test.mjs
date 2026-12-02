@@ -51,6 +51,13 @@ const ROOT = "packages";
 const LICENCE_LINE = new Map([
   ["apps", { status: "container", why: "each child is classified on its own line below" }],
   [
+    ".pi",
+    {
+      status: "open",
+      why: "pi harness project-local subagent definitions; no product or paid code",
+    },
+  ],
+  [
     "apps/apple",
     {
       status: "open",
@@ -60,13 +67,6 @@ const LICENCE_LINE = new Map([
   [
     "apps/control-plane",
     { status: "closed", why: "the hosted control plane, paid and closed" },
-  ],
-  [
-    "apps/desktop",
-    {
-      status: "open",
-      why: "the Tauri client, whose manifest already declares Apache 2.0",
-    },
   ],
   [
     "apps/tui-preview",

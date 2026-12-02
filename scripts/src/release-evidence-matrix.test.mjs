@@ -375,7 +375,6 @@ test("every suite count the matrix states is the count the tree has, once", asyn
   const expected = new Map([
     ["NOMOTests", countSwiftTestCases("apps/apple/NOMOTests")],
     ["NOMOUITests", countSwiftTestCases("apps/apple/NOMOUITests")],
-    ["desktop rust crate", countRustTestCases("apps/desktop/src-tauri/src")],
     ...(await conformanceScenarioCounts()),
   ]);
   const { prose, lineOf } = collapseWrapping(matrix);
