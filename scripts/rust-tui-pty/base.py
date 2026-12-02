@@ -459,6 +459,9 @@ const appendEventProbe = (app) => {
       const rows = views.map((view) => ({
         id: view.id, status: view.status, workspace: view.workspace,
         answers: view.events.filter((e) => e.type === 'message.completed' && e.kind === 'assistant').map((e) => String(e.text)),
+        prompts: view.events.filter((e) => e.kind === 'user').map((e) => String(e.text)),
+        fresh_prompts: view.events.filter((e) => e.kind === 'user' && !(e.payload && e.payload.importedFrom)).map((e) => String(e.text)),
+        tail: view.events.slice(-6).map((e) => ({ kind: e.kind, text: String(e.text).slice(0, 240), type: e.type === undefined ? null : e.type })),
       }));
       // Ledger truth as the workbench itself verifies it: the exact input
       // the transport server aggregates into wire chains.

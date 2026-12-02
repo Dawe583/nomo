@@ -76,6 +76,7 @@ const RUST_PALETTE = [
   ["resume", "Resume a conversation by number or id"],
   ["open", "Open a conversation by number or id"],
   ["branch", "Branch the conversation at a transcript seq"],
+  ["retry", "Retry the last message in a new branch"],
   ["edit", "Edit the selected document"],
   ["filter", "Filter list rows (bare clears)"],
   ["verify", "Open the ledger verification surface"],

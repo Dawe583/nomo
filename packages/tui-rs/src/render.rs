@@ -2124,6 +2124,65 @@ pub fn overlay_compact_panel(
     );
 }
 
+/// Content rows for the retry confirmation overlay: the TS copy verbatim,
+/// title and lines exactly as workspace.ts composes them, the footer the
+/// undo overlay's key grammar (y confirms, n or Esc cancels). Pure for
+/// testing.
+pub fn retry_confirm_lines() -> Vec<String> {
+    vec![
+        "RETRY IN A NEW BRANCH?".to_string(),
+        String::new(),
+        "The model will respond to the previous prompt again.".to_string(),
+        "Current documents are copied. New tool calls go through NOMO again.".to_string(),
+        "Historical tools are not replayed.".to_string(),
+        String::new(),
+        "y confirm · n or Esc cancel".to_string(),
+    ]
+}
+
+/// The retry confirmation overlay: same chrome as the compact confirmation.
+pub fn overlay_retry_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    symbols: &Symbols,
+) {
+    if columns < 30 || rows_count < 10 {
+        return;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let border = format!("+{}+", "-".repeat(inner_width));
+    let mut panel_lines: Vec<String> = vec![border.clone()];
+    for row in retry_confirm_lines() {
+        if row.is_empty() {
+            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
+        } else {
+            for piece in wrap_cells(&row, content_width, symbols) {
+                panel_lines.push(format!(
+                    "|{}|",
+                    pad(&format!(" {}", piece), inner_width, symbols)
+                ));
+            }
+        }
+    }
+    panel_lines.push(border);
+    let panel_width = inner_width + 2;
+    let left_pad = (columns - panel_width) / 2;
+    let total_rows = panel_lines.len();
+    let top = rows_count.saturating_sub(total_rows) / 2;
+    splice_panel(
+        frame,
+        columns,
+        panel_lines,
+        panel_width,
+        left_pad,
+        top,
+        symbols,
+    );
+}
+
+
 /// Content rows for the compaction result overlay: the TS detail panel's
 /// shape, counts, bounded retained ids, summary. Pure for testing.
 pub fn compact_result_lines(result: &crate::protocol::WireCompactResult) -> Vec<String> {

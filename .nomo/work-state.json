@@ -8932,6 +8932,23 @@
         "verify worktree python3 scripts/rust-tui-pty/r37_verify.py: 23/23 PASS lines incl. M/C/Y/J panel opens, project-selected session create carrying the wire project, q exit 0",
         "no protocol version bump: project/agent are additive optional fields, absent means no selection, wire tolerance of unknown fields is the forward-compat rule"
       ]
+    },
+    {
+      "id": "r38-retry-mutation-surface",
+      "title": "/retry mutation surface: branch at target seq then the TS retry confirmation, two keys per gesture, no wire changes",
+      "status": "done",
+      "owner": "RetryWave",
+      "dependsOn": [
+        "r37-small-read-surfaces"
+      ],
+      "acceptance": "/retry [SEQ] in the Rust client mirroring the TS workspace.ts handler exactly: bare resolves the last user-kind transcript event client-side, explicit seq rides the wire unvalidated, no user event means the verbatim 'Select a message to branch from.', a running/queued session means the verbatim 'Wait for cancellation to finish.'; the branch key is minted at gesture start, the confirmation-send key is a separate fresh key minted when the RETRY IN A NEW BRANCH overlay appears (two keys per gesture, never one, key freshness pinned in tests); y sends the exact TS prompt 'Respond to the preceding user message. Inspect existing documents before making changes.' to the child session, n or Esc declines and the branch stays; PTY driver r38_verify.py asserts the fixed prompt lands on the child session id as a fresh submission distinct from branch transcript copies",
+      "evidence": [
+        "verify worktree cargo test --offline: 268 passed, 0 failed (5 new r38 tests: slash parse bare/numeric/garbage/zero/negative, fixed prompt text verbatim, retry_send_key freshness invariant over 64 mints, overlay TS copy verbatim, overlay panel paint)",
+        "verify worktree node --test packages/workbench/src/tui-transport-server.test.ts: 83 pass, 0 fail, untouched (no server changes this wave)",
+        "verify worktree pnpm exec tsc -p packages/workbench/tsconfig.json: exit 0",
+        "verify worktree cargo build: exit 0",
+        "verify worktree python3 scripts/rust-tui-pty/r38_verify.py: 19/19 PASS, production chain PTY; the retry overlay appears with the verbatim TS title and lines, the fixed prompt lands in the fixture probe as a fresh prompt on the child session id and never on the parent, the child answers, a plain operator prompt after the retry lands on the child proving the auto-select, the second /retry declined with Esc submits nothing further, q exits 0, alternate screen restored"
+      ]
     }
   ]
 }

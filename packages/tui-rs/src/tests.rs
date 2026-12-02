@@ -5265,6 +5265,91 @@ fn slash_rename_takes_free_text_verbatim() {
 }
 
 #[test]
+fn slash_retry_parses_bare_numeric_and_garbage() {
+    let state = ClientState::default();
+    match crate::slash::interpret("/retry", &state, false) {
+        crate::slash::SlashAction::RetrySession { seq: None } => {}
+        other => panic!("bare retry parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    match crate::slash::interpret("/retry 12", &state, false) {
+        crate::slash::SlashAction::RetrySession { seq: Some(12) } => {}
+        other => panic!("numeric retry parses, got {:?}", std::mem::discriminant(&other)),
+    }
+    // Garbage and zero are honest parse notices, never a silent bare retry:
+    // a bare retry would target the wrong seq entirely.
+    for bad in ["/retry junk", "/retry 0", "/retry -4"] {
+        match crate::slash::interpret(bad, &state, false) {
+            crate::slash::SlashAction::Notice(message) => {
+                assert_eq!(message, "/retry SEQ, the seq must be a positive integer");
+            }
+            other => panic!(
+                "{bad} is a notice, got {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
+    }
+}
+
+#[test]
+fn retry_prompt_text_is_the_ts_copy_verbatim() {
+    assert_eq!(
+        crate::protocol::RETRY_PROMPT_TEXT,
+        "Respond to the preceding user message. Inspect existing documents before making changes."
+    );
+}
+
+#[test]
+fn retry_send_key_is_fresh_and_distinct_from_the_branch_key() {
+    // The two-key invariant, TS exactly: branchIntent.key at gesture start,
+    // a separate randomUUID before the confirmation shows, never one key.
+    let branch_key = next_idempotency_key();
+    for _ in 0..64 {
+        let send_key = crate::protocol::retry_send_key(&branch_key);
+        assert_ne!(send_key, branch_key, "the send key is never the branch key");
+        assert!(
+            valid_idempotency_key(&send_key),
+            "the send key validates on the wire: {send_key}"
+        );
+    }
+}
+
+#[test]
+fn retry_confirm_lines_carry_the_ts_copy_verbatim() {
+    let rows = crate::render::retry_confirm_lines();
+    assert_eq!(rows[0], "RETRY IN A NEW BRANCH?");
+    assert!(rows
+        .iter()
+        .any(|row| row == "The model will respond to the previous prompt again."));
+    assert!(rows
+        .iter()
+        .any(|row| row == "Current documents are copied. New tool calls go through NOMO again."));
+    assert!(rows
+        .iter()
+        .any(|row| row == "Historical tools are not replayed."));
+    assert!(rows
+        .iter()
+        .any(|row| row == "y confirm · n or Esc cancel"));
+}
+
+#[test]
+fn retry_overlay_panel_paints_the_ts_copy() {
+    let blank: Vec<String> = vec![" ".repeat(100); 30];
+    let mut rich: Vec<crate::render::FrameRow> = blank
+        .iter()
+        .cloned()
+        .map(crate::render::FrameRow::plain)
+        .collect();
+    crate::render::overlay_retry_panel(&mut rich, 100, 30, &UNICODE_SYMBOLS);
+    let painted: String = rich
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(painted.contains("RETRY IN A NEW BRANCH?"), "{painted}");
+    assert!(painted.contains("Historical tools are not replayed."), "{painted}");
+}
+
+#[test]
 fn compact_confirm_lines_carry_the_ts_copy_verbatim() {
     let rows = compact_confirm_lines("my session");
     assert!(rows[0].contains("COMPACT CONTEXT my session?"));

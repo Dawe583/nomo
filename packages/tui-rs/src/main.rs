@@ -125,6 +125,10 @@
 //!   /compact      compact the active session's context: confirmation with
 //!                 the drift-checked tail seq, y applies, anything else
 //!                 cancels
+//!   /retry [SEQ]  branch at the target seq (bare: the newest user event)
+//!                 then confirm the retry prompt against the child: y
+//!                 sends the fixed TS prompt with a fresh key, n or Esc
+//!                 declines and the branch stays, the TS outcome exactly
 //!   /model        open the model picker; /model exact-id sets directly
 //!   /exit /quit   quit
 //! Unknown /xxx commands render an honest notice and are never sent to the
@@ -206,7 +210,7 @@ use render::{
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_session_panel, overlay_settings_edit,
-    overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    overlay_retry_panel, overlay_undo_panel, status_glyph, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
     FrameOptions, PalettePanel, SessionPicker, UndoConfirmation,
 };
 use slash::SlashAction;
@@ -333,6 +337,15 @@ struct CompactState {
     confirmed_tail_seq: u64,
     label: String,
     in_flight: bool,
+}
+
+/// The retry confirmation overlay's lifecycle: the child session it
+/// confirms against and the send key minted when the overlay appeared.
+/// The key never outlives the overlay, exactly like the TS randomUUID
+/// captured in the confirmation closure.
+struct RetryOverlayState {
+    child_session_id: String,
+    send_key: String,
 }
 
 /// What a pending session.patch was for, the acceptance notice differs
@@ -692,9 +705,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // shadowed, queuedPrompt/queuedImages are server-side TS state that
     // does not apply to the rust client's own queue.
     let mut queued_prompt: Option<String> = None;
-    // Branch flow: the key in flight, so the branched event can trigger the
-    // auto-switch mirroring TS's useSession(child).
-    let mut branch_pending: Option<String> = None;
+    // Branch flow: the key in flight plus whether the gesture is a retry,
+    // so the branched event can trigger the auto-switch mirroring TS's
+    // useSession(child) and, for retries, open the confirmation overlay.
+    let mut branch_pending: Option<(String, bool)> = None;
+    // Retry confirmation overlay: owned by the child session it confirms
+    // against, carrying the send key minted when the overlay appeared -
+    // the TS randomUUID-before-confirm exactly, never the branch key.
+    let mut retry_overlay: Option<RetryOverlayState> = None;
     // Document editing surface: the composer doubles as the editor once the
     // content arrives (TS uses an external editor subprocess; the composer
     // mirror is the honest in-TUI equivalent - it is already multi-line).
@@ -831,8 +849,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         protocol::ServerEvent::Branched(result) => {
-                            if branch_pending.is_some() {
-                                branch_pending = None;
+                            if let Some((_key, is_retry)) = branch_pending.take() {
                                 // TS parity: the operator follows the branch
                                 // automatically, the select intent fires as
                                 // soon as the child is known.
@@ -842,10 +859,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .and_then(|_| protocol_out.write_all(b"\n"))
                                         .and_then(|_| protocol_out.flush());
                                 }
-                                notice = Some(
-                                    "Branch created. Historical tools are not replayed."
-                                        .to_string(),
-                                );
+                                if is_retry {
+                                    // Two keys per gesture, never one: the
+                                    // send key is minted here, when the
+                                    // confirmation appears, distinct from
+                                    // the branch key consumed above - the
+                                    // TS randomUUID-before-confirm exactly.
+                                    retry_overlay = Some(RetryOverlayState {
+                                        child_session_id: result.child_id.clone(),
+                                        send_key: crate::protocol::retry_send_key(&_key),
+                                    });
+                                } else {
+                                    notice = Some(
+                                        "Branch created. Historical tools are not replayed."
+                                            .to_string(),
+                                    );
+                                }
                             }
                         }
                         protocol::ServerEvent::RecoveryPlanResult(result) => {
@@ -1036,8 +1065,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 if edit_pending.as_deref() == Some(key) {
                                     edit_pending = None;
                                     notice = Some(format!("edit refused: {message}"));
-                                } else if branch_pending.as_deref() == Some(key) {
+                                } else if branch_pending
+                                    .as_ref()
+                                    .is_some_and(|(pending, _)| pending == key)
+                                {
                                     branch_pending = None;
+                                    retry_overlay = None;
                                     notice = Some(format!("branch refused: {message}"));
                                 } else if let Some(_job) = recovery_pending.remove(key) {
                                     if let Some(overlay) = recovery_overlay.as_mut() {
@@ -1170,7 +1203,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || undo_overlay.is_some()
                 || settings_edit.is_some()
                 || compact_overlay.is_some()
-                || compact_result_overlay.is_some();
+                || compact_result_overlay.is_some()
+                || retry_overlay.is_some();
             if !project_panel_open && !anything_open && !project_dismissed.contains(&offer.root) {
                 project_panel_open = true;
                 redraw = true;
@@ -1217,6 +1251,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // session change invalidates the confirmed transition, so the
             // overlay can never survive into another workspace.
             undo_overlay = None;
+            // The retry overlay is owned by the child session it confirms
+            // against: a switch AWAY from that child drops it; the switch
+            // INTO the child the branch itself triggered leaves it intact.
+            if retry_overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.child_session_id != app.session_id)
+            {
+                retry_overlay = None;
+            }
             recovery_overlay = None;
             undo_accept_key = None;
             undo_preview_pending = None;
@@ -1580,6 +1623,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                 );
             }
+            if retry_overlay.is_some() {
+                overlay_retry_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &symbols,
+                );
+            }
             let strip_row = size.1.saturating_sub(1) as usize;
             terminal.draw(|frame| draw_lines(frame, &lines, color, Some(strip_row)))?;
             redraw = false;
@@ -1735,6 +1786,55 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                // The retry confirmation: y sends the fixed TS retry prompt
+                // to the child session with the overlay's own key, n or Esc
+                // cancels - the undo overlay's bindings exactly. The branch
+                // session stays either way, the honest partial outcome.
+                if retry_overlay.is_some() {
+                    enum RetryKey {
+                        Confirm,
+                        Cancel,
+                        Ignored,
+                    }
+                    let action = match key.code {
+                        KeyCode::Char('y') => RetryKey::Confirm,
+                        KeyCode::Char('n') | KeyCode::Esc => RetryKey::Cancel,
+                        _ => RetryKey::Ignored,
+                    };
+                    match action {
+                        RetryKey::Confirm => {
+                            let overlay = retry_overlay.take().expect("checked");
+                            match prompt_submit_intent(
+                                &overlay.child_session_id,
+                                crate::protocol::RETRY_PROMPT_TEXT,
+                                &overlay.send_key,
+                            ) {
+                                Some(line) => {
+                                    emit(&mut protocol_out, Some(line))?;
+                                    notice = Some(
+                                        "retry submitted to the new branch".to_string(),
+                                    );
+                                }
+                                None => {
+                                    notice = Some(
+                                        "the retry prompt would not validate, nothing sent"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                        RetryKey::Cancel => {
+                            retry_overlay = None;
+                            notice = Some(
+                                "retry declined, the branch stays".to_string(),
+                            );
+                        }
+                        RetryKey::Ignored => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+
                 // The compact confirmation: y sends the drift-checked
                 // intent exactly once, anything else cancels, the TS
                 // semantics mirrored.
@@ -4074,7 +4174,79 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     if let Err(error) = protocol_out.flush() {
                                                         return Err(error.into());
                                                     }
-                                                    branch_pending = Some(key);
+                                                    branch_pending = Some((key, false));
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "the branch intent would not validate, nothing sent"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SlashAction::RetrySession { seq } => {
+                                        // TS contract exactly (workspace.ts
+                                        // retry handler): bare resolves the
+                                        // newest user-kind transcript row
+                                        // client-side; an explicit seq rides
+                                        // the wire unvalidated, the server's
+                                        // refusal is the honest answer for a
+                                        // seq that does not exist.
+                                        let target = match seq {
+                                            Some(seq) => Some(seq),
+                                            None => app
+                                                .transcript
+                                                .iter()
+                                                .rev()
+                                                .find(|row| row.kind == "user")
+                                                .map(|row| row.seq),
+                                        };
+                                        if app.session_id.is_empty()
+                                            || !app.has_active_session()
+                                            || target.is_none()
+                                        {
+                                            // TS verbatim.
+                                            notice =
+                                                Some("Select a message to branch from.".to_string());
+                                        } else if matches!(
+                                            app.status.as_str(),
+                                            "running" | "queued"
+                                        ) {
+                                            // TS verbatim: the operator-facing
+                                            // refusal while a run is active,
+                                            // never a silent queue.
+                                            notice = Some(
+                                                "Wait for cancellation to finish.".to_string(),
+                                            );
+                                        } else if branch_pending.is_some() {
+                                            notice =
+                                                Some("a branch is already in flight".to_string());
+                                        } else {
+                                            // The first of the gesture's two
+                                            // keys, minted at gesture start:
+                                            // the TS branchIntent.key exactly.
+                                            let key = next_idempotency_key();
+                                            match crate::protocol::session_branch_intent(
+                                                &app.session_id.clone(),
+                                                target,
+                                                &key,
+                                            ) {
+                                                Some(line) => {
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(line.as_bytes())
+                                                    {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) =
+                                                        protocol_out.write_all(b"\n")
+                                                    {
+                                                        return Err(error.into());
+                                                    }
+                                                    if let Err(error) = protocol_out.flush() {
+                                                        return Err(error.into());
+                                                    }
+                                                    branch_pending = Some((key, true));
                                                 }
                                                 None => {
                                                     notice = Some(

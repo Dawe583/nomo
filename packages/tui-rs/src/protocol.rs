@@ -969,6 +969,24 @@ pub fn session_create_intent(
     Some(envelope(intent))
 }
 
+/// The retry confirmation prompt, TS verbatim: the text the operator's
+/// confirm sends to the child session, exactly the workspace.ts copy.
+pub const RETRY_PROMPT_TEXT: &str =
+    "Respond to the preceding user message. Inspect existing documents before making changes.";
+
+/// Mint the retry confirmation-send key. The retry gesture mints two keys
+/// mirroring the TS source exactly: branchIntent.key at gesture start, a
+/// SEPARATE randomUUID before the confirmation shows. This helper encodes
+/// the freshness invariant in one place: the send key is never the branch
+/// key it was minted against.
+pub fn retry_send_key(branch_key: &str) -> String {
+    let mut key = next_idempotency_key();
+    if key == branch_key {
+        key = next_idempotency_key();
+    }
+    key
+}
+
 pub fn prompt_submit_intent(
     session_id: &str,
     prompt: &str,

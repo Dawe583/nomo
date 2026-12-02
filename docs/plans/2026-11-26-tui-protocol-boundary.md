@@ -999,3 +999,81 @@ The remaining wave queue and its ordering rationale:
    agent run plus one battery covers them at half the cycle cost. Merging
    rule of thumb: waves sharing the full file set AND requiring no wire
    changes batch safely; anything touching the server stays serialized.
+
+# R42 r39/r40 batching assessment, 2026-12-02
+
+Whether r39 (diff viewer, Myers port plus the lazy documents.diff pair)
+and r40 (share export variant) should batch into one wave: no. They share
+the wave file set, so batching cannot parallelize anything - it only
+enlarges one agent run. r39 alone carries the Myers port, the new lazy
+pair and the interactive viewer; compounding it with the export-variant
+surface multiplies the failure surface of a single verification cycle.
+The r41 batching precedent applies only to waves whose surfaces are
+small and purely presentational. r39 and r40 stay separate and ordered
+r39 first: the viewer is the higher operator value and r40's preview
+discipline reuses patterns the diff viewer exercises.
+
+# R43 definitive slash-command parity inventory, 2026-12-02
+
+A full comparison of the TS command registry (69 commands) against the rust
+client after r37, classified per the R27 operator/administration boundary.
+
+## Genuine operator gaps, ordered into waves
+
+**Wire surfaces** (need server data the client cannot compute):
+- `/models` model picker - needs the wire model catalog (exists, wired in
+  r14) plus a selection intent. The TS picker is interactive; the wire
+  surface question is whether selection is client-local or server state
+  (check: model choice affects the NEXT prompt, session-level).
+- `/approve` `/deny` with explicit hold id + reason - approval.decide intent
+  exists on the wire; rust only has the a/d first-pending binding. The slash
+  forms are operator ergonomics, client-local orchestration over the
+  existing intent.
+- `/history` per-document operations listing - the r20 documents wire panel
+  carries operations already; this is a client-local projection of it.
+- `/learned` mined ledger rules - reads the verified chain only; the wire
+  ledger surface (r19) carries chains. Rule mining (mineLearnedRules) is a
+  client port or a server surface question - DECISION NEEDED: mining in
+  rust duplicates the chain semantics; a wire surface keeps one truth.
+  Leaning wire: the rules affect operator trust decisions.
+- `/harness scores` - measureBoard over verifiedScoreCases(proofs): ledger-
+  derived, same mining question as /learned. The rest of /harness is admin.
+
+**Client-local** (r41 batch additions):
+- `/find` full-text transcript search: client-local filter of session
+  events, no wire.
+- `/expand` already in r41.
+- `/keybindings` interactive binding inspector: client-local, rust bindings
+  are static compile-time so the list can be generated.
+- `/theme` client-local render settings (terminal themes are client-owned
+  per the r21 split).
+- `/pet` display decoration, client-local, low priority but trivial.
+- `/vim` `/output-style` `/terminal-setup`: TS REFUSES them with guidance;
+  rust should mirror the refusal verbatim rather than implement.
+
+## TS-only permanently (administration boundary)
+doctor, init, login, logout, connect, discover, providers, conformance,
+hooks/hook, mcp, config detail, sources, role (provider machinery), stats
+redirect (usage covers), agents administration (the /agent picker part is
+covered by the r37 sessionCreateInput catalog + /retry argument), subagent
+verify/cancel (verifySubagent is workbench mutation machinery tied to the
+spawn architecture - out of the strangler scope unless a use case appears),
+attest (R38 deferred).
+
+## Plan impact
+- /models picker wire surface: NEW WAVE needed (r42?) - the picker is the
+  most-used missing operator surface.
+- /approve /deny /history: fold into the r41 client-local batch.
+- /learned /harness-scores: mining question decision BEFORE scheduling;
+  if wire, one more small wave; if client port, r41 batch.
+
+# R43 refinement: model picker gap is narrower than first read, 2026-12-02
+
+The rust client already HAS the model picker (render::ModelPicker,
+main.rs ~2780) covering the default-for-next-sessions choice client-locally
+over the r14 wire catalog. What is missing is only the TS session-scoped
+override: workbench.selectSessionModel (session-scoped temporary model,
+refuses while the session is running/queued/recovery-blocked). That makes
+the model wave small: one session.model.select intent with the settle
+discipline, honest refusals mirroring the TS verbatim errors, plus the
+picker gaining session scope when opened inside an active session.

@@ -83,6 +83,11 @@ pub enum SlashAction {
     OpenSession { target: String },
     /// /branch [SEQ], deep-copy branch with documents snapshotted.
     BranchSession { seq: Option<u64> },
+    /// /retry [SEQ], branch at the target seq then offer the TS retry
+    /// confirmation: a fresh prompt submission against the child session.
+    /// Bare resolves the last user-kind transcript row client-side; an
+    /// explicit seq rides the wire unvalidated exactly like TS.
+    RetrySession { seq: Option<u64> },
     /// /edit - opens the selected document in the editing surface (the
     /// documents-panel selection, mirroring TS editTarget).
     EditDocument,
@@ -257,6 +262,19 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 },
             }
         }
+        "retry" => {
+            let arg = text.split_whitespace().nth(1);
+            match arg {
+                None => SlashAction::RetrySession { seq: None },
+                Some(token) => match token.parse::<u64>() {
+                    Ok(seq) if seq > 0 => SlashAction::RetrySession { seq: Some(seq) },
+                    _ => SlashAction::Notice(
+                        "/retry SEQ, the seq must be a positive integer".to_string(),
+                    ),
+                },
+            }
+        }
+
         "edit" => SlashAction::EditDocument,
         "filter" => {
             let arg = text
