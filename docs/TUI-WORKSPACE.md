@@ -31,6 +31,38 @@ pnpm. Interaktivní rozhraní běží přímo v Node.js, bez Bun nebo FFI re-exe
 Není to `tui:preview`: tento příkaz používá skutečný lokální Workbench,
 šifrované uložiště, skutečný model a skutečné dokumentové operace.
 
+## Rust frontend (experimentální, feature-complete)
+
+Výchozí frontend zůstává TypeScript; přepnutí výchozího frontendu na Rust je
+lidské produktové rozhodnutí (rozhodovací záznam R32 v
+`docs/plans/2026-11-26-tui-protocol-boundary.md`). Rust klient se spustí:
+
+```sh
+nomo tui --frontend rust
+```
+
+Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
+Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
+v `packages/workbench/src/tui-transport-server.ts`. Feature parity je
+dokončená pro všechny operátorské povrchy vln r18-r32 včetně mutací:
+transcript, composer, slash příkazy, schvalování, modely, usage, ledger,
+dokumenty s diff náhledy a undo, nastavení se zápisem, recovery, fronta
+promptů (Ctrl+Q/Ctrl+Enter zařadí, Alt+Up/Shift+Up obnoví do composeru),
+vyhledávání, /filter. Klíče se liší jen tam, kde TS vazba koliduje:
+`D` dokumenty (malé `d` zamítá schválení), `S` nastavení (malé `s` stopne
+běh). Vědomě chybí: clipboard copy (výběr myší zůstává nativní),
+administrace providerů (zůstává CLI: `nomo provider ...`), přejmenování
+konverzace (žádný takový povrch neexistuje ani v TS TUI).
+
+Chování při pádu serveru je poctivé ukončení: transport server je stdio
+vrstva nad workbenchem v jednom procesu, jeho smrt znamená smrt stavu
+konverzace, takže klient obnoví terminál, vypíše poctivý stderr řádek a
+skončí rc 0. Přerušené práce se neztrácejí: recovery žurnál je trvanlivý
+a další spuštění je nabídne poctivě.
+
+Ověření parity: `bash scripts/rust-tui-pty/final_battery.sh` projede všech
+15 PTY driverů vln plus transport a cargo gates v jednom sweepu.
+
 Výchozí provider je NVIDIA NIM, model `z-ai/glm-5.3-flash`, endpoint
 `https://integrate.api.nvidia.com/v1`. Klíč se čte pouze z proměnné
 `NVIDIA_API_KEY`; nikdy se nezadává do příkazové historie ani do repozitáře.
