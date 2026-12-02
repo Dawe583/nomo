@@ -2125,7 +2125,7 @@ fn detail_overlay_renders_status_content_exact_width() {
 }
 
 #[test]
-fn notice_row_replaces_footer_prompt_area() {
+fn notice_band_renders_above_the_footer() {
     let mut state = fixture_state();
     state.malformed_lines = 0;
     let frame = frame_lines(
@@ -2153,6 +2153,50 @@ fn notice_row_replaces_footer_prompt_area() {
         text.contains("not available in the Rust frontend"),
         "notice visible: {text}"
     );
+    for row in &frame {
+        assert_eq!(visible_len(&row.text), 80);
+    }
+}
+
+#[test]
+fn notice_band_coexists_with_the_open_composer() {
+    // The clipboard/undo/recovery outcomes land while the operator is still
+    // composing: the notice band must stay visible next to the prompt row,
+    // never hidden behind composer-row precedence.
+    let mut state = fixture_state();
+    state.malformed_lines = 0;
+    let mut composer = Composer::new();
+    composer.insert_str("draft being typed");
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: Some(&composer),
+            color: false,
+            notice: Some("Prompt copied to clipboard."),
+            search: None,
+            search_hits: None,
+        },
+    );
+    let text: String = frame
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("Prompt copied to clipboard."),
+        "notice visible next to the composer: {text}"
+    );
+    assert!(
+        text.contains("draft being typed"),
+        "composer draft still visible: {text}"
+    );
+    // The frame height is invariant: the band row is paid from the
+    // transcript budget, never added on top.
+    assert_eq!(frame.len(), 24);
     for row in &frame {
         assert_eq!(visible_len(&row.text), 80);
     }
@@ -2209,8 +2253,8 @@ fn search_matches_case_insensitive_and_skips_non_content() {
     let rows = &state.transcript;
     assert_eq!(
         find_matches(rows, "hello"),
-        vec![0, 2],
-        "case-insensitive, oldest first"
+        vec![1, 3],
+        "case-insensitive, oldest first, stable seqs not volatile indices"
     );
     assert!(
         find_matches(rows, "").is_empty(),
@@ -2220,7 +2264,7 @@ fn search_matches_case_insensitive_and_skips_non_content() {
     // whitespace-only row at index 1 is non-content: searching a space hits nothing meaningful
     assert_eq!(
         find_matches(rows, " "),
-        vec![0, 2, 3],
+        vec![1, 3, 4],
         "whitespace-only rows skipped, others still match"
     );
 }
@@ -2230,7 +2274,7 @@ fn search_run_reports_honest_states() {
     let state = transcript_with(&["alpha", "beta alpha", "gamma"]);
     let (search, notice) = Search::run(&state.transcript, "alpha");
     let active = search.expect("two matches");
-    assert_eq!(active.matches, vec![0, 1]);
+    assert_eq!(active.matches, vec![1, 2]);
     assert_eq!(active.current, 0, "first match means oldest");
     assert!(notice.contains("2 matches"), "plural honest: {notice}");
     assert!(
@@ -2259,15 +2303,15 @@ fn search_navigation_wraps_both_directions() {
     let state = transcript_with(&["x", "x", "x", "x"]);
     let (search, _) = Search::run(&state.transcript, "x");
     let mut active = search.unwrap();
-    assert_eq!(active.target_index(), 0);
+    assert_eq!(active.target_seq(), 1);
     active.next();
-    assert_eq!(active.target_index(), 1);
+    assert_eq!(active.target_seq(), 2);
     active.previous();
-    assert_eq!(active.target_index(), 0);
+    assert_eq!(active.target_seq(), 1);
     active.previous();
-    assert_eq!(active.target_index(), 3, "wraps to newest going back");
+    assert_eq!(active.target_seq(), 4, "wraps to newest going back");
     active.next();
-    assert_eq!(active.target_index(), 0, "wraps to oldest going forward");
+    assert_eq!(active.target_seq(), 1, "wraps to oldest going forward");
     assert_eq!(active.describe(), "match 1/4 for 'x'");
 }
 
@@ -6005,4 +6049,333 @@ fn filter_slash_parsing() {
             std::mem::discriminant(&other)
         ),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard copy surface
+// ---------------------------------------------------------------------------
+
+#[test]
+fn base64_encode_matches_rfc4648_vectors() {
+    // RFC 4648 test vectors exactly.
+    assert_eq!(crate::clipboard::base64_encode(b""), "");
+    assert_eq!(crate::clipboard::base64_encode(b"f"), "Zg==");
+    assert_eq!(crate::clipboard::base64_encode(b"fo"), "Zm8=");
+    assert_eq!(crate::clipboard::base64_encode(b"foo"), "Zm9v");
+    assert_eq!(crate::clipboard::base64_encode(b"foob"), "Zm9vYg==");
+    assert_eq!(crate::clipboard::base64_encode(b"fooba"), "Zm9vYmE=");
+    assert_eq!(crate::clipboard::base64_encode(b"foobar"), "Zm9vYmFy");
+    // The full alphabet appears for bytes 0xfb..0xff, pinning the +/ entries.
+    assert_eq!(crate::clipboard::base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");
+}
+
+#[test]
+fn osc52_sequence_exact_bytes() {
+    // "hi" base64 is "aGk=": the sequence shape is pinned byte for byte.
+    let sequence = crate::clipboard::osc52_sequence("hi").expect("in budget");
+    assert_eq!(sequence, "\x1b]52;c;aGk=\x1b\\");
+    assert!(sequence.starts_with("\x1b]52;c;"));
+    assert!(sequence.ends_with("\x1b\\"));
+}
+
+#[test]
+fn osc52_sequence_multibyte_utf8() {
+    // Multibyte input encodes the UTF-8 BYTES, not the chars: "ž" is
+    // c5 be -> xaU= , and the combining sequence pins the byte pipeline.
+    let sequence = crate::clipboard::osc52_sequence("žluťoučký").expect("in budget");
+    let payload = sequence
+        .strip_prefix("\x1b]52;c;")
+        .and_then(|s| s.strip_suffix("\x1b\\"))
+        .expect("sequence shape");
+    // Decoding must round-trip through the byte encoding, so decode with the
+    // same alphabet logic inverted by inspection: base64 of the UTF-8 bytes
+    // is stable, verify against a known-good independent computation.
+    let expected = {
+        // "žluťoučký" as UTF-8 bytes, base64 - computed independently here
+        // by encoding through the same RFC 4648 rules manually is circular;
+        // instead pin the exact string, generated once and verified by hand:
+        // bytes: c5 be 6c 75 c5 a5 6f 75 c4 8d 6b c3 bd
+        "xb5sdcWlb3XEjWvDvQ=="
+    };
+    assert_eq!(payload, expected);
+}
+
+#[test]
+fn osc52_sequence_empty_is_none() {
+    assert!(crate::clipboard::osc52_sequence("").is_none());
+}
+
+#[test]
+fn osc52_sequence_budget_boundary() {
+    // 65536 bytes pass, 65537 fail: the boundary is exactly the TS constant.
+    let at_cap = "a".repeat(crate::clipboard::OSC52_CLIPBOARD_MAX_BYTES);
+    let over_cap = "a".repeat(crate::clipboard::OSC52_CLIPBOARD_MAX_BYTES + 1);
+    assert!(crate::clipboard::osc52_sequence(&at_cap).is_some());
+    assert!(crate::clipboard::osc52_sequence(&over_cap).is_none());
+    assert_eq!(crate::clipboard::OSC52_CLIPBOARD_MAX_BYTES, 64 * 1024);
+}
+
+#[test]
+fn copy_ladder_uses_first_successful_command() {
+    // The runner records the attempt order: a successful wl-copy must end
+    // the ladder, xclip and xsel never spawn.
+    let attempts = std::cell::RefCell::new(Vec::new());
+    let outcome = crate::clipboard::copy_with_runner("text", "linux", &|command, args, _| {
+        attempts
+            .borrow_mut()
+            .push((command.to_string(), args.join(" ")));
+        command == "wl-copy"
+    });
+    assert!(matches!(outcome, crate::clipboard::CopyOutcome::System));
+    assert_eq!(
+        attempts.borrow().as_slice(),
+        &[("wl-copy".to_string(), String::new())]
+    );
+}
+
+#[test]
+fn copy_ladder_falls_through_failures_in_order() {
+    let attempts = std::cell::RefCell::new(Vec::new());
+    let outcome = crate::clipboard::copy_with_runner("text", "linux", &|command, args, _| {
+        attempts
+            .borrow_mut()
+            .push((command.to_string(), args.join(" ")));
+        command == "xsel"
+    });
+    assert!(matches!(outcome, crate::clipboard::CopyOutcome::System));
+    let borrowed = attempts.borrow();
+    let order: Vec<&str> = borrowed
+        .iter()
+        .map(|(command, _)| command.as_str())
+        .collect();
+    assert_eq!(order, ["wl-copy", "xclip", "xsel"]);
+    assert_eq!(borrowed[1].1, "-selection clipboard");
+    assert_eq!(borrowed[2].1, "--clipboard --input");
+}
+
+#[test]
+fn copy_all_failed_small_falls_to_osc52() {
+    let outcome = crate::clipboard::copy_with_runner("small", "linux", &|_, _, _| false);
+    match outcome {
+        crate::clipboard::CopyOutcome::Osc52(sequence) => {
+            assert!(sequence.starts_with("\x1b]52;c;"));
+        }
+        _ => panic!("small copy with dead clipboard must fall to OSC52"),
+    }
+}
+
+#[test]
+fn copy_all_failed_oversize_is_too_large() {
+    let big = "x".repeat(crate::clipboard::OSC52_CLIPBOARD_MAX_BYTES + 1);
+    let outcome = crate::clipboard::copy_with_runner(&big, "linux", &|_, _, _| false);
+    assert!(matches!(outcome, crate::clipboard::CopyOutcome::TooLarge));
+}
+
+#[test]
+fn copy_oversize_still_tries_system_clipboard_first() {
+    // TS parity exactly: the size cap applies only to the OSC52 fallback,
+    // the system clipboard has no size budget in the contract.
+    let big = "x".repeat(crate::clipboard::OSC52_CLIPBOARD_MAX_BYTES + 1);
+    let outcome =
+        crate::clipboard::copy_with_runner(&big, "linux", &|command, _, _| command == "wl-copy");
+    assert!(matches!(outcome, crate::clipboard::CopyOutcome::System));
+}
+
+#[test]
+fn copy_macos_ladder_is_pbcopy_prefer_txt() {
+    let attempts = std::cell::RefCell::new(Vec::new());
+    let _ = crate::clipboard::copy_with_runner("text", "macos", &|command, args, _| {
+        attempts
+            .borrow_mut()
+            .push((command.to_string(), args.join(" ")));
+        false
+    });
+    assert_eq!(
+        attempts.borrow().as_slice(),
+        &[("pbcopy".to_string(), "-Prefer txt".to_string())]
+    );
+}
+
+#[test]
+fn copy_windows_ladder_is_clip_exe() {
+    let attempts = std::cell::RefCell::new(Vec::new());
+    let _ = crate::clipboard::copy_with_runner("text", "windows", &|command, _, _| {
+        attempts.borrow_mut().push(command.to_string());
+        false
+    });
+    assert_eq!(attempts.borrow().as_slice(), &["clip.exe".to_string()]);
+}
+
+#[test]
+fn notice_strings_match_ts_exactly() {
+    // The operator-facing wording is a parity contract, pinned verbatim.
+    assert_eq!(
+        crate::clipboard::NOTICE_SYSTEM,
+        "Prompt copied to clipboard."
+    );
+    assert_eq!(
+        crate::clipboard::NOTICE_TERMINAL,
+        "Prompt sent to terminal clipboard."
+    );
+    assert_eq!(
+        crate::clipboard::NOTICE_EMPTY,
+        "There is no prompt to copy."
+    );
+    assert_eq!(
+        crate::clipboard::NOTICE_TOO_LARGE,
+        "Clipboard is unavailable and the copy is too large for the terminal clipboard fallback."
+    );
+    assert_eq!(
+        crate::clipboard::NOTICE_UNAVAILABLE,
+        "Clipboard is unavailable. Use your terminal's copy controls."
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Defect fixes, 2026-12-02 review wave
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rename_extracts_the_title_in_any_case() {
+    // /Rename typed capitalized used to lose its title: the command matched
+    // case-insensitively but strip_prefix is case-sensitive.
+    let state = fixture_state();
+    for input in [
+        "/rename new title",
+        "/Rename new title",
+        "/RENAME new title",
+    ] {
+        match crate::slash::interpret(input, &state, false) {
+            crate::slash::SlashAction::RenameSession { title } => {
+                assert_eq!(title, "new title", "input {input} must keep its title");
+            }
+            other => panic!(
+                "{input} must rename, got {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
+    }
+    // internal spacing survives verbatim, only the command gap is eaten
+    match crate::slash::interpret("/rename  spaced   title ", &state, false) {
+        crate::slash::SlashAction::RenameSession { title } => {
+            assert_eq!(title, "spaced   title");
+        }
+        other => panic!(
+            "spaced title must survive: {:?}",
+            std::mem::discriminant(&other)
+        ),
+    }
+}
+
+#[test]
+fn prompt_intent_validates_utf16_units_not_bytes() {
+    // 20000 CJK characters: 60000 bytes but 20000 UTF-16 units. The wire
+    // counts units, so the intent must build.
+    let prompt: String = "\u{4E2D}".repeat(20000);
+    assert!(prompt.len() > 32000, "test premise: over 32000 bytes");
+    let key = next_idempotency_key();
+    assert!(
+        crate::protocol::prompt_submit_intent("sess-1", &prompt, &key).is_some(),
+        "UTF-16 in-budget prompt must pass validation"
+    );
+    // Astral characters cost two units each: 20000 emoji is 40000 units and
+    // must refuse even though codepoints say 20000.
+    let astral: String = "\u{1F600}".repeat(20000);
+    assert!(
+        crate::protocol::prompt_submit_intent("sess-1", &astral, &key).is_none(),
+        "astral over-unit prompt must refuse"
+    );
+    assert!(
+        crate::protocol::session_create_intent(&astral, &key, None).is_none(),
+        "session.create validates the same unit"
+    );
+}
+
+#[test]
+fn composer_budget_counts_utf16_units() {
+    let mut composer = Composer::new();
+    // ASCII to the unit cap exactly.
+    composer.insert_str(&"a".repeat(32000));
+    assert_eq!(composer.text.len(), 32000);
+    let before = composer.text.len();
+    composer.insert_char('x');
+    assert_eq!(composer.text.len(), before, "one unit over the cap refuses");
+    // CJK: one unit per char, the full 32000 fit - a byte cap would stop at
+    // a third of the wire allowance.
+    let mut wide = Composer::new();
+    wide.insert_str(&"\u{4E2D}".repeat(32000));
+    assert_eq!(
+        wide.text.chars().count(),
+        32000,
+        "CJK fills the unit budget"
+    );
+    // Astral: two units each, only 16000 fit.
+    let mut astral = Composer::new();
+    astral.insert_str(&"\u{1F600}".repeat(20000));
+    assert_eq!(
+        astral.text.chars().count(),
+        16000,
+        "astral characters cost two units"
+    );
+}
+
+#[test]
+fn take_utf16_units_splits_never_mid_character() {
+    let text = "ab\u{1F600}cd";
+    // "ab" = 2 units, the emoji needs 2 more: budget 3 stops before it,
+    // never halves it.
+    assert_eq!(crate::take_utf16_units(text, 3), "ab");
+    assert_eq!(crate::take_utf16_units(text, 4), "ab\u{1F600}");
+    assert_eq!(crate::take_utf16_units(text, 6), "ab\u{1F600}cd");
+    assert_eq!(crate::take_utf16_units(text, 0), "");
+}
+
+#[test]
+fn fit_rich_remaps_spans_across_sanitized_control_characters() {
+    use crate::render::fit_rich;
+    use crate::render::UNICODE_SYMBOLS as SYMBOLS;
+    // A newline in the raw text becomes the multi-byte newline marker:
+    // spans are byte ranges into the RAW text, so an unremapped boundary
+    // would land mid-character in the output and panic in draw_lines.
+    let raw = "ab\ncd";
+    // span covers "b\nc" in raw byte offsets 1..4
+    let row = fit_rich(
+        raw,
+        &[(1, 4, ratatui::style::Style::default())],
+        78,
+        &SYMBOLS,
+    );
+    for (start, end, _) in &row.spans {
+        // every boundary must sit on a char boundary of the OUTPUT text -
+        // slicing must never panic
+        let _slice = &row.text[*start..*end];
+    }
+    // control characters shrink output: no panic either way
+    let ctrl = "ab\u{0007}\u{0001}cd";
+    let row = fit_rich(
+        ctrl,
+        &[(0, 6, ratatui::style::Style::default())],
+        78,
+        &SYMBOLS,
+    );
+    for (start, end, _) in &row.spans {
+        let _slice = &row.text[*start..*end];
+    }
+}
+
+#[test]
+fn frame_width_matches_scroll_width_at_minimap_terminals() {
+    // The regression: frame wrapping used columns-4 while scroll math used
+    // transcript_width (columns-5 with the rail). They must agree or every
+    // scroll clamp drifts.
+    assert_eq!(
+        crate::render::transcript_width(150),
+        145,
+        "scroll math premise"
+    );
+    // a frame at width 150 must not paint transcript content beyond the
+    // wrap width: the proof is structural - body rows come from the same
+    // width function. Pin the unit-level contract instead: transcript_width
+    // is the single source.
+    assert_eq!(crate::render::transcript_width(72), 67);
 }

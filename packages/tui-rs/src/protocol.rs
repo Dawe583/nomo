@@ -641,7 +641,10 @@ pub fn session_create_intent(
     idempotency_key: &str,
     model: Option<&str>,
 ) -> Option<String> {
-    if prompt.trim().is_empty() || prompt.len() > 32000 || !valid_idempotency_key(idempotency_key) {
+    if prompt.trim().is_empty()
+        || prompt.encode_utf16().count() > 32000
+        || !valid_idempotency_key(idempotency_key)
+    {
         return None;
     }
     let mut intent = serde_json::json!({
@@ -667,7 +670,7 @@ pub fn prompt_submit_intent(
 ) -> Option<String> {
     if !valid_session_id(session_id)
         || prompt.trim().is_empty()
-        || prompt.len() > 32000
+        || prompt.encode_utf16().count() > 32000
         || !valid_idempotency_key(idempotency_key)
     {
         return None;

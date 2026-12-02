@@ -154,7 +154,12 @@ pub struct Composer {
     pub history_index: Option<usize>,
 }
 
-const COMPOSER_MAX_BYTES: usize = 32000;
+// The wire validates prompts in UTF-16 units (JavaScript string length
+// server-side), so the composer budget counts the same unit: a byte cap
+// would strangle multibyte input to a third of the wire allowance, and a
+// codepoint cap would let astral characters (two UTF-16 units each) slip a
+// buffer the server then refuses.
+const COMPOSER_MAX_UNITS: usize = 32000;
 
 impl Composer {
     pub fn new() -> Self {
@@ -166,7 +171,11 @@ impl Composer {
     }
 
     pub fn insert_char(&mut self, ch: char) {
-        if self.text.len() + ch.len_utf8() > COMPOSER_MAX_BYTES {
+        // The count recomputes per insertion: typing is interactive, the
+        // scan is 32k units worst case, and a cached count drifting one
+        // unit off would either leak or strangle input silently.
+        let units: usize = self.text.encode_utf16().count() + ch.len_utf16();
+        if units > COMPOSER_MAX_UNITS {
             return;
         }
         self.text.insert(self.cursor, ch);
@@ -174,8 +183,18 @@ impl Composer {
     }
 
     pub fn insert_str(&mut self, value: &str) {
+        // Paste path: one budget computation for the whole string instead
+        // of the per-char rescans insert_char pays. The semantics are the
+        // same all-or-nothing-per-character insertion order: units are
+        // counted once, then characters insert until the budget runs out.
+        let mut units: usize = self.text.encode_utf16().count();
         for ch in value.chars() {
-            self.insert_char(ch);
+            units += ch.len_utf16();
+            if units > COMPOSER_MAX_UNITS {
+                return;
+            }
+            self.text.insert(self.cursor, ch);
+            self.cursor += ch.len_utf8();
         }
     }
 
@@ -347,22 +366,59 @@ pub fn fit_rich(
     width: usize,
     symbols: &Symbols,
 ) -> FrameRow {
+    // Sanitization rewrites characters: a newline becomes the preset's
+    // newline marker (three bytes, up from one) and other control
+    // characters become spaces. Spans are byte ranges into the RAW text,
+    // so clipping them against the sanitized output without remapping can
+    // land a boundary mid-character - a panic in draw_lines, reachable
+    // through a kind label carrying a newline. Build the byte-offset map
+    // input -> output while scanning and remap every boundary onto the
+    // nearest output character boundary instead.
     let mut out = String::new();
     let mut used = 0usize;
+    // offset_map[i] = output byte offset at which input byte offset i
+    // lands. Entries exist for input character boundaries plus the
+    // end-of-text sentinel; a boundary inside one rewritten input
+    // character snaps forward to that character's output end, which is
+    // the nearest representable boundary downstream.
+    let mut offset_map: Vec<usize> = Vec::with_capacity(text.len() + 1);
     for raw in text.chars() {
         let point = sanitize(raw, symbols);
         let cell = char_cells(point);
         if used + cell > width {
             break;
         }
+        for _ in 0..raw.len_utf8() {
+            offset_map.push(out.len());
+        }
         out.push(point);
         used += cell;
     }
+    // Input bytes past the fitted prefix (including the end-of-text
+    // sentinel) land at the output end: the span content is gone, the
+    // boundary is honestly there.
+    while offset_map.len() <= text.len() {
+        offset_map.push(out.len());
+    }
     let byte_len = out.len();
+    let remap = |boundary: usize| -> usize {
+        let mapped = offset_map[boundary.min(text.len())];
+        mapped.min(byte_len)
+    };
     let clipped: Vec<(usize, usize, RatatuiStyle)> = spans
         .iter()
-        .filter(|(start, end, _)| *start < byte_len && end > start)
-        .map(|(start, end, style)| (*start, (*end).min(byte_len), *style))
+        .filter_map(|(start, end, style)| {
+            let new_start = remap(*start);
+            let new_end = remap(*end);
+            // An empty span after remapping is gone content, never drawn;
+            // a reversed one was malformed input, dropped rather than
+            // panicking downstream.
+            if new_end > new_start {
+                Some((new_start, new_end, *style))
+            } else {
+                None
+            }
+        })
         .collect();
     FrameRow {
         text: out,
@@ -422,6 +478,14 @@ pub fn transcript_width(columns: usize) -> usize {
 pub fn body_budget(rows: usize) -> usize {
     // 2 header rows + 1 separator + 2 footer rows.
     rows.saturating_sub(5)
+}
+
+/// The transcript budget once the notice band is visible. The band mirrors
+/// the TypeScript chat notice band exactly: it costs one row of transcript
+/// whenever a notice exists, and because notices persist until replaced,
+/// the cost is the steady-state layout, not a transient rearrangement.
+pub fn body_budget_with_notice(rows: usize, notice_present: bool) -> usize {
+    body_budget(rows).saturating_sub(usize::from(notice_present))
 }
 
 /// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
@@ -780,8 +844,12 @@ fn frame_lines_impl(
 ) -> Vec<FrameRow> {
     let columns = columns.max(1);
     let symbols = options.symbols;
-    let body_width = columns.saturating_sub(4).max(1);
-    let budget = body_budget(rows);
+    // Transcript wrapping uses the same width every scroll computation does:
+    // the minimap rail costs exactly one column at wide terminals, and a
+    // frame wrapped wider than the scroll math expects mis-measures every
+    // viewport jump, anchor and clamp downstream.
+    let body_width = transcript_width(columns);
+    let budget = body_budget_with_notice(rows, options.notice.is_some());
     let composer = options.composer;
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
@@ -935,11 +1003,15 @@ fn frame_lines_impl(
 
     // Footer rows.
     let pending = state.pending_approvals();
-    let composer_row = match (composer, options.notice, options.search) {
-        (_, _, Some(buffer)) => format!("find> {}", buffer.display(symbols)),
-        (Some(buffer), _, None) => format!("prompt> {}", buffer.display(symbols)),
-        (None, Some(notice), None) => notice.to_string(),
-        (None, None, None) => {
+    // The composer row carries exactly one thing: the search input, the
+    // composer draft, or the ambient facts line. Notices never ride this
+    // row anymore - they have their own band below, mirroring the TS chat
+    // notice band, so an asynchronous outcome (clipboard copy, undo,
+    // recovery) is visible even while the composer is open.
+    let composer_row = match (composer, options.search) {
+        (_, Some(buffer)) => format!("find> {}", buffer.display(symbols)),
+        (Some(buffer), None) => format!("prompt> {}", buffer.display(symbols)),
+        (None, None) => {
             if let Some(first) = pending.first() {
                 format!(
                     "{} approval pending: {} ({}/{}) · a approve · d deny",
@@ -958,6 +1030,20 @@ fn frame_lines_impl(
     for line in footer_facts {
         out.push(FrameRow::plain(pad(
             &format!(" {}", line),
+            columns,
+            symbols,
+        )));
+    }
+
+    // The notice band: one row, present exactly when a notice exists. The
+    // transcript budget already paid for it, so the total row count is
+    // invariant. TS parity: the band sits between the transcript separator
+    // and the composer row in TS; here it is the last row, directly under
+    // the status strip - a placement difference that keeps the two
+    // fixed footer rows in their established positions.
+    if let Some(notice) = options.notice {
+        out.push(FrameRow::plain(pad(
+            &format!(" {}", notice),
             columns,
             symbols,
         )));
@@ -1234,6 +1320,8 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "composer", keys: "Ctrl+U / Ctrl+K", action: "clear buffer / kill to end of line" },
     KeyHelp { context: "composer", keys: "Up/Down", action: "prompt history (while the buffer is empty or unedited)" },
     KeyHelp { context: "composer", keys: "bracketed paste", action: "insert at the cursor" },
+    KeyHelp { context: "composer", keys: "Ctrl+Y", action: "copy the draft to the clipboard (OS first, OSC52 fallback)" },
+    KeyHelp { context: "composer", keys: "Ctrl+Q", action: "queue the draft while a run is active" },
     KeyHelp { context: "sessions", keys: "Up/Down k/j", action: "move the selection" },
     KeyHelp { context: "sessions", keys: "Enter", action: "select the highlighted session and close" },
     KeyHelp { context: "sessions", keys: "Esc", action: "close without action" },

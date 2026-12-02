@@ -8,17 +8,19 @@
 
 use crate::state::TranscriptRow;
 
-/// Indices (into the retained transcript) of rows matching `query`,
-/// case-insensitive substring over row text, oldest first.
-pub fn find_matches(rows: &[TranscriptRow], query: &str) -> Vec<usize> {
+/// Sequence numbers of rows matching `query`, case-insensitive substring
+/// over row text, oldest first. Seqs rather than indices: the transcript
+/// window shifts under paging, cap drops and streaming, and an index
+/// captured at search time would silently point at a different row minutes
+/// later - a stale jump is worse than an honest miss.
+pub fn find_matches(rows: &[TranscriptRow], query: &str) -> Vec<u64> {
     let needle = query.to_lowercase();
     if needle.is_empty() {
         return Vec::new();
     }
     rows.iter()
-        .enumerate()
-        .filter(|(_, row)| !row.text.trim().is_empty() && row.text.to_lowercase().contains(&needle))
-        .map(|(index, _)| index)
+        .filter(|row| !row.text.trim().is_empty() && row.text.to_lowercase().contains(&needle))
+        .map(|row| row.seq)
         .collect()
 }
 
@@ -27,8 +29,9 @@ pub fn find_matches(rows: &[TranscriptRow], query: &str) -> Vec<usize> {
 /// active for n/N jumping until Esc or an empty query clears it.
 pub struct Search {
     pub query: String,
-    /// Indices into the retained transcript, oldest first.
-    pub matches: Vec<usize>,
+    /// Sequence numbers in the retained transcript, oldest first. Rows
+    /// that fell out of the window simply fail to resolve on jump.
+    pub matches: Vec<u64>,
     /// Position within `matches` of the most recently jumped-to match.
     pub current: usize,
 }
@@ -67,7 +70,7 @@ impl Search {
         )
     }
 
-    pub fn target_index(&self) -> usize {
+    pub fn target_seq(&self) -> u64 {
         self.matches[self.current.min(self.matches.len() - 1)]
     }
 

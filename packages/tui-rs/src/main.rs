@@ -62,6 +62,9 @@
 //!                   still holds the unedited recalled entry; typing or
 //!                   horizontal cursor movement ends history navigation
 //!   bracketed paste inserts at the cursor
+//!   Ctrl+Y          copy the draft: OS clipboard first, OSC52 terminal
+//!                   fallback; the outcome notice rides the notice band
+//!   Ctrl+Q          queue the draft while a run is active, one maximum
 //!
 //! Slash commands (composer submits starting with / are intercepted before
 //! any intent is created, they never reach the model):
@@ -100,6 +103,18 @@
 //! unwinds first (terminal restores), then the exit path prints the panic
 //! to stderr.
 //!
+//! Known cosmetic limits, documented rather than hidden (reviewed
+//! 2026-12-02, both P3):
+//! - Rust format width specifiers count characters, not terminal cells, so
+//!   CJK text in panel summaries can misalign a padded column. Panels
+//!   re-fit every row through the cell-aware fit path before painting, so
+//!   the frame geometry itself never breaks; the misalignment is visual
+//!   only, inside the panel's own padding.
+//! - The documents panel filter is client-local; the selection-scroll
+//!   follow uses unfiltered row indices, so scroll-follow can point one
+//!   row off while a filter is active. Selection correctness is unaffected
+//!   and clearing the filter realigns immediately.
+//!
 //! Session picker panel (key o): Up/Down or k/j move, Enter selects the
 //! highlighted session and closes, Esc closes without action. While open the
 //! panel captures every key: the composer cannot open and q does not quit.
@@ -117,6 +132,7 @@
 //!   NO_COLOR                 no foreground color; role emphasis degrades
 //!                            to bold/dim modifiers
 
+mod clipboard;
 mod markdown;
 mod protocol;
 mod render;
@@ -147,7 +163,7 @@ use protocol::{
     transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
-    anchored_scroll, approval_row, body_budget, draw_lines, help_rows, history_active,
+    anchored_scroll, approval_row, body_budget_with_notice, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_session_panel, overlay_settings_edit,
@@ -432,6 +448,24 @@ fn tail_growth(rows: &[state::TranscriptRow], width: usize, symbols: &render::Sy
         .sum()
 }
 
+/// Truncate to at most `max` UTF-16 units, the wire's length unit. Rust
+/// strings are UTF-8, so a codepoint walk carrying the unit budget is the
+/// honest conversion; astral characters cost two units each and never
+/// split.
+fn take_utf16_units(text: &str, max: usize) -> String {
+    let mut units = 0usize;
+    let mut end = text.len();
+    for (index, ch) in text.char_indices() {
+        let cost = ch.len_utf16();
+        if units + cost > max {
+            end = index;
+            break;
+        }
+        units += cost;
+    }
+    text[..end].to_string()
+}
+
 /// Rich transcript length through the shared cache: scroll math must measure
 /// exactly the rows the renderer draws, or the viewport drifts whenever
 /// markdown consumption changes wrap counts.
@@ -445,13 +479,15 @@ fn jump_to_match(
     color: bool,
     cache: &mut render::MarkdownCache,
     rows_count: usize,
+    notice_present: bool,
 ) -> usize {
     let lines = render::transcript_rich_lines_cached(app, width, symbols, color, cache);
-    let Some(target) = app.transcript.get(search.target_index()) else {
-        return 0;
-    };
-    match line_index_of_seq(&lines, target.seq) {
-        Some(line) => search::scroll_to_line(lines.len(), render::body_budget(rows_count), line),
+    match line_index_of_seq(&lines, search.target_seq()) {
+        Some(line) => search::scroll_to_line(
+            lines.len(),
+            render::body_budget_with_notice(rows_count, notice_present),
+            line,
+        ),
         None => 0,
     }
 }
@@ -652,11 +688,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let symbols = symbols_from_env();
     let color = std::env::var_os("NO_COLOR").is_none();
     let mut protocol_out = std::io::stdout();
+    // Clipboard copy outcomes arrive here from detached copy threads: the
+    // spawn must never block the UI loop, and the OSC52 write itself happens
+    // on this thread, serialized with frame rendering by construction.
+    let (copy_tx, copy_rx) = mpsc::channel::<clipboard::CopyOutcome>();
 
     loop {
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
-        let budget = body_budget(size.1 as usize);
+        let budget = body_budget_with_notice(size.1 as usize, notice.is_some());
         let mut updated = false;
         let mut session_changed = false;
         while let Ok(input) = rx.try_recv() {
@@ -672,21 +712,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         protocol::ServerEvent::DocumentContent(result) => {
                             if document_read_pending.as_deref() == Some(result.path.as_str()) {
                                 document_read_pending = None;
-                                // The editing surface opens with the REAL
-                                // content - the composer carries it verbatim.
-                                editing = Some((
-                                    result.path.clone(),
-                                    result.content.clone(),
-                                    result.revision.clone(),
-                                ));
-                                let mut buffer = Composer::new();
-                                buffer.text = result.content.clone();
-                                buffer.cursor = buffer.text.len();
-                                composer = Some(buffer);
-                                notice = Some(format!(
-                                    "editing {} - Enter adds a newline, Ctrl+S saves, Esc cancels",
-                                    result.path
-                                ));
+                                if composer.is_some() && editing.is_none() {
+                                    // The operator opened the prompt composer
+                                    // while the read was in flight: replacing
+                                    // their draft with the document was silent
+                                    // data loss. The content is consumed, the
+                                    // editor does not open, and /edit re-issued
+                                    // after the composer closes starts a fresh
+                                    // read - the document is never stale here
+                                    // because nothing was applied.
+                                    notice = Some(format!(
+                                        "edit of {} skipped - finish or close the composer first, then re-issue /edit",
+                                        result.path
+                                    ));
+                                } else {
+                                    // The editing surface opens with the REAL
+                                    // content - the composer carries it verbatim.
+                                    editing = Some((
+                                        result.path.clone(),
+                                        result.content.clone(),
+                                        result.revision.clone(),
+                                    ));
+                                    let mut buffer = Composer::new();
+                                    buffer.text = result.content.clone();
+                                    buffer.cursor = buffer.text.len();
+                                    composer = Some(buffer);
+                                    notice = Some(format!(
+                                        "editing {} - Enter adds a newline, Ctrl+S saves, Esc cancels",
+                                        result.path
+                                    ));
+                                }
                             }
                         }
                         protocol::ServerEvent::Branched(result) => {
@@ -943,6 +998,42 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 }
             }
+        }
+        // Clipboard copy outcomes: the detached thread finished its ladder.
+        // The OSC52 write happens here, on the UI thread between frames, so
+        // the sequence can never interleave with frame bytes on /dev/tty.
+        // ratatui's draw is synchronous and the terminal backend owns the
+        // same /dev/tty handle, so a write outside draw is the serialization
+        // discipline the crate already has - there is no second writer.
+        while let Ok(outcome) = copy_rx.try_recv() {
+            match outcome {
+                clipboard::CopyOutcome::System => {
+                    notice = Some(clipboard::NOTICE_SYSTEM.to_string());
+                }
+                clipboard::CopyOutcome::Osc52(sequence) => {
+                    use std::io::Write as _;
+                    let wrote = terminal
+                        .backend_mut()
+                        .write_all(sequence.as_bytes())
+                        .and_then(|_| terminal.backend_mut().flush())
+                        .is_ok();
+                    notice = Some(
+                        if wrote {
+                            clipboard::NOTICE_TERMINAL
+                        } else {
+                            clipboard::NOTICE_UNAVAILABLE
+                        }
+                        .to_string(),
+                    );
+                }
+                clipboard::CopyOutcome::TooLarge => {
+                    notice = Some(clipboard::NOTICE_TOO_LARGE.to_string());
+                }
+                clipboard::CopyOutcome::Unavailable => {
+                    notice = Some(clipboard::NOTICE_UNAVAILABLE.to_string());
+                }
+            }
+            redraw = true;
         }
         // Queue dispatch, TS parity exactly: the queued prompt sends when
         // the active session is idle, with a FRESH idempotency key. The
@@ -1312,7 +1403,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // client implements none, so the property is structural).
                 let minimap_hit = {
                     let columns = size.0 as usize;
-                    let budget = render::body_budget(size.1 as usize);
+                    let budget = render::body_budget_with_notice(size.1 as usize, notice.is_some());
                     let in_band = budget > 0
                         && (mouse.row as usize) >= 2
                         && (mouse.row as usize) < 2 + budget;
@@ -1328,7 +1419,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let width = render::transcript_width(size.0 as usize);
                     let total = transcript_len(&app, width, &symbols, color, &mut markdown_cache);
-                    let budget = render::body_budget(size.1 as usize);
+                    let budget = render::body_budget_with_notice(size.1 as usize, notice.is_some());
                     let row_index = (mouse.row as usize).saturating_sub(2).min(budget - 1);
                     scroll = render::minimap_scroll_at_row(row_index, budget, total, budget)
                         .min(max_scroll);
@@ -2389,12 +2480,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let (state_out, notice_text) =
                                 search::Search::run(&app.transcript, &query);
                             if let Some(active) = state_out {
-                                search_hits = active
-                                    .matches
-                                    .iter()
-                                    .filter_map(|index| app.transcript.get(*index))
-                                    .map(|row| row.seq)
-                                    .collect();
+                                search_hits = active.matches.iter().copied().collect();
                                 let width = render::transcript_width(size.0 as usize);
                                 scroll = jump_to_match(
                                     &app,
@@ -2404,6 +2490,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     color,
                                     &mut markdown_cache,
                                     size.1 as usize,
+                                    notice.is_some(),
                                 );
                                 search_state = Some(active);
                             } else {
@@ -2481,7 +2568,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 );
                                             } else {
                                                 let capped: String =
-                                                    prompt.chars().take(32000).collect();
+                                                    take_utf16_units(&prompt, 32000);
                                                 if capped.len() < prompt.len() {
                                                     notice = Some(
                                                         "the prompt exceeds 32000 characters, only the cap was queued"
@@ -2516,15 +2603,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     app.pending_model.as_deref(),
                                                 )
                                             };
-                                            if line.is_some() {
-                                                fresh_start_armed = false;
-                                                history.push(prompt.clone());
-                                                if history.len() > HISTORY_CAP {
-                                                    let drop = history.len() - HISTORY_CAP;
-                                                    history.drain(..drop);
+                                            match line {
+                                                Some(_) => {
+                                                    fresh_start_armed = false;
+                                                    history.push(prompt.clone());
+                                                    if history.len() > HISTORY_CAP {
+                                                        let drop = history.len() - HISTORY_CAP;
+                                                        history.drain(..drop);
+                                                    }
+                                                    emit(&mut protocol_out, line)?;
+                                                }
+                                                None => {
+                                                    // The wire would refuse
+                                                    // the shape (an over-cap
+                                                    // prompt survives the
+                                                    // composer budget only
+                                                    // through the queue-restore
+                                                    // merge): dropping the text
+                                                    // here was silent data loss,
+                                                    // the composer closed before
+                                                    // the validation ran. Hand
+                                                    // the draft back instead.
+                                                    let mut restored = Composer::new();
+                                                    restored.text = prompt.clone();
+                                                    restored.cursor = restored.text.len();
+                                                    composer = Some(restored);
+                                                    notice = Some(
+                                                        "the prompt exceeds 32000 characters and stays in the composer - shorten it or cancel with Esc"
+                                                            .to_string(),
+                                                    );
                                                 }
                                             }
-                                            emit(&mut protocol_out, line)?;
                                         }
                                     }
                                     SlashAction::Notice(text) => notice = Some(text),
@@ -3425,19 +3534,56 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 edit_confirmation = Some((path, original, edited, revision));
                             }
                         }
+                        // Ctrl+Y copies the composer buffer, the TS "copy the
+                        // prompt" surface exactly. The ladder runs on a
+                        // detached thread: the spawn must never freeze the UI
+                        // loop, and the outcome arrives through copy_rx above.
+                        // Free key evidence: plain keys taken are
+                        // a/d/u/l/m/o/P/p/q/i/g/G/n/N///?/[/] and Ctrl+C/D/U/K/
+                        // P/Q/S; Ctrl+Y is unbound everywhere in the client.
+                        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if buffer.text.is_empty() {
+                                notice = Some(clipboard::NOTICE_EMPTY.to_string());
+                            } else {
+                                let text = buffer.text.clone();
+                                let sender = copy_tx.clone();
+                                std::thread::spawn(move || {
+                                    let outcome = clipboard::copy_detached(text);
+                                    // A dead receiver means the UI is gone;
+                                    // the copy itself already happened.
+                                    let _ = sender.send(outcome);
+                                });
+                                // No intermediate notice: TS shows none either.
+                                // The outcome notice arrives within the 2s
+                                // ladder budget in the worst case, typically
+                                // in milliseconds.
+                            }
+                        }
                         // Ctrl+Q queues the draft while a run is active ,
                         // the TS binding exactly, one queued prompt maximum.
+                        // TS gates the binding on workbench.running(): with no
+                        // run active the key is a no-op there, so here the idle
+                        // case is the same honest notice rather than a queue
+                        // that flushes the next frame and reads as a hidden
+                        // submit.
                         KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             let draft = buffer.text.trim().to_string();
+                            let run_active = app.has_active_session()
+                                && matches!(app.status.as_str(), "running" | "queued");
                             if draft.is_empty() {
                                 notice = Some("Type a prompt before queueing it.".to_string());
+                            } else if !run_active {
+                                notice = Some(
+                                    "No run is active - press Enter to send the prompt."
+                                        .to_string(),
+                                );
                             } else if queued_prompt.is_some() {
                                 notice = Some(
                                     "A prompt is already queued. Restore or cancel it before queueing another."
                                         .to_string(),
                                 );
                             } else {
-                                let capped: String = draft.chars().take(32000).collect();
+                                let capped: String = take_utf16_units(&draft, 32000);
                                 queued_prompt = Some(capped);
                                 composer = None;
                                 notice = Some(
@@ -3479,6 +3625,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 color,
                                 &mut markdown_cache,
                                 size.1 as usize,
+                                notice.is_some(),
                             );
                             notice = Some(active.describe());
                         }
@@ -3496,6 +3643,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 color,
                                 &mut markdown_cache,
                                 size.1 as usize,
+                                notice.is_some(),
                             );
                             notice = Some(active.describe());
                         }
@@ -3693,11 +3841,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::PageUp => {
-                        scroll = (scroll + body_budget(size.1 as usize)).min(max_scroll);
+                        scroll = (scroll
+                            + body_budget_with_notice(size.1 as usize, notice.is_some()))
+                        .min(max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
-                        scroll = scroll.saturating_sub(body_budget(size.1 as usize));
+                        scroll = scroll.saturating_sub(body_budget_with_notice(
+                            size.1 as usize,
+                            notice.is_some(),
+                        ));
                         redraw = true;
                     }
                     KeyCode::Home | KeyCode::Char('g') => {
@@ -3715,7 +3868,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 size = (columns, rows);
                 let width = render::transcript_width(columns as usize);
                 max_scroll = transcript_len(&app, width, &symbols, color, &mut markdown_cache)
-                    .saturating_sub(body_budget(rows as usize));
+                    .saturating_sub(body_budget_with_notice(rows as usize, notice.is_some()));
                 scroll = scroll.min(max_scroll);
                 redraw = true;
             }
