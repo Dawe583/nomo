@@ -33,7 +33,19 @@ process.env.NOMO_DATA_DIR = resolve(dataDir);
 process.env.NOMO_DESKTOP_WEB_ROOT = webRoot;
 process.env.NOMO_LEDGER_DIR ??= ownedValue(process.env, 'NOMO_LEDGER_DIR') ?? join(dataDir, 'ledger');
 const packaged = new URL('./backend.mjs', import.meta.url);
-const backend = existsSync(packaged) ? packaged : new URL('../control-plane/api/server.ts', import.meta.url);
+// The dev fallback runs from two physical locations: the original
+// apps/desktop/runtime.mjs (one level below apps/, so ../control-plane is
+// correct) and the debug-build copy at src-tauri/resources/runtime/
+// (four levels up to apps/). Probe both rather than assume one source tree
+// layout; a packaged build never reaches this because backend.mjs exists.
+const devBackendCandidates = [
+  new URL('../../../../control-plane/api/server.ts', import.meta.url),
+  new URL('../control-plane/api/server.ts', import.meta.url),
+];
+const backend = existsSync(packaged)
+  ? packaged
+  : devBackendCandidates.find((candidate) => existsSync(candidate));
+if (!backend) throw new Error('Desktop runtime cannot locate the control-plane backend in either development layout.');
 const { createControlPlaneServer } = await import(backend.href);
 const server = createControlPlaneServer({ env: process.env, webRoot });
 // The workbench consumes this key synchronously; MCP child processes never inherit it.
