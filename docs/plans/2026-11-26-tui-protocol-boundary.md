@@ -976,3 +976,26 @@ Cost note: the wave is heavier than /retry but lighter than undo was -
 the machinery (digest confirmation, export discipline, idempotency) all
 exists; the new surface is one export kind plus one confirmation overlay
 plus the duplicated regex pipeline.
+
+# R41 wave scheduling and batching decision, 2026-12-02
+
+The remaining wave queue and its ordering rationale:
+
+1. r35 /health, r36 /tools, r37 memory/context/policy/projects - server
+   read surfaces, ordered by operator value. r37 carries the session.create
+   project/agent protocol extension (additive optional fields, no version
+   bump) because the TS start() positional arguments project+agent have no
+   wire representation today; without it the rust composer would silently
+   ignore the operator's /project and /agent selections.
+2. r38 /retry, r39 /diff viewer, r40 /share - the mutation surface
+   remainder. r38 is thin client-side orchestration over the already-wired
+   session.branch intent. r39 carries the one sanctioned lazy
+   request/response pair (documents.diff) per R39. r40 is an export-kind
+   addition to the r25 machinery.
+3. r41 last: the client-local batch, merged from two originally separate
+   waves (todos/expand plus the sessions browser, /status rows and
+   approval risk badges) because they share exactly the same ownership
+   set of rust-client-only files - no server or protocol files - and one
+   agent run plus one battery covers them at half the cycle cost. Merging
+   rule of thumb: waves sharing the full file set AND requiring no wire
+   changes batch safely; anything touching the server stays serialized.
