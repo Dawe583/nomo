@@ -251,6 +251,15 @@ export type TuiTransportWorkbench = {
    * resolution is async. Absent on a workbench that cannot mutate session
    * models. */
   selectSessionModel?(id: string, modelId: string): Promise<unknown>;
+  /** Local agent revocation, the revokeAgent mutation: drops local
+   * grants through the identity issuer, cancels every running session
+   * of the agent and appends signed agent_revoke workspace evidence per
+   * affected session. Returns the real counts the success notice names.
+   * Absent on a workbench that cannot revoke agents. */
+  revokeAgent?(
+    agentId: string,
+    by: string,
+  ): Promise<{ droppedGrants: number; stoppedSessions: string[] }>;
   /** The tool catalog exactly as the TypeScript surface reads it: scope
    *  plus redacted rows, secrets already scrubbed inside toolCatalog. The
    *  wire projection reuses this output verbatim because the redaction
@@ -2224,6 +2233,15 @@ export function createTuiTransportServer(
       readonly confirmedTailSeq: number;
     }
   >();
+  // agent.revoke exactly-once: revocation is NOT convergent, the second
+  // execution refuses already-revoked, so a retried key must join the
+  // recorded completion. Payload identity collapses to the agent id
+  // itself: the same key naming a different agent is key reuse across
+  // different mutations. Operator-paced volume, bounded eviction mirrors
+  // undo because a forgotten completion degrades into the honest
+  // already-revoked refusal, never a double execution.
+  const revokeInflight = new Map<string, Promise<unknown>>();
+  const revokeCompleted = new Map<string, string>();
   // Recovery apply completion cache: payload identity bound, NO eviction ,
   // recovery applies are rare, operator-paced events and the apply is NOT
   // convergent underneath (the runtime tracks job execution state).
@@ -3391,6 +3409,61 @@ export function createTuiTransportServer(
       await app.selectSessionModel(intent.sessionId, intent.modelId);
       // R30 ordering: publish before acceptance so the snapshot carrying
       // the session's new model field precedes intent.accepted on the wire.
+      publish();
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+      return;
+    }
+    if (intent.type === "agent.revoke") {
+      if (typeof app.revokeAgent !== "function")
+        throw new Error(
+          "this workbench cannot revoke agents, no mutation path exists to answer honestly",
+        );
+      // Exactly-once through the completion cache: revocation is NOT
+      // convergent (the second execution refuses already-revoked), so the
+      // join must be evaluated BEFORE the revocation-state checks, or a
+      // legitimate retry would die on the refusal it itself caused.
+      // Payload identity is the agent id itself: the same key naming a
+      // different agent is key reuse across different mutations.
+      const completedAgent = revokeCompleted.get(intent.idempotencyKey);
+      if (completedAgent !== undefined && completedAgent !== intent.agentId)
+        throw new Error(
+          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different revocation, a key names one mutation, never two`,
+        );
+      if (completedAgent === intent.agentId) {
+        publish();
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
+      // The TS-verbatim pre-checks live server-side now (the client holds
+      // no revocation list): the session-usage check first, then the
+      // already-revoked check, same order as the TS slash handler.
+      if (!app.allViews().some((view) => view.agent === intent.agentId))
+        throw new Error("No local Workbench session uses that agent identity.");
+      if (typeof app.isAgentRevoked === "function" && app.isAgentRevoked(intent.agentId))
+        throw new Error(`Agent ${intent.agentId} is already revoked locally.`);
+      let execution = revokeInflight.get(intent.idempotencyKey);
+      if (execution === undefined) {
+        execution = (async () => {
+          const result = await app.revokeAgent!(intent.agentId, "tui-operator");
+          revokeCompleted.set(intent.idempotencyKey, intent.agentId);
+          while (revokeCompleted.size > UNDO_CACHE_LIMIT) {
+            const oldest = revokeCompleted.keys().next().value;
+            if (oldest === undefined) break;
+            revokeCompleted.delete(oldest);
+          }
+          return result;
+        })();
+        revokeInflight.set(intent.idempotencyKey, execution);
+        try {
+          await execution;
+        } finally {
+          revokeInflight.delete(intent.idempotencyKey);
+        }
+      } else {
+        await execution;
+      }
+      // R30 ordering: publish before acceptance so the health and session
+      // surfaces carrying the revocation precede intent.accepted.
       publish();
       emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
       return;

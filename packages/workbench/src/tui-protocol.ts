@@ -727,6 +727,11 @@ export type TuiIntent =
       readonly idempotencyKey: string;
     }
   | {
+      readonly type: "agent.revoke";
+      readonly agentId: string;
+      readonly idempotencyKey: string;
+    }
+  | {
       readonly type: "session.compact";
       readonly sessionId: string;
       readonly confirmedTailSeq: number;
@@ -1120,6 +1125,13 @@ export function parseTuiIntent(
       type: "session.model.select",
       sessionId: text(value.sessionId, "sessionId", 160),
       modelId: text(value.modelId, "modelId", 240),
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "agent.revoke") {
+    return {
+      type: "agent.revoke",
+      agentId: text(value.agentId, "agentId", 240),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
