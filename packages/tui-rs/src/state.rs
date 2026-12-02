@@ -504,3 +504,16 @@ pub fn model_exists(catalog: &Option<Vec<crate::protocol::WireProviderCatalog>>,
         })
         .unwrap_or(false)
 }
+
+/// TS restore shape exactly (`workspace-runner.ts` Alt+Up/Shift+Up): the
+/// queued text is prepended before the current draft, non-empty sides
+/// blank-line joined. A whitespace-only draft never contributes a dangling
+/// blank line, and nothing queued restores nothing.
+pub fn queue_restore_merge(queued: &str, draft: &str) -> String {
+    [queued, draft]
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}

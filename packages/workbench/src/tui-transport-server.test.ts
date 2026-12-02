@@ -1,5 +1,5 @@
 import test from "node:test";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -8,7 +8,10 @@ import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { isolatedWorkbench } from "./test-fixture.ts";
-import { createTuiTransportServer } from "./tui-transport-server.ts";
+import {
+  createTuiTransportServer,
+  type TuiTransportWorkbench,
+} from "./tui-transport-server.ts";
 import {
   parseTuiProtocolMessage,
   serializeTuiClientMessage,
@@ -3656,4 +3659,304 @@ test("document-edit applies with the correct revision; stale revision rejects ve
     /idempotency key reuse/,
     "the reuse rejection names the discipline",
   );
+});
+
+// --- P2-2 in-flight joins: concurrent same-key intents inside one drain -----
+// handleIntent is async, so the completed cache alone never covered the
+// window before the first execution's first await. Each test fires two
+// intents back-to-back in one drain and asserts exactly one mutation.
+
+const acceptedWithKey = (peer: Harness, key: string) =>
+  eventsOf(peer.envelopes, "intent.accepted").filter(
+    (envelope) =>
+      envelope.event.type === "intent.accepted" &&
+      envelope.event.idempotencyKey === key,
+  );
+const rejectedWithKey = (peer: Harness, key: string) =>
+  eventsOf(peer.envelopes, "intent.rejected").filter(
+    (envelope) =>
+      envelope.event.type === "intent.rejected" &&
+      envelope.event.idempotencyKey === key,
+  );
+
+test("concurrent same-key same-payload exports join one execution — exactly one file", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-inflight-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const key = "export-inflight-01";
+  const intent = {
+    type: "session.export" as const,
+    kind: "chat" as const,
+    sessionId: session.id,
+  };
+  // Both intents write into one drain: the second must join the first's
+  // in-flight execution rather than executing a second mutation.
+  peer.intent({ ...intent, idempotencyKey: key } as never);
+  peer.intent({ ...intent, idempotencyKey: key } as never);
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 2,
+    "both intents accepted",
+  );
+  assert.equal(acceptedWithKey(peer, key).length, 2, "both intents accept");
+  const files = await readdir(exportDir);
+  assert.equal(files.length, 1, `exactly one export file, got ${files.join(",")}`);
+  // Both export results report the SAME file — the single execution's truth.
+  const results = eventsOf(peer.envelopes, "session.export-result");
+  assert.equal(results.length, 2, "both intents receive the outcome");
+  assert.ok(
+    results.every(
+      (envelope) =>
+        envelope.event.type === "session.export-result" &&
+        envelope.event.result.path === joinPath(exportDir, files[0]!),
+    ),
+    "the reported artifact is the one written file",
+  );
+});
+
+test("concurrent same-key mismatched exports: the second rejects without writing", async (t) => {
+  const exportDir = mkdtempSync(joinPath(tmpdir(), "nomo-export-inflight-mm-"));
+  const { fixture, session } = await exportFixture(t, exportDir);
+  await fixture.app.editDocument(session.id, {
+    path: "inflight-target.md",
+    content: "inflight export target",
+    expectedRevision: null,
+  });
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+
+  const key = "export-inflight-mm";
+  peer.intent({
+    type: "session.export",
+    kind: "chat",
+    sessionId: session.id,
+    idempotencyKey: key,
+  } as never);
+  // Same key, different payload inside the SAME drain — rejected with the
+  // key-reuse wording while the first execution is still in flight.
+  peer.intent({
+    type: "session.export",
+    kind: "document",
+    sessionId: session.id,
+    documentPath: "inflight-target.md",
+    idempotencyKey: key,
+  } as never);
+  await waitFor(
+    () => rejectedWithKey(peer, key).length === 1,
+    "the reuse rejection",
+  );
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 1,
+    "the single acceptance",
+  );
+  const rejection = rejectedWithKey(peer, key)[0]!;
+  assert.match(
+    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /idempotency key reuse/,
+    "the in-flight mismatch rejects with reuse wording",
+  );
+  assert.equal(
+    (await readdir(exportDir)).length,
+    1,
+    "only the chat export's file ever exists",
+  );
+});
+
+test("concurrent same-key same-payload document edits join one execution — one operation row", async (t) => {
+  const { fixture, session } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const read = await readDocument(peer, session.id, "undo-target.md");
+  assert.ok(read, "read rides");
+  const operationsBefore = fixture.app.workspace(session.id).operations.length;
+
+  const key = "edit-inflight-00001";
+  const intent = {
+    type: "workspace.document-edit" as const,
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "concurrent joined edit",
+    expectedRevision: read!.revision,
+    idempotencyKey: key,
+  };
+  peer.intent(intent as never);
+  peer.intent(intent as never);
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 2,
+    "both edits accepted",
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    operationsBefore + 1,
+    "exactly one application — the join never double-applies",
+  );
+  const truth = await fixture.app.document(session.id, "undo-target.md");
+  assert.equal(truth.content, "concurrent joined edit", "the single edit landed");
+});
+
+test("concurrent same-key mismatched document edits: the second rejects, only the first applies", async (t) => {
+  const { fixture, session } = await seedUndoFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+
+  const read = await readDocument(peer, session.id, "undo-target.md");
+  assert.ok(read, "read rides");
+  const operationsBefore = fixture.app.workspace(session.id).operations.length;
+
+  const key = "edit-inflight-mm001";
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "the first edit",
+    expectedRevision: read!.revision,
+    idempotencyKey: key,
+  } as never);
+  // Same key, different content inside the same drain: key reuse while
+  // the first application is still in flight.
+  peer.intent({
+    type: "workspace.document-edit",
+    sessionId: session.id,
+    path: "undo-target.md",
+    content: "a different edit under the same key",
+    expectedRevision: read!.revision,
+    idempotencyKey: key,
+  } as never);
+  await waitFor(
+    () => rejectedWithKey(peer, key).length === 1,
+    "the reuse rejection",
+  );
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 1,
+    "the first edit acceptance",
+  );
+  const rejection = rejectedWithKey(peer, key)[0]!;
+  assert.match(
+    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /idempotency key reuse/,
+  );
+  assert.equal(
+    fixture.app.workspace(session.id).operations.length,
+    operationsBefore + 1,
+    "only the first edit applied",
+  );
+});
+
+/** Wraps a fixture app with an apply counter and a stretched execution
+ * window so the concurrent join is exercised against a genuinely in-flight
+ * recovery rather than one that settled inside the drain. */
+const recoveryCountingApp = (
+  app: TuiTransportWorkbench,
+  state: { applies: number },
+): TuiTransportWorkbench => ({
+  start: app.start.bind(app),
+  send: app.send.bind(app),
+  stopRun: app.stopRun.bind(app),
+  decide: app.decide.bind(app),
+  allViews: app.allViews.bind(app),
+  approvals: app.approvals.bind(app),
+  subscribe: app.subscribe.bind(app),
+  confirmProjectAccess: app.confirmProjectAccess.bind(app),
+  document: app.document?.bind(app),
+  workspace: app.workspace?.bind(app),
+  planRecoveryJob: app.planRecoveryJob?.bind(app),
+  recoveryJobStatus: app.recoveryJobStatus?.bind(app),
+  applyRecoveryJob: (async (
+    sessionId: string,
+    input: {
+      readonly jobId: string;
+      readonly planDigest: string;
+      readonly approved: boolean;
+    },
+    operator: "tui-operator",
+  ) => {
+    state.applies += 1;
+    await delay(25);
+    return app.applyRecoveryJob!(sessionId, input, operator);
+  }) as NonNullable<TuiTransportWorkbench["applyRecoveryJob"]>,
+});
+
+test("concurrent same-key same-payload recovery applies join one execution", async (t) => {
+  const { fixture, session, first, second } = await seedUndoFixture(t);
+  const state = { applies: 0 };
+  const counting = recoveryCountingApp(fixture.app, state);
+  const peer = connect(counting);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000301"));
+  assert.ok(plan, "plan rides");
+
+  const key = applyKey("000301");
+  const intent = {
+    type: "workspace.recovery-apply" as const,
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: key,
+  };
+  peer.intent(intent as never);
+  peer.intent(intent as never);
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 2,
+    "both applies accepted",
+  );
+  assert.equal(state.applies, 1, "exactly one recovery execution ran");
+  // Both intents receive the SAME outcome the single execution produced.
+  const outcomes = eventsOf(peer.envelopes, "workspace.recovery-outcome");
+  assert.equal(outcomes.length, 2, "both intents receive the outcome");
+  assert.ok(
+    outcomes.every(
+      (envelope) =>
+        envelope.event.type === "workspace.recovery-outcome" &&
+        envelope.event.result.jobId === plan!.jobId &&
+        envelope.event.result.unconfirmed !== true,
+    ),
+    "both outcomes are the clean execution verdict, never fabricated",
+  );
+});
+
+test("concurrent same-key mismatched recovery applies: the second rejects, one execution runs", async (t) => {
+  const { fixture, session, first, second } = await seedUndoFixture(t);
+  const state = { applies: 0 };
+  const counting = recoveryCountingApp(fixture.app, state);
+  const peer = connect(counting);
+  t.after(() => peer.close());
+
+  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000401"));
+  assert.ok(plan, "plan rides");
+
+  const key = applyKey("000401");
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: plan!.planDigest,
+    idempotencyKey: key,
+  } as never);
+  // Same key, a DIFFERENT confirmed digest inside the same drain.
+  peer.intent({
+    type: "workspace.recovery-apply",
+    sessionId: session.id,
+    jobId: plan!.jobId,
+    confirmedPlanDigest: "0".repeat(64),
+    idempotencyKey: key,
+  } as never);
+  await waitFor(
+    () => rejectedWithKey(peer, key).length === 1,
+    "the reuse rejection",
+  );
+  await waitFor(
+    () => acceptedWithKey(peer, key).length === 1,
+    "the single acceptance",
+  );
+  const rejection = rejectedWithKey(peer, key)[0]!;
+  assert.match(
+    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    /idempotency key reuse/,
+  );
+  assert.equal(state.applies, 1, "only the first apply ever executed");
 });

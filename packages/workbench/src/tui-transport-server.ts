@@ -1275,6 +1275,55 @@ export function createTuiTransportServer(
     }
   >();
 
+  // In-flight joins for the three async mutation intents, mirroring the
+  // undo discipline exactly (P2-2 closeout, 2026-12-02): handleIntent is
+  // async, so two same-key intents inside one drain could both pass the
+  // completed-cache check before the first awaited — executing the mutation
+  // twice. A duplicate export writes a real second artifact (wx), a
+  // duplicate document edit double-applies, a duplicate recovery apply
+  // rewinds twice. The in-flight promise is the single execution truth:
+  // concurrent same-key same-payload arrivals join it and receive its
+  // outcome; a mismatched payload under a live key rejects with the same
+  // key-reuse wording the completed path uses.
+  const exportInflight = new Map<string, Promise<{
+    readonly kind: string;
+    readonly path: string;
+    readonly bytes: number;
+    readonly entriesCount?: number;
+  }>>();
+  const exportInflightPayloads = new Map<string, {
+    readonly kind: string;
+    readonly sessionId: string;
+    readonly documentPath?: string;
+  }>();
+  // The recovery outcome shape one execution resolves to: the wire payload
+  // verbatim, success or unconfirmed-error alike — a joiner must receive
+  // exactly what the executor received, never a fabricated replay.
+  type RecoveryApplyOutcome = {
+    readonly jobId: string;
+    readonly status: string;
+    readonly outcomes?: readonly unknown[];
+    readonly residuals?: readonly unknown[];
+    readonly pause?: { code: string; operationId: string };
+    readonly unconfirmed?: true;
+    readonly message?: string;
+  };
+  const recoveryInflight = new Map<string, Promise<RecoveryApplyOutcome>>();
+  const recoveryInflightPayloads = new Map<string, {
+    readonly sessionId: string;
+    readonly jobId: string;
+    readonly confirmedPlanDigest: string;
+  }>();
+  // Edit in-flight payloads carry the sha256 of the content, never the
+  // content itself: the map is payload identity, not a document mirror.
+  const editInflight = new Map<string, Promise<void>>();
+  const editInflightPayloads = new Map<string, {
+    readonly sessionId: string;
+    readonly path: string;
+    readonly contentDigest: string;
+    readonly expectedRevision: string | null;
+  }>();
+
   /** Execute one undo intent exactly once under its idempotency key.
    *
    * The order of checks is the honesty spine of the mutation wave, and it
@@ -1358,6 +1407,247 @@ export function createTuiTransportServer(
         // correcting drift and confirming again deserves a real attempt.
         undoInflight.delete(idempotencyKey);
         undoInflightPayloads.delete(idempotencyKey);
+      },
+    );
+    return execution;
+  };
+
+  /** Execute one export exactly once under its idempotency key. The
+   * completion record is written INSIDE the execution promise before it
+   * resolves, so a joining intent that awaits the same promise always finds
+   * the completed truth afterwards — a joiner reading the cache empty after
+   * a resolved execution would be a server defect, and the emit below never
+   * invents an outcome for it. A rejected execution clears the in-flight
+   * entry without recording completion: the operator retrying a genuinely
+   * failed export (unverified chain, missing document) deserves a real
+   * attempt, exactly like undo. */
+  const executeExport = (
+    kind: "ledger" | "chat" | "document",
+    sessionId: string,
+    documentPath: string | undefined,
+    idempotencyKey: string,
+  ) => {
+    const execution = (async () => {
+      // The write discipline mirrors the TS surface exactly: server-side
+      // env resolution, recursive 0700 mkdir, generated filename, wx/0600.
+      // The server resolves its own environment — never anything the
+      // client supplies — so the export lands where the host operator
+      // configured it, and a client can never steer the path.
+      const folder = resolve(process.env.NOMO_EXPORT_DIR ?? "nomo-exports");
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const name = `${kind}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+
+      let content: string;
+      let suffix: string;
+      let entriesCount: number | undefined;
+      if (kind === "ledger") {
+        // The verification gate: strict app.ledger THROWS on a chain that
+        // fails verification, and that throw is the refusal — caught here
+        // into rejection with the TS wording verbatim. Undefined means the
+        // workspace has no managed documents at all; the TS surface exports
+        // an empty chain without complaint in that case, so the wire does
+        // the same rather than inventing strictness TS lacks.
+        if (typeof app.ledger !== "function")
+          throw new Error(
+            "this workbench cannot read ledger evidence — no export path exists to answer honestly",
+          );
+        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        let entries: readonly unknown[] = [];
+        try {
+          const chain = await app.ledger(view.workspace);
+          entries = chain?.entries ?? [];
+        } catch {
+          throw new Error("Export refused: a ledger has not been verified.");
+        }
+        // The workspace chain carries proxy-sourced records already — the
+        // workbench's syncStdio commits them verified into the same chain,
+        // so this jsonl is the complete deduplicated evidence picture, not
+        // a partial one. No proxy section exists or is needed.
+        content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+        entriesCount = entries.length;
+        suffix = ".jsonl";
+      } else if (kind === "chat") {
+        // The session view serialized exactly as the TS surface does:
+        // JSON.stringify of the view object, events included.
+        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        content = JSON.stringify(view, null, 2);
+        suffix = ".json";
+      } else {
+        if (typeof app.document !== "function")
+          throw new Error(
+            "this workbench cannot read documents — no export path exists to answer honestly",
+          );
+        const view = app.document(sessionId, documentPath!);
+        if (view.content === null)
+          throw new Error(
+            `No document ${JSON.stringify(documentPath)} exists in this session's workspace.`,
+          );
+        content = view.content;
+        suffix = ".txt";
+      }
+
+      const filePath = join(folder, name + suffix);
+      await writeFile(filePath, content, { flag: "wx", mode: 0o600 });
+      const bytes = Buffer.byteLength(content);
+      exportCompleted.set(idempotencyKey, {
+        kind,
+        sessionId,
+        ...(documentPath === undefined ? {} : { documentPath }),
+        path: filePath,
+        bytes,
+        ...(entriesCount === undefined ? {} : { entriesCount }),
+      });
+      return {
+        kind,
+        path: filePath,
+        bytes,
+        ...(entriesCount === undefined ? {} : { entriesCount }),
+      };
+    })();
+    const payloadIdentity = {
+      kind,
+      sessionId,
+      ...(documentPath === undefined ? {} : { documentPath }),
+    };
+    exportInflight.set(idempotencyKey, execution);
+    exportInflightPayloads.set(idempotencyKey, payloadIdentity);
+    execution.then(
+      () => {
+        exportInflight.delete(idempotencyKey);
+        exportInflightPayloads.delete(idempotencyKey);
+      },
+      () => {
+        exportInflight.delete(idempotencyKey);
+        exportInflightPayloads.delete(idempotencyKey);
+      },
+    );
+    return execution;
+  };
+
+  /** Execute one recovery apply exactly once under its idempotency key.
+   * The promise resolves to the wire outcome VERBATIM for success and
+   * apply-error alike — TS parity means an apply throw is unconfirmed,
+   * never a rejection, and a joining intent must receive exactly what the
+   * executor received rather than a fabricated replay. Completion records
+   * only the confirmed success: the unconfirmed outcome deliberately leaves
+   * no cache entry because partial application is unresolved truth the
+   * operator must reconcile, and a later retry gets a real attempt. */
+  const executeRecoveryApply = (
+    sessionId: string,
+    jobId: string,
+    confirmedPlanDigest: string,
+    idempotencyKey: string,
+  ): Promise<RecoveryApplyOutcome> => {
+    const execution = (async (): Promise<RecoveryApplyOutcome> => {
+      try {
+        const result = await app.applyRecoveryJob!(
+          sessionId,
+          {
+            jobId,
+            planDigest: confirmedPlanDigest,
+            approved: true,
+          },
+          "tui-operator",
+        );
+        recoveryCompleted.set(idempotencyKey, {
+          sessionId,
+          jobId,
+          confirmedPlanDigest,
+        });
+        const shapedResult = result as {
+          jobId: string;
+          status: string;
+          outcomes?: readonly unknown[];
+          residuals?: readonly unknown[];
+          pause?: { code: string; operationId: string };
+        };
+        return {
+          jobId: shapedResult.jobId,
+          status: shapedResult.status,
+          ...(shapedResult.outcomes === undefined
+            ? {}
+            : { outcomes: shapedResult.outcomes }),
+          ...(shapedResult.residuals === undefined
+            ? {}
+            : { residuals: shapedResult.residuals }),
+          ...(shapedResult.pause === undefined
+            ? {}
+            : { pause: shapedResult.pause }),
+        };
+      } catch (error) {
+        // TS parity exactly: an apply ERROR is UNCONFIRMED, never a
+        // refusal — the recovery may have partially applied, and the
+        // only honest surface is reconciliation. The intent was
+        // processed; acceptance is correct, the outcome carries the
+        // uncertainty.
+        return {
+          jobId,
+          status: "unknown",
+          unconfirmed: true,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    })();
+    recoveryInflight.set(idempotencyKey, execution);
+    recoveryInflightPayloads.set(idempotencyKey, {
+      sessionId,
+      jobId,
+      confirmedPlanDigest,
+    });
+    execution.then(
+      () => {
+        recoveryInflight.delete(idempotencyKey);
+        recoveryInflightPayloads.delete(idempotencyKey);
+      },
+      () => {
+        recoveryInflight.delete(idempotencyKey);
+        recoveryInflightPayloads.delete(idempotencyKey);
+      },
+    );
+    return execution;
+  };
+
+  /** Execute one document edit exactly once under its idempotency key.
+   * The completion record is written inside the execution promise before
+   * it resolves, same discipline as export; a rejected edit (revision
+   * conflict, unknown path) clears the in-flight entry so a corrected
+   * retry executes for real. */
+  const executeEdit = (
+    payload: {
+      readonly sessionId: string;
+      readonly path: string;
+      readonly content: string;
+      readonly expectedRevision: string | null;
+    },
+    idempotencyKey: string,
+  ): Promise<void> => {
+    const execution = (async () => {
+      await app.editDocument!(
+        payload.sessionId,
+        {
+          path: payload.path,
+          content: payload.content,
+          expectedRevision: payload.expectedRevision,
+        },
+        "tui-operator",
+      );
+      editCompleted.set(idempotencyKey, payload);
+    })();
+    editInflight.set(idempotencyKey, execution);
+    editInflightPayloads.set(idempotencyKey, {
+      sessionId: payload.sessionId,
+      path: payload.path,
+      contentDigest: createHash("sha256").update(payload.content).digest("hex"),
+      expectedRevision: payload.expectedRevision,
+    });
+    execution.then(
+      () => {
+        editInflight.delete(idempotencyKey);
+        editInflightPayloads.delete(idempotencyKey);
+      },
+      () => {
+        editInflight.delete(idempotencyKey);
+        editInflightPayloads.delete(idempotencyKey);
       },
     );
     return execution;
@@ -1562,17 +1852,29 @@ export function createTuiTransportServer(
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload-identity binding (F2): a reused key for a different export
       // rejects; the same export retries with the recorded outcome — never
-      // a second file, because wx makes duplicates real artifacts.
+      // a second file, because wx makes duplicates real artifacts. The
+      // in-flight join closes the concurrent-drain hole the completed
+      // cache cannot see: two same-key intents inside one drain used to
+      // pass the cache check before the first awaited and write two files.
+      const inflightPayload = exportInflightPayloads.get(intent.idempotencyKey);
       const completed = exportCompleted.get(intent.idempotencyKey);
-      if (completed !== undefined) {
-        if (
-          completed.kind !== intent.kind ||
-          completed.sessionId !== intent.sessionId ||
-          completed.documentPath !== intent.documentPath
-        )
-          throw new Error(
-            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export — a key names one mutation, never two`,
-          );
+      if (
+        (inflightPayload !== undefined &&
+          (inflightPayload.kind !== intent.kind ||
+            inflightPayload.sessionId !== intent.sessionId ||
+            inflightPayload.documentPath !== intent.documentPath)) ||
+        (completed !== undefined &&
+          (completed.kind !== intent.kind ||
+            completed.sessionId !== intent.sessionId ||
+            completed.documentPath !== intent.documentPath))
+      )
+        throw new Error(
+          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export — a key names one mutation, never two`,
+        );
+      let execution = exportInflight.get(intent.idempotencyKey);
+      if (execution === undefined && completed !== undefined) {
+        // The completed replay: a retried key reports the SAME recorded
+        // outcome — the recorded file, never a duplicate artifact.
         emit({
           type: "session.export-result",
           result: {
@@ -1587,86 +1889,26 @@ export function createTuiTransportServer(
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
-
-      // The write discipline mirrors the TS surface exactly: server-side
-      // env resolution, recursive 0700 mkdir, generated filename, wx/0600.
-      // The server resolves its own environment — never anything the
-      // client supplies — so the export lands where the host operator
-      // configured it, and a client can never steer the path.
-      const folder = resolve(process.env.NOMO_EXPORT_DIR ?? "nomo-exports");
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      const name = `${intent.kind}-${Date.now()}-${randomUUID().slice(0, 8)}`;
-
-      let content: string;
-      let suffix: string;
-      let entriesCount: number | undefined;
-      if (intent.kind === "ledger") {
-        // The verification gate: strict app.ledger THROWS on a chain that
-        // fails verification, and that throw is the refusal — caught here
-        // into rejection with the TS wording verbatim. Undefined means the
-        // workspace has no managed documents at all; the TS surface exports
-        // an empty chain without complaint in that case, so the wire does
-        // the same rather than inventing strictness TS lacks.
-        if (typeof app.ledger !== "function")
-          throw new Error(
-            "this workbench cannot read ledger evidence — no export path exists to answer honestly",
-          );
-        const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
-        let entries: readonly unknown[] = [];
-        try {
-          const chain = await app.ledger(view.workspace);
-          entries = chain?.entries ?? [];
-        } catch {
-          throw new Error("Export refused: a ledger has not been verified.");
-        }
-        // The workspace chain carries proxy-sourced records already — the
-        // workbench's syncStdio commits them verified into the same chain,
-        // so this jsonl is the complete deduplicated evidence picture, not
-        // a partial one. No proxy section exists or is needed.
-        content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
-        entriesCount = entries.length;
-        suffix = ".jsonl";
-      } else if (intent.kind === "chat") {
-        // The session view serialized exactly as the TS surface does:
-        // JSON.stringify of the view object, events included.
-        const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
-        content = JSON.stringify(view, null, 2);
-        suffix = ".json";
-      } else {
-        if (typeof app.document !== "function")
-          throw new Error(
-            "this workbench cannot read documents — no export path exists to answer honestly",
-          );
-        const documentPath = intent.documentPath!;
-        const view = app.document(intent.sessionId, documentPath);
-        if (view.content === null)
-          throw new Error(
-            `No document ${JSON.stringify(documentPath)} exists in this session's workspace.`,
-          );
-        content = view.content;
-        suffix = ".txt";
-      }
-
-      const filePath = join(folder, name + suffix);
-      await writeFile(filePath, content, { flag: "wx", mode: 0o600 });
-      const bytes = Buffer.byteLength(content);
-      exportCompleted.set(intent.idempotencyKey, {
-        kind: intent.kind,
-        sessionId: intent.sessionId,
-        ...(intent.documentPath === undefined
-          ? {}
-          : { documentPath: intent.documentPath }),
-        path: filePath,
-        bytes,
-        ...(entriesCount === undefined ? {} : { entriesCount }),
-      });
+      if (execution === undefined)
+        execution = executeExport(
+          intent.kind,
+          intent.sessionId,
+          intent.documentPath,
+          intent.idempotencyKey,
+        );
+      // The in-flight join: executor and joiner alike emit the outcome the
+      // single execution produced — the joiner never invents one, and a
+      // rejected execution rejects both intents with the same truth.
+      const outcome = await execution;
       emit({
         type: "session.export-result",
         result: {
-          kind: intent.kind,
-          path: filePath,
-          bytes,
-          ...(entriesCount === undefined ? {} : { entriesCount }),
+          kind: outcome.kind as "ledger" | "chat" | "document",
+          path: outcome.path,
+          bytes: outcome.bytes,
+          ...(outcome.entriesCount === undefined
+            ? {}
+            : { entriesCount: outcome.entriesCount }),
         },
       });
       emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
@@ -1746,82 +1988,57 @@ export function createTuiTransportServer(
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload identity binding (r26 F2 discipline): a reused key with
-      // a different job or digest is idempotency-key-reuse rejection.
+      // a different job or digest is idempotency-key-reuse rejection — in
+      // flight or completed alike, because the mutation one key names is
+      // fixed from its first arrival, not only after completion.
+      const inflightPayload = recoveryInflightPayloads.get(intent.idempotencyKey);
       const stored = recoveryCompleted.get(intent.idempotencyKey);
       if (
-        stored &&
-        (stored.sessionId !== intent.sessionId ||
-          stored.jobId !== intent.jobId ||
-          stored.confirmedPlanDigest !== intent.confirmedPlanDigest)
+        (inflightPayload !== undefined &&
+          (inflightPayload.sessionId !== intent.sessionId ||
+            inflightPayload.jobId !== intent.jobId ||
+            inflightPayload.confirmedPlanDigest !== intent.confirmedPlanDigest)) ||
+        (stored !== undefined &&
+          (stored.sessionId !== intent.sessionId ||
+            stored.jobId !== intent.jobId ||
+            stored.confirmedPlanDigest !== intent.confirmedPlanDigest))
       )
         throw new Error(
           `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different recovery apply - a key names one mutation, never two`,
         );
-      if (stored) {
+      if (inflightPayload === undefined && stored !== undefined) {
         // The retry of an already-applied mutation accepts honestly:
         // the stored completion IS the proof the workbench saw it once.
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
-      try {
-        const result = await app.applyRecoveryJob(
+      // The in-flight join: executor and joiner alike emit the outcome the
+      // single execution produced — verbatim, including the unconfirmed
+      // shape when the apply threw, because a joiner handed a fabricated
+      // replay would misreport an unresolved mutation as settled truth.
+      const execution =
+        recoveryInflight.get(intent.idempotencyKey) ??
+        executeRecoveryApply(
           intent.sessionId,
-          {
-            jobId: intent.jobId,
-            planDigest: intent.confirmedPlanDigest,
-            approved: true,
-          },
-          "tui-operator",
+          intent.jobId,
+          intent.confirmedPlanDigest,
+          intent.idempotencyKey,
         );
-        recoveryCompleted.set(intent.idempotencyKey, {
-          sessionId: intent.sessionId,
-          jobId: intent.jobId,
-          confirmedPlanDigest: intent.confirmedPlanDigest,
-        });
-        const shapedResult = result as {
-          jobId: string;
-          status: string;
-          outcomes?: readonly unknown[];
-          residuals?: readonly unknown[];
-          pause?: { code: string; operationId: string };
-        };
-        publish(); // the session status changes with the outcome
-        emit({
-          type: "workspace.recovery-outcome",
-          result: {
-            jobId: shapedResult.jobId,
-            status: shapedResult.status,
-            ...(shapedResult.outcomes === undefined
-              ? {}
-              : { outcomes: shapedResult.outcomes }),
-            ...(shapedResult.residuals === undefined
-              ? {}
-              : { residuals: shapedResult.residuals }),
-            ...(shapedResult.pause === undefined
-              ? {}
-              : { pause: shapedResult.pause }),
-          },
-        });
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      } catch (error) {
-        // TS parity exactly: an apply ERROR is UNCONFIRMED, never a
-        // refusal — the recovery may have partially applied, and the
-        // only honest surface is reconciliation. The intent was
-        // processed; acceptance is correct, the outcome carries the
-        // uncertainty.
-        const message = error instanceof Error ? error.message : String(error);
-        publish();
-        emit({
-          type: "workspace.recovery-outcome",
-          result: {
-            jobId: intent.jobId,
-            status: "unknown",
-            unconfirmed: true,
-            message,
-          },
-        });
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      }
+      const outcome = await execution;
+      publish(); // the session status changes with the outcome
+      emit({
+        type: "workspace.recovery-outcome",
+        result: {
+          jobId: outcome.jobId,
+          status: outcome.status,
+          ...(outcome.outcomes === undefined ? {} : { outcomes: outcome.outcomes }),
+          ...(outcome.residuals === undefined ? {} : { residuals: outcome.residuals }),
+          ...(outcome.pause === undefined ? {} : { pause: outcome.pause }),
+          ...(outcome.unconfirmed === undefined ? {} : { unconfirmed: outcome.unconfirmed }),
+          ...(outcome.message === undefined ? {} : { message: outcome.message }),
+        },
+      });
+      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
       return;
     }
     if (intent.type === "workspace.recovery-status") {
@@ -1887,41 +2104,49 @@ export function createTuiTransportServer(
       if (!app.allViews().some((view) => view.id === intent.sessionId))
         throw new Error(`unknown session ${intent.sessionId}`);
       // Payload identity binding (r26 F2): a reused key with a different
-      // edit is idempotency-key-reuse rejection.
+      // edit is idempotency-key-reuse rejection — in flight or completed
+      // alike. The in-flight identity carries the sha256 of the content,
+      // never the content itself; the completed record is the full payload
+      // because it IS the exact mutation the key names.
       const payload = {
         sessionId: intent.sessionId,
         path: intent.path,
         content: intent.content,
         expectedRevision: intent.expectedRevision,
       };
+      const contentDigest = createHash("sha256").update(payload.content).digest("hex");
+      const inflightPayload = editInflightPayloads.get(intent.idempotencyKey);
       const stored = editCompleted.get(intent.idempotencyKey);
       if (
-        stored &&
-        (stored.sessionId !== payload.sessionId ||
-          stored.path !== payload.path ||
-          stored.content !== payload.content ||
-          stored.expectedRevision !== payload.expectedRevision)
+        (inflightPayload !== undefined &&
+          (inflightPayload.sessionId !== payload.sessionId ||
+            inflightPayload.path !== payload.path ||
+            inflightPayload.contentDigest !== contentDigest ||
+            inflightPayload.expectedRevision !== payload.expectedRevision)) ||
+        (stored !== undefined &&
+          (stored.sessionId !== payload.sessionId ||
+            stored.path !== payload.path ||
+            stored.content !== payload.content ||
+            stored.expectedRevision !== payload.expectedRevision))
       )
         throw new Error(
           `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different edit - a key names one mutation, never two`,
         );
-      if (stored) {
+      if (inflightPayload === undefined && stored !== undefined) {
         // The honest retry answer: already applied. A fresh revision guard
         // would conflict because the first application already moved the
         // revision forward - the cache exists precisely for this.
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
-      await app.editDocument(
-        intent.sessionId,
-        {
-          path: intent.path,
-          content: intent.content,
-          expectedRevision: intent.expectedRevision,
-        },
-        "tui-operator",
-      );
-      editCompleted.set(intent.idempotencyKey, payload);
+      // The in-flight join: executor and joiner alike await the single
+      // application. A rejected execution rejects both intents with the
+      // same verdict; neither claims acceptance for a mutation that never
+      // happened.
+      const execution =
+        editInflight.get(intent.idempotencyKey) ??
+        executeEdit(payload, intent.idempotencyKey);
+      await execution;
       // The edit rides the existing operation-log republish: the documents
       // panel refresh is invalidation-driven already, and the acceptance
       // follows the effect on the wire (R30 ordering).

@@ -3428,24 +3428,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             }
                         }
-                        // Alt+Up restores the queued prompt into the
-                        // composer — TS Alt+Up parity: prepended before the
-                        // current draft, blank-line joined.
-                        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => {
-                            if let Some(queued) = queued_prompt.take() {
-                                let restored = if buffer.text.is_empty() {
-                                    queued
-                                } else {
-                                    format!("{}\n\n{}", queued, buffer.text)
-                                };
-                                buffer.text = restored;
-                                buffer.cursor = buffer.text.len();
-                                notice =
-                                    Some("Queued prompt restored to the composer.".to_string());
-                            } else {
-                                notice = Some("no queued prompt to restore".to_string());
-                            }
-                        }
                         KeyCode::Char(ch)
                             if matches!(
                                 key.modifiers,
