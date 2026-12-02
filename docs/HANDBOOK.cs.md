@@ -18,13 +18,13 @@ proza.
 - [6. Připojení poskytovatele modelu](#6-připojení-poskytovatele-modelu)
 - [7. Který povrch použít](#7-který-povrch-použít)
 - [8. Terminálové rozhraní](#8-terminálové-rozhraní)
-- [9. Webová a desktopová aplikace](#9-webová-a-desktopová-aplikace)
+- [9. Webová aplikace](#9-webová-aplikace)
 - [10. Příkazová řáda](#10-příkazová-řáda)
 - [11. Soubory policy](#11-soubory-policy)
 - [12. Ledger](#12-ledger)
 - [13. Undo a obnova](#13-undo-a-obnova)
 - [14. Hostování MCP serveru](#14-hostování-mcp-serveru)
-- [15. Desktopové aplikace](#15-desktopové-aplikace)
+- [15. Desktopové aplikace (odstraněné)](#15-desktopové-aplikace-odstraněné)
 - [16. Rozdíly mezi platformami](#16-rozdíly-mezi-platformami)
 - [17. Řešení problémů](#17-řešení-problémů)
 - [18. Než to namíříš na produkci](#18-než-to-namíříš-na-produkci)
@@ -178,10 +178,6 @@ pnpm run check
 `pnpm run check` je celý typecheck plus všechny testovací sady. Měl by skončit
 kódem 0.
 
-Předkompilované desktopové aplikace jsou na stránce ke stažení odkázané v
-`README.md`. Bundlují si vlastní Node runtime, ověřený proti připnutému
-oficiálnímu SHA-256, takže koncový uživatel nic neinstaluje.
-
 Když `corepack enable` skončí chybou práv, nepotřebuješ ho. Použij
 `corepack pnpm <příkaz>`, což použije připnutého správce balíčků bez zápisu
 shimu do instalace Node.
@@ -305,7 +301,6 @@ NOMO vypíše `unknown`, nikdy `$0.00`.
 | ------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Terminál (TUI)      | `pnpm tui`                              | Žiješ v terminálu, chceš ledger vedle a chceš ovládání klávesnicí. Plné klávesy pro schvalování a obnovu. |
 | Webová aplikace     | `pnpm gui`                              | Chceš prohlížeč, velikost pro telefon, nebo pohledy na dokumenty a obnovu.                                |
-| Desktopová aplikace | `pnpm desktop:setup` pak `pnpm desktop` | Chceš desktopový shell s bundlovaným runtime a nativním úložištěm klíčů.                                  |
 | CLI                 | `nomo <příkaz>`                         | Skriptuješ, audituješ, nebo stav ověřuješ z jiného nástroje.                                              |
 | MCP host            | `nomo recovery serve --config <soubor>` | Volajícím je jiný agent a chceš zachytávání před jeho nástroji.                                           |
 
@@ -573,7 +568,7 @@ send drží výchozí policy a podepsaný záznam nese odesílatele, příjemce,
 pořadí ve schránce a digest doručeného textu místo textu samotného. Tělo
 vypadající jako tajemství je odmítnuto dřív, než se cokoli zapíše.
 
-## 9. Webová a desktopová aplikace
+## 9. Webová aplikace
 
 `pnpm gui` sestaví klienta a spustí lokální API server. Pro práci na frontendu
 spusť `node apps/control-plane/api/server.ts` a `pnpm dev:web` ve dvou
@@ -1091,37 +1086,13 @@ výkon odmítnou; v MCP session není žádný prompt. Schval z TUI, z GUI nebo
 **Digest plánu není autorita policy.** Digest říká, co by se udělalo. Oprávnění
 pochází z policy a tam, kde policy říká hold, od člověka.
 
-## 15. Desktopové aplikace
+## 15. Desktopové aplikace (odstraněné)
 
-Desktopový shell je aplikace Tauri 2, která bundluje vlastní Node runtime,
-ověřený při buildu proti připnutému oficiálnímu SHA-256 pro každý cíl. Koncový
-uživatel nic neinstaluje.
-
-```sh
-pnpm desktop:setup   # nainstalovat izolovaný desktopový workspace
-pnpm desktop         # vývojový build
-pnpm desktop:build   # zabalená aplikace
-pnpm desktop:test    # testy desktop runtime a releas metadat
-```
-
-**Cíle.** macOS arm64 a x64 a Windows x64 přes NSIS. **Linux není podporovaný**:
-příprava runtime odmítne nepodporovaného hosta a shell se nespustí.
-
-**Podepisování je čestné o svém stavu.** Lokální macOS build je defaultně
-podepsaný ad-hoc. V tomto repozitáři není Developer ID podpis, notarizace ani
-cesta do Mac App Store a balící politika store režim odmítne, místo aby vyrobila
-artefakt, který nelze distribuovat. Windows instalátor je nepodepsaný a
-SmartScreen bude varovat.
-
-**Smoke testy jsou zabudované.** Zabalený binár přijímá `--smoke-test`,
-`--smoke-mobile` a `--smoke-runtime-exit`. Ty spustí bundlovaný runtime, načtou
-web view, zkontrolují vykreslení, vyzkouší download bajt po bajtu a skončí kódem,
-podle kterého můžeš bránit.
-
-**iOS doprovodka je jen pro čtení.** Páruje se s jedním explicitně spárovaným
-Macem přes důvěryhodnou místní síť. Ovládání párování je v současném buildu
-vypnuté a vykonavatelem je vždy Mac. Nic, co ukazuje, neimplikuje lokální
-provedení.
+Desktopový shell (Tauri, apps/desktop) byl z repozitáře v prosinci 2026
+odstraněn. Není žádná desktopová aplikace k instalaci ani buildu a jeho desktopové záznamy v pnpm (`desktop:setup` a další) už neexistují. Historické záznamy ho mohou stále zmiňovat.
+Podporované interaktivní povrchy jsou terminálové UI a webová aplikace;
+otázka distribuce předkompilovaných binárek je otevřená a zde záměrně
+nedokumentovaná, místo popisu stavu, který už neplatí.
 
 ## 16. Rozdíly mezi platformami
 

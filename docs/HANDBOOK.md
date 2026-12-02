@@ -18,13 +18,13 @@ not prose.
 - [6. Connect a model provider](#6-connect-a-model-provider)
 - [7. Choose a surface](#7-choose-a-surface)
 - [8. The terminal interface](#8-the-terminal-interface)
-- [9. The web and desktop app](#9-the-web-and-desktop-app)
+- [9. The web app](#9-the-web-app)
 - [10. The command line](#10-the-command-line)
 - [11. Policy files](#11-policy-files)
 - [12. The ledger](#12-the-ledger)
 - [13. Undo and recovery](#13-undo-and-recovery)
 - [14. Hosting an MCP server](#14-hosting-an-mcp-server)
-- [15. The desktop applications](#15-the-desktop-applications)
+- [15. The desktop applications (removed)](#15-the-desktop-applications-removed)
 - [16. Platform differences](#16-platform-differences)
 - [17. Troubleshooting](#17-troubleshooting)
 - [18. Before you point this at production](#18-before-you-point-this-at-production)
@@ -289,10 +289,6 @@ pnpm run check
 
 `pnpm run check` is the full typecheck plus every test suite. It should exit 0.
 
-The prebuilt desktop applications are on the download page linked from
-`README.md`. They bundle their own Node runtime, verified against a pinned
-official SHA-256, so the end user needs nothing installed.
-
 If `corepack enable` fails with a permissions error, you do not need it. Run
 `corepack pnpm <command>` instead, which uses the pinned package manager without
 writing a shim into your Node installation.
@@ -399,7 +395,6 @@ number, NOMO prints `unknown`, never `$0.00`.
 | -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | Terminal (TUI) | `pnpm tui`                               | You live in a terminal, want the ledger adjacent, and want keyboard control. Full approval and recovery keys. |
 | Web app        | `pnpm gui`                               | You want a browser, a phone-sized layout, or the document and recovery review views.                          |
-| Desktop app    | `pnpm desktop:setup` then `pnpm desktop` | You want the desktop shell with bundled runtime and native key storage.                                       |
 | CLI            | `nomo <command>`                         | You are scripting, auditing, or checking state from another tool.                                             |
 | MCP host       | `nomo recovery serve --config <file>`    | Another agent is the caller and you want interception in front of its tools.                                  |
 
@@ -672,7 +667,7 @@ agent profile, and the signed record carries the sender, the recipient, the
 relation, the mailbox sequence and the digest of the delivered text rather than
 the text itself. A secret-shaped body is refused before anything is written.
 
-## 9. The web and desktop app
+## 9. The web app
 
 `pnpm gui` builds the client and starts the local API server. For frontend work,
 run `node apps/control-plane/api/server.ts` and `pnpm dev:web` in two terminals.
@@ -1191,37 +1186,14 @@ the GUI, or `nomo approve`.
 **A plan digest is not policy authorization.** A digest says what would be done.
 Permission comes from the policy and, where the policy says hold, from a human.
 
-## 15. The desktop applications
+## 15. The desktop applications (removed)
 
-The desktop shell is a Tauri 2 application that bundles its own Node runtime,
-verified at build time against a pinned official SHA-256 for each target. The end
-user installs nothing.
-
-```sh
-pnpm desktop:setup   # install the isolated desktop workspace
-pnpm desktop         # development build
-pnpm desktop:build   # packaged application
-pnpm desktop:test    # desktop runtime and release metadata tests
-```
-
-**Targets.** macOS arm64 and x64, and Windows x64 through NSIS. **Linux is not
-supported**: the runtime preparation refuses an unsupported host, and the shell
-refuses to start.
-
-**Signing is honest about its state.** A local macOS build is ad-hoc signed by
-default. There is no Developer ID signature, no notarization and no Mac App Store
-path in this repository, and the packaging policy refuses store mode rather than
-producing an artifact that cannot be distributed. The Windows installer is
-unsigned and SmartScreen will warn.
-
-**Smoke tests are built in.** The packaged binary accepts `--smoke-test`,
-`--smoke-mobile` and `--smoke-runtime-exit`. These start the bundled runtime, load
-the web view, check the render, exercise a download byte for byte, and exit with
-a code you can gate on.
-
-**The iOS companion is read-only.** It pairs to one explicitly paired Mac over a
-trusted local network. The pairing control is disabled in the current build, and
-the executor is always the Mac. Nothing it shows implies local execution.
+The desktop shell (Tauri, apps/desktop) was removed from this repository in
+December 2026. There is no desktop application to install or build, and the
+the desktop entries in pnpm (`desktop:setup` and the rest) no longer exist. Historical records may still mention
+it. The terminal UI and the web app are the supported interactive surfaces;
+the prebuilt-binary distribution question is open and intentionally
+undocumented here rather than described as it no longer is.
 
 ## 16. Platform differences
 
