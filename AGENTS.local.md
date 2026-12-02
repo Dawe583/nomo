@@ -67,7 +67,7 @@ workflow source.
 
 ## TUI continuation authority
 
-For current TUI work, use the assigned TUI worktree, its current task graph, the applicable TUI plan, and current source. Older branch names, worktree locations, handoffs, imported Obsidian snapshots, and Graphify outputs in this file are historical; verify each claim against current Git/worktree state before relying on it. Never infer ownership or release from a stale note.
+TUI file ownership between concurrent agents lives in `.nomo/TUI-OWNERSHIP.md`. Read it before editing any file in the TUI migration surface; it is the standing boundary contract. For current TUI work, use the assigned TUI worktree, its current task graph, the applicable TUI plan, and current source. Older branch names, worktree locations, handoffs, imported Obsidian snapshots, and Graphify outputs in this file are historical; verify each claim against current Git/worktree state before relying on it. Never infer ownership or release from a stale note.
 
 - Canonical human-readable NOMO project memory lives in the Obsidian vault at `/Users/dawe/Library/Mobile Documents/iCloud~md~obsidian/Documents/NOMO`.
 - Start at `NOMO Project Home.md`. Use `NOMO Memory Rules.md` for storage boundaries and `NOMO Work Log.md` for current status.

@@ -28,10 +28,14 @@ The Rust TUI migration is complete. The production client is
 The TypeScript `WorkspaceTui` is being retired by a separate surgery
 (`docs/plans/2026-12-02-pi-surgery-integration.md`).
 
-- Verified head: `06d7dc54` and later; the parity battery
-  `bash scripts/rust-tui-pty/final_battery.sh` passes all 15 wave drivers
-  (r18-r32) plus the narrow terminal, cargo 209/209, transport 61/61,
-  graph-check 0/0/0 in a clean worktree
+- Verified head: `1ec45ae9` and later; the parity battery
+  `bash scripts/rust-tui-pty/final_battery.sh` passes all 16 wave drivers
+  (r18-r33) plus the narrow terminal, cargo 229/229, transport 61/61,
+  graph-check 0/0/0 in a clean worktree. r33 added the Ctrl+Y clipboard
+  copy surface (OS ladder then OSC52, exact TS semantics) and folded in
+  the rust-client review defect wave (width unification, sanitization
+  span remap, UTF-16 caps, silent-drop reopen, search seq stability);
+  notices now ride their own band row, the TS chat notice-band model
 - Waves r0-r32 landed: transcript, composer, slash surface, approvals,
   markdown, minimap, mouse, model picker, usage, ledger, documents,
   undo, queue, in-flight join, rewind/recovery, document editing,

@@ -667,6 +667,19 @@ The honest posture stands: no clipboard keybinding exists in the rust
 client, `/help` does not promise one, and the mouse-selection path is the
 documented copy mechanism.
 
+**Superseded 2026-12-02 by wave r33.** The verification objection dissolved:
+the PTY battery CAN verify this surface end-to-end, because the OSC52
+sequence bytes reach the pty master deterministically when the OS ladder is
+hidden by a PATH scrub, and the system path round-trips through real
+pbpaste. Ctrl+Y now copies the composer draft through the exact TS ladder
+(OS commands, 2-second timeout, no shell; OSC52 fallback bounded at 64 KiB,
+never truncated), the copy runs on a detached thread so the UI never blocks,
+and outcome notices ride the new notice band (the layout change the wave
+forced: asynchronous outcomes were structurally invisible inside the
+composer-row precedence, a pre-existing defect affecting undo and recovery
+outcomes too). r33 PTY driver 16/16 green including byte-exact payload
+comparison, cargo 229/229, battery 16/16.
+
 # R36 queue restore recovery-gating, decision record, 2026-12-02
 
 The queue-restore keybinding wave (r32 completion) surfaced one wire
@@ -783,3 +796,143 @@ with an explicit close on overflow rather than unbounded memory growth.
 missing. The only honest future work is the multi-attach daemon product
 decision, which belongs to product planning, not to this migration. Recorded
 so the question stops re-opening per wave.
+
+# R37 operator-surface parity audit, final classification, 2026-12-02
+
+The R27 inventory missed classification precision for the wide registry.
+A full evidence-backed audit of every unwired TS slash command (each
+verdict cites the dispatch line and data source in workspace.ts) splits
+the remaining surface into five buckets:
+
+**Wire candidates, the remaining strangler waves**, ordered by operator
+value: `/runs` (workbench.runs(), live run states and reconciliation
+flags, wave r34 in flight), `/health` (healthChecks aggregation over
+providerState/runs/connectors/allViews/proofs, all server-recomputable),
+`/tools` (availableTools catalog + schemas), `/memory` (retained history
+breakdown), `/context` (session/workspace/agent numbers), `/policy` +
+`/permissions` (connector consent state), `/projects` (listProjects
+catalog), `/diff` + `/diff-next` (per-operation before/after interactive
+viewer, distinct from the documents ops log; requires operation
+before/after content on the wire - check payload before scheduling).
+
+**Mutations, each needing its own R26-style analysis before scheduling**,
+`/retry` (branch + resend with idempotency key), `/share` (redacted
+reviewed local export, belongs to the r25 export machinery family),
+`/attest` (server-computed signed attestation document, deep signed-
+evidence machinery, own boundary analysis mandatory).
+
+**Client-local permanently, no wire ever** (data already on the wire or
+pure render context): `/expand` (compactTools render flag), `/find`
+(client-side transcript filter), `/todos` (extractTodos transcript
+derivation), `/plan` (prompt-prefix composition mode), `/project` (client
+selection state), `/agent` (client selection state), `/config` (env
+resolution), `/discover` (static cheatsheet), `/theme` (render override),
+`/pet` (sprite layer; note: no /pet command exists in TUI_COMMANDS at
+all, the audit's earlier premise was wrong).
+
+**TS-only permanently, administration boundary** (R27 stands): `/doctor`,
+`/providers`, `/init`, `/agents`, `/hooks` (+ hook/hook-file writes),
+`/login`, `/logout`, `/mcp`, `/conformance`, file-review family.
+
+**Already covered in the rust client**: `/stats` is byte-equivalent to
+`/cost` (usage panel), `/history` renders the same operations log as the
+documents surface, `/models` rides the model picker wire catalog, `/find`
+is the retained-window search.
+
+What this means for the endgame: after the read-surface waves close, the
+rust client reaches full operator-surface parity minus three analyzed
+mutations and the administration boundary, which is the R32 definition
+of done for criterion 1.
+
+# R38 mutation analyses: retry, share, attest, 2026-12-02
+
+The three remaining mutation surfaces from R37, analyzed for scheduling.
+
+**/retry needs no wire protocol at all.** The TS implementation is pure
+client-side orchestration over primitives the wire already carries
+end-to-end: resolve the target seq (the last user event, or the numeric
+argument), refuse while a run is active, `session.branch` with a fresh
+idempotency key (already wired with exactly-once semantics, r23a/r28
+waves), a confirmation overlay, then `prompt.submit` with its own fresh
+key carrying the fixed retry prompt verbatim ("Respond to the preceding
+user message. Inspect existing documents before making changes.").
+Every safety property lives in the existing intents: the branch key is
+exactly-once, the send key is exactly-once, the server is the authority
+on run state. Two honest partial outcomes exist and both mirror TS
+exactly: the branch can succeed while the operator abandons the
+confirmation, leaving a valid empty branch session (visible in /sessions,
+identical in TS); the confirmation applies and the server rejects the
+send because recovery gates it, surfacing as an honest rejection notice.
+Implementation is a slash action plus a small overlay state machine in
+the client - no server change, no new wire types, no protocol version
+bump. Cost: one focused client wave.
+
+**/share is a variant of the export family, not a new mutation.** The TS
+flow previews a redacted rendering of the transcript and writes a local
+file only after operator confirmation. The r25 export wave already wires
+server-side export with the verification gate, generated filenames,
+wx+0600 discipline and no client-supplied path. The delta /share adds is
+redaction (secret-shaped spans masked) and the preview step. Two honest
+options exist: extend the export intent with a kind="share" variant whose
+server-side pipeline redacts before writing (the review gate and file
+discipline come free), or keep redaction client-local and write nothing
+- but a client-local write violates the R25 decision that host filesystem
+writes are server-authoritative. Recommendation: schedule as an export
+variant wave after the read surfaces close; the server-side redaction
+pipeline is the only new machinery and it is testable in isolation.
+
+**/attest is its own boundary analysis, deferred by design.** The TS
+surface calls `workbench.attest(sessionId)`, a server-computed signed
+attestation document over the ledger. Wiring it means a new intent/result
+pair and a decision about what an attestation document may carry on the
+wire at all (the document is evidence FOR third parties, so its content
+is the payload, unlike every other surface where content minimization
+applies). The analysis is not hard but it is genuinely different: the
+wire's content-minimization posture must be revisited explicitly for a
+surface whose entire purpose is disclosure. Deferred until a real use
+case asks for it; the honest path today is CLI-level attestation outside
+the TUI.
+
+Net scheduling consequence: of the three remaining mutations, only
+/retry is cheap and it is cheap precisely because it reuses landed
+machinery. It slots anywhere after r34 without dependency. /share waits
+for the export-variant analysis, /attest waits for a use case.
+
+# R39 diff-viewer payload decision, 2026-12-02
+
+Investigated for wave scheduling: the TS /diff surface reads
+`operation.before`/`operation.after` directly off workbench operations
+(workspace.ts diffDetailLines, "[does not exist]" fallbacks), so full
+before/after content EXISTS server-side - the r20 documents wave simply
+does not carry it, by design: bounded unified diff previews (10 newest
+operations, capped rows/bytes) ride the panel instead.
+
+Two further findings shape the wave:
+
+1. **The hunk staging flags are review cosmetics, not mutation input.**
+   Reading the TS interaction flow end-to-end: j/k/space/a mutate the
+   client-local DiffViewState (cursor, staged flags), and the only
+   mutation reachable from the surface is `/undo ID`, which is
+   per-OPERATION - a mutation the rust client already wires end-to-end
+   since r23a, with the server-side drift-digest discipline. No TS path
+   applies or reverts individual hunks. The rust /diff surface therefore
+   needs no mutation machinery of its own at all.
+
+2. **Full before/after content is large and lazy by nature.** Eagerly
+   carrying full content for every open operation multiplies snapshot
+   size by the workspace's churn - exactly what the r20 bounding decision
+   exists to prevent. The r20 decision ("no new lazy protocol pair")
+   covered the PREVIEW case, where a bounded eager projection is the
+   correct shape. The interactive viewer is the opposite case: the
+   operator explicitly asks for ONE operation's full transition, a
+   point-query shaped exactly like transcript.page.
+
+**Decision: the diff viewer rides a lazy request/response pair.**
+`documents.diff` intent carrying the operation id; the server answers
+with the full before/after for that one operation (bounded by the same
+input caps the protocol already enforces, refusal honest when the
+operation no longer exists). The panel list itself keeps riding the r20
+projection; only the expanded viewer payload is lazy. This revises the
+r20 laziness decision for exactly one case, named here rather than
+silently inconsistent. Client-side hunk staging/cursor state stays
+client-local review cosmetics, mirroring TS precisely.
