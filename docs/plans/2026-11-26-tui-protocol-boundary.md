@@ -936,3 +936,43 @@ projection; only the expanded viewer payload is lazy. This revises the
 r20 laziness decision for exactly one case, named here rather than
 silently inconsistent. Client-side hunk staging/cursor state stays
 client-local review cosmetics, mirroring TS precisely.
+
+# R40 share export-variant analysis, 2026-12-02
+
+Deepening the R38 /share note against the actual TS pipeline
+(workspace.ts prepareShare): redaction is a pure deterministic regex
+pipeline - sanitizeText plus redactSecrets plus the Bearer/key-token
+patterns - with no randomness, no server secret access, no state. The
+share document itself is derived content: timestamps, roles, redacted
+text; IDs, provider settings, tool payloads, usage frames and decision
+tokens never enter it by construction.
+
+The exactness question resolves cleanly. The operator confirms a preview;
+the applied artifact must equal what was confirmed or the confirmation is
+theatre. Because the pipeline is deterministic and the redaction rules
+are portable regexes, a client-side preview over the wire transcript is
+byte-exact whenever two conditions hold: the rule implementations match
+exactly, and the input transcript matches exactly. The second condition
+is the wire's existing truth discipline (the client either holds the full
+snapshot or every granular event since). The first is a duplication the
+boundary analysis must own honestly: the same regex pipeline implemented
+in Rust and in the server's export path, pinned by shared fixture vectors
+in both test suites so drift fails loudly on either side.
+
+**Decision: /share wires as export kind "share" with server-side
+redaction, client-side byte-exact preview.** The export intent gains
+kind="share" (payload-identity binding covers it unchanged); the server
+pipeline redacts before writing under the existing wx+0600 discipline.
+The client renders the TS confirmation copy verbatim ("PREVIEW REDACTED
+SESSION SHARE", the exclusion sentence, destination, "No network request
+is made.", the last-4-events excerpt tail capped at 180 chars each) and
+the operator-confirmed digest rides the intent exactly like the undo
+wave's preview digest: the server recomputes the redacted document,
+compares digests, and refuses drift rather than writing unreviewed
+content. The fixture vectors pinning the regex pipeline in both languages
+are the wave's load-bearing test artifact.
+
+Cost note: the wave is heavier than /retry but lighter than undo was -
+the machinery (digest confirmation, export discipline, idempotency) all
+exists; the new surface is one export kind plus one confirmation overlay
+plus the duplicated regex pipeline.
