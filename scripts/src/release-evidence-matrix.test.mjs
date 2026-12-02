@@ -54,7 +54,10 @@ const requiredRows = [
 /** Requirement families whose acceptance gate has never been witnessed. */
 const stillOpen = [
   ...range("P01", 7),
-  ...range("P04", 5),
+  // P04.01 left this list on 2026-12-02: witnessed by the completed
+  // companion API inventory (graph node rfs-p04-01 done with quoted source
+  // evidence) and the matrix row recording it. P04.02-P04.05 stay open.
+  ...range("P04", 5).filter((id) => id !== "P04.01"),
   ...range("P05", 6),
   ...range("P06", 5),
   ...range("P07", 6),
