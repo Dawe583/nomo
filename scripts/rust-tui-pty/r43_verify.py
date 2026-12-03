@@ -138,6 +138,7 @@ try:
     # 1. /find: the TS verbatim header rows and count over the retained
     # window, plus the TS verbatim notice.
     tui.slash("/find zxqr43needle")
+    wait_for(tui, "Search: zxqr43needle", 12)
     check("/find prints the TS verbatim search header",
           "Search: zxqr43needle" in tui.text(), tui.text()[-500:])
     check("/find counts the seeded user row",
@@ -160,33 +161,39 @@ try:
 
     # 2. /find bare refuses with the TS verbatim usage error.
     tui.slash("/find")
+    wait_for(tui, "/find text: search this conversation", 12)
     check("bare /find refuses with the TS usage verbatim",
           "/find text: search this conversation" in tui.text(), tui.text()[-300:])
 
     # 3. verbatim refusals: /vim and /output-style.
     tui.slash("/vim")
+    wait_for(tui, "/vim has no NOMO equivalent. Use /expand for tool output style.", 12)
     check("/vim refuses with the TS verbatim sentence",
           "/vim has no NOMO equivalent. Use /expand for tool output style." in tui.text(),
           tui.text()[-300:])
     tui.slash("/output-style")
+    wait_for(tui, "/output-style has no NOMO equivalent. Use /expand for tool output style.", 12)
     check("/output-style refuses with the TS verbatim sentence",
           "/output-style has no NOMO equivalent. Use /expand for tool output style." in tui.text(),
           tui.text()[-300:])
 
     # 4. provider administration refusal names the boundary honestly.
     tui.slash("/login")
+    wait_for(tui, "provider administration", 12)
     check("/login refuses as TS-only administration",
           "provider administration" in tui.text() and "TS-only by design" in tui.text(),
           tui.text()[-300:])
 
     # 5. /approve with an unknown id refuses with the TS verbatim throw.
     tui.slash("/approve hold-no-such")
+    wait_for(tui, "Approval is no longer active. Refresh /approvals.", 12)
     check("/approve unknown id refuses verbatim",
           "Approval is no longer active. Refresh /approvals." in tui.text(),
           tui.text()[-300:])
 
     # 6. /keybindings opens the derived table.
     tui.slash("/keybindings")
+    wait_for(tui, "KEYBINDINGS", 12)
     check("/keybindings opens with the count line",
           "KEYBINDINGS" in tui.text() and "bindings" in tui.text(),
           tui.text()[-500:])
@@ -197,6 +204,7 @@ try:
     tui.pump(0.4)
     # filtered query narrows honestly
     tui.slash("/keybindings zzz-no-binding")
+    wait_for(tui, "No binding matches", 12)
     check("/keybindings query with no match is honestly empty",
           "No binding matches" in tui.text(), tui.text()[-400:])
     tui.send("\x1b")
@@ -205,15 +213,18 @@ try:
     # 7. /theme bare prints the scoped honest detail; the switch notices;
     # a TS color theme name refuses because color themes do not exist here.
     tui.slash("/theme")
+    wait_for(tui, "THEME: symbols", 12)
     check("/theme prints the honest scoped detail",
           "THEME: symbols" in tui.text() and "no color themes" in tui.text(),
           tui.text()[-500:])
     tui.send("\x1b")
     tui.pump(0.4)
     tui.slash("/theme ascii")
+    wait_for(tui, "symbol preset ascii", 12)
     check("/theme ascii switches the preset",
           "symbol preset ascii" in tui.text(), tui.text()[-300:])
     tui.slash("/theme dark")
+    wait_for(tui, "Unknown symbol preset: dark", 12)
     check("/theme dark refuses honestly (no color themes in rust)",
           "Unknown symbol preset: dark" in tui.text(), tui.text()[-300:])
     tui.slash("/theme unicode")
@@ -227,6 +238,7 @@ try:
 
     # 9. /discover renders the grouped catalog plus the absent tail.
     tui.slash("/discover")
+    wait_for(tui, "STARTING", 12)
     check("/discover renders grouped commands",
           "STARTING" in tui.text() or "Discovery" in tui.text(), tui.text()[-500:])
     # The absent tail sits at the end of a long catalog: the panel pages
@@ -263,6 +275,7 @@ try:
     # 11. /plan: the TS verbatim notice, and the wire prompt carries the
     # verbatim prefix at send time.
     tui.slash("/plan")
+    wait_for(tui, "Plan mode. Prompts ask for a plan before any tool runs.", 12)
     check("/plan prints the TS verbatim notice",
           "Plan mode. Prompts ask for a plan before any tool runs." in tui.text(),
           tui.text()[-300:])
