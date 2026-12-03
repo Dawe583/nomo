@@ -64,20 +64,20 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (updated 2026-12-03, HEAD 77847fbaf9 = FLIP EXECUTED):
+Current queue (updated 2026-12-04, HEAD bbb3672c = post-flip distribution closure pushed):
 
-THE FLIP IS DONE. rust is the default TUI frontend as of commit 77847fbaf9,
-pushed to origin/main. Operator decisions executed: pi surgery reverted
-(debris stashed as "pi-surgery-debris-backup-before-revert-2026-12-03" -
-recoverable if ever needed, pi process killed), flip-now mechanics verified
-end-to-end. All R32 criteria machine-checkable are green: operator parity
-r18-r46 landed, final battery substance green (27/29 sweep + 2 load-flakes
-passing solo and concurrently), cargo 376/376, transport 104/104, tsc 0/0
-in main tree, handbook 14/14, doc-truth 9/9.
+THE FLIP IS DONE and its distribution path is closed. rust is the default
+TUI frontend; install-nomo.sh and `nomo update` both build the client
+(de142414), the TS interactive surface prints its deprecation notice on
+boot (9ca9386c), and the missing-binary guidance names the real build path
+(bbb3672c). All pushed to origin/main.
 
-REMAINING: exactly one human step per the flip gate - an interactive smoke
-(boot, send, approve, quit) by the operator. Then the TS deprecation
-horizon clock runs one release cycle.
+Exactly one item remains, and it is the operator's: the interactive smoke
+(boot, send, approve, quit) in a real terminal. It is inherently human and
+starts the TS deprecation horizon clock. Nothing in the graph is blocked by
+anything else: h17 needs human labels, rfs-p04-02 needs an Xcode machine,
+pi owns packages/tui-rs/** for the ratatui component work (informed, first
+component landed, working).
 
 ## Verified state at migration completion (2026-12-02)
 
