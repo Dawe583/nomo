@@ -47,7 +47,9 @@ observed run, including an intentional failure after editing a row by hand.
 `bash scripts/install-nomo.sh`. It checks for Node.js 24 or newer, git and pnpm,
 clones the repository into `$HOME/.local/share/nomo-cli` (set `NOMO_HOME` to
 choose another location; `VOID_HOME` is honoured as the compatibility alias),
-installs from the lockfile and writes a launcher at
+installs from the lockfile, builds the Rust TUI client when cargo is available
+(the default `nomo tui` frontend; a missing rust toolchain degrades honestly
+with a printed note and `--frontend ts` stays usable) and writes a launcher at
 `$HOME/.local/bin/nomo`. It does not edit PATH. The legacy `void` names stay
 preserved as compatibility aliases until the explicit migration is ready.
 See the [beta runbook](docs/BETA.md) for setup and rollback.

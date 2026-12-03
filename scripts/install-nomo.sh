@@ -13,7 +13,11 @@
 #           because `nomo update` owns fetching new commits.
 #   Step 3: pnpm install --frozen-lockfile inside the tree, but only when
 #           node_modules is absent or older than the lockfile.
-#   Step 4: write the launcher at ~/.local/bin/nomo, which execs the CLI entry
+#   Step 4: build the Rust TUI client (the default frontend) when cargo is
+#           available. Skipped with a printed fallback note when it is not:
+#           the TypeScript frontend remains usable through `--frontend ts`,
+#           so a missing rust toolchain never breaks the install itself.
+#   Step 5: write the launcher at ~/.local/bin/nomo, which execs the CLI entry
 #           from $NOMO_HOME and passes every argument through untouched.
 #
 # Environment:
@@ -167,7 +171,30 @@ else
   echo "dependencies already current"
 fi
 
-# Step 4: the launcher.
+# Step 4: the Rust TUI client, the default frontend since the 2026-12-03 flip.
+# A missing cargo never fails the install: the launcher still lands and the
+# operator can either install rust later (one `cargo build --release` inside
+# the tree) or run the TypeScript frontend with `nomo tui --frontend ts`. The
+# binary lookup accepts both debug and release profiles; release is what this
+# builds because a default surface should not pay debug startup cost.
+if command -v cargo >/dev/null 2>&1; then
+  if [ ! -x "$NOMO_HOME/packages/tui-rs/target/release/nomo-tui" ] || [ "$NOMO_HOME/packages/tui-rs/Cargo.toml" -nt "$NOMO_HOME/packages/tui-rs/target/release/nomo-tui" ]; then
+    echo "building the rust tui client (first build compiles dependencies) ..."
+    (cd "$NOMO_HOME/packages/tui-rs" && cargo build --release) || {
+      echo "warning: cargo build failed; the default rust frontend will be unavailable" >&2
+      echo "         until it builds. Fallback meanwhile: nomo tui --frontend ts" >&2
+    }
+  else
+    echo "rust tui client already current"
+  fi
+else
+  echo "warning: cargo not found; skipping the rust tui client build." >&2
+  echo "         the default frontend needs it - install rust and run" >&2
+  echo "         (cd $NOMO_HOME/packages/tui-rs && cargo build --release)," >&2
+  echo "         or use the TypeScript frontend: nomo tui --frontend ts" >&2
+fi
+
+# Step 5: the launcher.
 mkdir -p "$launcher_dir"
 if [ -e "$launcher" ] && ! grep -qF "$marker" "$launcher"; then
   echo "error: $launcher exists and was not $marker; refusing to overwrite it." >&2

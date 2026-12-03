@@ -247,6 +247,48 @@ function installDependencies(home: string, io: UpdateIo): number {
   return run.status ?? 1;
 }
 
+/**
+ * The rust client is the default TUI frontend, so a fast-forward that lands
+ * crate changes without rebuilding leaves the launcher running a stale
+ * binary against a fresher wire contract. The rebuild is best-effort for the
+ * same reason the install treats it that way: a missing cargo toolchain must
+ * not break the update itself, because the TypeScript frontend remains a
+ * working fallback the operator can reach with `--frontend ts`. The notice
+ * is printed rather than silent so the fallback is never invisible.
+ *
+ * Only a changed crate input triggers the build: `cargo` itself is the
+ * freshness oracle, but the spawn cost of a no-op build is small enough that
+ * running it unconditionally is simpler and exactly as correct. Release
+ * profile matches the installer; debug startup cost has no place in the
+ * default surface.
+ */
+function buildRustFrontend(home: string, io: UpdateIo): void {
+  // No crate means nothing to build: pre-flip trees and the fixture trees
+  // the tests install simply do not carry one, and a note about a failed
+  // rebuild would be a lie about a step that never applied.
+  if (!existsSync(join(home, "packages", "tui-rs", "Cargo.toml"))) return;
+  const probe = spawnSync("cargo", ["--version"], { encoding: "utf8" });
+  if (probe.error || probe.status !== 0) {
+    io.stderr(
+      "note: cargo not found, skipping the rust client rebuild; " +
+        "the existing binary stays. If none exists, `nomo tui --frontend ts` " +
+        "remains the fallback until rust is installed.",
+    );
+    return;
+  }
+  const run = spawnSync("cargo", ["build", "--release"], {
+    cwd: join(home, "packages", "tui-rs"),
+    encoding: "utf8",
+  });
+  if (run.error || run.status !== 0) {
+    io.stderr(
+      "note: the rust client rebuild failed; the previous binary stays in " +
+        "place and `nomo tui --frontend ts` remains available meanwhile.",
+    );
+    return;
+  }
+  io.stdout("rust tui client rebuilt");
+}
 export async function runUpdateCommand(
   argv: readonly string[],
   io: UpdateIo,
@@ -360,6 +402,7 @@ export async function runUpdateCommand(
     );
     return code;
   }
+  buildRustFrontend(home, io);
   io.stdout(`updated to ${short(facts.facts.targetCommit)}`);
   return 0;
 }
