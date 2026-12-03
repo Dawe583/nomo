@@ -31,15 +31,23 @@ pnpm. Interaktivní rozhraní běží přímo v Node.js, bez Bun nebo FFI re-exe
 Není to `tui:preview`: tento příkaz používá skutečný lokální Workbench,
 šifrované uložiště, skutečný model a skutečné dokumentové operace.
 
-## Rust frontend (experimentální, feature-complete)
+## Rust frontend (výchozí, feature-complete)
 
-Výchozí frontend zůstává TypeScript; přepnutí výchozího frontendu na Rust je
-lidské produktové rozhodnutí (rozhodovací záznam R32 v
-`docs/plans/2026-11-26-tui-protocol-boundary.md`). Rust klient se spustí:
+Výchozí frontend je Rust (rozhodnutí operátora 2026-12-03 podle záznamu R32 v
+`docs/plans/2026-11-26-tui-protocol-boundary.md`). TypeScript frontend zůstává
+jako explicitní fallback pro jeden release cycle:
 
 ```sh
-nomo tui --frontend rust
+nomo tui --frontend ts
 ```
+
+`--once` a `--import-provider` implementuje jen TypeScript frontend; bez
+explicitního `--frontend rust` se pro ně vybere TS cesta s vytištěnou poznámkou,
+s explicitním `--frontend rust` je kombinace poctivě odmítnuta.
+
+TypeScript frontend je v deprecation horizonu jednoho release cycle: zůstává
+plně funkční jako fallback, nové operátorské povrchy se už pro něj neimplementují,
+a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije

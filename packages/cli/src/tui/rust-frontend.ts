@@ -148,7 +148,9 @@ export function runRustFrontend(
     const reason = env.NOMO_TUI_RS_BIN
       ? `NOMO_TUI_RS_BIN points at ${env.NOMO_TUI_RS_BIN}, which does not exist`
       : `no nomo-tui binary under ${crateRoot}/target, build it with: cd packages/tui-rs && cargo build --offline`;
-    throw new Error(`Rust frontend unavailable: ${reason}`);
+    throw new Error(
+      `Rust frontend unavailable: ${reason}; or run with --frontend ts`,
+    );
   }
 
   // stdin/stdout are the protocol pipes; stderr is inherited because the

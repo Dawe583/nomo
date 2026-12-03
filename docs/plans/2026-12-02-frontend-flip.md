@@ -1,6 +1,6 @@
 # Frontend flip plan: rust becomes the default TUI, 2026-12-02
 
-Status: prepared, not executed. The flip is a one-line default change with a
+Status: EXECUTED 2026-12-03 — operator chose flip-now with surgery revert; mechanics verified end-to-end (default rust boot, --once notice path, explicit refusal), TS deprecation horizon runs one release cycle. The flip is a one-line default change with a
 large blast radius, so it waits for two preconditions listed below. This
 document exists so the flip itself is a ten-minute operation when approved.
 

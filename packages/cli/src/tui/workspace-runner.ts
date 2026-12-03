@@ -1264,7 +1264,8 @@ export async function runWorkspaceTui(
     source: string | undefined,
     sessionId: string | undefined,
     projectPath: string | undefined,
-    frontend: "ts" | "rust" = "ts";
+    frontend: "ts" | "rust" = "rust",
+    frontendExplicit = false;
   const skillIds: string[] = [];
   let tab: WorkspaceTab = "chat";
   for (let i = 0; i < argv.length; i++) {
@@ -1272,7 +1273,7 @@ export async function runWorkspaceTui(
     if (arg === "--once") once = true;
     else if (arg === "--help") {
       console.log(
-        "nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view chat|sessions|documents|ledger|approvals|policy|tools|models|usage|help] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]",
+        "nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view chat|sessions|documents|ledger|approvals|policy|tools|models|usage|help] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]\n  Default frontend is rust; --once and --import-provider run on the TypeScript frontend (use --frontend ts to pick it explicitly).",
       );
       return 0;
     } else if (arg === "--frontend") {
@@ -1280,6 +1281,7 @@ export async function runWorkspaceTui(
       if (value !== "ts" && value !== "rust")
         throw Error("--frontend requires ts or rust");
       frontend = value;
+      frontendExplicit = true;
     } else if (arg === "--project" || arg === "--skill") {
       const value = argv[++i];
       if (!value || value.startsWith("--"))
@@ -1318,17 +1320,28 @@ export async function runWorkspaceTui(
   // TUI entry point directly sees the same settings an operator configured
   // under the old names.
   Object.assign(env, normalizeOwnedEnv(env));
+  if (frontend === "rust" && !frontendExplicit && (source !== undefined || once)) {
+    // The rust frontend is the default, not a cage: an operator who never
+    // asked for it explicitly still gets the feature they typed, on the
+    // frontend that implements it. The notice is printed rather than silent
+    // because a fallback the operator cannot see is a silent downgrade.
+    console.error(
+      `note: ${source !== undefined ? "--import-provider" : "--once"} runs on the TypeScript frontend; the rust frontend is the default but does not implement this flag.`,
+    );
+    frontend = "ts";
+  }
   if (frontend === "rust") {
-    // The experimental Rust client is the render surface. Flags that only the
-    // TypeScript workspace implements are refused rather than silently
-    // dropped: an operator who passed them expects them in force.
+    // Flags that only the TypeScript workspace implements are refused rather
+    // than silently dropped when the operator explicitly asked for rust:
+    // an operator who passed them expects them in force, and the refusal
+    // names the way out.
     for (const [name, active] of [
       ["--import-provider", source !== undefined],
       ["--once", once],
     ] as const)
       if (active)
         throw Error(
-          `${name} is not supported by the experimental Rust frontend yet; use --frontend ts for this flag.`,
+          `${name} is not supported by the Rust frontend; use --frontend ts for this flag.`,
         );
     if (!interactive) {
       console.error(
