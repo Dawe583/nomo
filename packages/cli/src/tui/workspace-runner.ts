@@ -1402,6 +1402,19 @@ export async function runWorkspaceTui(
       await app.shutdown();
     }
   }
+  // Everything below this point is the TypeScript interactive frontend, and
+  // since the 2026-12-03 flip it is the deprecated surface: rust is the
+  // default and the TS interactive path retires after one release cycle
+  // without severity-one regressions. `--once` and `--import-provider` do
+  // not count as the interactive surface and their internals stay, so the
+  // notice prints only when this boot is the interactive one. Exact
+  // semantics match the flip plan; stderr keeps it out of scripted stdout.
+  if (!once)
+    console.error(
+      "note: the TypeScript interactive frontend is deprecated; " +
+        "`nomo tui` defaults to the rust client. --once/--import-provider " +
+        "internals are unaffected.",
+    );
   if (skillIds.length && !projectPath)
     throw Error("--skill requires --project");
   if (projectPath && (once || !interactive)) {
