@@ -59,3 +59,13 @@ Unverifiable today, must re-verify at flip time:
 
 The flip is one line plus docs. Rollback is reverting the default; no data,
 protocol or ledger change is involved, so there is nothing to migrate back.
+
+## Deprecation horizon clock (added 2026-12-04)
+The clock starts when the human interactive smoke (boot, send, approve, quit
+on the default rust frontend in a real terminal) is recorded as passed in
+`docs/SESSION-HANDOFF.md` together with the date. One release cycle later,
+absent severity-one regression reports against the rust surface, the TS
+interactive frontend may be retired. `--once` and `--import-provider`
+internals are not part of the retired surface; the deprecation notice added
+in 9ca9386c already says so on every TS interactive boot. Severity-one
+regressions reset the clock: each one restarts the cycle from its fix date.
