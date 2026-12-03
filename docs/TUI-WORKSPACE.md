@@ -11,8 +11,12 @@ v kořeni repozitáře:
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm tui:rs # sestaví rust klienta, výchozí frontend `nomo tui`
 pnpm setup # jednou, pokud je potřeba zpřístupnit globální příkazy
 ```
+
+Bez rust binárky `nomo tui` odmítne s návodem k sestavení; `--frontend ts`
+zůstává deprecation fallback.
 
 `pnpm setup` je jednorázový krok na počítači, pokud globální adresář pnpm ještě
 není v `PATH`; pokud jej spustíš a změní nastavení shellu, otevři nový terminál.
