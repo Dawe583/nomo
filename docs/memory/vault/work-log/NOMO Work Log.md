@@ -10620,3 +10620,20 @@ Landed `/revoke-agent <id>` in the rust client over the wire half committed at H
 - `cd /tmp/nomo-verify && python3 scripts/rust-tui-pty/r43_verify.py`: exit 0, ALL PASS (regression net).
 
 Divergences recorded: (1) the acceptance notice cannot carry the TS session/grant counts because the wire acceptance envelope is intentionally minimal in every mutation - the notice names the health fail row as the verdict surface; (2) the client-side already-revoked pre-check reads the health panel, which covers only the newest run-scoped identity, so a revoked non-newest agent falls through to the server's authoritative verbatim refusal rather than duplicating server state; (3) the bare-argument refusal uses the TS-verified "/revoke-agent agent-id" over the brief text's angle-bracket spelling; (4) rejection notices surface the server message verbatim without a prefix. Graph node `r44-revoke-agent` appended with dependsOn `r43-client-cleanup`. Palette note for the parent-owned integration: `/revoke-agent` needs a RUST_PALETTE entry. Never committed, never pushed.
+
+## 2026-12-03 — r46 learned-rules wire surface landed (8ac74ff0)
+
+The last missing wire surface for R32 criterion 1: the server mines learned
+rules and harness scores from verified ledger chains inside the same
+revision-keyed refresh as the ledger panel — one verification walk, two
+projections, workspace-keyed dedupe for the score cases exactly like the
+TypeScript verifiedScoreCases. Record bodies never cross the wire; the rust
+client renders server rows verbatim including the zero-state narratives and
+the evidence-not-authority footer. PTY driver seeds three same-shape policy
+refusals plus one foreign shape directly into the genuine signed chain
+(copy-on-write interleave with quiet-chain gating after genuine writes lose
+entries to array replacement; a final genuine editDocument carries the
+publish events the refresh cycle needs). 18/18 ALL PASS end-to-end through
+the production chain. cargo 376/376, transport 104/104, typechecks clean in
+the verify tree. The R32 parity inventory is now fully covered by landed
+waves; remaining work before the flip decision: the human presentation.

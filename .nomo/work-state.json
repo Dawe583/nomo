@@ -9174,6 +9174,17 @@
     "Divergences recorded: (1) the acceptance notice cannot carry the TS session/grant counts because the wire acceptance envelope is intentionally minimal - the notice names the health fail row as the verdict surface instead, exactly the brief's instruction; (2) client-side already-revoked pre-check reads the health panel's fail verdict, which covers only the newest run-scoped identity server-side, so a revoked non-newest agent falls through to the server's authoritative verbatim refusal - never a false pass; (3) bare-argument refusal uses the TS-verified '/revoke-agent agent-id' (workspace.ts:9579 and the brief) over the assignment text's angle-bracket spelling; (4) rejection notices surface the server message verbatim without a prefix so the double-revoke sentence reads exactly like TS.",
     "TS semantics discoveries: the confirmation overlay lines match workspace.ts:9578-9611 verbatim (Agent/Principal/Workspace/Run rows, sessions count sentence, three-sentence consequence paragraph, fleet disclaimer); Run rides the wire as runId (TuiSession.runId optional, absent prints none exactly like TS); n reject is a TS binding with the verbatim 'Rejected. Nothing was applied.' notice; revocation cancels the agent's sessions server-side including the operator's own active session - the client surfaces that truth through the wire republish only."
    ]
+  },
+  {
+   "id": "r46-learned-rules-wire",
+   "title": "learned-rules server-mined wire surface: /learned and /harness scores ride server mining output with TS-verbatim sentences",
+   "status": "done",
+   "dependsOn": [
+    "r44-revoke-agent"
+   ],
+   "evidence": [
+    "commit 8ac74ff0 pushed to origin/main; cargo test 376/376 offline; transport tests 104/104; PTY r46_verify.py 18/18 ALL PASS end-to-end through the production chain with genuine-chain refusal seeding; both typechecks exit 0 in the clean verify tree; graph-check 0/0/0. Mining in the same revision-keyed refresh as the ledger panel: one walk, two projections, workspace-keyed score dedupe. Fixture lessons encoded: copy-on-write interleave for in-memory seeds, quiet-chain gate, genuine writes carry publish events."
+   ]
   }
  ]
 }

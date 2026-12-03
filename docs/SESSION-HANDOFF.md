@@ -64,50 +64,23 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (updated 2026-12-02 late night, HEAD post-r43):
-LANDED r18-r45 except r44-client: every read-side operator surface in the
-parity report. r43 client cleanup landed tonight (a3d3ab07): /find /approve
-/deny /history /keybindings /theme /pet notices /vim refusals /discover
-/plan, cargo 359/359, PTY 30/30. r44 revoke-agent: server wire half
-committed (ed634d8b + 1b78f8cf, transport 100/100), client half IN FLIGHT
-(subagent). r22 reconnect descoped per R50 analysis in the boundary plan:
-exit-on-death stands, no wire surface needed.
-Remaining before operator parity per R32 criterion 1:
-- r44 client half completion (in flight)
-- r46 learned-rules server-mined wire surface - audit COMPLETE, brief at
-  /tmp/r46-brief.md, mining inputs verified (body.decision/tool/klass/
-  attribution, server mining is the only honest path)
-- r21 settings read-only wire viewer - audit COMPLETE, brief at
-  /tmp/r21-brief.md, 29 numeric + 1 text harness settings, server-global
-- r23-settings writes wire wave - the LAST mutation wave per R51 (brief
-  at /tmp/r23s-brief.md); provider ops are administration, TS-only
-  permanently, never a wire wave (R27). depends on r21
-The flip itself is a human decision (criterion 5), evidence assembled at
-/tmp/flip-evidence.md, final battery pre-evidence 26/26 PASS.
+Current queue (updated 2026-12-03, HEAD 8ac74ff0 = r46 landed+pushed):
 
-2026-12-02 collaboration state: pi integration merged (f34b5dd3), no
-NOMO desktop anywhere (apps/desktop untracked, never restored), collab
-nodes recorded in the graph. Commits stay local tonight per user
-instruction - nothing pushed.
+LANDED r18-r46 COMPLETE. Every wire surface in the R32 parity inventory is
+now covered by landed waves with full evidence in the graph. r46 closed the
+last gap: learned-rules server mining (/learned, /harness scores) rides the
+wire with TS-verbatim sentences, verified end-to-end through the production
+chain (PTY 18/18 with genuine-chain refusal seeding).
 
-Commit discipline with active wave agents (learned 2026-12-02, two broken
-HEADs before the fix): commit.draft() attributes by scope including RUNNING
-subagents, so any commit while a wave agent writes crate files sweeps their
-in-flight lines into the commit. The discipline: (1) prefer no commits
-while a wave agent is active - batch them into the integration commit;
-(2) when a commit cannot wait, use take() for unrecorded files AND
-only(*globs) restricting the selection to exactly the intended paths,
-then verify byte-completeness (git show HEAD:path vs worktree) for every
-file class before moving on. Recovery from a swept commit: git reset
---mixed HEAD~1 keeps the worktree intact, redo with only().
-
-Coordination: .nomo/TUI-OWNERSHIP.md is the standing file-boundary
-contract with the concurrent pi agent. Read it before editing anything
-in packages/cli/src/tui/ or packages/workbench/src/index.ts - those are
-pi-owned while her surgery runs. CR-1 there tracks the reactivity-surface
-dependency (subscribe/ledgerStatus/ledgerRevision/providerModelsProjection)
-that the wire server needs preserved or replaced in the surgery's target
-architecture.
+NEXT: the frontend flip itself is a human decision (R32 criterion 5,
+documented in docs/plans/2026-12-02-frontend-flip.md). Everything
+machine-checkable is green: final battery PASS, cargo green in the clean
+tree, tsc 0 in the clean tree, handbook gate 14/14, pi surgery integration
+merged. The remaining work is PRESENTING the flip decision to the operator
+with evidence (/tmp/flip-evidence.md) — including the pi surgery state
+(uncommitted debris in the main worktree, the workspace.ts/test gutting
+question, and the deprecation-notice decision that only the operator can
+make). Do NOT flip autonomously.
 
 ## Verified state at migration completion (2026-12-02)
 
