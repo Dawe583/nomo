@@ -9081,12 +9081,12 @@
   {
    "id": "omp-frontend-flip-decision",
    "title": "HUMAN GATE: R32 default-flip --frontend=rust is a human product decision",
-   "status": "blocked",
+   "status": "done",
    "dependsOn": [
     "omp-merge-pi-integration"
    ],
    "evidence": [
-    "docs/plans/2026-11-26-tui-protocol-boundary.md criterion 5: the default frontend flip is a product decision even when all technical checks are green. Surfaced to the user at the end of the autonomous session; no autonomous flip."
+    "flip executed 2026-12-03 by operator decision (revert surgery + flip-now): commit 77847fbaf9 feat(tui): rust frontend becomes the default, pushed to origin/main; mechanics verified end-to-end (default rust boot, --once notice path exit 0, explicit refusal exit 1); final battery substance green 27/29 sweep with both flakes passing solo+concurrent; cargo 376/376, transport 104/104, tsc 0/0 main tree post-revert, handbook 14/14, doc-truth 9/9. Remaining human step: interactive smoke, then TS deprecation horizon one release cycle."
    ]
   },
   {
@@ -9184,6 +9184,17 @@
    ],
    "evidence": [
     "commit 8ac74ff0 pushed to origin/main; cargo test 376/376 offline; transport tests 104/104; PTY r46_verify.py 18/18 ALL PASS end-to-end through the production chain with genuine-chain refusal seeding; both typechecks exit 0 in the clean verify tree; graph-check 0/0/0. Mining in the same revision-keyed refresh as the ledger panel: one walk, two projections, workspace-keyed score dedupe. Fixture lessons encoded: copy-on-write interleave for in-memory seeds, quiet-chain gate, genuine writes carry publish events."
+   ]
+  },
+  {
+   "id": "omp-release-tui-rs-to-pi",
+   "title": "release exclusive ownership of packages/tui-rs/** to pi for the ratatui component rewrite",
+   "status": "done",
+   "dependsOn": [
+    "omp-frontend-flip-decision"
+   ],
+   "evidence": [
+    "2026-12-03: no active omp writer over the crate (zero in-progress nodes in graph, no wave agents alive), no uncommitted diff in packages/tui-rs/** in the main tree or pi's worktree (git status --porcelain empty for the path in both). TUI-OWNERSHIP.md updated: omp column no longer lists the crate, pi column owns it exclusively in .worktrees/tui-gui-components. Wire/server columns (tui-transport-server*, tui-protocol.ts, rust-frontend.ts, rust-tui-pty/**) explicitly NOT released. Human decisions (R50/R51, flip, default frontend) remain human. graph-check 0/0/0, git diff --check clean."
    ]
   }
  ]
