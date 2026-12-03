@@ -1326,6 +1326,79 @@ test("a malformed learned panel fails wire validation rather than reaching the c
   );
 });
 
+test("malformed memory, context, policy and projects panels fail wire validation", () => {
+  const base = {
+    version: TUI_PROTOCOL_VERSION,
+    sessions: [],
+    approvals: [],
+    provider: { status: "ready" },
+    palette: [],
+    diagnostics: [],
+  };
+  const cases: readonly [string, Record<string, unknown>, RegExp][] = [
+    [
+      "memory with a fractional event count",
+      { memory: { conversations: 1, events: 1.5, documents: 0, rows: [] } },
+      /memory\.events/,
+    ],
+    [
+      "context with a non-string agent profile",
+      {
+        context: {
+          sessionId: "s1",
+          transcriptMessages: 0,
+          agentProfiles: [42],
+        },
+      },
+      /context\.agentProfiles/,
+    ],
+    [
+      "policy with an invented consent state",
+      {
+        policy: {
+          rows: [
+            {
+              id: "p1",
+              name: "probe",
+              builtin: false,
+              consentState: "verified",
+              toolCount: 1,
+            },
+          ],
+          staged: 0,
+          probed: 0,
+          confirmed: 0,
+        },
+      },
+      /policy\.rows\.0\.consentState/,
+    ],
+    [
+      "projects with a negative total",
+      { projects: { rows: [], total: -1 } },
+      /projects\.total/,
+    ],
+    [
+      "sessionCreateInput agents missing their description",
+      {
+        sessionCreateInput: { agents: [{ id: "a1" }] },
+      },
+      /sessionCreateInput\.agents\.0\.description/,
+    ],
+  ];
+  for (const [name, patch, pattern] of cases) {
+    assert.throws(
+      () =>
+        parseTuiProtocolMessage(
+          JSON.stringify({
+            version: TUI_PROTOCOL_VERSION,
+            event: { type: "snapshot", snapshot: { ...base, ...patch } },
+          }),
+        ),
+      pattern,
+      name,
+    );
+  }
+});
 
 test("a document edit after the projection republishes the snapshot with the documents panel", async (t) => {
   const fixture = await isolatedWorkbench(t, async (url) => {

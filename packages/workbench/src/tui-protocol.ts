@@ -1870,6 +1870,95 @@ function wireSnapshot(value: unknown, field: string): void {
       }
     });
   }
+  if (snapshot.memory !== undefined) {
+    const panel = wireRecord(snapshot.memory, `${field}.memory`);
+    wireInteger(panel.conversations, `${field}.memory.conversations`);
+    wireInteger(panel.events, `${field}.memory.events`);
+    wireInteger(panel.documents, `${field}.memory.documents`);
+    wireArray(panel.rows, `${field}.memory.rows`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.memory.rows.${index}`);
+      wireText(entry.sessionId, `${field}.memory.rows.${index}.sessionId`, 120);
+      wireInteger(entry.events, `${field}.memory.rows.${index}.events`);
+      wireText(entry.status, `${field}.memory.rows.${index}.status`, 60);
+    });
+  }
+  if (snapshot.context !== undefined) {
+    const panel = wireRecord(snapshot.context, `${field}.context`);
+    wireText(panel.sessionId, `${field}.context.sessionId`, 120);
+    wireInteger(panel.transcriptMessages, `${field}.context.transcriptMessages`);
+    if (panel.contextMessages !== undefined)
+      wireInteger(panel.contextMessages, `${field}.context.contextMessages`);
+    if (panel.cumulativeTokens !== undefined)
+      wireInteger(panel.cumulativeTokens, `${field}.context.cumulativeTokens`);
+    if (panel.documentsCount !== undefined)
+      wireInteger(panel.documentsCount, `${field}.context.documentsCount`);
+    if (panel.files !== undefined)
+      wireArray(panel.files, `${field}.context.files`).forEach((file, index) => {
+        const entry = wireRecord(file, `${field}.context.files.${index}`);
+        wireText(entry.path, `${field}.context.files.${index}.path`, 400);
+        wireInteger(entry.bytes, `${field}.context.files.${index}.bytes`);
+      });
+    if (panel.filesTotal !== undefined)
+      wireInteger(panel.filesTotal, `${field}.context.filesTotal`);
+    wireArray(panel.agentProfiles, `${field}.context.agentProfiles`).forEach(
+      (profile, index) =>
+        wireText(profile, `${field}.context.agentProfiles.${index}`, 200),
+    );
+    if (panel.contextLimitTokens !== undefined)
+      wireInteger(panel.contextLimitTokens, `${field}.context.contextLimitTokens`);
+    if (panel.contextLimitProfile !== undefined)
+      wireText(panel.contextLimitProfile, `${field}.context.contextLimitProfile`, 120);
+  }
+  if (snapshot.policy !== undefined) {
+    const panel = wireRecord(snapshot.policy, `${field}.policy`);
+    wireArray(panel.rows, `${field}.policy.rows`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.policy.rows.${index}`);
+      wireText(entry.id, `${field}.policy.rows.${index}.id`, 240);
+      wireText(entry.name, `${field}.policy.rows.${index}.name`, 240);
+      if (typeof entry.builtin !== "boolean")
+        invalidProtocolMessage(`${field}.policy.rows.${index}.builtin must be a boolean`);
+      if (
+        entry.consentState !== "staged" &&
+        entry.consentState !== "probed" &&
+        entry.consentState !== "confirmed"
+      )
+        invalidProtocolMessage(
+          `${field}.policy.rows.${index}.consentState must be staged, probed or confirmed`,
+        );
+      wireInteger(entry.toolCount, `${field}.policy.rows.${index}.toolCount`);
+    });
+    wireInteger(panel.staged, `${field}.policy.staged`);
+    wireInteger(panel.probed, `${field}.policy.probed`);
+    wireInteger(panel.confirmed, `${field}.policy.confirmed`);
+  }
+  if (snapshot.projects !== undefined) {
+    const panel = wireRecord(snapshot.projects, `${field}.projects`);
+    wireArray(panel.rows, `${field}.projects.rows`).forEach((row, index) => {
+      const entry = wireRecord(row, `${field}.projects.rows.${index}`);
+      wireText(entry.id, `${field}.projects.rows.${index}.id`, 240);
+      wireText(entry.name, `${field}.projects.rows.${index}.name`, 240);
+      wireText(entry.root, `${field}.projects.rows.${index}.root`, 400);
+      wireText(entry.updatedAt, `${field}.projects.rows.${index}.updatedAt`, 80);
+    });
+    wireInteger(panel.total, `${field}.projects.total`);
+  }
+  if (snapshot.sessionCreateInput !== undefined) {
+    const input = wireRecord(snapshot.sessionCreateInput, `${field}.sessionCreateInput`);
+    if (input.agents !== undefined)
+      wireArray(input.agents, `${field}.sessionCreateInput.agents`).forEach((row, index) => {
+        const entry = wireRecord(row, `${field}.sessionCreateInput.agents.${index}`);
+        wireText(entry.id, `${field}.sessionCreateInput.agents.${index}.id`, 240);
+        wireText(entry.description, `${field}.sessionCreateInput.agents.${index}.description`, 500);
+      });
+    if (input.projects !== undefined)
+      wireArray(input.projects, `${field}.sessionCreateInput.projects`).forEach((row, index) => {
+        const entry = wireRecord(row, `${field}.sessionCreateInput.projects.${index}`);
+        wireText(entry.id, `${field}.sessionCreateInput.projects.${index}.id`, 240);
+        wireText(entry.name, `${field}.sessionCreateInput.projects.${index}.name`, 240);
+        wireText(entry.root, `${field}.sessionCreateInput.projects.${index}.root`, 400);
+        wireText(entry.updatedAt, `${field}.sessionCreateInput.projects.${index}.updatedAt`, 80);
+      });
+  }
 
 }
 
