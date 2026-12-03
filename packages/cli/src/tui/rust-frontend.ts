@@ -147,7 +147,7 @@ export function runRustFrontend(
   if (!binary) {
     const reason = env.NOMO_TUI_RS_BIN
       ? `NOMO_TUI_RS_BIN points at ${env.NOMO_TUI_RS_BIN}, which does not exist`
-      : `no nomo-tui binary under ${crateRoot}/target, build it with: cd packages/tui-rs && cargo build --offline`;
+      : `no nomo-tui binary under ${crateRoot}/target; the installer and nomo update build it with cargo build --release in packages/tui-rs (--offline cannot work on a machine whose dependency cache is empty)`;
     throw new Error(
       `Rust frontend unavailable: ${reason}; or run with --frontend ts`,
     );

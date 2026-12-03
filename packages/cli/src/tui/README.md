@@ -261,8 +261,9 @@ instead of the TypeScript workspace. The Node process keeps owning the
 workbench and runs the production transport server; the client speaks the
 versioned R0 protocol over its stdin/stdout pipes and owns the terminal
 itself through `/dev/tty`. The binary resolves from `NOMO_TUI_RS_BIN` when
-set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui` (build it
-with `cd packages/tui-rs && cargo build --offline`).
+set, otherwise `packages/tui-rs/target/{debug,release}/nomo-tui` (the installer
+and `nomo update` build it with `cargo build --release` in `packages/tui-rs`;
+`--offline` cannot work on a machine whose dependency cache is empty).
 
 Flags: `--project PATH` and `--skill ID` are supported (the project-access
 offer arrives over the wire and the client renders the confirmation panel).
