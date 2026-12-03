@@ -11,6 +11,7 @@
 use crate::state::ClientState;
 
 /// What the UI should do with a composer submit.
+#[derive(Debug)]
 pub enum SlashAction {
     /// Not a slash command (or a bare `/`): submit normally.
     Passthrough,
@@ -42,6 +43,12 @@ pub enum SlashAction {
     OpenUsage,
     /// Open the ledger evidence overlay.
     OpenLedger,
+    /// /learned, the server-mined learned-rules detail surface (r46): wire
+    /// rows verbatim, honest absence when the server cannot mine.
+    OpenLearned,
+    /// /harness scores, the descriptive scoring detail over the same
+    /// server-mined wire surface the ledger score row reads (r46).
+    OpenHarnessScores,
     /// Open the documents/operations overlay.
     OpenDocuments,
     /// /undo, opens the documents panel with guidance to select an
@@ -587,6 +594,19 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "login" | "connect" | "logout" | "providers" => SlashAction::Notice(format!(
             "/{canonical} is provider administration, TS-only by design (R27 administration boundary), use nomo tui (TypeScript) for it"
         )),
+        "learned" => SlashAction::OpenLearned,
+        "harness" => {
+            // Only the scores verb crosses: it reads the server-mined wire
+            // surface exactly like /learned. The administration verbs
+            // (review, approve, reject, harness switching) mutate harness
+            // state and stay refused honestly rather than faked.
+            let verb = text.split_whitespace().nth(1).unwrap_or("");
+            if verb == "scores" {
+                SlashAction::OpenHarnessScores
+            } else {
+                SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}"))
+            }
+        }
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
         "diff" => SlashAction::OpenDiff,
@@ -1126,6 +1146,175 @@ pub fn delta_label(current: f64, previous: f64, suffix: &str) -> String {
 // Ledger evidence overlay: chain summaries plus bounded record rows.
 // Everything printed is verification output computed server-side, the
 // client never recomputes, estimates or flattens absent counts to zero.
+// ---------------------------------------------------------------------------
+// Learned-rules surfaces (r46): the server mines rules and scores in the
+// same verification pass the chains come from, because the mining inputs
+// live inside signed record bodies and bodies never cross the wire. The
+// client renders the wire rows verbatim and interpolates only the counts
+// the panel carries, exactly the sentence shapes the TypeScript surface
+// prints; it never re-mines, never re-measures, and absence is honest
+// absence rather than a fabricated "no rules" success.
+
+/// The harness score content lines exactly as the TypeScript row assembles
+/// them: the verdict sentence, the descriptive-only disclaimer, the
+/// structurally-unmeasured first-pass line verbatim, the reason sentence,
+/// every other no-sample metric in the wire's order, and the rollback
+/// candidate sentence when the newest standing activation earned one.
+pub fn harness_score_lines(scores: &crate::protocol::WireHarnessScores) -> Vec<String> {
+    let mut lines = vec![
+        format!("Verdict: {}.", scores.verdict),
+        "Descriptive only; never changes a decision or permission.".to_string(),
+        // first_pass_rate is computed from an empty case list, so its
+        // sample count is structurally zero. Printing a rate and a CI for
+        // it implied a measurement that cannot exist.
+        "First-pass rate: unmeasured; no producer writes this metric yet.".to_string(),
+        // The verdict is a sentence, not a grade: "flat" means nothing was
+        // compared, which reads as "measured and unchanged" unless the
+        // reason is printed next to it.
+        format!("Reason: {}.", scores.reasons.join("; ")),
+    ];
+    for key in &scores.unmeasured {
+        if key == "first_pass_rate" {
+            continue;
+        }
+        lines.push(format!("{key}: no sample, so no rate can be computed."));
+    }
+    if let Some(candidate) = scores.rollback_candidate.as_ref() {
+        lines.push(candidate.clone());
+    }
+    lines
+}
+
+/// The harness score row as it joins the ledger panel exactly where the
+/// TypeScript surface places it inside the ledger tab items: the label row
+/// followed by the content lines, indented like evidence under its row.
+pub fn harness_score_section(scores: &crate::protocol::WireHarnessScores) -> Vec<String> {
+    let mut rows = vec![format!(
+        "\u{25c8} harness score {} \u{b7} {} case{}",
+        scores.verdict,
+        scores.case_count,
+        if scores.case_count == 1 { "" } else { "s" }
+    )];
+    for line in harness_score_lines(scores) {
+        rows.push(format!("  {line}"));
+    }
+    rows
+}
+
+/// /learned detail rows: the TS verbatim header, the aggregate count
+/// sentence or the zero-entry zero-state, the per-workspace rule rows or
+/// their server-derived zero-state sentences, and the evidence-not-authority
+/// footer verbatim. Absent panel is honest absence, never a fabricated
+/// success: the client cannot tell "nothing was mined" from "the server
+/// never mined", and only one of those sentences is true.
+pub fn learned_lines(state: &ClientState) -> Vec<String> {
+    let mut rows = vec![
+        "LEARNED RULES, mined from the verified chain".to_string(),
+        String::new(),
+    ];
+    let Some(panel) = state.learned_panel.as_ref() else {
+        rows.push("No learned-rules surface on the wire.".to_string());
+        rows.push(
+            "Rules appear once the server verifies and mines the workspace chains."
+                .to_string(),
+        );
+        return rows;
+    };
+    if panel.verified_count > 0 {
+        rows.push(format!(
+            "{} verified entries, {} recurring refusals.",
+            panel.verified_count, panel.total_rules
+        ));
+        rows.push(String::new());
+    } else if panel.workspaces.is_empty() {
+        rows.push(
+            "0 verified entries, so no refusal has been observed and no rule was mined."
+                .to_string(),
+        );
+        rows.push(String::new());
+    }
+    let mut per_workspace = 0usize;
+    for workspace in &panel.workspaces {
+        let rules: Vec<&crate::protocol::WireLearnedRule> = panel
+            .rules
+            .iter()
+            .filter(|rule| rule.workspace_id8 == workspace.workspace_id8)
+            .collect();
+        if rules.is_empty() {
+            rows.push(workspace.zero_state.clone());
+            per_workspace += 1;
+        } else {
+            for rule in rules {
+                rows.push(format!(
+                    "{} {} ({}) -> {}",
+                    rule.workspace_id8, rule.tool, rule.klass, rule.decision
+                ));
+                rows.push(format!(
+                    "  {}",
+                    if rule.rationale.is_empty() {
+                        "no rationale recorded"
+                    } else {
+                        rule.rationale.as_str()
+                    }
+                ));
+                per_workspace += 2;
+            }
+        }
+    }
+    // A truncated rule list is never indistinguishable from a complete one:
+    // the cap rides in total_rules and the surface says so.
+    if (panel.total_rules as usize) > panel.rules.len() {
+        rows.push(format!(
+            "showing {} of {} mined rules",
+            panel.rules.len(),
+            panel.total_rules
+        ));
+        per_workspace += 1;
+    }
+    if per_workspace > 0 {
+        rows.push(String::new());
+    }
+    rows.push(
+        "A learned rule is evidence, not authority: it is appended after the".to_string(),
+    );
+    rows.push(
+        "operator's own rules, and under the mandatory terminal catch-all it never binds."
+            .to_string(),
+    );
+    rows
+}
+
+/// /harness scores detail rows: the TS verbatim detail exactly, minus the
+/// rollback line the standalone TypeScript command itself never prints.
+pub fn harness_scores_detail_lines(state: &ClientState) -> Vec<String> {
+    let Some(panel) = state.learned_panel.as_ref() else {
+        return vec![
+            "No harness scores on the wire.".to_string(),
+            "Scores appear once the server verifies and mines the workspace chains."
+                .to_string(),
+        ];
+    };
+    let scores = &panel.scores;
+    let mut rows = vec![
+        format!("HARNESS SCORES, verdict: {}", scores.verdict),
+        "Descriptive only; never changes a decision or permission.".to_string(),
+        "First-pass rate: unmeasured; no producer writes this metric yet.".to_string(),
+        format!(
+            "Case count: {} verified tool-call case{}",
+            scores.case_count,
+            if scores.case_count == 1 { "" } else { "s" }
+        ),
+        format!("Reason: {}.", scores.reasons.join("; ")),
+    ];
+    for key in &scores.unmeasured {
+        if key == "first_pass_rate" {
+            continue;
+        }
+        rows.push(format!("{key}: no sample, so no rate can be computed."));
+    }
+    rows
+}
+
 pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
     let mut rows = vec!["LEDGER EVIDENCE".to_string(), String::new()];
     let Some(chains) = state.ledger_chains.as_ref() else {
@@ -1190,6 +1379,16 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
                 ));
             }
         }
+        rows.push(String::new());
+    }
+    // The harness score row joins the ledger rows exactly where the
+    // TypeScript surface places it inside the ledger tab items: after the
+    // chain and learned rows, inside the same panel. It rides the learned
+    // wire surface because the scoring is mined server-side from the same
+    // verified entries; a missing panel omits the row honestly rather than
+    // inventing a verdict.
+    if let Some(panel) = state.learned_panel.as_ref() {
+        rows.extend(harness_score_section(&panel.scores));
         rows.push(String::new());
     }
     rows

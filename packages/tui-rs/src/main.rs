@@ -4458,6 +4458,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         usage_panel_scroll = None;
                                         palette_panel = None;
                                     }
+                                    SlashAction::OpenLearned => {
+                                        // Server-mined surface: the wire
+                                        // panel rows render verbatim in the
+                                        // detail viewer; honest absence
+                                        // wording lives inside the rows.
+                                        detail_panel = Some((
+                                            "learned".to_string(),
+                                            slash::learned_lines(&app),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::OpenHarnessScores => {
+                                        detail_panel = Some((
+                                            "harness scores".to_string(),
+                                            slash::harness_scores_detail_lines(&app),
+                                            0,
+                                        ));
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
                                     SlashAction::OpenLedger => {
                                         // Workspace evidence surface: the wire
                                         // chains are the only verification

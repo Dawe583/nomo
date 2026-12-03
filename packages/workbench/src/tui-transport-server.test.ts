@@ -8,6 +8,10 @@ import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { isolatedWorkbench } from "./test-fixture.ts";
+import { entryHash, GENESIS_PREV } from "../../ledger/src/canonical.ts";
+import { signingPreimage } from "../../ledger/src/index.ts";
+import { devKeyProvider, sha256Hex } from "../../ledger/src/sign.ts";
+import type { JsonlEntry } from "../../ledger/src/store.ts";
 import {
   buildShareDocument,
   serializeShareDocument,
@@ -983,6 +987,345 @@ test("a session without workspace writes reports no chain rather than a fabricat
     "no fabricated zero-count chain rides the wire",
   );
 });
+
+
+/** Append genuinely signed refusal entries through the same key machinery
+ * the workbench itself signs with, exactly the seed pattern
+ * workbench.test.ts uses: unsigned fakes would corrupt the chain read and
+ * turn every assertion into a signature failure instead of a mining proof.
+ * Returns after bumping the evidence revision so the transport's
+ * revision-keyed invalidation sees the append. */
+const seedSignedEntries = async (
+  app: unknown,
+  workspace: string,
+  bodies: readonly Record<string, unknown>[],
+  storageDirectory: string,
+) => {
+  const internals = app as {
+    evidence: Record<string, JsonlEntry[]>;
+    evidenceRevision: number;
+    env: NodeJS.ProcessEnv;
+  };
+  const key = await devKeyProvider({
+    dir: joinPath(storageDirectory, "keys"),
+    env: internals.env,
+  });
+  const keyId = await key.currentKeyId();
+  const current = internals.evidence[workspace] ?? [];
+  for (const extra of bodies) {
+    const body = { workspace, tool: "probe.tool", klass: "r3", ...extra };
+    const prev = current.at(-1)?.hash ?? GENESIS_PREV;
+    const hash = await entryHash(body, prev, sha256Hex);
+    current.push({
+      workspace,
+      seq: current.length + 1,
+      body,
+      prev_hash: prev,
+      hash,
+      key_id: keyId,
+      alg: key.alg,
+      signature: `${key.alg}:${Buffer.from(await key.sign(signingPreimage(key.alg, keyId, hash))).toString("base64")}`,
+    });
+  }
+  internals.evidence[workspace] = current;
+  internals.evidenceRevision++;
+};
+
+test("a seeded refusal chain mines into the learned panel, and the wire carries no mining input", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("learned seed answer");
+  });
+  const session = await fixture.app.start("seed a refusal chain", "fixture");
+  await fixture.app.settled();
+  // One genuine workspace write first, so the workspace is managed and the
+  // seeded refusals join a real chain instead of a fabricated one.
+  await fixture.app.editDocument(session.id, {
+    path: "evidence.md",
+    content: "workspace write one",
+    expectedRevision: null,
+  });
+
+  const storage = (
+    fixture.app as unknown as { storage: { directory: string } }
+  ).storage.directory;
+  // Three refusals of one shape mine one rule (LEARNED_RULE_MIN_REPEATS),
+  // one refusal of a second shape stays below the threshold and never
+  // mines, and one refusal carrying the learned rule's own rationale is
+  // self-caused and never votes for the rule that produced it.
+  const rationale = "Refused 3 times on the signed ledger. Not written by an operator.";
+  const policyDigest = "0".repeat(64);
+  await seedSignedEntries(
+    fixture.app,
+    session.workspace,
+    [
+      { decision: "deny:policy", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:01Z", refusalContentProbe: "never-ships-across-the-wire" },
+      { decision: "deny:policy", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:02Z" },
+      { decision: "hold:denied", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:03Z" },
+      { decision: "hold:denied", tool: "probe.other", klass: "r1", at: "2026-01-01T00:00:04Z" },
+      {
+        decision: "hold:denied",
+        tool: "probe.refusal",
+        klass: "r3",
+        at: "2026-01-01T00:00:05Z",
+        attribution: { policyDigest, rule: { index: 0, rationale } },
+      },
+    ],
+    storage,
+  );
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.learned !== undefined,
+      ),
+    "a snapshot carrying the learned panel",
+  );
+  const carrier = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.learned !== undefined,
+    )
+    .at(-1)!;
+  if (carrier.event.type !== "snapshot") return;
+  const panel = carrier.event.snapshot.learned!;
+
+  // Mining correctness against the seeded chain: exactly one rule, for the
+  // thrice-refused shape; the second tool stays under the threshold and the
+  // self-caused refusal never counts toward the rule's own repeats.
+  assert.equal(panel.totalRules, 1, "one shape crossed the repeat threshold");
+  assert.equal(panel.rules.length, 1);
+  const rule = panel.rules[0]!;
+  assert.equal(rule.tool, "probe.refusal");
+  assert.equal(rule.klass, "r3");
+  assert.equal(rule.decision, "hold", "a learned rule holds, never denies");
+  assert.equal(rule.repeats, 3, "the self-caused refusal never votes for itself");
+  assert.equal(
+    rule.rationale,
+    "Refused 3 times on the signed ledger. Not written by an operator.",
+  );
+  assert.equal(rule.workspaceId8, session.id.slice(0, 8), "the TS id8 exactly");
+  assert.equal(rule.seqs.length, 3, "the sequences the group was counted from");
+
+  // Shape validation: the panel fields the wire contract declares, with the
+  // per-workspace narrative and the descriptive scores.
+  assert.equal(panel.verifiedCount, 6, "one write plus five seeded refusals");
+  assert.equal(panel.workspaces.length, 1);
+  assert.equal(panel.workspaces[0]!.verified, 6);
+  assert.equal(typeof panel.scores.verdict, "string");
+  assert.ok(Array.isArray(panel.scores.reasons));
+  assert.ok(
+    panel.scores.unmeasured.includes("first_pass_rate"),
+    "the structurally unmeasured metric is named, never zeroed",
+  );
+
+  // The mining input never crosses: no body content, nowhere in the
+  // serialized surface.
+  assert.equal("body" in rule, false);
+  assert.equal("entries" in panel, false);
+  const serialized = JSON.stringify(carrier.event.snapshot);
+  assert.equal(
+    serialized.includes("never-ships-across-the-wire"),
+    false,
+    "record body content never crosses the wire",
+  );
+  assert.equal(serialized.includes("refusalContentProbe"), false);
+});
+
+test("a workbench without mineable entries sends chains but no learned panel", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("verdicts only");
+  });
+  const session = await fixture.app.start("verdict-only workbench", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "present.md",
+    content: "present",
+    expectedRevision: null,
+  });
+
+  // The wrapper reports verdicts exactly like the real workbench but cannot
+  // expose the entries they were computed over: the learned surface is the
+  // one thing that must then be absent, because fabricating rules from
+  // verdicts alone is impossible.
+  const real = fixture.app as unknown as Record<string, unknown>;
+  const ledgerStatus = (
+    real.ledgerStatus as (
+      workspace: string,
+    ) => Promise<Record<string, unknown> | undefined>
+  ).bind(fixture.app);
+  const blind = {
+    ...Object.fromEntries(
+      ["start", "send", "stopRun", "decide", "allViews", "approvals",
+       "subscribe", "confirmProjectAccess", "providerModelsProjection",
+       "ledgerRevision"]
+        .map((key) => [key, real[key]])
+        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
+          typeof entry[1] === "function",
+        )
+        .map(([key, fn]) => [key, fn.bind(fixture.app)]),
+    ),
+    ledgerStatus: async (workspace: string) => {
+      const status = await ledgerStatus(workspace);
+      if (status === undefined) return undefined;
+      const { entries: _entries, ...verdicts } = status;
+      return verdicts;
+    },
+  } as never;
+  const peer = connect(blind);
+  t.after(() => peer.close());
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.ledger !== undefined,
+      ),
+    "a snapshot carrying ledger chains",
+  );
+  const carrier = eventsOf(peer.envelopes, "snapshot").at(-1)!;
+  if (carrier.event.type !== "snapshot") return;
+  assert.ok(carrier.event.snapshot.ledger !== undefined, "chains still ride");
+  assert.equal(
+    carrier.event.snapshot.learned,
+    undefined,
+    "no mining input means no mined surface, never fabricated rules",
+  );
+});
+
+test("a revocation append republishes the learned panel with the revision", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) => {
+    if (String(url).endsWith("/models")) return modelsReply();
+    return jsonReply("revocation seed answer");
+  });
+  const session = await fixture.app.start("revocation republication", "fixture");
+  await fixture.app.settled();
+  await fixture.app.editDocument(session.id, {
+    path: "evidence.md",
+    content: "workspace write one",
+    expectedRevision: null,
+  });
+  const storage = (
+    fixture.app as unknown as { storage: { directory: string } }
+  ).storage.directory;
+  await seedSignedEntries(
+    fixture.app,
+    session.workspace,
+    [
+      { decision: "deny:policy", tool: "probe.refusal", klass: "r3" },
+      { decision: "deny:policy", tool: "probe.refusal", klass: "r3" },
+      { decision: "hold:denied", tool: "probe.refusal", klass: "r3" },
+    ],
+    storage,
+  );
+
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.learned?.totalRules === 1,
+      ),
+    "the learned panel carrying the mined rule",
+  );
+  const withRule = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.learned !== undefined,
+    )
+    .at(-1)!;
+  if (withRule.event.type !== "snapshot") return;
+  const verifiedBefore = withRule.event.snapshot.learned!.verifiedCount;
+
+  // The republish discipline is the ledger comparison alone: an append that
+  // mines nothing new (an agent revocation, a decision shape no rule reads)
+  // still moves the revision and the verified total, and the panel must
+  // republish through the same trigger rather than a second comparison.
+  const revocable = session.agent ?? (fixture.app.allViews()[0]?.agent as string);
+  assert.ok(revocable, "the session carries an agent identity");
+  await fixture.app.revokeAgent(revocable, "test-operator");
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.learned !== undefined &&
+          envelope.event.snapshot.learned.verifiedCount > verifiedBefore,
+      ),
+    "a republished learned panel after the revocation append",
+  );
+  const after = eventsOf(peer.envelopes, "snapshot")
+    .filter(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.learned !== undefined,
+    )
+    .at(-1)!;
+  if (after.event.type !== "snapshot") return;
+  assert.equal(
+    after.event.snapshot.learned!.totalRules,
+    1,
+    "the revocation mines nothing and the rules stand unchanged",
+  );
+  assert.ok(
+    after.event.snapshot.learned!.verifiedCount > verifiedBefore,
+    "the verified total moved with the revision",
+  );
+});
+
+test("a malformed learned panel fails wire validation rather than reaching the client", () => {
+  const malformed = {
+    version: TUI_PROTOCOL_VERSION,
+    sessions: [],
+    approvals: [],
+    provider: { status: "ready" },
+    palette: [],
+    diagnostics: [],
+    learned: {
+      rules: [
+        {
+          workspaceId8: "abcd1234",
+          tool: "probe.refusal",
+          klass: "r3",
+          decision: "hold",
+          rationale: "x",
+          repeats: 0,
+          seqs: [],
+        },
+      ],
+      totalRules: 1,
+      workspaces: [],
+      verifiedCount: 0,
+      scores: {
+        verdict: "insufficient-data",
+        reasons: [],
+        caseCount: 0,
+        unmeasured: [],
+      },
+    },
+  };
+  assert.throws(
+    () =>
+      parseTuiProtocolMessage(
+        JSON.stringify({
+          version: TUI_PROTOCOL_VERSION,
+          event: { type: "snapshot", snapshot: malformed },
+        }),
+      ),
+    /learned/,
+    "a zero-repeat rule violates the wire contract at parse time",
+  );
+});
+
 
 test("a document edit after the projection republishes the snapshot with the documents panel", async (t) => {
   const fixture = await isolatedWorkbench(t, async (url) => {

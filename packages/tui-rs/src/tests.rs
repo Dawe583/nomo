@@ -9502,20 +9502,273 @@ fn provider_administration_refusals_name_the_boundary() {
     }
 }
 
+fn learned_wire_panel(
+    rules: Vec<crate::protocol::WireLearnedRule>,
+    workspace_verified: u64,
+    zero_state: &str,
+) -> crate::protocol::WireLearnedPanel {
+    crate::protocol::WireLearnedPanel {
+        total_rules: rules.len() as u64,
+        rules,
+        workspaces: vec![crate::protocol::WireLearnedWorkspace {
+            workspace_id8: "abcd1234".to_string(),
+            verified: workspace_verified,
+            zero_state: zero_state.to_string(),
+        }],
+        verified_count: workspace_verified,
+        scores: crate::protocol::WireHarnessScores {
+            verdict: "insufficient-data".to_string(),
+            reasons: vec![
+                "fewer than two cases, so no interval can be computed".to_string()
+            ],
+            case_count: 0,
+            unmeasured: vec![
+                "hold_rate".to_string(),
+                "deny_rate".to_string(),
+                "first_pass_rate".to_string(),
+            ],
+            rollback_candidate: None,
+        },
+    }
+}
+
+fn learned_rule(tool: &str, repeats: u64) -> crate::protocol::WireLearnedRule {
+    crate::protocol::WireLearnedRule {
+        workspace_id8: "abcd1234".to_string(),
+        tool: tool.to_string(),
+        klass: "r3".to_string(),
+        decision: "hold".to_string(),
+        rationale: format!(
+            "Refused {repeats} times on the signed ledger. Not written by an operator."
+        ),
+        repeats,
+        seqs: vec![2, 3, 4],
+    }
+}
+
 #[test]
-fn learned_and_harness_stay_refused_this_wave() {
-    // Deferred by decision: record bodies never cross the wire (the
-    // transport tests pin it), so client-side mining is impossible; the
-    // correct shape is a server-mined wire surface in a future briefed
-    // wave. Until then the generic honest refusal stands, never a surface
-    // that fakes mining.
+fn learned_and_harness_scores_open_the_wire_surfaces() {
+    // r46 supersedes the r43 deferral: the server mines in the same
+    // verification pass the chains come from, so both surfaces render the
+    // wire panel. The mutation verbs (review, approve, reject, switching)
+    // stay refused honestly because they are out of this wave's scope.
     let state = fixture_state();
-    for input in ["/learned", "/harness scores"] {
+    match interpret("/learned", &state, false) {
+        SlashAction::OpenLearned => {}
+        other => panic!("/learned opens the wire detail surface, got {other:?}"),
+    }
+    match interpret("/harness scores", &state, false) {
+        SlashAction::OpenHarnessScores => {}
+        other => panic!("/harness scores opens the wire detail surface, got {other:?}"),
+    }
+    for input in ["/harness review", "/harness approve abc", "/harness cloud", "/harness"] {
         match interpret(input, &state, false) {
             SlashAction::Notice(note) => assert!(note.contains("not available"), "{note}"),
-            _ => panic!("{input} must stay refused while deferred"),
+            other => panic!("{input} stays refused, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn learned_lines_render_the_wire_rows_verbatim() {
+    use crate::slash::learned_lines;
+    let mut state = fixture_state();
+    state.learned_panel = Some(learned_wire_panel(
+        vec![learned_rule("probe.refusal", 3)],
+        6,
+        "0 recurring refusals across 0 verified entries.",
+    ));
+    let rows = learned_lines(&state);
+    let text = rows.join("\n");
+    assert!(
+        rows[0] == "LEARNED RULES, mined from the verified chain",
+        "the TS verbatim header: {}",
+        rows[0]
+    );
+    assert!(
+        text.contains("6 verified entries, 1 recurring refusals."),
+        "the aggregate count sentence interpolates the wire counts: {text}"
+    );
+    assert!(
+        text.contains("abcd1234 probe.refusal (r3) -> hold"),
+        "the TS verbatim rule row shape: {text}"
+    );
+    assert!(
+        text.contains("  Refused 3 times on the signed ledger. Not written by an operator."),
+        "the rationale line rides verbatim: {text}"
+    );
+    assert!(
+        text.contains("A learned rule is evidence, not authority: it is appended after the"),
+        "the footer verbatim: {text}"
+    );
+    assert!(
+        text.contains("operator's own rules, and under the mandatory terminal catch-all it never binds."),
+        "the footer second line verbatim: {text}"
+    );
+}
+
+#[test]
+fn learned_lines_zero_states_are_honest_never_fabricated() {
+    use crate::slash::learned_lines;
+    let mut state = fixture_state();
+    // A workspace that verified entries but taught nothing prints exactly
+    // the server-derived sentence, never a client-invented paraphrase.
+    state.learned_panel = Some(learned_wire_panel(
+        vec![],
+        4,
+        "0 recurring refusals across 4 verified entries.",
+    ));
+    let text = learned_lines(&state).join("\n");
+    assert!(
+        text.contains("4 verified entries, 0 recurring refusals."),
+        "the count sentence: {text}"
+    );
+    assert!(
+        text.contains("0 recurring refusals across 4 verified entries."),
+        "the server zero-state rides verbatim: {text}"
+    );
+    // Zero verified entries across the board: the header zero-state exactly.
+    state.learned_panel = Some(learned_wire_panel(
+        vec![],
+        0,
+        "0 verified entries, so no refusal has been observed and no rule was mined.",
+    ));
+    let zero_text = learned_lines(&state).join("\n");
+    assert!(
+        zero_text.contains("0 verified entries, so no refusal has been observed and no rule was mined."),
+        "the empty-chain zero-state verbatim: {zero_text}"
+    );
+    // No wire panel at all is honest absence, never a fake success.
+    let bare = fixture_state();
+    let absent = learned_lines(&bare).join("\n");
+    assert!(
+        absent.contains("No learned-rules surface on the wire."),
+        "absence is named honestly: {absent}"
+    );
+    assert!(
+        !absent.contains("recurring refusals across"),
+        "absence never borrows the mined-looking sentence: {absent}"
+    );
+}
+
+#[test]
+fn ledger_panel_carries_the_harness_score_row_with_the_verbatim_lines() {
+    use crate::slash::ledger_panel_lines;
+    let mut state = direct_ledger_state(Some(vec![ledger_chain(
+        1,
+        1,
+        0,
+        0,
+        vec![ledger_record(1, "verified", None)],
+        None,
+    )]));
+    state.learned_panel = Some(learned_wire_panel(vec![], 1, "0 recurring refusals across 1 verified entry."));
+    let text = ledger_panel_lines(&state).join("\n");
+    assert!(
+        text.contains("harness score insufficient-data"),
+        "the TS row label shape joins the ledger rows: {text}"
+    );
+    assert!(
+        text.contains("0 cases"),
+        "the case count in the label: {text}"
+    );
+    assert!(
+        text.contains("Descriptive only; never changes a decision or permission."),
+        "the disclaimer verbatim: {text}"
+    );
+    assert!(
+        text.contains("First-pass rate: unmeasured; no producer writes this metric yet."),
+        "the structurally-unmeasured line verbatim: {text}"
+    );
+    assert!(
+        text.contains("hold_rate: no sample, so no rate can be computed."),
+        "unmeasured metrics print as honest no-sample lines: {text}"
+    );
+    assert!(
+        text.contains("Reason: fewer than two cases, so no interval can be computed."),
+        "the reason sentence: {text}"
+    );
+    // first_pass_rate never prints twice: the structurally-unmeasured
+    // sentence above is its one appearance.
+    assert!(
+        !text.contains("first_pass_rate: no sample"),
+        "the structural metric never doubles as a zero rate: {text}"
+    );
+    // Without the wire panel the row is honestly absent, never invented.
+    let bare = direct_ledger_state(Some(vec![ledger_chain(
+        1,
+        1,
+        0,
+        0,
+        vec![ledger_record(1, "verified", None)],
+        None,
+    )]));
+    let bare_text = ledger_panel_lines(&bare).join("\n");
+    assert!(
+        !bare_text.contains("harness score"),
+        "no panel means no fabricated verdict: {bare_text}"
+    );
+}
+
+#[test]
+fn harness_scores_detail_matches_the_ts_verbatim_render() {
+    use crate::slash::harness_scores_detail_lines;
+    let mut state = fixture_state();
+    state.learned_panel = Some(learned_wire_panel(vec![], 4, "0 recurring refusals across 4 verified entries."));
+    let text = harness_scores_detail_lines(&state).join("\n");
+    assert!(
+        text.contains("HARNESS SCORES, verdict: insufficient-data"),
+        "the TS verbatim detail header: {text}"
+    );
+    assert!(
+        text.contains("Case count: 0 verified tool-call cases"),
+        "the TS verbatim case count line: {text}"
+    );
+    assert!(
+        text.contains("First-pass rate: unmeasured; no producer writes this metric yet."),
+        "the unmeasured line verbatim: {text}"
+    );
+    let bare = fixture_state();
+    assert!(
+        harness_scores_detail_lines(&bare)[0].contains("No harness scores on the wire."),
+        "absence is honest, never a zeroed verdict"
+    );
+}
+
+#[test]
+fn learned_panel_truncation_is_visible_never_silent() {
+    use crate::slash::learned_lines;
+    let mut state = fixture_state();
+    let mut panel = learned_wire_panel(
+        vec![learned_rule("probe.refusal", 3)],
+        6,
+        "0 recurring refusals across 6 verified entries.",
+    );
+    panel.total_rules = 51;
+    state.learned_panel = Some(panel);
+    let text = learned_lines(&state).join("\n");
+    assert!(
+        text.contains("showing 1 of 51 mined rules"),
+        "a truncated list is never indistinguishable from a complete one: {text}"
+    );
+}
+
+#[test]
+fn learned_wire_parses_from_the_snapshot_envelope() {
+    // The wire projection shape the server validates is exactly what the
+    // client parses: camelCase keys, the bounded derived fields, no bodies.
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"learned":{"rules":[{"workspaceId8":"abcd1234","tool":"probe.refusal","klass":"r3","decision":"hold","rationale":"Refused 3 times on the signed ledger. Not written by an operator.","repeats":3,"seqs":[2,3,4]}],"totalRules":1,"workspaces":[{"workspaceId8":"abcd1234","verified":6,"zeroState":"0 recurring refusals across 6 verified entries."}],"verifiedCount":6,"scores":{"verdict":"insufficient-data","reasons":["fewer than two cases, so no interval can be computed"],"caseCount":0,"unmeasured":["first_pass_rate"]}}}}}"#;
+    let mut state = ClientState::new();
+    apply_line(&mut state, snap);
+    let panel = state.learned_panel.as_ref().expect("the learned panel parses");
+    assert_eq!(panel.rules.len(), 1);
+    assert_eq!(panel.rules[0].tool, "probe.refusal");
+    assert_eq!(panel.rules[0].repeats, 3);
+    assert_eq!(panel.rules[0].workspace_id8, "abcd1234");
+    assert_eq!(panel.verified_count, 6);
+    assert_eq!(panel.workspaces[0].zero_state, "0 recurring refusals across 6 verified entries.");
+    assert_eq!(panel.scores.unmeasured, vec!["first_pass_rate".to_string()]);
+    assert!(panel.scores.rollback_candidate.is_none());
 }
 
 #[test]

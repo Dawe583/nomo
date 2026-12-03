@@ -60,6 +60,9 @@ require_rust_binary()
 SIZES = ((40, 12), (80, 24), (120, 40), (160, 45), (200, 48))
 WORKSPACE_MODULE = (ROOT / "packages/cli/src/tui/workspace.ts").as_uri()
 WORKBENCH_MODULE = (ROOT / "packages/workbench/src/index.ts").as_uri()
+LEDGER_CANONICAL_MODULE = (ROOT / "packages/ledger/src/canonical.ts").as_uri()
+LEDGER_SIGN_MODULE = (ROOT / "packages/ledger/src/sign.ts").as_uri()
+LEDGER_INDEX_MODULE = (ROOT / "packages/ledger/src/index.ts").as_uri()
 SCRATCH = Path(tempfile.mkdtemp(prefix="nomo-tui-pty-"))
 
 
@@ -412,6 +415,105 @@ const appendEventProbe = (app) => {
       }, 'tui-operator');
     } catch { seeded = false; }
   };
+  // Refusal seeding, gated by NOMO_FIXTURE_REFUSAL_SEED: three policy refusals
+  // of one (tool, class) shape plus one of another, signed through the same
+  // dev key the workbench verifies with. The entries carry body fields only
+  // the chain truth owns; mining then has genuine input and the wire must
+  // prove it never ships the body. Appended through the workbench-internal
+  // evidence array exactly like the transport test does, because no operator
+  // path writes a refusal on demand - a refusal is what a policy decides,
+  // and the fixture policy cannot be steered from the prompt.
+  let refusalSeeded = false;
+  let refusalQuietLength = -1;
+  const seedRefusals = async () => {
+    if (refusalSeeded) return;
+    if (!String(process.env.NOMO_FIXTURE_REFUSAL_SEED || '')) return;
+    const view = app.allViews().at(-1);
+    if (!view || view.status !== 'idle') return;
+    // Quiet-chain gate: genuine writes (the two ledger seed writes, then the
+    // prompt's usage entries) append asynchronously after idle. Seeding into
+    // a chain that is still growing interleaves copies and loses genuine
+    // records, so the seed waits for one full tick with no growth.
+    const lengthNow = (app.evidence && app.evidence[view.workspace] || []).length;
+    if (lengthNow === 0) return;
+    if (lengthNow !== refusalQuietLength) { refusalQuietLength = lengthNow; return; }
+    refusalSeeded = true;
+    try {
+      const canonical = await import('__LEDGER_CANONICAL__');
+      const sign = await import('__LEDGER_SIGN__');
+      const idx = await import('__LEDGER_INDEX__');
+      const storageDir = app.storage && app.storage.directory
+        ? app.storage.directory
+        : (app.storage ? app.storage.dir : undefined);
+      const key = await sign.devKeyProvider({
+        dir: storageDir + '/keys',
+        env: process.env,
+      });
+      const keyId = await key.currentKeyId();
+      const workspace = view.workspace;
+      if (!app.evidence) { refusalSeeded = false; return; }
+      // Order matters: the seeded refusals must extend the genuine chain, so
+      // the seed waits for the ledger writes to exist first. Appending behind
+      // them keeps seqs and prev-links consistent with what verification
+      // walks; writing into an empty workspace array would collide with the
+      // genuine writes the moment they land.
+      // Interleaving safety: genuine appends copy-on-write, so the array
+      // reference goes stale between ticks. Each seeded entry therefore
+      // re-reads the live array and links behind its true head; the final
+      // assignment never resurrects a stale reference.
+      const bodies = [
+        { decision: 'deny:policy', tool: 'probe.refusal', klass: 'r3', at: '2026-01-01T00:00:01Z', refusalContentProbe: 'never-ships-across-the-wire' },
+        { decision: 'deny:policy', tool: 'probe.refusal', klass: 'r3', at: '2026-01-01T00:00:02Z' },
+        { decision: 'hold:denied', tool: 'probe.refusal', klass: 'r3', at: '2026-01-01T00:00:03Z' },
+        { decision: 'hold:denied', tool: 'probe.other', klass: 'r1', at: '2026-01-01T00:00:04Z' },
+      ];
+      for (const extra of bodies) {
+        const current = app.evidence[workspace] ?? [];
+        const body = { workspace, tool: 'probe.tool', klass: 'r3', ...extra };
+        const prev = current.length ? current[current.length - 1].hash : canonical.GENESIS_PREV;
+        const hash = await canonical.entryHash(body, prev, sign.sha256Hex);
+        const entry = {
+          workspace,
+          seq: current.length + 1,
+          body,
+          prev_hash: prev,
+          hash,
+          key_id: keyId,
+          alg: key.alg,
+          signature: key.alg + ':' + Buffer.from(await key.sign(idx.signingPreimage(key.alg, keyId, hash))).toString('base64'),
+        };
+        // Copy-on-write exactly like the genuine append path: anything the
+        // workbench wrote since the read rides along instead of being lost.
+        const live = app.evidence[workspace] ?? [];
+        if (live === current) {
+          app.evidence[workspace] = [...current, entry];
+        } else {
+          // The chain moved while this entry was signed: re-read and append
+          // behind the true head, keeping the seq and prev-link consistent.
+          const livePrev = live.length ? live[live.length - 1].hash : canonical.GENESIS_PREV;
+          const liveHash = await canonical.entryHash(body, livePrev, sign.sha256Hex);
+          app.evidence[workspace] = [...live, {
+            ...entry,
+            seq: live.length + 1,
+            prev_hash: livePrev,
+            hash: liveHash,
+            signature: key.alg + ':' + Buffer.from(await key.sign(idx.signingPreimage(key.alg, keyId, liveHash))).toString('base64'),
+          }];
+        }
+      }
+      app.evidenceRevision++;
+      // The in-memory writes emit nothing the transport can see: publish only
+      // runs on workbench events, and verification refreshes ride those
+      // publications. One more genuine document write behind the seeded
+      // entries lands a real append after them, emits the events, and the
+      // refresh that follows mines the whole chain in one pass.
+      await app.editDocument(view.id, {
+        path: 'probe-evidence-refresh.md', content: 'seeded ledger write three', expectedRevision: null,
+      }, 'tui-operator');
+    } catch (error) {
+      refusalSeeded = false;
+    }
+  };
   // Runs seeding through the genuine prompt path, gated so the existing
   // battery drivers keep their old fixture behavior. Once the operator has
   // created an idle session, one provider-failure run is driven to its real
@@ -595,7 +697,7 @@ const appendEventProbe = (app) => {
     } catch {}
   };
   write();
-  setInterval(() => { seedLedger().catch(() => {}); seedRuns().catch(() => {}); seedHealth().catch(() => {}); seedTranscript(); write().catch(() => {}); }, 150).unref();
+  setInterval(() => { seedLedger().catch(() => {}); seedRefusals().catch(() => {}); seedRuns().catch(() => {}); seedHealth().catch(() => {}); seedTranscript(); write().catch(() => {}); }, 150).unref();
 };
 const realConstructor = WorkbenchClass.prototype.constructor;
 // Hook the constructor through a wrapping class replacement is fragile;
@@ -606,7 +708,7 @@ WorkbenchClass.prototype.allViews = function () {
   if (!probed) { probed = true; appendEventProbe(this); }
   return realAllViews.call(this);
 };
-""".replace("__WORKBENCH__", WORKBENCH_MODULE)
+""".replace("__WORKBENCH__", WORKBENCH_MODULE).replace("__LEDGER_CANONICAL__", LEDGER_CANONICAL_MODULE).replace("__LEDGER_SIGN__", LEDGER_SIGN_MODULE).replace("__LEDGER_INDEX__", LEDGER_INDEX_MODULE)
 
 FIXTURE_PATH = SCRATCH / "fixture.mjs"
 FIXTURE_PATH.write_text(FIXTURE)

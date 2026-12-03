@@ -14,7 +14,8 @@
 
 use crate::protocol::{
     ServerEvent, WireApproval, WireContextPanel, WireDocumentsPanel, WireHealthPanel,
-    WireLedgerChain, WireMemoryPanel, WirePaletteCommand, WirePolicyPanel, WireProjectOffer,
+    WireLearnedPanel, WireLedgerChain, WireMemoryPanel, WirePaletteCommand, WirePolicyPanel,
+    WireProjectOffer,
     WireProjectsPanel, WireProviderCatalog, WireRunsPanel, WireSession, WireSessionCreateInput,
     WireSettingsPanel, WireSnapshot, WireToolsPanel, WireUsage, WireUsagePanel,
 };
@@ -147,6 +148,11 @@ pub struct ClientState {
     /// workspace-scoped: a session switch does not invalidate evidence.
     /// Absent when the wire carries no chains or verification is pending.
     pub ledger_chains: Option<Vec<WireLedgerChain>>,
+    /// Workspace-scoped learned-rules surface; cloned per snapshot. Mined
+    /// server-side in the same pass as the chains, so it rides exactly the
+    /// ledger surface's scoping: a session switch never drops evidence.
+    /// Absent when the wire carries no panel, never fabricated rules.
+    pub learned_panel: Option<WireLearnedPanel>,
     /// Session-scoped documents surface; cloned per snapshot, dropped when
     /// the wire omits it. Session-scoped like the usage panel: documents
     /// belong to the session workspace, so the panel resets on session
@@ -502,6 +508,7 @@ impl ClientState {
         self.model_catalog = snapshot.model_catalog.clone();
         self.usage_panel = snapshot.usage_panel.clone();
         self.ledger_chains = snapshot.ledger.clone();
+        self.learned_panel = snapshot.learned.clone();
         self.documents_panel = snapshot.documents.clone();
         self.settings_panel = snapshot.settings.clone();
         self.runs_panel = snapshot.runs.clone();

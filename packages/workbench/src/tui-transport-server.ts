@@ -18,6 +18,9 @@ import {
   type HarnessTextSettingKey,
 } from "./harness-settings.ts";
 import type { SessionView } from "./index.ts";
+import { learnedRule, learnedRuleGroups } from "./learned-rules.ts";
+import { measureBoard, scoreCases, unmeasuredMetrics } from "./harness-scores.ts";
+import { mineRefinementEffects } from "./refinement-outcomes.ts";
 import {
   parseTuiClientMessage,
   parseTuiProtocolMessage,
@@ -27,6 +30,7 @@ import {
   type TuiApprovalInput,
   type TuiDocumentsPanel,
   type TuiLedgerChain,
+  type TuiLearnedPanel,
   type TuiPaletteCommand,
   type TuiProviderStatus,
   type TuiHealthCheck,
@@ -172,6 +176,17 @@ export type TuiTransportWorkbench = {
         }[];
         readonly result: { readonly head: string };
         readonly keyError?: string;
+        /** The signed chain entries in chain order, the mining input the
+         *  learned-rules surface is derived from. Server-side only by
+         *  design: record bodies never cross the wire, so the transport
+         *  mines in the same verification pass the chains come from and
+         *  ships only the derived output. Absent on a workbench that can
+         *  report verdicts but not entries; the learned surface is then
+         *  absent too, never fabricated rows. */
+        readonly entries?: readonly {
+          readonly body: unknown;
+          readonly seq?: number;
+        }[];
       }
     | undefined
   >;
@@ -721,6 +736,14 @@ export function createTuiTransportServer(
   let ledgerCache: readonly TuiLedgerChain[] = [];
   let ledgerCacheRevision = -2; // never equal to a real revision (>= 0)
   let ledgerCacheKey = "";
+  // The learned-rules surface is mined in the same verification pass the
+  // chains come from: identical input (the verified entries per workspace),
+  // identical cache key (the ledger revision plus the workspace set), so a
+  // second walk or a second key would only drift the two surfaces apart.
+  // `undefined` in the cache means the workbench could not expose entries
+  // for mining on this pass; the panel is then absent from the wire, never
+  // fabricated rows.
+  let learnedCache: TuiLearnedPanel | undefined = undefined;
   // Serialization tail: one refresh in flight at a time, a newer revision
   // requested mid-flight re-verifies afterwards, and the publish of fresh
   // rows rides the same tail so completions can never interleave.
@@ -759,6 +782,18 @@ export function createTuiTransportServer(
     return ledgerCache;
   };
 
+  // The learned panel rides exactly the cache discipline the chains do:
+  // synchronous wire read over the revision-keyed cache, absent whenever
+  // the chains are absent. No separate revision comparison exists because
+  // the cache is written by the same pass that writes the chains; the
+  // publish loop's ledger comparison therefore already carries every
+  // learned change, which is the honest minimum republish discipline.
+  const learnedWire = (): TuiLearnedPanel | undefined => {
+    if (!ledgerCapable()) return undefined;
+    if (ledgerStale()) return undefined;
+    return learnedCache;
+  };
+
   const refreshLedger = () => {
     if (!ledgerCapable() || closed) return;
     if (ledgerRefreshRunning) {
@@ -776,10 +811,105 @@ export function createTuiTransportServer(
           ...new Set(app.allViews().map((view) => view.workspace)),
         ];
         const chains: TuiLedgerChain[] = [];
+        // The learned-rules mining rides this same pass because its input is
+        // exactly the verification output this pass produces. The TypeScript
+        // surface keys its proofs by SESSION, not workspace: two sessions
+        // sharing one workspace chain count that chain twice in the learned
+        // aggregation and the verified total, while the harness score cases
+        // deduplicate by the workspace the first entry names. The session
+        // enumeration here mirrors that exactly, including the duplication;
+        // the per-workspace memo only avoids walking one chain twice, it
+        // never changes what counts.
+        const sessions = app.allViews();
+        const statusByWorkspace = new Map<
+          string,
+          Awaited<ReturnType<NonNullable<typeof app.ledgerStatus>>> | null
+        >();
+        const learnedRules: {
+          readonly workspaceId8: string;
+          readonly tool: string;
+          readonly klass: string;
+          readonly decision: string;
+          readonly rationale: string;
+          readonly repeats: number;
+          readonly seqs: readonly number[];
+        }[] = [];
+        const learnedWorkspaces: {
+          readonly workspaceId8: string;
+          readonly verified: number;
+          readonly zeroState: string;
+        }[] = [];
+        const scoreChains: { workspace: string | undefined; entries: readonly { readonly body: unknown; readonly seq?: number }[] }[] = [];
+        const flatEntries: { readonly body: unknown; readonly seq?: number }[] = [];
+        let verifiedTotal = 0;
+        let miningPossible = true;
+        for (const view of sessions) {
+          const workspace = view.workspace;
+          let status = statusByWorkspace.get(workspace);
+          if (status === undefined) {
+            try {
+              status = (await app.ledgerStatus!(workspace)) ?? null;
+            } catch {
+              status = null;
+            }
+            statusByWorkspace.set(workspace, status);
+          }
+          if (status === null || status === undefined) continue;
+          if (status.entries === undefined) {
+            // The workbench reports verdicts but not the entries they were
+            // computed over: mining input does not exist, so the whole
+            // surface is absent rather than partially mined.
+            miningPossible = false;
+            continue;
+          }
+          // The TypeScript proofs hold only entries the strict ledger()
+          // read returned, and that read throws unless every record
+          // verifies. Mining from per-record-filtered entries instead
+          // would teach rules from evidence the operator surface itself
+          // refuses to trust, so a chain with any non-verified record
+          // contributes nothing here, exactly like the strict read.
+          if (
+            status.entries.length !== status.records.length ||
+            status.records.some((record) => record.status !== "verified")
+          )
+            continue;
+          const entries = status.entries;
+          const groups = learnedRuleGroups(entries);
+          for (const group of groups) {
+            const rule = learnedRule(group);
+            learnedRules.push({
+              workspaceId8: view.id.slice(0, 8),
+              tool: group.tool,
+              klass: group.klass,
+              decision: rule.decision,
+              rationale: rule.rationale ?? "",
+              repeats: group.repeats,
+              seqs: group.seqs,
+            });
+          }
+          learnedWorkspaces.push({
+            workspaceId8: view.id.slice(0, 8),
+            verified: entries.length,
+            zeroState: entries.length
+              ? `0 recurring refusals across ${entries.length} verified ${entries.length === 1 ? "entry" : "entries"}.`
+              : "0 verified entries, so no refusal has been observed and no rule was mined.",
+          });
+          verifiedTotal += entries.length;
+          scoreChains.push({
+            workspace: entries.length > 0 ? workspace : undefined,
+            entries,
+          });
+          flatEntries.push(...entries);
+        }
         for (const workspace of workspaces) {
           try {
-            const status = await app.ledgerStatus!(workspace);
-            if (status === undefined) continue;
+            // Reuse the verification the mining pass already ran for this
+            // workspace: one walk, two projections. A workspace with no
+            // session view is impossible here because workspaces are
+            // enumerated from the same views, so a missing memo entry is a
+            // defect, not a state to read again.
+            const status = statusByWorkspace.get(workspace) ?? undefined;
+            if (status === undefined || status === null) continue;
             const records = status.records;
             // The tail of the chain is the live surface; the bound drops
             // oldest records first, and the count fields still report the
@@ -823,6 +953,66 @@ export function createTuiTransportServer(
         ledgerCache = chains;
         ledgerCacheRevision = revision;
         ledgerCacheKey = workspaces.sort().join(" ");
+        if (!miningPossible) {
+          learnedCache = undefined;
+        } else {
+          // Score the deduplicated cases exactly like the TypeScript
+          // verifiedScoreCases: one case chain per workspace, the first
+          // session to carry it wins, an empty chain keys on the session
+          // id the way the TypeScript fallback does — unreachable here in
+          // practice because workspace names derive from session ids, but
+          // the fallback exists so the dedupe key is never a guess.
+          const seenWorkspaces = new Set<string>();
+          const deduped: { readonly body: unknown; readonly seq?: number }[] = [];
+          for (const chain of scoreChains) {
+            if (chain.workspace !== undefined) {
+              if (seenWorkspaces.has(chain.workspace)) continue;
+              seenWorkspaces.add(chain.workspace);
+            }
+            deduped.push(...chain.entries);
+          }
+          const board = measureBoard(scoreCases(deduped), "");
+          // The rollback-candidate sentence: the newest STANDING refinement
+          // activation across the same flat, session-keyed entry list the
+          // TypeScript ledger tab reads (not deduplicated there either).
+          // No activation means no sentence, never a fabricated one.
+          let rollbackCandidate: string | undefined;
+          const newest = mineRefinementEffects(flatEntries)
+            .sort((a, b) => b.activationSeq - a.activationSeq)[0];
+          if (newest !== undefined && newest.status === "activated") {
+            const short = newest.digest ? newest.digest.slice(0, 8) : null;
+            const breaches = newest.effect.guardrailBreaches;
+            const unmeasured = newest.effect.unmeasuredGuardrails;
+            if (breaches.length > 0)
+              rollbackCandidate = `Rollback candidate: ${short ?? "activation"} at seq ${newest.activationSeq} regressed ${breaches.join(", ")}.`;
+            else if (unmeasured.length > 0)
+              rollbackCandidate = `Last activation ${short ?? "at seq " + newest.activationSeq}: ${unmeasured.join(", ")} unmeasured, so no pass is claimed.`;
+            else
+              rollbackCandidate = `Last activation ${short ?? "at seq " + newest.activationSeq}: no guardrail regressed.`;
+          }
+          // Bounded like every other panel surface: the rule list caps at
+          // the same count the ledger record rows do, totalRules reports
+          // the honest whole so a truncated list is never indistinguishable
+          // from a complete one, and the per-rule seqs cap identically.
+          const LEARNED_WIRE_RULE_LIMIT = 50;
+          const LEARNED_WIRE_SEQ_LIMIT = 50;
+          learnedCache = {
+            rules: learnedRules.slice(0, LEARNED_WIRE_RULE_LIMIT).map((rule) => ({
+              ...rule,
+              seqs: rule.seqs.slice(0, LEARNED_WIRE_SEQ_LIMIT),
+            })),
+            totalRules: learnedRules.length,
+            workspaces: learnedWorkspaces,
+            verifiedCount: verifiedTotal,
+            scores: {
+              verdict: board.verdict,
+              reasons: board.reasons,
+              caseCount: board.caseCount,
+              unmeasured: unmeasuredMetrics(board),
+              ...(rollbackCandidate === undefined ? {} : { rollbackCandidate }),
+            },
+          };
+        }
         ledgerRefreshRunning = false;
         // Rows changed while verification ran: the cache just written is
         // already stale, so verify once more rather than publishing counts
@@ -1646,6 +1836,7 @@ export function createTuiTransportServer(
         : { modelCatalog: catalogWire() }),
       ...(usageWire() === undefined ? {} : { usagePanel: usageWire() }),
       ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
+      ...(learnedWire() === undefined ? {} : { learned: learnedWire() }),
       ...(documents === undefined ? {} : { documents }),
       ...(settingsWire() === undefined ? {} : { settings: settingsWire() }),
       ...(runsWire() === undefined ? {} : { runs: runsWire() }),

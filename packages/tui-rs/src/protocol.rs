@@ -233,6 +233,66 @@ pub struct WireLedgerChain {
     pub key_error: Option<String>,
 }
 
+/// One mined learned rule as the wire carries it: derived output only.
+/// The record bodies that taught the rule never cross; the client renders
+/// exactly these rows and never re-mines anything itself.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireLearnedRule {
+    pub workspace_id8: String,
+    pub tool: String,
+    pub klass: String,
+    pub decision: String,
+    pub rationale: String,
+    pub repeats: u64,
+    pub seqs: Vec<u64>,
+}
+
+/// One workspace-chain mining narrative as the wire carries it: the verified
+/// count and the server-derived zero-state sentence the surface prints when
+/// the chain taught no rule. The sentence rides verbatim because its wording
+/// is evidence copy, and two constructions of it could drift apart.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireLearnedWorkspace {
+    pub workspace_id8: String,
+    pub verified: u64,
+    pub zero_state: String,
+}
+
+/// The descriptive harness scoring as the wire carries it: verdict, reasons,
+/// case count, the keys of metrics carrying no sample, and the rollback
+/// candidate sentence when the newest standing activation earned one. The
+/// client interpolates these fields into the TS verbatim sentence shapes
+/// and never recomputes a rate itself.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireHarnessScores {
+    pub verdict: String,
+    pub reasons: Vec<String>,
+    pub case_count: u64,
+    pub unmeasured: Vec<String>,
+    pub rollback_candidate: Option<String>,
+}
+
+/// The learned-rules wire surface as the wire carries it: server-mined
+/// rules and harness scores, workspace-scoped like the ledger chains it is
+/// mined from. Absent whenever the ledger surface is absent plus whenever
+/// the server could not mine, never fabricated rows.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireLearnedPanel {
+    pub rules: Vec<WireLearnedRule>,
+    pub total_rules: u64,
+    pub workspaces: Vec<WireLearnedWorkspace>,
+    pub verified_count: u64,
+    pub scores: WireHarnessScores,
+}
+
 /// One managed document row: path, size and short digest. Content never
 /// crosses the wire in the files list; diffs ride the operation rows.
 #[allow(dead_code)]
@@ -590,6 +650,11 @@ pub struct WireSnapshot {
     /// chains or verification is pending, never fabricated rows.
     #[serde(rename = "ledger")]
     pub ledger: Option<Vec<WireLedgerChain>>,
+    /// Workspace-scoped learned-rules surface, mined server-side in the
+    /// same verification pass the chains come from. Absent whenever the
+    /// chains are absent or the server cannot mine, never fabricated rows.
+    #[serde(rename = "learned")]
+    pub learned: Option<WireLearnedPanel>,
     /// Session-scoped documents surface; absent when the server does not
     /// project one or diff previews are still computing.
     #[serde(rename = "documents")]

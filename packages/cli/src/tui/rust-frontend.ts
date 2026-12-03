@@ -56,6 +56,8 @@ const RUST_PALETTE = [
   ["ledger", "Ledger chain evidence"],
   ["runs", "Run states and reconciliation"],
   ["documents", "Workspace documents and operations"],
+  ["learned", "Rules mined from the verified chain"],
+  ["harness", "Harness review and score detail"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
  ["model", "Choose the model for new sessions"],

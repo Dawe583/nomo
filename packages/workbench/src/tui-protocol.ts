@@ -220,6 +220,53 @@ export type TuiSettingsPanel = {
   readonly text: readonly TuiSettingsTextRow[];
 };
 
+/** One mined learned rule as the wire carries it: the mining OUTPUT,
+ *  never the input. Record bodies never cross the wire by design, so the
+ *  server mines and the client renders; identity fields come from the
+ *  group key the miner itself builds. */
+export type TuiLearnedRule = {
+  readonly workspaceId8: string;
+  readonly tool: string;
+  readonly klass: string;
+  readonly decision: string;
+  readonly rationale: string;
+  readonly repeats: number;
+  readonly seqs: readonly number[];
+};
+/** One workspace-chain mining narrative: the verified entry count and the
+ *  zero-state sentence the surface prints when the chain taught no rule.
+ *  The sentence rides verbatim because its wording is evidence copy. */
+export type TuiLearnedWorkspace = {
+  readonly workspaceId8: string;
+  readonly verified: number;
+  readonly zeroState: string;
+};
+/** The descriptive harness scoring as the wire carries it: verdict,
+ *  reasons, case count, the keys of metrics carrying no sample, and the
+ *  rollback candidate sentence when the newest standing activation
+ *  earned one. Metrics with no samples are named as keys, never rendered
+ *  as numbers. */
+export type TuiLearnedScores = {
+  readonly verdict: string;
+  readonly reasons: readonly string[];
+  readonly caseCount: number;
+  readonly unmeasured: readonly string[];
+  readonly rollbackCandidate?: string;
+};
+/** The operator learned-rules surface: rules mined server-side from the
+ *  verified chains plus the harness score board. Session-keyed counting
+ *  mirrors the TypeScript surface exactly: two sessions sharing one
+ *  workspace count the chain twice, the per-workspace memo only avoids
+ *  walking it twice. totalRules is the unbounded truth beside the bounded
+ *  rules window. */
+export type TuiLearnedPanel = {
+  readonly rules: readonly TuiLearnedRule[];
+  readonly totalRules: number;
+  readonly workspaces: readonly TuiLearnedWorkspace[];
+  readonly verifiedCount: number;
+  readonly scores: TuiLearnedScores;
+};
+
 /** Run states as the wire carries them: the RunState union verbatim.
  *  unknown renders as unknown in every client, never as a
  *  completed-looking state. */
@@ -578,6 +625,7 @@ export type TuiSnapshot = {
   readonly policy?: TuiPolicyPanel;
   readonly projects?: TuiProjectsPanel;
   readonly sessionCreateInput?: TuiSessionCreateInput;
+  readonly learned?: TuiLearnedPanel;
 };
 
 export type TuiRenderState = {
@@ -1606,6 +1654,47 @@ function wireSnapshot(value: unknown, field: string): void {
       );
     });
   }
+  if (snapshot.learned !== undefined) {
+    const panel = wireRecord(snapshot.learned, `${field}.learned`);
+    wireArray(panel.rules, `${field}.learned.rules`).forEach((rule, index) => {
+      const row = wireRecord(rule, `${field}.learned.rules.${index}`);
+      wireText(row.workspaceId8, `${field}.learned.rules.${index}.workspaceId8`, 40);
+      wireText(row.tool, `${field}.learned.rules.${index}.tool`, 240);
+      wireText(row.klass, `${field}.learned.rules.${index}.klass`, 240);
+      wireText(row.decision, `${field}.learned.rules.${index}.decision`, 60);
+      if (typeof row.rationale !== "string")
+        invalidProtocolMessage(`${field}.learned.rules.${index}.rationale must be a string`);
+      wireInteger(row.repeats, `${field}.learned.rules.${index}.repeats`, 1);
+      wireArray(row.seqs, `${field}.learned.rules.${index}.seqs`).forEach(
+        (seq, seqIndex) =>
+          wireInteger(seq, `${field}.learned.rules.${index}.seqs.${seqIndex}`, 1),
+      );
+    });
+    wireInteger(panel.totalRules, `${field}.learned.totalRules`);
+    wireArray(panel.workspaces, `${field}.learned.workspaces`).forEach(
+      (workspace, index) => {
+        const row = wireRecord(workspace, `${field}.learned.workspaces.${index}`);
+        wireText(row.workspaceId8, `${field}.learned.workspaces.${index}.workspaceId8`, 40);
+        wireInteger(row.verified, `${field}.learned.workspaces.${index}.verified`);
+        if (typeof row.zeroState !== "string")
+          invalidProtocolMessage(`${field}.learned.workspaces.${index}.zeroState must be a string`);
+      },
+    );
+    wireInteger(panel.verifiedCount, `${field}.learned.verifiedCount`);
+    const scores = wireRecord(panel.scores, `${field}.learned.scores`);
+    wireText(scores.verdict, `${field}.learned.scores.verdict`, 60);
+    wireArray(scores.reasons, `${field}.learned.scores.reasons`).forEach(
+      (reason, index) =>
+        wireText(reason, `${field}.learned.scores.reasons.${index}`, 400),
+    );
+    wireInteger(scores.caseCount, `${field}.learned.scores.caseCount`);
+    wireArray(scores.unmeasured, `${field}.learned.scores.unmeasured`).forEach(
+      (key, index) =>
+        wireText(key, `${field}.learned.scores.unmeasured.${index}`, 120),
+    );
+    if (scores.rollbackCandidate !== undefined)
+      wireText(scores.rollbackCandidate, `${field}.learned.scores.rollbackCandidate`, 400);
+  }
   if (snapshot.documents !== undefined) {
     const panel = wireRecord(snapshot.documents, `${field}.documents`);
     wireText(panel.workspace, `${field}.documents.workspace`, 200);
@@ -2156,6 +2245,7 @@ export function tuiSnapshot(input: {
   readonly policy?: TuiPolicyPanel;
   readonly projects?: TuiProjectsPanel;
   readonly sessionCreateInput?: TuiSessionCreateInput;
+  readonly learned?: TuiLearnedPanel;
 }): TuiSnapshot {
   const sessions = input.sessions ?? (input.session ? [input.session] : []);
   return {
@@ -2207,6 +2297,7 @@ export function tuiSnapshot(input: {
     ...(input.sessionCreateInput === undefined
       ? {}
       : { sessionCreateInput: input.sessionCreateInput }),
+    ...(input.learned === undefined ? {} : { learned: input.learned }),
   };
 }
 
@@ -2240,6 +2331,7 @@ export function tuiSnapshotFromWorkbench(
     readonly policy?: TuiPolicyPanel;
     readonly projects?: TuiProjectsPanel;
     readonly sessionCreateInput?: TuiSessionCreateInput;
+    readonly learned?: TuiLearnedPanel;
   },
 ): TuiSnapshot {
   const sessions = source.allViews();
@@ -2290,6 +2382,7 @@ export function tuiSnapshotFromWorkbench(
     ...(input.sessionCreateInput === undefined
       ? {}
       : { sessionCreateInput: input.sessionCreateInput }),
+    ...(input.learned === undefined ? {} : { learned: input.learned }),
   });
 }
 
