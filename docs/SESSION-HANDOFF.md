@@ -64,23 +64,20 @@ parallel wave implementation. The cycle per wave:
 4. Graph node per wave in .nomo/work-state.json with evidence; work log
    milestone appended.
 
-Current queue (updated 2026-12-03, HEAD 8ac74ff0 = r46 landed+pushed):
+Current queue (updated 2026-12-03, HEAD 77847fbaf9 = FLIP EXECUTED):
 
-LANDED r18-r46 COMPLETE. Every wire surface in the R32 parity inventory is
-now covered by landed waves with full evidence in the graph. r46 closed the
-last gap: learned-rules server mining (/learned, /harness scores) rides the
-wire with TS-verbatim sentences, verified end-to-end through the production
-chain (PTY 18/18 with genuine-chain refusal seeding).
+THE FLIP IS DONE. rust is the default TUI frontend as of commit 77847fbaf9,
+pushed to origin/main. Operator decisions executed: pi surgery reverted
+(debris stashed as "pi-surgery-debris-backup-before-revert-2026-12-03" -
+recoverable if ever needed, pi process killed), flip-now mechanics verified
+end-to-end. All R32 criteria machine-checkable are green: operator parity
+r18-r46 landed, final battery substance green (27/29 sweep + 2 load-flakes
+passing solo and concurrently), cargo 376/376, transport 104/104, tsc 0/0
+in main tree, handbook 14/14, doc-truth 9/9.
 
-NEXT: the frontend flip itself is a human decision (R32 criterion 5,
-documented in docs/plans/2026-12-02-frontend-flip.md). Everything
-machine-checkable is green: final battery PASS, cargo green in the clean
-tree, tsc 0 in the clean tree, handbook gate 14/14, pi surgery integration
-merged. The remaining work is PRESENTING the flip decision to the operator
-with evidence (/tmp/flip-evidence.md) — including the pi surgery state
-(uncommitted debris in the main worktree, the workspace.ts/test gutting
-question, and the deprecation-notice decision that only the operator can
-make). Do NOT flip autonomously.
+REMAINING: exactly one human step per the flip gate - an interactive smoke
+(boot, send, approve, quit) by the operator. Then the TS deprecation
+horizon clock runs one release cycle.
 
 ## Verified state at migration completion (2026-12-02)
 
