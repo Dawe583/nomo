@@ -10637,3 +10637,53 @@ publish events the refresh cycle needs). 18/18 ALL PASS end-to-end through
 the production chain. cargo 376/376, transport 104/104, typechecks clean in
 the verify tree. The R32 parity inventory is now fully covered by landed
 waves; remaining work before the flip decision: the human presentation.
+
+## 2026-12-03 — packages/tui-rs/** released to pi
+
+Exclusive ownership of the Rust client crate passed from omp to pi per the
+operator's release instruction. Preconditions verified before the release:
+zero in-progress nodes in the work graph, no wave agents alive, no
+uncommitted diff in packages/tui-rs/** in either the main tree or pi's
+worktree (.worktrees/tui-gui-components). pi takes the crate toward maximal
+ratatui component use; the wire contract (transport server, protocol,
+rust-frontend wiring, PTY battery) stays omp-owned and is frozen in both
+directions without consent. Human decisions (R50/R51, the executed flip,
+the TS deprecation horizon) remain human. The TS surgery rows in
+TUI-OWNERSHIP.md were marked obsolete in the same edit: that surgery was
+reverted earlier today by operator decision and its files are back at HEAD.
+
+## 2026-12-03 — pi informed: packages/tui-rs release active
+
+Start package delivered into pi's worktree: `.nomo/PI-TUI-RS-START.md` (the
+release notice, the exclusive/never-yours column lists, the frozen wire
+contract, the standing human decisions, the crate state and keys, the
+verification gates) plus `.nomo/TUI-OWNERSHIP.md` copied so the boundary is
+visible inside the worktree, and a pointer block at the top of the worktree
+`AGENTS.local.md` so the next pi session opens on it. pi's opencode service
+runs but its API requires auth, so the inform rides the repo files pi reads
+on session start, per the cross-harness contract.
+
+
+## 2026-12-04 - post-flip distribution gap closure (omp session)
+
+Two load-bearing gaps found after the flip, both in the distribution path
+rather than the TUI itself:
+
+1. `install-nomo.sh` never built the rust client, so a fresh install of the
+   flipped default frontend booted straight into the missing-binary error.
+   Installer step 4 now runs `cargo build --release` when cargo exists and
+   degrades honestly (printed fallback note, install still succeeds) when it
+   does not. README install section documents it.
+2. `nomo update` fast-forwarded the tree and ran pnpm install but never
+   rebuilt the rust binary, so the launcher would keep running a stale client
+   against a fresher wire contract. The update command now rebuilds
+   best-effort post-move; pre-flip trees without the crate are skipped, a
+   missing cargo prints a note rather than failing the update.
+
+Deprecation horizon machinery: the TS interactive frontend boot now prints a
+one-line stderr deprecation notice; `--once`/`--import-provider` do not (they
+are not the interactive surface). Verified live on both paths.
+
+Commits: de142414 (install/update build), 9ca9386c (deprecation notice).
+Gates: update tests 12/12, runner tests 10/10, cli tsc 0 errors, handbook
+14/14, doc-truth 9/9, graph 0/0/0, pushed to origin/main.
