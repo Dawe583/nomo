@@ -10687,3 +10687,15 @@ are not the interactive surface). Verified live on both paths.
 Commits: de142414 (install/update build), 9ca9386c (deprecation notice).
 Gates: update tests 12/12, runner tests 10/10, cli tsc 0 errors, handbook
 14/14, doc-truth 9/9, graph 0/0/0, pushed to origin/main.
+
+
+## 2026-12-04 - PTY driver deflake (omp session)
+
+Battery-sweep flakes r23b/r27/r43 diagnosed as harness artifacts, not product
+regressions. r27 had a genuine ordering bug in the driver (panel selection
+read before both seeded writes landed; selection never re-targets). r23b/r43
+were fixed-pump-window races. All converted to condition waits. Validation:
+12 concurrent replicas of the three worst drivers all green, then the full
+serial battery 29/29 PASS + cargo 376/376 + transport pass + graph 0/0/0.
+Commits 97e72a17 (r23b/r27), d85f4feb (r43). pi-surgery debris stash dropped
+per operator decision. Ownership-release graph records committed (9b107ba5).
