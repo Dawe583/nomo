@@ -188,6 +188,24 @@ try:
             break
     tui.pump(1.0)
 
+    # Probe truth first: the operations must BOTH be on the wire before the
+    # panel opens, because the panel's default selection initializes once at
+    # open time and does not re-target when a later write arrives. Opening the
+    # panel after this wait is what keeps the selected row the true newest
+    # seeded write instead of whichever write happened to be present first.
+    def probe_ops():
+        snap = tui.state() or {}
+        docs = snap.get("documents") or {}
+        for workspace, surface in docs.items():
+            return surface.get("operations") or []
+        return []
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        ops_now = probe_ops()
+        if len([op for op in ops_now if op.get("path") == "probe-evidence.md"]) >= 2:
+            break
+        tui.pump(0.4)
+
     # Wait for the seeded operations over the wire.
     tui.type("D")
     deadline = time.monotonic() + 20
@@ -217,12 +235,6 @@ try:
     tui.pump(0.5)
 
     # Probe truth before rewind: which operations exist.
-    def probe_ops():
-        snap = tui.state() or {}
-        docs = snap.get("documents") or {}
-        for workspace, surface in docs.items():
-            return surface.get("operations") or []
-        return []
     deadline = time.monotonic() + 12
     before_ops = []
     seeded_ops = []
@@ -368,7 +380,11 @@ try:
     tui.pump(0.4)
     tui.type("/rewind")
     tui.send("\r")
-    tui.pump(1.2)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "explicit operation ids" in tui.text():
+            break
     check(
         "bare rewind guides honestly",
         "explicit operation ids" in tui.text(),

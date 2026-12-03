@@ -177,7 +177,11 @@ try:
 
     # S opens the settings panel, the r21 truth must ride unchanged.
     tui.type("S")
-    tui.pump(1.2)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "HARNESS SETTINGS" in tui.text():
+            break
     text = tui.text()
     check("panel opens with the header", "HARNESS SETTINGS" in text, text[-800:])
     check("maxTurns row visible", "Turns per run" in text, text[-800:])
@@ -268,9 +272,18 @@ try:
     tui.type("10")
     tui.pump(0.2)
     tui.send("\r")
-    tui.pump(2.0)
+    # Condition wait, not a fixed pump: the write roundtrip through the
+    # workbench stretches under parallel battery load, and a fixed 2s window
+    # is exactly what flaked in the battery sweeps.
+    deadline = time.monotonic() + 12
+    applied = False
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "settings patch applied" in tui.text():
+            applied = True
+            break
     text = tui.text()
-    check("the acceptance notice surfaces", "settings patch applied" in text, text[-400:])
+    check("the acceptance notice surfaces", applied, text[-400:])
     # The republished panel echoes value 10 with changed:true, default riding.
     deadline = time.monotonic() + 10
     echoed = False
@@ -295,7 +308,11 @@ try:
     tui.type("40")
     tui.pump(0.2)
     tui.send("\r")
-    tui.pump(2.0)
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "settings patch refused" in tui.text():
+            break
     text = tui.text()
     check("the rejection notice surfaces", "settings patch refused" in text, text[-400:])
     check(
@@ -345,7 +362,11 @@ try:
     tui.pump(0.3)
     tui.type("/settings nopeKey 5")
     tui.send("\r")
-    tui.pump(1.2)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "unknown setting nopeKey" in tui.text():
+            break
     text = tui.text()
     check("unknown keys name themselves honestly", "unknown setting nopeKey" in text, text[-400:])
 
@@ -355,7 +376,11 @@ try:
     tui.pump(0.3)
     tui.type("/settings maxTurns abc")
     tui.send("\r")
-    tui.pump(1.2)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "not a number" in tui.text():
+            break
     text = tui.text()
     check("non-numeric input never reaches the wire", "not a number" in text, text[-400:])
 
