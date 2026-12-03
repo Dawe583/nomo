@@ -1281,3 +1281,27 @@ The mutation-wave family shrinks to ONE remaining wave: settings writes,
 queued as the wave after r21. With that landed plus r44+r46, operator
 surface parity per R32 criterion 1 is COMPLETE. Everything else mutating
 is administration and stays TS-only by design.
+
+
+## r22 reconnect decision (resolved 2026-12-04)
+
+The original audit listed "reconnect/backpressure policy" as an open wire
+surface. Resolution: the reconnect half is vacuous for this topology, and the
+backpressure half landed as r22b (bounded write queue, streamDebt accounting).
+
+The transport is in-process pipes: the CLI hosts the workbench and spawns the
+rust client as a child over stdio. There is no server to reconnect to that
+outlives the client host — if the workbench dies, the CLI process itself is
+gone and the rust child exits on closed pipes, which is the correct and only
+honest behavior. A network-style reconnect policy would describe a topology
+the product does not have.
+
+Respawn-after-crash is a workspace-runner-level concern, not a wire surface,
+and even there the value is negative: a crashed workbench cannot honour the
+session's trust invariants (approvals in flight, ledger signing continuity),
+so silently resurrecting it would fabricate continuity that never existed.
+The operator restarting `nomo tui` is the honest recovery path, and the
+session resumes from persisted state.
+
+What remains true: the client exits when the pipes close, and that is correct.
+No further work is queued under r22.
