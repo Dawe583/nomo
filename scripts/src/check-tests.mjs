@@ -294,6 +294,14 @@ const swiftSuites = [
     name: "apple-design",
     cwd: join(root, "apps", "apple", "NomoDesignSystem"),
   },
+  {
+    // The companion protocol contract, migrated to Swift Testing in
+    // ccf6e5b7 so it can run without a full Xcode install. Its first
+    // execution exposed the endpoint trailing-slash validation gap, so
+    // the suite has already paid for its place in the gate.
+    name: "apple-companion",
+    cwd: join(root, "apps", "apple", "CompanionProtocolKit"),
+  },
 ];
 
 /**
