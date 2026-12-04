@@ -347,6 +347,12 @@ const INVENTORY = {
     "removed 2026-11-21 by owner decision; the Appwrite provisioner nothing imported, recorded in DECISIONS",
   "docs/APPLE-APPS-PLAN.md":
     "deleted 2026-11-21: Apple app work removed from plans by owner decision",
+  // The ratatui component migration plan exists only in the pi agent's
+  // tui-gui-components worktree for now; pi's work-log milestone (landed in
+  // c250f81f) cites it ahead of the merge. When the plan document lands on
+  // main, this entry becomes stale and the test says so.
+  "docs/plans/2026-12-03-ratatui-component-migration.md":
+    "in-flight in the pi worktree .worktrees/tui-gui-components; cited by the 2026-12-04 work-log milestone ahead of its landing",
 };
 
 /** Plans nobody maintains any more. Each must announce that at its head. */
