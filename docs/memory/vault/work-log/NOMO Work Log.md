@@ -10699,3 +10699,43 @@ were fixed-pump-window races. All converted to condition waits. Validation:
 serial battery 29/29 PASS + cargo 376/376 + transport pass + graph 0/0/0.
 Commits 97e72a17 (r23b/r27), d85f4feb (r43). pi-surgery debris stash dropped
 per operator decision. Ownership-release graph records committed (9b107ba5).
+
+
+## 2026-12-04 - pi ratatui component migration start (worktree mirror)
+
+Ownership of `packages/tui-rs/**` released by omp to pi; see graph node
+`omp-release-tui-rs-to-pi`. In `.worktrees/tui-gui-components`: TS help and
+ledger verification now compose `renderInspector`; Rust `draw_lines` renders
+`Clear` then a real `Table` with one `Constraint::Length(width)` column and one
+`Row`/`Cell` per frame line. `cargo check` exit 0, `cargo test` 376 passed /
+0 failed, `pnpm --filter @nomo/cli typecheck` exit 0, graph 0/0/0,
+`git diff --check` clean. Five subagent dispatches were refused by the runtime
+(pi free limit, omp HTTP 403), recorded as planned in the plan document.
+Plan: `docs/plans/2026-12-03-ratatui-component-migration.md`. Obsidian note:
+`04 Workstreams and Delivery/NOMO TUI Ratatui Component Migration.md`. PTY
+battery not run; omp owns it.
+
+## 2026-12-04 - rfs-p04-02 resolved: swift-testing migration and the trailing-slash gap
+
+The CompanionProtocolKit tests never executed in this environment because
+they imported XCTest, which ships only with a full Xcode install. Migrated
+all six files to Swift Testing mechanically (63 tests, same count, same
+assertions) instead of excusing the environment, matching the direction
+NomoDesignSystem already set. The first execution in the repository's
+history immediately paid off: Foundation URL strips a trailing slash in
+`path` but preserves it in the serialized request form, so the
+`.../envelope/` endpoint passed LocalNetworkIdentity validation while
+posting to a different resource than the confirmed one. Source repair in
+CompanionHTTPClient.swift requires the serialized form to end exactly on
+the canonical path. The suite then joined the gate: apple-companion in
+check-tests (f908ef6d) closing the hole that let this hide, plus the
+manual apple:companion:test script (710e01a3). Verification: swift test
+63/63 in 6 suites, envelope.test.ts 16/16, companion-fixtures.test.mjs
+8/8, graph 0/0/0. Session also closed the pi node with the first full
+green suite run in repo history (19 suites, 4740 tests, 0 fail): four
+deterministic faults fixed on main - alternate-screen semantics in both
+terminal emulators (f4a68b7a), palette test aligned to the token contract
+(f5fe15db), test isolation for the host credential store and post-flip
+nomo boot semantics (71530683), and the ui-matrix fixture completing its
+contract with finish_reason (f4a00d70, 622272b7). Commits ccf6e5b7,
+2797c639, f908ef6d, c3a06bdf, 710e01a3, a291d15b, f8fe5dff pushed.
