@@ -198,6 +198,30 @@ class Screen:
                 numbers.append(int(part) if part else 0)
             except ValueError:
                 numbers.append(0)
+        # The alternate screen is a real buffer switch on every terminal this
+        # targets: anything printed before the renderer takes over - boot
+        # notices, warnings - scrolls in the primary buffer and never reaches
+        # the frame area. Wrapping there is the terminal's business, not the
+        # renderer's, so entering 1049 starts a clean grid and a clean width
+        # accounting, and leaving restores the primary content untouched.
+        if private and final in ("h", "l") and (numbers[0] if numbers else 0) == 1049:
+            if final == "h" and not getattr(self, "alternate", False):
+                self.primary_grid = self.grid
+                self.primary_row = self.row
+                self.primary_column = self.column
+                self.primary_overflow = self.overflow
+                self.grid = [[" "] * self.columns for _ in range(self.rows)]
+                self.row = 0
+                self.column = 0
+                self.overflow = 0
+                self.alternate = True
+            elif final == "l" and getattr(self, "alternate", False):
+                self.grid = self.primary_grid
+                self.row = self.primary_row
+                self.column = self.primary_column
+                self.overflow = self.primary_overflow
+                self.alternate = False
+            return
         if final in ("H", "f"):
             row = (numbers[0] if numbers else 1) or 1
             column = (numbers[1] if len(numbers) > 1 else 1) or 1
