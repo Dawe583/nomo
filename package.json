@@ -18,6 +18,7 @@
     "apple:project": "sh -c 'cd apps/apple && xcodegen generate'",
     "apple:project:check": "node scripts/src/check-apple-project.mjs",
     "apple:design:test": "swift test -j 1 --package-path apps/apple/NomoDesignSystem",
+    "apple:companion:test": "swift test -j 1 --package-path apps/apple/CompanionProtocolKit",
     "build:web": "node scripts/src/build-web.mjs",
     "dev:web": "pnpm --filter @void/control-plane-ui dev",
     "test:reverse": "node scripts/src/check-reverse-engine.mjs",
