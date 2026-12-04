@@ -1,8 +1,8 @@
 import Foundation
-import XCTest
+import Testing
 @testable import CompanionProtocolKit
 
-final class ProtocolContractDecoderTests: XCTestCase {
+@Suite struct ProtocolContractDecoderTests {
     private let fixturesDirectory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -10,7 +10,7 @@ final class ProtocolContractDecoderTests: XCTestCase {
         .deletingLastPathComponent()
         .appendingPathComponent("Fixtures/Protocol", isDirectory: true)
 
-    func testDecodesEverySharedOutcomeFixture() throws {
+    @Test func testDecodesEverySharedOutcomeFixture() throws {
         let expectations: [(String, CompanionOutcome)] = [
             ("succeeded.json", .succeeded),
             ("denied.json", .denied),
@@ -25,81 +25,97 @@ final class ProtocolContractDecoderTests: XCTestCase {
                 Data(contentsOf: fixturesDirectory.appendingPathComponent(name))
             )
 
-            XCTAssertEqual(fixture.response.outcome, expectedOutcome, name)
-            XCTAssertEqual(fixture.request.requestId, fixture.response.requestId, name)
-            XCTAssertEqual(fixture.request.operationId, fixture.response.operationId, name)
-            XCTAssertEqual(fixture.request.operation, fixture.response.operation, name)
+            #expect(fixture.response.outcome == expectedOutcome, "\(name)")
+            #expect(fixture.request.requestId == fixture.response.requestId, "\(name)")
+            #expect(fixture.request.operationId == fixture.response.operationId, "\(name)")
+            #expect(fixture.request.operation == fixture.response.operation, "\(name)")
         }
     }
 
-    func testPreservesOpaqueIdentityStringsExactly() throws {
+    @Test func testPreservesOpaqueIdentityStringsExactly() throws {
         let identity = "000000000000000000000000000000000000000123"
         let fixture = try decodedFixture(named: "revoked.json")
         let changed = try replacingRequestIdentity(in: fixture, with: identity)
 
         let decoded = try ProtocolContractDecoder.decodeFixture(changed)
 
-        XCTAssertEqual(decoded.request.sessionId, identity)
-        XCTAssertNotEqual(decoded.request.sessionId, "123")
+        #expect(decoded.request.sessionId == identity)
+        #expect(decoded.request.sessionId != "123")
     }
 
-    func testRejectsResponseWithMismatchedOperationIdentity() throws {
+    @Test func testRejectsResponseWithMismatchedOperationIdentity() throws {
         let data = try replacingResponseField(
             in: fixtureData(named: "succeeded.json"),
             field: "operationId",
             value: "op-different"
         )
 
-        XCTAssertThrowsError(try ProtocolContractDecoder.decodeFixture(data)) { error in
-            XCTAssertEqual(error as? ProtocolContractError, .identityMismatch)
+        do {
+            _ = try ProtocolContractDecoder.decodeFixture(data)
+            Issue.record("expected an error to be thrown")
+        } catch {
+            #expect(error as? ProtocolContractError == .identityMismatch)
+
         }
     }
 
-    func testRejectsUnknownSupportedResponseVersion() throws {
+    @Test func testRejectsUnknownSupportedResponseVersion() throws {
         let data = try replacingTopLevelResponseField(
             in: fixtureData(named: "succeeded.json"),
             field: "schemaVersion",
             value: 2
         )
 
-        XCTAssertThrowsError(try ProtocolContractDecoder.decodeFixture(data)) { error in
-            XCTAssertEqual(error as? ProtocolContractError, .unsupportedVersion)
+        do {
+            _ = try ProtocolContractDecoder.decodeFixture(data)
+            Issue.record("expected an error to be thrown")
+        } catch {
+            #expect(error as? ProtocolContractError == .unsupportedVersion)
+
         }
     }
 
-    func testRejectsFixtureClaimingAvailableCapability() throws {
+    @Test func testRejectsFixtureClaimingAvailableCapability() throws {
         let data = try replacingNestedValue(
             in: fixtureData(named: "capability-handshake.json"),
             path: ["response", "body", "capabilities", "0", "status"],
             value: "available"
         )
 
-        XCTAssertThrowsError(try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())) { error in
-            XCTAssertEqual(error as? ProtocolContractError, .capabilityNotPending)
+        do {
+            _ = try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())
+            Issue.record("expected an error to be thrown")
+        } catch {
+            #expect(error as? ProtocolContractError == .capabilityNotPending)
+
         }
     }
 
-    func testDecodesHandshakeAsPendingAndBounded() throws {
+    @Test func testDecodesHandshakeAsPendingAndBounded() throws {
         let data = try fixtureData(named: "capability-handshake.json")
 
         let handshake = try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())
 
-        XCTAssertEqual(handshake.body.executor.executorId, "executor-demo-001")
-        XCTAssertEqual(handshake.body.device.state, .pending)
-        XCTAssertFalse(handshake.body.capabilities.isEmpty)
-        XCTAssertTrue(handshake.body.capabilities.allSatisfy { $0.status == .pending })
-        XCTAssertEqual(handshake.body.limits.maxRequestBytes, 65_536)
-        XCTAssertEqual(handshake.body.limits.maxEventsPerPage, 1_000)
-        XCTAssertEqual(handshake.body.limits.maxStreamSeconds, 55)
-        XCTAssertEqual(handshake.body.limits.grantSeconds, 300)
+        #expect(handshake.body.executor.executorId == "executor-demo-001")
+        #expect(handshake.body.device.state == .pending)
+        #expect(!(handshake.body.capabilities.isEmpty))
+        #expect(handshake.body.capabilities.allSatisfy { $0.status == .pending })
+        #expect(handshake.body.limits.maxRequestBytes == 65_536)
+        #expect(handshake.body.limits.maxEventsPerPage == 1_000)
+        #expect(handshake.body.limits.maxStreamSeconds == 55)
+        #expect(handshake.body.limits.grantSeconds == 300)
     }
 
-    func testRejectsHandshakeFromAnotherConfirmedExecutorIdentity() throws {
+    @Test func testRejectsHandshakeFromAnotherConfirmedExecutorIdentity() throws {
         let original = try fixtureData(named: "capability-handshake.json")
         for path in [["response", "body", "executor", "executorId"], ["response", "body", "executor", "identityKeyId"]] {
             let data = try replacingNestedValue(in: original, path: path, value: "executor-other")
-            XCTAssertThrowsError(try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())) { error in
-                XCTAssertEqual(error as? ProtocolContractError, .identityMismatch)
+            do {
+                _ = try ProtocolContractDecoder.decodeHandshake(data, boundTo: fixtureIdentity())
+                Issue.record("expected an error to be thrown")
+            } catch {
+                #expect(error as? ProtocolContractError == .identityMismatch)
+
             }
         }
     }
@@ -168,18 +184,18 @@ final class ProtocolContractDecoderTests: XCTestCase {
         value: Any
     ) throws -> [String: Any] {
         var result = object
-        let key = try XCTUnwrap(path.first)
+        let key = try #require(path.first)
         let remainder = Array(path.dropFirst())
 
         if remainder.isEmpty {
             result[key] = value
         } else if let next = path.dropFirst().first, let index = Int(next) {
-            let array = try XCTUnwrap(result[key] as? [[String: Any]])
+            let array = try #require(result[key] as? [[String: Any]])
             var mutableArray = array
             mutableArray[index] = try replacing(mutableArray[index], path: Array(remainder.dropFirst()), value: value)
             result[key] = mutableArray
         } else {
-            var child = try XCTUnwrap(result[key] as? [String: Any])
+            var child = try #require(result[key] as? [String: Any])
             child = try replacing(child, path: remainder, value: value)
             result[key] = child
         }

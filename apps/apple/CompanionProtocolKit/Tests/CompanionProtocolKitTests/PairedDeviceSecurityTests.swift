@@ -1,13 +1,13 @@
 import CryptoKit
 import Foundation
 import Security
-import XCTest
+import Testing
 @testable import CompanionProtocolKit
 
 /// The paired-device races from matrix P05.01-P05.05, on the client half.
 /// Every case here asserts a refusal the client can name, because "please try
 /// again" is not something an operator can act on.
-final class PairedDeviceSecurityTests: XCTestCase {
+@Suite struct PairedDeviceSecurityTests {
     private func limits(maxStreamSeconds: Int = 55) -> ProtocolLimits {
         ProtocolLimits(
             maxRequestBytes: 65_536, maxPromptCharacters: 32_768, maxEventsPerPage: 1_000, maxEventPageBytes: 1_048_576,
@@ -20,14 +20,14 @@ final class PairedDeviceSecurityTests: XCTestCase {
 
     // MARK: - Credential storage
 
-    func testDeviceCredentialLivesInTheKeychainAndIsReadableBack() async throws {
+    @Test func testDeviceCredentialLivesInTheKeychainAndIsReadableBack() async throws {
         let keychain = SecureKeychainStore(service: "com.void.companion.tests.\(UUID().uuidString)")
         let store = KeychainDeviceCredentialStore(keychain: keychain)
         // Start from a known state: a removal test that only ever sees an
         // absent credential proves nothing.
         try await store.remove()
         let beforeAny = try await store.load()
-        XCTAssertNil(beforeAny)
+        #expect(beforeAny == nil)
 
         let credential = try DeviceCredential(
             deviceId: "device-test-001",
@@ -41,17 +41,17 @@ final class PairedDeviceSecurityTests: XCTestCase {
         // Read it back through the Keychain, not through whatever the app
         // happens to have in a property.
         let readBack = try await store.load()
-        XCTAssertEqual(readBack, credential)
+        #expect(readBack == credential)
         let item = try await keychain.read(account: KeychainDeviceCredentialStore.credentialAccount)
-        let raw = try XCTUnwrap(item)
-        XCTAssertNotNil(try? JSONDecoder().decode(DeviceCredential.self, from: raw))
+        let raw = try #require(item)
+        #expect((try? JSONDecoder().decode(DeviceCredential.self, from: raw)) != nil)
 
         try await store.remove()
         let afterRemoval = try await store.load()
-        XCTAssertNil(afterRemoval)
+        #expect(afterRemoval == nil)
     }
 
-    func testDeviceCredentialNeverReachesUserDefaultsAPlistOrALog() async throws {
+    @Test func testDeviceCredentialNeverReachesUserDefaultsAPlistOrALog() async throws {
         let keychain = SecureKeychainStore(service: "com.void.companion.tests.\(UUID().uuidString)")
         let store = KeychainDeviceCredentialStore(keychain: keychain)
         let token = String(repeating: "k", count: 43)
@@ -68,140 +68,165 @@ final class PairedDeviceSecurityTests: XCTestCase {
         let defaults = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
         for (key, value) in defaults {
             let rendered = String(describing: value)
-            XCTAssertFalse(rendered.contains(token), "\(key) holds the device token")
-            XCTAssertFalse(rendered.contains(credential.deviceId), "\(key) holds the device identity")
+            #expect(!(rendered.contains(token)), "\(key) holds the device token")
+            #expect(!(rendered.contains(credential.deviceId)), "\(key) holds the device identity")
         }
 
         // The shipped Info.plist, which is readable by anyone who has the app.
         if let info = Bundle.main.infoDictionary {
             for (key, value) in info {
                 let rendered = String(describing: value)
-                XCTAssertFalse(rendered.contains(token), "Info.plist key \(key) holds the device token")
+                #expect(!(rendered.contains(token)), "Info.plist key \(key) holds the device token")
             }
         }
 
         // Every way a Swift value reaches a log: interpolation, `print`, and
         // the debugger's own mirror dump.
-        XCTAssertFalse(String(describing: credential).contains(token))
-        XCTAssertFalse("\(credential)".contains(token))
-        XCTAssertFalse(String(reflecting: credential).contains(token))
-        XCTAssertFalse(String(describing: [credential]).contains(token))
-        XCTAssertFalse(String(reflecting: [credential]).contains(token))
-        XCTAssertTrue(credential.redactedSummary.contains(credential.deviceId))
+        #expect(!(String(describing: credential).contains(token)))
+        #expect(!("\(credential)".contains(token)))
+        #expect(!(String(reflecting: credential).contains(token)))
+        #expect(!(String(describing: [credential]).contains(token)))
+        #expect(!(String(reflecting: [credential]).contains(token)))
+        #expect(credential.redactedSummary.contains(credential.deviceId))
         let mirroredToken = Mirror(reflecting: credential).children.first { $0.label == "token" }
-        XCTAssertEqual(mirroredToken.map { String(describing: $0.value) }, "<redacted>")
+        #expect(mirroredToken.map { String(describing: $0.value) } == "<redacted>")
     }
 
-    func testAMalformedCredentialIsRefusedRatherThanStored() async {
+    @Test func testAMalformedCredentialIsRefusedRatherThanStored() async {
         let store = KeychainDeviceCredentialStore(keychain: SecureKeychainStore(service: "com.void.companion.tests.\(UUID().uuidString)"))
         // A token the executor would never mint, an identity that is a path, and
         // a lifetime that runs backwards.
-        XCTAssertThrowsError(try DeviceCredential(deviceId: "d", workspaceId: "w", token: "short", issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z"))
-        XCTAssertThrowsError(try DeviceCredential(deviceId: "a/b", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z"))
-        XCTAssertThrowsError(try DeviceCredential(deviceId: "d", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:15:00Z", expiresAt: "2026-09-26T10:00:00Z"))
+        do {
+            _ = try DeviceCredential(deviceId: "d", workspaceId: "w", token: "short", issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z")
+            Issue.record("expected an error to be thrown")
+        } catch {
+        }
+        do {
+            _ = try DeviceCredential(deviceId: "a/b", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z")
+            Issue.record("expected an error to be thrown")
+        } catch {
+        }
+        do {
+            _ = try DeviceCredential(deviceId: "d", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:15:00Z", expiresAt: "2026-09-26T10:00:00Z")
+            Issue.record("expected an error to be thrown")
+        } catch {
+        }
         let invalidCredential = Data(#"{"deviceId":"d","workspaceId":"w","token":"short","issuedAt":"2026-09-26T10:00:00Z","expiresAt":"2026-09-26T10:15:00Z"}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(DeviceCredential.self, from: invalidCredential))
+        do {
+            _ = try JSONDecoder().decode(DeviceCredential.self, from: invalidCredential)
+            Issue.record("expected an error to be thrown")
+        } catch {
+        }
         _ = store
     }
 
     // MARK: - Certificate mismatch
 
-    func testACertificateThatIsNotThePinnedOneIsRefused() {
+    @Test func testACertificateThatIsNotThePinnedOneIsRefused() {
         let certificate = Data("a leaf certificate nobody pinned".utf8)
         let presented = Self.fingerprint(of: certificate)
         let other = Data("a different machine on the same network".utf8)
 
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: certificate), .pinned)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: certificate) == .pinned)
         // The mismatch is the whole case: something that is not the executor
         // answering on the executor's address.
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: other), .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: other) == .refused)
         // A one-character difference is still a mismatch, not a near miss.
         var flipped = presented
         flipped.replaceSubrange(flipped.startIndex..<flipped.index(flipped.startIndex, offsetBy: 1), with: flipped.prefix(1) == "a" ? "b" : "a")
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: flipped, leafCertificate: certificate), .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: flipped, leafCertificate: certificate) == .refused)
         // A prefix of the real fingerprint is not a match either.
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: String(presented.prefix(32)), leafCertificate: certificate), .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: String(presented.prefix(32)), leafCertificate: certificate) == .refused)
         // An empty chain and an unpinnable fingerprint both refuse.
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: Data()), .refused)
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: presented.uppercased(), leafCertificate: certificate), .refused)
-        XCTAssertEqual(ServerTrustDecision.evaluate(pinnedFingerprint: "", leafCertificate: certificate), .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: presented, leafCertificate: Data()) == .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: presented.uppercased(), leafCertificate: certificate) == .refused)
+        #expect(ServerTrustDecision.evaluate(pinnedFingerprint: "", leafCertificate: certificate) == .refused)
     }
 
-    func testABoundLocalNetworkIdentityRefusesAnEndpointThatIsNotTheExecutor() {
+    @Test func testABoundLocalNetworkIdentityRefusesAnEndpointThatIsNotTheExecutor() {
         // A remote host, a plain scheme, and a non-digest fingerprint are the
         // three ways this transport would leave the local network or lose the
         // pin, and each has to fail before a socket is opened.
         for candidate in ["https://example.com", "http://127.0.0.1", "https://192.169.0.1", "https://172.32.0.1", "https://[2001:db8::1]"] {
             let url = URL(string: candidate + "/api/companion/envelope")!
-            XCTAssertThrowsError(try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64)), candidate)
+            do {
+                _ = try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64))
+                Issue.record("expected an error to be thrown")
+            } catch {
+            }
         }
         for accepted in ["https://localhost:7443", "https://void-mac.local", "https://[fe80::1]:7443", "https://192.168.1.4", "https://10.0.0.2"] {
             let url = URL(string: accepted + "/api/companion/envelope")!
-            XCTAssertNoThrow(try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64)), accepted)
+            do {
+                _ = try LocalNetworkIdentity(endpoint: url, executorId: "mac", identityKeyId: "key-1", certificateSHA256: String(repeating: "a", count: 64))
+            } catch {
+                Issue.record("unexpected error: \(error)")
+            }
         }
     }
 
     // MARK: - Bounded reconnect
 
-    func testReconnectIsBoundedByTheFrozenStreamLimit() {
+    @Test func testReconnectIsBoundedByTheFrozenStreamLimit() {
         let clock = MutableClock()
         var reconnector = EventReconnector(policy: EventReconnectPolicy(limits: limits(maxStreamSeconds: 55)), now: { clock.now })
-        XCTAssertEqual(reconnector.next(after: nil), .fetchPage(after: nil))
+        #expect(reconnector.next(after: nil) == .fetchPage(after: nil))
 
         // A transport failure is the only failure that may be retried, and it
         // is retried only while the frozen stream budget lasts.
-        XCTAssertEqual(reconnector.next(after: .transport), .fetchPage(after: nil))
-        XCTAssertEqual(reconnector.next(after: .transport), .fetchPage(after: nil))
+        #expect(reconnector.next(after: .transport) == .fetchPage(after: nil))
+        #expect(reconnector.next(after: .transport) == .fetchPage(after: nil))
         clock.advance(seconds: 55)
-        XCTAssertEqual(reconnector.next(after: .transport), .stop(.streamBudgetExhausted))
-        XCTAssertEqual(reconnector.reason, .streamBudgetExhausted)
+        #expect(reconnector.next(after: .transport) == .stop(.streamBudgetExhausted))
+        #expect(reconnector.reason == .streamBudgetExhausted)
     }
 
-    func testReconnectResumesFromTheLastAcceptedCursorAndNeverRepeatsAPage() throws {
+    @Test func testReconnectResumesFromTheLastAcceptedCursorAndNeverRepeatsAPage() throws {
         var reconnector = EventReconnector(policy: EventReconnectPolicy(limits: limits()))
         let first = try EventCursor(validating: "40")
         reconnector.advanced(to: first)
-        XCTAssertEqual(reconnector.next(after: .transport), .fetchPage(after: first))
+        #expect(reconnector.next(after: .transport) == .fetchPage(after: first))
         let second = try EventCursor(validating: "80")
         reconnector.advanced(to: second)
-        XCTAssertEqual(reconnector.next(after: .transport), .fetchPage(after: second))
+        #expect(reconnector.next(after: .transport) == .fetchPage(after: second))
     }
 
-    func testReconnectGivesUpAfterTheAttemptBudget() {
+    @Test func testReconnectGivesUpAfterTheAttemptBudget() {
         var reconnector = EventReconnector(policy: EventReconnectPolicy(maxStreamSeconds: 55, maxAttempts: 3))
-        for _ in 0..<3 { XCTAssertEqual(reconnector.next(after: .transport), .fetchPage(after: nil)) }
-        XCTAssertEqual(reconnector.next(after: .transport), .stop(.attemptsExhausted))
-        XCTAssertEqual(reconnector.attempts, 4)
+        for _ in 0..<3 { #expect(reconnector.next(after: .transport) == .fetchPage(after: nil)) }
+        #expect(reconnector.next(after: .transport) == .stop(.attemptsExhausted))
+        #expect(reconnector.attempts == 4)
     }
 
     // MARK: - Revocation on an open stream and on a pending approval
 
-    func testRevocationClosesAnOpenStreamOnTheNextStepAndKeepsWhatItDelivered() {
+    @Test func testRevocationClosesAnOpenStreamOnTheNextStepAndKeepsWhatItDelivered() {
         var reconnector = EventReconnector(policy: EventReconnectPolicy(limits: limits()))
         // The stream is open and mid-page-sequence.
-        XCTAssertEqual(reconnector.next(after: nil), .fetchPage(after: nil))
+        #expect(reconnector.next(after: nil) == .fetchPage(after: nil))
         reconnector.advanced(to: try! EventCursor(validating: "12"))
-        XCTAssertEqual(reconnector.attempts, 0)
+        #expect(reconnector.attempts == 0)
 
         // The executor revokes. The very next step is terminal and named; it is
         // not "retry until the budget runs out", because no number of retries
         // makes a revoked credential good again.
-        XCTAssertEqual(reconnector.next(after: .credentialRefused), .stop(.credentialRevoked))
-        XCTAssertEqual(reconnector.reason, .credentialRevoked)
+        #expect(reconnector.next(after: .credentialRefused) == .stop(.credentialRevoked))
+        #expect(reconnector.reason == .credentialRevoked)
         // The cursor is untouched, so the evidence the open stream already
         // delivered is still addressable and nothing is silently skipped.
-        XCTAssertEqual(reconnector.cursor, try! EventCursor(validating: "12"))
+        let expectedCursor = try! EventCursor(validating: "12")
+        #expect(reconnector.cursor == expectedCursor)
         // And a refused stream stays refused.
-        XCTAssertEqual(reconnector.next(after: .transport), .stop(.credentialRevoked))
+        #expect(reconnector.next(after: .transport) == .stop(.credentialRevoked))
     }
 
-    func testAnExpiredReplayWindowIsTerminalRatherThanASilentSkip() {
+    @Test func testAnExpiredReplayWindowIsTerminalRatherThanASilentSkip() {
         var reconnector = EventReconnector(policy: EventReconnectPolicy(limits: limits()))
-        XCTAssertEqual(reconnector.next(after: .replayWindowExpired), .stop(.replayWindowExpired))
-        XCTAssertEqual(reconnector.reason, .replayWindowExpired)
+        #expect(reconnector.next(after: .replayWindowExpired) == .stop(.replayWindowExpired))
+        #expect(reconnector.reason == .replayWindowExpired)
     }
 
-    func testReconnectNeverRepeatsAForwardMutationAndReconcilesInstead() async throws {
+    @Test func testReconnectNeverRepeatsAForwardMutationAndReconcilesInstead() async throws {
         // The counting transport is the whole point: it knows which requests
         // mutate and which read, and it fails the first attempt at the
         // mutation's own transport, which is the exact moment a naive client
@@ -213,39 +238,40 @@ final class PairedDeviceSecurityTests: XCTestCase {
         // The client dispatches once and the executor never answers.
         do {
             _ = try await client.send(mutation, authorizationProvider: { "token" })
-            XCTFail("the executor never answered the mutation")
+            Issue.record("the executor never answered the mutation")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .transportFailure)
+            #expect(error as? CompanionHTTPError == .transportFailure)
         }
         let afterFailure = await transport.counts()
-        XCTAssertEqual(afterFailure.mutations, 1)
-        XCTAssertEqual(afterFailure.reads, 0)
+        #expect(afterFailure.mutations == 1)
+        #expect(afterFailure.reads == 0)
 
         // The socket came back. The client's only move is to ask what happened.
         await transport.setFailsNext(false)
         let unsettled = try UnsettledMutation(operationId: "op-turn-1", idempotencyKey: "idem-turn-1")
         let resolution = Self.resolve(unsettled, outcome: .unknown)
         guard case .lookUpStatus(let lookup) = resolution else {
-            return XCTFail("an unknown outcome must be looked up, not re-sent")
+            Issue.record("an unknown outcome must be looked up, not re-sent")
+            return
         }
-        XCTAssertEqual(lookup, unsettled)
+        #expect(lookup == unsettled)
         // There is no resolution that re-sends: the enum has no such case, and
         // the runtime rule that an unknown outcome is never retried is what
         // the type encodes.
         switch resolution {
-        case .alreadySettled, .requiresRePair: XCTFail("a still-running operation is not settled")
+        case .alreadySettled, .requiresRePair: Issue.record("a still-running operation is not settled")
         case .lookUpStatus: break
         }
 
         let status = Self.makeRequest(operation: "operation.status", idempotencyKey: nil)
         let response = try await client.send(status, authorizationProvider: { "token" })
-        XCTAssertEqual(response.outcome, .unknown)
+        #expect(response.outcome == .unknown)
         let afterReconcile = await transport.counts()
-        XCTAssertEqual(afterReconcile.mutations, 1, "the reconnect repeated a forward mutation")
-        XCTAssertEqual(afterReconcile.reads, 1)
+        #expect(afterReconcile.mutations == 1, "the reconnect repeated a forward mutation")
+        #expect(afterReconcile.reads == 1)
     }
 
-    func testAPendingApprovalStopsAtRevocationAndKeepsItsRecordedOutcome() async throws {
+    @Test func testAPendingApprovalStopsAtRevocationAndKeepsItsRecordedOutcome() async throws {
         let transport = MutationCountingTransport()
         let client = CompanionHTTPClient(transport: transport)
         let approval = try UnsettledMutation(operationId: "op-approval-1", idempotencyKey: "idem-approval-1")
@@ -253,16 +279,16 @@ final class PairedDeviceSecurityTests: XCTestCase {
         // The approval is pending: the device may still ask about it.
         await transport.setStatusOutcome(.running)
         let pending = try await client.send(Self.makeRequest(operation: "operation.status", idempotencyKey: nil), authorizationProvider: { "token" })
-        XCTAssertEqual(pending.outcome, .running)
+        #expect(pending.outcome == .running)
 
         // The executor revokes the device mid-approval. Further authorized work
         // is refused by name rather than answered from a cache.
         await transport.setRefuses(true)
         do {
             _ = try await client.send(Self.makeRequest(operation: "operation.status", idempotencyKey: nil), authorizationProvider: { "token" })
-            XCTFail("a revoked device was still served")
+            Issue.record("a revoked device was still served")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .invalidResponse)
+            #expect(error as? CompanionHTTPError == .invalidResponse)
         }
 
         // The durable evidence the device had already seen is still addressable
@@ -271,15 +297,15 @@ final class PairedDeviceSecurityTests: XCTestCase {
         await transport.setRefuses(false)
         await transport.setStatusOutcome(.denied)
         let settled = try await client.send(Self.makeRequest(operation: "operation.status", idempotencyKey: nil), authorizationProvider: { "token" })
-        XCTAssertEqual(settled.outcome, .denied)
-        XCTAssertEqual(approval.operationId, "op-approval-1")
+        #expect(settled.outcome == .denied)
+        #expect(approval.operationId == "op-approval-1")
         let afterRevocation = await transport.counts()
-        XCTAssertEqual(afterRevocation.mutations, 0, "an approval lookup is a read")
+        #expect(afterRevocation.mutations == 0, "an approval lookup is a read")
     }
 
     // MARK: - Two devices, one pairing
 
-    func testAStoredCredentialIsBoundToOneDeviceAndOneWorkspace() async throws {
+    @Test func testAStoredCredentialIsBoundToOneDeviceAndOneWorkspace() async throws {
         let keychain = SecureKeychainStore(service: "com.void.companion.tests.\(UUID().uuidString)")
         let store = KeychainDeviceCredentialStore(keychain: keychain)
         defer { Task { try? await store.remove() } }
@@ -292,24 +318,24 @@ final class PairedDeviceSecurityTests: XCTestCase {
         // leave the first readable.
         try await store.save(second)
         let readBack = try await store.load()
-        XCTAssertEqual(readBack, second)
+        #expect(readBack == second)
         // The first token is no longer anywhere the client can present it.
         let item = try await keychain.read(account: KeychainDeviceCredentialStore.credentialAccount)
-        let raw = try XCTUnwrap(item)
-        XCTAssertFalse(String(decoding: raw, as: UTF8.self).contains(first.token))
-        XCTAssertEqual(first.deviceId != second.deviceId, true)
-        XCTAssertEqual(first.workspaceId, second.workspaceId)
+        let raw = try #require(item)
+        #expect(!(String(decoding: raw, as: UTF8.self).contains(first.token)))
+        #expect(first.deviceId != second.deviceId)
+        #expect(first.workspaceId == second.workspaceId)
     }
 
-    func testAnExpiredCredentialIsReportedAsExpiredRatherThanPresented() throws {
+    @Test func testAnExpiredCredentialIsReportedAsExpiredRatherThanPresented() throws {
         let credential = try DeviceCredential(deviceId: "d", workspaceId: "w", token: String(repeating: "t", count: 43), issuedAt: "2026-09-26T10:00:00Z", expiresAt: "2026-09-26T10:15:00Z")
         // Absolute instants rather than parsed strings, so the test does not
         // depend on a Foundation date strategy that differs between the
         // package's macOS build and its iOS one.
         let before = Date(timeIntervalSince1970: 1_780_000_000)
         let after = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertFalse(credential.isExpired(at: before))
-        XCTAssertTrue(credential.isExpired(at: after))
+        #expect(!(credential.isExpired(at: before)))
+        #expect(credential.isExpired(at: after))
     }
 
     // MARK: - Helpers

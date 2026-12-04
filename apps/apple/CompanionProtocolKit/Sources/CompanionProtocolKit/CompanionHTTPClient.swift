@@ -23,7 +23,12 @@ public struct LocalNetworkIdentity: Equatable, Sendable {
               endpoint.password == nil,
               endpoint.query == nil,
               endpoint.fragment == nil,
-              endpoint.path == "/api/companion/envelope" else { throw LocalNetworkError.invalidIdentity }
+              endpoint.path == "/api/companion/envelope",
+              // `path` strips a trailing slash where `relativeString` keeps it,
+              // and the request line is built from the serialized form: without
+              // this second check `…/envelope/` would pass validation yet post
+              // to a different resource than the confirmed endpoint.
+              endpoint.relativeString.hasSuffix("/api/companion/envelope") else { throw LocalNetworkError.invalidIdentity }
         guard Self.isLocalHost(endpoint.host) else { throw LocalNetworkError.endpointNotLocal }
         guard Self.isBoundedIdentity(executorId), Self.isBoundedIdentity(identityKeyId) else { throw LocalNetworkError.invalidIdentity }
         guard Self.isLowercaseSHA256(certificateSHA256) else { throw LocalNetworkError.invalidCertificateFingerprint }

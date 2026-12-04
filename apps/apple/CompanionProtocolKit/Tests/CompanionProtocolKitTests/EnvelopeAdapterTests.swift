@@ -1,13 +1,13 @@
 import CryptoKit
 import Foundation
-import XCTest
+import Testing
 @testable import CompanionProtocolKit
 
 /// The client and the executor adapter are proven together over a real
 /// `HTTPTransport`: the request really goes on the wire as a `void.companion.v1`
 /// envelope, and the answer really comes back as one. The committed fixture
 /// files are the vectors, so the wire form cannot drift from them unnoticed.
-final class EnvelopeAdapterTests: XCTestCase {
+@Suite struct EnvelopeAdapterTests {
     private let fixturesDirectory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -17,56 +17,56 @@ final class EnvelopeAdapterTests: XCTestCase {
 
     private let endpoint = URL(string: "https://mac-mini.local:8443/api/companion/envelope")!
 
-    func testEveryCommittedRequestFixtureSurvivesTheRealWireRoundTrip() async throws {
+    @Test func testEveryCommittedRequestFixtureSurvivesTheRealWireRoundTrip() async throws {
         let names = ["succeeded.json", "denied.json", "conflict.json", "unknown.json", "revoked.json", "capability-handshake.json"]
-        XCTAssertEqual(names.count, 6)
+        #expect(names.count == 6)
 
         for name in names {
             let data = try Data(contentsOf: fixturesDirectory.appendingPathComponent(name))
             let fixture = try ProtocolContractDecoder.decodeFixture(data)
-            let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-            let responseSlice = try XCTUnwrap(root["response"])
+            let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let responseSlice = try #require(root["response"])
             let transport = FixtureTransport(
                 boundEndpoint: endpoint,
                 payload: try JSONSerialization.data(withJSONObject: responseSlice),
-                status: try XCTUnwrap((root["response"] as? [String: Any])?["httpStatus"] as? Int)
+                status: try #require((root["response"] as? [String: Any])?["httpStatus"] as? Int)
             )
             let client = CompanionHTTPClient(transport: transport)
 
             let response = try await client.send(fixture.request)
 
-            XCTAssertEqual(response.protocolIdentifier, "void.companion.v1", name)
-            XCTAssertEqual(response.kind, "response", name)
-            XCTAssertEqual(response.outcome, fixture.response.outcome, name)
-            XCTAssertEqual(response.requestId, fixture.response.requestId, name)
-            XCTAssertEqual(response.operationId, fixture.response.operationId, name)
-            XCTAssertEqual(response.operation, fixture.response.operation, name)
-            XCTAssertEqual(response.deviceId, fixture.response.deviceId, name)
-            XCTAssertEqual(response.workspaceId, fixture.response.workspaceId, name)
-            XCTAssertEqual(response.body, fixture.response.body, name)
-            XCTAssertEqual(response.error, fixture.response.error, name)
+            #expect(response.protocolIdentifier == "void.companion.v1", "\(name)")
+            #expect(response.kind == "response", "\(name)")
+            #expect(response.outcome == fixture.response.outcome, "\(name)")
+            #expect(response.requestId == fixture.response.requestId, "\(name)")
+            #expect(response.operationId == fixture.response.operationId, "\(name)")
+            #expect(response.operation == fixture.response.operation, "\(name)")
+            #expect(response.deviceId == fixture.response.deviceId, "\(name)")
+            #expect(response.workspaceId == fixture.response.workspaceId, "\(name)")
+            #expect(response.body == fixture.response.body, "\(name)")
+            #expect(response.error == fixture.response.error, "\(name)")
 
             // What reached the transport is the frozen request envelope, byte
             // for byte in meaning: the digest the fixture sealed is the one the
             // client recomputed, and nothing was added or dropped in encoding.
             let postedData = await transport.lastPostedValue()
-            let posted = try XCTUnwrap(postedData)
+            let posted = try #require(postedData)
             let wire = try JSONDecoder().decode(CompanionRequest.self, from: posted)
-            XCTAssertEqual(wire, fixture.request, name)
+            #expect(wire == fixture.request, "\(name)")
             // Nothing was invented and nothing was dropped in encoding: the
             // optional members appear exactly when the request carries them.
-            let wireKeys = Set(try XCTUnwrap(try JSONSerialization.jsonObject(with: posted) as? [String: Any]).keys)
+            let wireKeys = Set(try #require(try JSONSerialization.jsonObject(with: posted) as? [String: Any]).keys)
             let optionalKeys = (fixture.request.sessionId == nil ? [] : ["sessionId"])
                 + (fixture.request.idempotencyKey == nil ? [] : ["idempotencyKey"])
             let expectedKeys = Set([
                 "protocol", "schemaVersion", "kind", "requestId", "operationId", "operation",
                 "deviceId", "workspaceId", "issuedAt", "expiresAt", "bodyDigest", "body",
             ] + optionalKeys)
-            XCTAssertEqual(wireKeys, expectedKeys, name)
+            #expect(wireKeys == expectedKeys, "\(name)")
         }
     }
 
-    func testACredentialedSuccessWithAnEmptyBodyIsRefused() async throws {
+    @Test func testACredentialedSuccessWithAnEmptyBodyIsRefused() async throws {
         // The server's `sendReply` downgrades a `succeeded` with no body keys to
         // a refusal, so an empty object is a shape the server would never emit.
         // Accepting it here would hand a caller a completed operation with no
@@ -90,32 +90,32 @@ final class EnvelopeAdapterTests: XCTestCase {
 
         do {
             _ = try await client.send(fixture.request)
-            XCTFail("a succeeded answer with an empty receipt must be refused")
+            Issue.record("a succeeded answer with an empty receipt must be refused")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .invalidResponse)
+            #expect(error as? CompanionHTTPError == .invalidResponse)
         }
     }
 
-    func testAnEnvelopeForAnotherProtocolVersionNeverReachesTheTransport() async throws {
+    @Test func testAnEnvelopeForAnotherProtocolVersionNeverReachesTheTransport() async throws {
         let data = try Data(contentsOf: fixturesDirectory.appendingPathComponent("unsupported-version.json"))
         let fixture = try ProtocolContractDecoder.decodeFixture(data)
-        XCTAssertEqual(fixture.request.protocolIdentifier, "void.companion.v2")
-        XCTAssertEqual(fixture.response.outcome, .unsupportedVersion)
+        #expect(fixture.request.protocolIdentifier == "void.companion.v2")
+        #expect(fixture.response.outcome == .unsupportedVersion)
 
         let transport = FixtureTransport(boundEndpoint: endpoint, payload: Data(), status: 426)
         let client = CompanionHTTPClient(transport: transport)
 
         do {
             _ = try await client.send(fixture.request)
-            XCTFail("a v2 envelope must never be sent")
+            Issue.record("a v2 envelope must never be sent")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .invalidRequest)
+            #expect(error as? CompanionHTTPError == .invalidRequest)
         }
         let posted = await transport.postedCount
-        XCTAssertEqual(posted, 0)
+        #expect(posted == 0)
     }
 
-    func testPairingRoundTripsWithoutADeviceIdentityAndReturnsTheIssuedCredential() async throws {
+    @Test func testPairingRoundTripsWithoutADeviceIdentityAndReturnsTheIssuedCredential() async throws {
         let body = JSONValue.object([
             "label": .string("Kitchen iPhone"),
             "scopes": .array([.string("companion:read")]),
@@ -145,36 +145,36 @@ final class EnvelopeAdapterTests: XCTestCase {
 
         let response = try await client.pair(request)
 
-        XCTAssertEqual(response.protocolIdentifier, "void.companion.v1")
-        XCTAssertEqual(response.schemaVersion, 1)
-        XCTAssertEqual(response.kind, "response")
-        XCTAssertEqual(response.operation, "device.pair")
-        XCTAssertEqual(response.outcome, .succeeded)
-        XCTAssertEqual(response.httpStatus, 201)
-        XCTAssertEqual(response.deviceId, "device-mintedaaaa")
-        XCTAssertEqual(response.workspaceId, "alpha")
+        #expect(response.protocolIdentifier == "void.companion.v1")
+        #expect(response.schemaVersion == 1)
+        #expect(response.kind == "response")
+        #expect(response.operation == "device.pair")
+        #expect(response.outcome == .succeeded)
+        #expect(response.httpStatus == 201)
+        #expect(response.deviceId == "device-mintedaaaa")
+        #expect(response.workspaceId == "alpha")
 
         let postedData = await transport.lastPostedValue()
-        let posted = try XCTUnwrap(postedData)
-        let wire = try XCTUnwrap(try JSONSerialization.jsonObject(with: posted) as? [String: Any])
+        let posted = try #require(postedData)
+        let wire = try #require(try JSONSerialization.jsonObject(with: posted) as? [String: Any])
         // An unpaired device has no device and no workspace, so neither is on
         // the wire, and the request still carries the idempotency key that
         // issuing authority requires.
-        XCTAssertNil(wire["deviceId"])
-        XCTAssertNil(wire["workspaceId"])
-        XCTAssertEqual(wire["idempotencyKey"] as? String, "idem-pair-001")
-        XCTAssertEqual(wire["operation"] as? String, "device.pair")
-        XCTAssertEqual(wire["protocol"] as? String, "void.companion.v1")
+        #expect(wire["deviceId"] == nil)
+        #expect(wire["workspaceId"] == nil)
+        #expect(wire["idempotencyKey"] as? String == "idem-pair-001")
+        #expect(wire["operation"] as? String == "device.pair")
+        #expect(wire["protocol"] as? String == "void.companion.v1")
         let decoded = try JSONDecoder().decode(CompanionPairingRequest.self, from: posted)
-        XCTAssertEqual(decoded, request)
+        #expect(decoded == request)
 
         // The credential the executor issued is readable as a bounded receipt.
-        let fields = try XCTUnwrap(response.body?.objectValue)
-        XCTAssertEqual(fields["deviceId"], .string("device-mintedaaaa"))
-        XCTAssertEqual((fields["deviceToken"]?.stringValue ?? "").count, 43)
+        let fields = try #require(response.body?.objectValue)
+        #expect(fields["deviceId"] == .string("device-mintedaaaa"))
+        #expect((fields["deviceToken"]?.stringValue ?? "").count == 43)
     }
 
-    func testPairingRefusesASuccessThatCarriesNoCredential() async throws {
+    @Test func testPairingRefusesASuccessThatCarriesNoCredential() async throws {
         let request = pairingRequest(body: .object([:]))
         let transport = ExecutorTransport(boundEndpoint: endpoint) { posted in
             let received = try JSONDecoder().decode(CompanionPairingRequest.self, from: posted)
@@ -192,15 +192,15 @@ final class EnvelopeAdapterTests: XCTestCase {
 
         do {
             _ = try await client.pair(request)
-            XCTFail("a pairing success without a receipt must be refused")
+            Issue.record("a pairing success without a receipt must be refused")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .invalidResponse)
+            #expect(error as? CompanionHTTPError == .invalidResponse)
         }
         let posted = await transport.postedCount
-        XCTAssertEqual(posted, 1)
+        #expect(posted == 1)
     }
 
-    func testPairingRejectsCredentialIdentityThatDoesNotMatchTheEnvelope() async throws {
+    @Test func testPairingRejectsCredentialIdentityThatDoesNotMatchTheEnvelope() async throws {
         let request = pairingRequest(body: .object([:]))
         let receipt: JSONValue = .object([
             "deviceId": .string("device-mintedaaaa"),
@@ -229,14 +229,14 @@ final class EnvelopeAdapterTests: XCTestCase {
 
             do {
                 _ = try await CompanionHTTPClient(transport: transport).pair(request)
-                XCTFail("pairing must reject an unbound credential receipt")
+                Issue.record("pairing must reject an unbound credential receipt")
             } catch {
-                XCTAssertEqual(error as? CompanionHTTPError, .identityMismatch)
+                #expect(error as? CompanionHTTPError == .identityMismatch)
             }
         }
     }
 
-    func testPairingRefusesAnEnvelopeAnsweringAnotherRequest() async throws {
+    @Test func testPairingRefusesAnEnvelopeAnsweringAnotherRequest() async throws {
         let request = pairingRequest(body: .object([:]))
         let transport = ExecutorTransport(boundEndpoint: endpoint) { _ in
             (try Self.responsePayload(
@@ -252,13 +252,13 @@ final class EnvelopeAdapterTests: XCTestCase {
 
         do {
             _ = try await client.pair(request)
-            XCTFail("a pairing answer for another request must be refused")
+            Issue.record("a pairing answer for another request must be refused")
         } catch {
-            XCTAssertEqual(error as? CompanionHTTPError, .identityMismatch)
+            #expect(error as? CompanionHTTPError == .identityMismatch)
         }
     }
 
-    func testAnUnsealedOrKeylessPairingNeverReachesTheTransport() async throws {
+    @Test func testAnUnsealedOrKeylessPairingNeverReachesTheTransport() async throws {
         let body = JSONValue.object(["label": .string("Kitchen iPhone")])
         let transport = ExecutorTransport(boundEndpoint: endpoint) { posted in
             let received = try JSONDecoder().decode(CompanionPairingRequest.self, from: posted)
@@ -305,13 +305,13 @@ final class EnvelopeAdapterTests: XCTestCase {
         for request in [tampered, expired] {
             do {
                 _ = try await client.pair(request)
-                XCTFail("an unsealed pairing must be refused before the transport")
+                Issue.record("an unsealed pairing must be refused before the transport")
             } catch {
-                XCTAssertEqual(error as? CompanionHTTPError, .invalidRequest)
+                #expect(error as? CompanionHTTPError == .invalidRequest)
             }
         }
         let posted = await transport.postedCount
-        XCTAssertEqual(posted, 0)
+        #expect(posted == 0)
     }
 
     // MARK: - Wire helpers
@@ -420,7 +420,7 @@ private actor ExecutorTransport: HTTPTransport {
         return (payload, HTTPURLResponse(url: boundEndpoint, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 
-    /// The methods, not the stored array, because `XCTUnwrap` takes an
+    /// The methods, not the stored array, because `#require` takes an
     /// autoclosure that cannot await an actor.
     func lastPostedValue() -> Data? { posted.last }
 }
