@@ -76,7 +76,7 @@ Exactly one item remains, and it is the operator's: the interactive smoke
 (boot, send, approve, quit) in a real terminal. It is inherently human and
 starts the TS deprecation horizon clock. Nothing in the graph is blocked by
 anything else: h17 needs human labels. rfs-p04-02 was resolved on 2026-12-04
-without an Xcode machine — the suite was migrated to Swift Testing, runs on
+without an Xcode machine: the suite was migrated to Swift Testing, runs on
 CommandLineTools, and its first execution exposed and closed the companion
 endpoint trailing-slash validation gap (ccf6e5b7). pi is resolved too: the
 full repo suite ran to completion green on 2026-12-04 (19 suites, 4740
