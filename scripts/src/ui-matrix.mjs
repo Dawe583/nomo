@@ -189,7 +189,12 @@ async function startFixture() {
           }
         : { role: "assistant", content: LONG_REPLY };
     providerBehaviour.lastChunks = 0;
-    response.end(JSON.stringify({ choices: [{ message }] }));
+    // The completion contract is the one every real provider honours: a
+    // finished turn says how it finished. A buffered answer that never
+    // declares its outcome is refused by the workbench validation, so the
+    // fixture names stop for a plain reply and tool_calls for the write.
+    const finishReason = message.tool_calls ? "tool_calls" : "stop";
+    response.end(JSON.stringify({ choices: [{ message, finish_reason: finishReason }] }));
   });
   await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
   return { model, port: model.address().port };
