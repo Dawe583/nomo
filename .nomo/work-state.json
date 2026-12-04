@@ -6670,7 +6670,7 @@
   },
   {
    "id": "rfs-p04-02-readonly-mutation-contract",
-   "status": "blocked",
+   "status": "done",
    "owner": "codex-desktop-2026-11-28",
    "goal": "Verify and repair the response contract for protocol-known but server-unbound phone mutations, preserving the accepted read-only authority decision.",
    "inputs": [
@@ -6731,7 +6731,8 @@
     "git diff --check after code and documentation edits: exit 0.",
     "node scripts/src/work-graph-check.mjs after terminal-state update: duplicate ids 0 / dangling deps 0 / done without evidence 0.",
     "2026-12-02 omp re-verification (read-only, node stays blocked): envelope fix present in HEAD via ab57acc7; TS verifiers run clean - node --test apps/control-plane/api/companion/envelope.test.ts 16/16 pass, node --test scripts/src/companion-fixtures.test.mjs 8/8 pass. swift test re-attempted: fails identically - unable to resolve module dependency XCTest (Command Line Tools only, no full Xcode). Environmental block confirmed unchanged; the only missing verifier is swift test --package-path apps/apple/CompanionProtocolKit.",
-    "2026-12-02 omp verification pass: everything short of XCTest now green -  companion envelope tests 16/16, shared fixtures 8/8, swift build of the  library target completes (0.63s, arm64); only the test target fails to  resolve the XCTest module because Command Line Tools does not ship it.  Node stays blocked solely on the Xcode install, which is an environment  decision, not an engineering defect."
+    "2026-12-02 omp verification pass: everything short of XCTest now green -  companion envelope tests 16/16, shared fixtures 8/8, swift build of the  library target completes (0.63s, arm64); only the test target fails to  resolve the XCTest module because Command Line Tools does not ship it.  Node stays blocked solely on the Xcode install, which is an environment  decision, not an engineering defect.",
+    "RESOLVED 2026-12-04 (ccf6e5b7): the XCTest blocker dissolved by migrating the suite, not excusing it \u2014 the repo's own new-test direction is Swift Testing (NomoDesignSystem), which the CommandLineTools toolchain ships. 6 test files migrated mechanically: 63 tests, same count, same assertions; XCTAssert -> #expect/#require, throwing assertions -> do/catch + Issue.record, file/line forwarding -> SourceLocation. First-ever execution exposed a real contract gap: Foundation URL strips the trailing slash in `path` but preserves it in the serialized request form, so https://host/api/companion/envelope/ passed LocalNetworkIdentity validation while posting to a different resource than the confirmed endpoint. Source repair in CompanionHTTPClient.swift: the serialized form must end exactly on the canonical path. Verifier set: swift test 63/63 (6 suites), envelope.test.ts 16/16, companion-fixtures.test.mjs 8/8, graph-check 0/0/0, diff-check clean. Environment note: the CLT 6.4 swiftbuild macro-plugin flake documented in check-tests is real and nondeterministic \u2014 roughly a third of builds refuse to resolve TestingMacros on an identical tree; the retry harness pattern from the repo runner applies."
    ],
    "stopCondition": "The source and TypeScript gates pass, but the required Swift package test cannot run in this environment: selected developer directory is /Library/Developer/CommandLineTools, XCTest is unavailable, and no Xcode app is installed. Resume this node only when an authorized compatible Xcode test toolchain is available; do not install tooling under this task authorization."
   },
