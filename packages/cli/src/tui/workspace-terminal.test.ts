@@ -48,12 +48,20 @@ test("version prints without opening workspace data", async (t) => {
 test("bare nomo and TUI flags open the real workspace", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "nomo-terminal-default-tui-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  // Since the flip the bare command is the rust frontend: it owns the
+  // terminal itself, so a piped boot is refused with the reason named
+  // rather than silently rendering a frame nobody can drive. The one-shot
+  // render survives as the explicit --once surface below.
   const bare = await exec(process.execPath, [binary], {
     env: { PATH: process.env.PATH, HOME: root, NOMO_DATA_DIR: root },
-  });
-  assert.match(bare.stdout, /NOMO {2}Chat/);
-  assert.match(bare.stdout, /NEW CONVERSATION/);
-  assert.doesNotMatch(bare.stdout, /usage: nomo/);
+  }).then(
+    () => assert.fail("piped bare boot must not render"),
+    (error: { code?: number; stderr?: string }) => {
+      assert.equal(error.code, 2);
+      assert.match(error.stderr ?? "", /requires an interactive TTY/);
+    },
+  );
+  assert.equal(bare, undefined);
   const result = await exec(
     process.execPath,
     [binary, "--once", "--view", "runs"],
@@ -64,7 +72,11 @@ test("bare nomo and TUI flags open the real workspace", async (t) => {
   // The runs panel leads with the panel title and how many runs it recorded.
   assert.match(result.stdout, /▶ RUNS · 0 recorded/);
   assert.doesNotMatch(result.stdout, /usage: nomo/);
-  assert.equal(result.stderr, "");
+  // stderr carries exactly the fallback notice: --once forces the
+  // TypeScript path by design, and the flip decision is that the operator
+  // hears about it rather than getting a silent downgrade.
+  assert.match(result.stderr, /^note: --once runs on the TypeScript frontend/);
+  assert.equal(result.stderr.trim().split("\n").length, 1);
 });
 
 test("checkout launcher exposes the same bare nomo command on POSIX", async (t) => {

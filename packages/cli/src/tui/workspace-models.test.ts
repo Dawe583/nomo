@@ -15,9 +15,13 @@ const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 async function configuredUi(t: TestContext, fetcher: typeof fetch) {
   const directory = await mkdtemp(join(tmpdir(), "nomo-tui-models-"));
-  const app = new Workbench({ NOMO_DATA_DIR: directory }, fetcher);
+  // HOME rides along with the data dir: without it the picker reads the
+  // operator's real credential store through the os homedir fallback, and
+  // the frame depends on whatever the host machine happens to hold.
+  const env = { NOMO_DATA_DIR: directory, HOME: directory };
+  const app = new Workbench(env, fetcher);
   await app.configure({ baseUrl: providerUrl, apiKey });
-  const ui = new WorkspaceTui(app, { NOMO_DATA_DIR: directory });
+  const ui = new WorkspaceTui(app, env);
   await ui.initialize();
   t.after(async () => {
     await app.shutdown();

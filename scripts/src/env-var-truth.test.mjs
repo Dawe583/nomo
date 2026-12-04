@@ -89,10 +89,6 @@ const TEST_ONLY_ENV_VARS = [
     why: "Read by the fake `node` that packages/cli's install-void.test.mjs writes into its fixture bin directory, not by the launcher under test.",
   },
   {
-    name: "NOMO_TEST_PACKAGED",
-    why: "apps/desktop/runtime.test.mjs uses it to switch between the packaged Tauri binary and the source checkout. Set in CI, read by the test's own guard.",
-  },
-  {
     name: "NOMO_TEST_PID_LOG",
     why: "Read by the fake `node` in install-void.test.mjs; the launcher under test never sees it.",
   },
@@ -398,17 +394,17 @@ test("every use of an unknown name is reported, so a rename cannot hide in a lon
 test("an allowlisted test-only name is accepted, and only that exact name", () => {
   const knownSource = "const dir = env.NOMO_DATA_DIR;";
   assert.deepEqual(
-    unknownEnvVars("process.env.NOMO_TEST_PACKAGED = '1';", knownSource),
+    unknownEnvVars("process.env.NOMO_TEST_ARGV_LOG = '1';", knownSource),
     [],
   );
   // The point of naming them individually rather than allowing the NOMO_TEST_
   // prefix: one character away from a real name is a typo, not a sentinel.
   assert.deepEqual(
     unknownEnvVars(
-      "process.env.NOMO_TEST_PACKAGED_LOG = '1';",
+      "process.env.NOMO_TEST_ARGV_LOGS = '1';",
       knownSource,
     ).map((f) => f.name),
-    ["NOMO_TEST_PACKAGED_LOG"],
+    ["NOMO_TEST_ARGV_LOGS"],
   );
 });
 
