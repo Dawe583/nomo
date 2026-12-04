@@ -959,7 +959,7 @@ export function createTuiTransportServer(
           // Score the deduplicated cases exactly like the TypeScript
           // verifiedScoreCases: one case chain per workspace, the first
           // session to carry it wins, an empty chain keys on the session
-          // id the way the TypeScript fallback does — unreachable here in
+          // id the way the TypeScript fallback does, unreachable here in
           // practice because workspace names derive from session ids, but
           // the fallback exists so the dedupe key is never a guess.
           const seenWorkspaces = new Set<string>();

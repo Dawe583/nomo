@@ -1,6 +1,6 @@
 # Frontend flip plan: rust becomes the default TUI, 2026-12-02
 
-Status: EXECUTED 2026-12-03 — operator chose flip-now with surgery revert; mechanics verified end-to-end (default rust boot, --once notice path, explicit refusal), TS deprecation horizon runs one release cycle. The flip is a one-line default change with a
+Status: EXECUTED 2026-12-03 - operator chose flip-now with surgery revert; mechanics verified end-to-end (default rust boot, --once notice path, explicit refusal), TS deprecation horizon runs one release cycle. The flip is a one-line default change with a
 large blast radius, so it waits for two preconditions listed below. This
 document exists so the flip itself is a ten-minute operation when approved.
 
@@ -8,12 +8,12 @@ document exists so the flip itself is a ten-minute operation when approved.
 
 - `nomo tui` defaults to `--frontend ts`; `--frontend rust` is opt-in.
 - The rust client reached read+mutation parity across waves r0-r32: transcript,
-  composer, approvals, sessions, documents with diffs, undo, ledger, usage,
-  settings view and patch, export, queue, recovery surface, model picker,
-  project offer, keybinding reference. PTY drivers r18-r32 plus narrow cover
-  every surface end to end on the production chain.
+ composer, approvals, sessions, documents with diffs, undo, ledger, usage,
+ settings view and patch, export, queue, recovery surface, model picker,
+ project offer, keybinding reference. PTY drivers r18-r32 plus narrow cover
+ every surface end to end on the production chain.
 - cargo 209/209, transport server 61/61, both typechecks exit 0 (verified in a
-  clean worktree at HEAD).
+ clean worktree at HEAD).
 
 ## Honest gap list (TS-only, by design or by deferral)
 
@@ -29,23 +29,23 @@ By deferral (rust does not render them; none blocks daily operation):
 
 Unverifiable today, must re-verify at flip time:
 - Whatever the concurrent workbench surgery lands. The flip review must run
-  the full battery against the merged tree, not against this document's date.
+ the full battery against the merged tree, not against this document's date.
 
 ## Flip mechanics (when approved)
 
 1. `packages/cli/src/tui/workspace-runner.ts`: default `frontend` becomes
-   `"rust"`; `--frontend ts` stays as the explicit fallback.
+ `"rust"`; `--frontend ts` stays as the explicit fallback.
 2. `--once` and `--import-provider` keep forcing the TypeScript path with a
-   printed notice regardless of the default, since rust does not implement
-   them; the notice is the honest surface, not a silent fallback.
+ printed notice regardless of the default, since rust does not implement
+ them; the notice is the honest surface, not a silent fallback.
 3. If the rust binary is missing, the launcher error already prints the build
-   command; add "or run with --frontend ts" to that notice.
+ command; add "or run with --frontend ts" to that notice.
 4. Update docs: HANDBOOK.md, HANDBOOK.cs.md, TUI-WORKSPACE.md, README install
-   section (cargo build step becomes part of setup), SESSION-HANDOFF.
+ section (cargo build step becomes part of setup), SESSION-HANDOFF.
 5. Deprecation horizon for the TypeScript frontend: after one release cycle
-   with rust as default and no severity-one regression reports, the TS
-   interactive frontend may be retired; `--once`/`--import-provider` internals
-   stay because they are not the interactive surface.
+ with rust as default and no severity-one regression reports, the TS
+ interactive frontend may be retired; `--once`/`--import-provider` internals
+ stay because they are not the interactive surface.
 
 ## Verification gate at flip time (all required)
 

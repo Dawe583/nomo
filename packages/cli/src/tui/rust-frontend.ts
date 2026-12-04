@@ -1,5 +1,5 @@
 /**
- * Rust TUI frontend — the default `nomo tui` surface since the 2026-12-03 flip.
+ * Rust TUI frontend: the default `nomo tui` surface since the 2026-12-03 flip.
  *
  * The Node process keeps owning the workbench lifecycle. The Rust child owns
  * the terminal: it reads keystrokes and paints through `/dev/tty` while its

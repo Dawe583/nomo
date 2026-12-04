@@ -10621,11 +10621,11 @@ Landed `/revoke-agent <id>` in the rust client over the wire half committed at H
 
 Divergences recorded: (1) the acceptance notice cannot carry the TS session/grant counts because the wire acceptance envelope is intentionally minimal in every mutation - the notice names the health fail row as the verdict surface; (2) the client-side already-revoked pre-check reads the health panel, which covers only the newest run-scoped identity, so a revoked non-newest agent falls through to the server's authoritative verbatim refusal rather than duplicating server state; (3) the bare-argument refusal uses the TS-verified "/revoke-agent agent-id" over the brief text's angle-bracket spelling; (4) rejection notices surface the server message verbatim without a prefix. Graph node `r44-revoke-agent` appended with dependsOn `r43-client-cleanup`. Palette note for the parent-owned integration: `/revoke-agent` needs a RUST_PALETTE entry. Never committed, never pushed.
 
-## 2026-12-03 — r46 learned-rules wire surface landed (8ac74ff0)
+## 2026-12-03 - r46 learned-rules wire surface landed (8ac74ff0)
 
 The last missing wire surface for R32 criterion 1: the server mines learned
 rules and harness scores from verified ledger chains inside the same
-revision-keyed refresh as the ledger panel — one verification walk, two
+revision-keyed refresh as the ledger panel - one verification walk, two
 projections, workspace-keyed dedupe for the score cases exactly like the
 TypeScript verifiedScoreCases. Record bodies never cross the wire; the rust
 client renders server rows verbatim including the zero-state narratives and
@@ -10638,7 +10638,7 @@ the production chain. cargo 376/376, transport 104/104, typechecks clean in
 the verify tree. The R32 parity inventory is now fully covered by landed
 waves; remaining work before the flip decision: the human presentation.
 
-## 2026-12-03 — packages/tui-rs/** released to pi
+## 2026-12-03 - packages/tui-rs/** released to pi
 
 Exclusive ownership of the Rust client crate passed from omp to pi per the
 operator's release instruction. Preconditions verified before the release:
@@ -10652,7 +10652,7 @@ the TS deprecation horizon) remain human. The TS surgery rows in
 TUI-OWNERSHIP.md were marked obsolete in the same edit: that surgery was
 reverted earlier today by operator decision and its files are back at HEAD.
 
-## 2026-12-03 — pi informed: packages/tui-rs release active
+## 2026-12-03 - pi informed: packages/tui-rs release active
 
 Start package delivered into pi's worktree: `.nomo/PI-TUI-RS-START.md` (the
 release notice, the exclusive/never-yours column lists, the frozen wire
