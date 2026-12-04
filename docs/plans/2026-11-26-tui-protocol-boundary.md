@@ -471,26 +471,26 @@ since it is client-only and small.
 Wave sequence fixed by dependency depth, each with its brief or analysis:
 
 1. **r23a undo-over-wire** (in flight): the first mutation. Preview/confirm
- with server-side drift digest, exactly-once cache, operator `tui-operator`.
+   with server-side drift digest, exactly-once cache, operator `tui-operator`.
 2. **r23b settings writes**: validation-first rejection over silent clamping;
- atomic multi-key patches; permissionMode refused. Brief: r23b.
+   atomic multi-key patches; permissionMode refused. Brief: r23b.
 3. **r23c session metadata** (`/rename`, `/archive`): patchSession keys
- validated atomically; the republish must carry renames or the operator
- sees a silent no-op. Brief: r23c.
+   validated atomically; the republish must carry renames or the operator
+   sees a silent no-op. Brief: r23c.
 4. **r24 compact**: drift key is the transcript tail sequence the client
- last saw; the TS confirmation copy is the contract verbatim ("token
- savings are unknown, no provider summarization is promised"). Brief: r24.
+   last saw; the TS confirmation copy is the contract verbatim ("token
+   savings are unknown, no provider summarization is promised"). Brief: r24.
 5. **r25 export**: server-side export recommended over wiring the content ,
- the analysis in the export note: the verification gate lives server-side,
- generated filenames with wx+0600 mirror TS exactly, no client-supplied
- path ever. Host filesystem write authorization analysed there.
+   the analysis in the export note: the verification gate lives server-side,
+   generated filenames with wx+0600 mirror TS exactly, no client-supplied
+   path ever. Host filesystem write authorization analysed there.
 6. **r26+ rewind and recovery**: the heaviest surface, operation-set
- selection with dependency warnings, durable crash state, recovery jobs.
- Not analyzed in detail yet; the undo wave's machinery is its prerequisite
- and its operator flow deserves its own R-section when scheduled.
+   selection with dependency warnings, durable crash state, recovery jobs.
+   Not analyzed in detail yet; the undo wave's machinery is its prerequisite
+   and its operator flow deserves its own R-section when scheduled.
 7. **Conversation surfaces** (`/queue` resume, `/branch`, `/resume`,
- `/open` deep links) plus the client-only SIGHUP ignore (R28): after the
- mutations, since each borrows the intent machinery they establish.
+   `/open` deep links) plus the client-only SIGHUP ignore (R28): after the
+   mutations, since each borrows the intent machinery they establish.
 
 `/filter`, `/theme`, `/keybindings` stay client-local whenever scheduled;
 the TS-only administration surfaces stand as classified in R27.
@@ -572,15 +572,15 @@ operator surface, never the administration surface.
 
 1. All operator-surface waves landed, green across the PTY battery.
 2. TS-only flag refusals documented in `--help`: an operator hitting them
- gets directed to `--frontend ts` explicitly.
+   gets directed to `--frontend ts` explicitly.
 3. The TS frontend stays available through a deprecation window, the
- strangler keeps both until real usage (not enthusiasm) shows the rust
- surface covers what operators need.
+   strangler keeps both until real usage (not enthusiasm) shows the rust
+   surface covers what operators need.
 4. The wire protocol version discipline means mixed-version chains fail
- loudly, the flip changes only which client spawns, never the protocol.
+   loudly, the flip changes only which client spawns, never the protocol.
 5. **The flip itself is a human product decision, not an autonomous one.**
- These waves prepare the technical ground; the operator of the repository
- decides when.
+   These waves prepare the technical ground; the operator of the repository
+   decides when.
 
 ### What the endgame is not
 
@@ -783,14 +783,14 @@ with an explicit close on overflow rather than unbounded memory growth.
 ### What remains genuinely open
 
 - Client death while a run streams: the server closes cleanly today, and the
- run continues inside the workbench until the workbench host itself exits.
- Whether the host should keep headless runs alive after the last client
- detaches is again the daemon product decision above, not a wire fix.
+  run continues inside the workbench until the workbench host itself exits.
+  Whether the host should keep headless runs alive after the last client
+  detaches is again the daemon product decision above, not a wire fix.
 - A hung client (no reads, no exit) keeps the server's outbound queue growing
- within the pipe's capacity and then parks writes. The server does not need
- a liveness probe of its own child: the kernel closes the pipe when the
- client process dies, which covers every death mode except a live-but-stuck
- client, and a stuck client is the operator's visible problem already.
+  within the pipe's capacity and then parks writes. The server does not need
+  a liveness probe of its own child: the kernel closes the pipe when the
+  client process dies, which covers every death mode except a live-but-stuck
+  client, and a stuck client is the operator's visible problem already.
 
 **Conclusion.** r22 closes as analyzed-not-implemented: no wire surface is
 missing. The only honest future work is the multi-attach daemon product
@@ -910,22 +910,22 @@ operations, capped rows/bytes) ride the panel instead.
 Two further findings shape the wave:
 
 1. **The hunk staging flags are review cosmetics, not mutation input.**
- Reading the TS interaction flow end-to-end: j/k/space/a mutate the
- client-local DiffViewState (cursor, staged flags), and the only
- mutation reachable from the surface is `/undo ID`, which is
- per-OPERATION - a mutation the rust client already wires end-to-end
- since r23a, with the server-side drift-digest discipline. No TS path
- applies or reverts individual hunks. The rust /diff surface therefore
- needs no mutation machinery of its own at all.
+   Reading the TS interaction flow end-to-end: j/k/space/a mutate the
+   client-local DiffViewState (cursor, staged flags), and the only
+   mutation reachable from the surface is `/undo ID`, which is
+   per-OPERATION - a mutation the rust client already wires end-to-end
+   since r23a, with the server-side drift-digest discipline. No TS path
+   applies or reverts individual hunks. The rust /diff surface therefore
+   needs no mutation machinery of its own at all.
 
 2. **Full before/after content is large and lazy by nature.** Eagerly
- carrying full content for every open operation multiplies snapshot
- size by the workspace's churn - exactly what the r20 bounding decision
- exists to prevent. The r20 decision ("no new lazy protocol pair")
- covered the PREVIEW case, where a bounded eager projection is the
- correct shape. The interactive viewer is the opposite case: the
- operator explicitly asks for ONE operation's full transition, a
- point-query shaped exactly like transcript.page.
+   carrying full content for every open operation multiplies snapshot
+   size by the workspace's churn - exactly what the r20 bounding decision
+   exists to prevent. The r20 decision ("no new lazy protocol pair")
+   covered the PREVIEW case, where a bounded eager projection is the
+   correct shape. The interactive viewer is the opposite case: the
+   operator explicitly asks for ONE operation's full transition, a
+   point-query shaped exactly like transcript.page.
 
 **Decision: the diff viewer rides a lazy request/response pair.**
 `documents.diff` intent carrying the operation id; the server answers
@@ -982,23 +982,23 @@ plus the duplicated regex pipeline.
 The remaining wave queue and its ordering rationale:
 
 1. r35 /health, r36 /tools, r37 memory/context/policy/projects - server
- read surfaces, ordered by operator value. r37 carries the session.create
- project/agent protocol extension (additive optional fields, no version
- bump) because the TS start() positional arguments project+agent have no
- wire representation today; without it the rust composer would silently
- ignore the operator's /project and /agent selections.
+   read surfaces, ordered by operator value. r37 carries the session.create
+   project/agent protocol extension (additive optional fields, no version
+   bump) because the TS start() positional arguments project+agent have no
+   wire representation today; without it the rust composer would silently
+   ignore the operator's /project and /agent selections.
 2. r38 /retry, r39 /diff viewer, r40 /share - the mutation surface
- remainder. r38 is thin client-side orchestration over the already-wired
- session.branch intent. r39 carries the one sanctioned lazy
- request/response pair (documents.diff) per R39. r40 is an export-kind
- addition to the r25 machinery.
+   remainder. r38 is thin client-side orchestration over the already-wired
+   session.branch intent. r39 carries the one sanctioned lazy
+   request/response pair (documents.diff) per R39. r40 is an export-kind
+   addition to the r25 machinery.
 3. r41 last: the client-local batch, merged from two originally separate
- waves (todos/expand plus the sessions browser, /status rows and
- approval risk badges) because they share exactly the same ownership
- set of rust-client-only files - no server or protocol files - and one
- agent run plus one battery covers them at half the cycle cost. Merging
- rule of thumb: waves sharing the full file set AND requiring no wire
- changes batch safely; anything touching the server stays serialized.
+   waves (todos/expand plus the sessions browser, /status rows and
+   approval risk badges) because they share exactly the same ownership
+   set of rust-client-only files - no server or protocol files - and one
+   agent run plus one battery covers them at half the cycle cost. Merging
+   rule of thumb: waves sharing the full file set AND requiring no wire
+   changes batch safely; anything touching the server stays serialized.
 
 # R42 r39/r40 batching assessment, 2026-12-02
 
@@ -1022,34 +1022,34 @@ client after r37, classified per the R27 operator/administration boundary.
 
 **Wire surfaces** (need server data the client cannot compute):
 - `/models` model picker - needs the wire model catalog (exists, wired in
- r14) plus a selection intent. The TS picker is interactive; the wire
- surface question is whether selection is client-local or server state
- (check: model choice affects the NEXT prompt, session-level).
+  r14) plus a selection intent. The TS picker is interactive; the wire
+  surface question is whether selection is client-local or server state
+  (check: model choice affects the NEXT prompt, session-level).
 - `/approve` `/deny` with explicit hold id + reason - approval.decide intent
- exists on the wire; rust only has the a/d first-pending binding. The slash
- forms are operator ergonomics, client-local orchestration over the
- existing intent.
+  exists on the wire; rust only has the a/d first-pending binding. The slash
+  forms are operator ergonomics, client-local orchestration over the
+  existing intent.
 - `/history` per-document operations listing - the r20 documents wire panel
- carries operations already; this is a client-local projection of it.
+  carries operations already; this is a client-local projection of it.
 - `/learned` mined ledger rules - reads the verified chain only; the wire
- ledger surface (r19) carries chains. Rule mining (mineLearnedRules) is a
- client port or a server surface question - DECISION NEEDED: mining in
- rust duplicates the chain semantics; a wire surface keeps one truth.
- Leaning wire: the rules affect operator trust decisions.
+  ledger surface (r19) carries chains. Rule mining (mineLearnedRules) is a
+  client port or a server surface question - DECISION NEEDED: mining in
+  rust duplicates the chain semantics; a wire surface keeps one truth.
+  Leaning wire: the rules affect operator trust decisions.
 - `/harness scores` - measureBoard over verifiedScoreCases(proofs): ledger-
- derived, same mining question as /learned. The rest of /harness is admin.
+  derived, same mining question as /learned. The rest of /harness is admin.
 
 **Client-local** (r41 batch additions):
 - `/find` full-text transcript search: client-local filter of session
- events, no wire.
+  events, no wire.
 - `/expand` already in r41.
 - `/keybindings` interactive binding inspector: client-local, rust bindings
- are static compile-time so the list can be generated.
+  are static compile-time so the list can be generated.
 - `/theme` client-local render settings (terminal themes are client-owned
- per the r21 split).
+  per the r21 split).
 - `/pet` display decoration, client-local, low priority but trivial.
 - `/vim` `/output-style` `/terminal-setup`: TS REFUSES them with guidance;
- rust should mirror the refusal verbatim rather than implement.
+  rust should mirror the refusal verbatim rather than implement.
 
 ## TS-only permanently (administration boundary)
 doctor, init, login, logout, connect, discover, providers, conformance,
@@ -1062,10 +1062,10 @@ attest (R38 deferred).
 
 ## Plan impact
 - /models picker wire surface: NEW WAVE needed (r42?) - the picker is the
- most-used missing operator surface.
+  most-used missing operator surface.
 - /approve /deny /history: fold into the r41 client-local batch.
 - /learned /harness-scores: mining question decision BEFORE scheduling;
- if wire, one more small wave; if client port, r41 batch.
+  if wire, one more small wave; if client port, r41 batch.
 
 # R43 refinement: model picker gap is narrower than first read, 2026-12-02
 
@@ -1085,12 +1085,12 @@ collapse command exists; the mode cycles compact/details/expanded through
 Ctrl+O per the status hint "Activity {mode} · Ctrl+O cycle"). The mode
 changes rendering in exactly these places (workspace.ts):
 1. reasoning blocks: expanded means unbounded reasoning rows, otherwise
- bounded (expandedReasoning at ~12221).
+   bounded (expandedReasoning at ~12221).
 2. tool rows: compact renders compactToolText (one line), details/expanded
- render the detail record via activityMode-parametrized renderBlock
- (~12347-12356).
+   render the detail record via activityMode-parametrized renderBlock
+   (~12347-12356).
 3. non-error truncation depth: compact caps non-error rows at 4 lines
- (~12347), details/expanded uncapped.
+   (~12347), details/expanded uncapped.
 
 Rust state today: render.rs colors tool rows but has NO mode machinery at
 all - tool rows render at one fixed depth. The r41 implementation therefore
@@ -1107,31 +1107,31 @@ first, always keeping at least the latest event. Consequences the
 migration must internalize:
 
 1. The TS TUI's own data is trimmed: /share, /find, and every client-side
- derivation in TS already operate on a window, and no TS surface names
- that fact. Where the rust client surfaces the window honestly (the
- r40 share overlay line, the r41 search-count honesty), that is a
- deliberate improvement, recorded here so the final report does not
- mistake it for a parity break.
+   derivation in TS already operate on a window, and no TS surface names
+   that fact. Where the rust client surfaces the window honestly (the
+   r40 share overlay line, the r41 search-count honesty), that is a
+   deliberate improvement, recorded here so the final report does not
+   mistake it for a parity break.
 2. The wire transcript and server-side exports read the same trimmed
- view, so digest-confirmed payloads cohere automatically - the wire did
- not introduce a new retention boundary, it inherited one.
+   view, so digest-confirmed payloads cohere automatically - the wire did
+   not introduce a new retention boundary, it inherited one.
 3. The rust client's additional 2000-row display window is a second,
- smaller boundary, honest through hasMore/nextBeforeSeq. Surfaces that
- need the full trimmed view page it in deliberately (share assembly,
- search correctness), never silently.
+   smaller boundary, honest through hasMore/nextBeforeSeq. Surfaces that
+   need the full trimmed view page it in deliberately (share assembly,
+   search correctness), never silently.
 
 # R46 plan/accept mode inventory, 2026-12-02
 
 /plan and the mode cycle are client-local ergonomics verified against TS:
 - Three modes (normal/accept/plan, TUI_MODES ~674), persisted in the local
- draft, toggled through a configurable "toggle-plan" shortcut or /plan.
+  draft, toggled through a configurable "toggle-plan" shortcut or /plan.
 - Plan mode's ONLY behavioral effect is a prompt prefix composed
- client-side before send: "Plan only. Describe the steps and the
- documents that would change. Do not request state changing tools yet."
+  client-side before send: "Plan only. Describe the steps and the
+  documents that would change. Do not request state changing tools yet."
 - Accept mode is currently NOTICE-ONLY in TS: "Shorter edit keys" is
- announced but no consumer of this.mode === "accept" exists beyond the
- notices themselves (verified by exhaustive grep 2026-12-02). It is a
- stub mode advertising a future feature.
+  announced but no consumer of this.mode === "accept" exists beyond the
+  notices themselves (verified by exhaustive grep 2026-12-02). It is a
+  stub mode advertising a future feature.
 Classification: client-local, belongs in the r43 cleanup wave scope if at
 all. Honest implementation: /plan plus the prefixing machinery exactly;
 the accept mode either implements the same notice-only stub (parity of
@@ -1140,14 +1140,14 @@ implementing normal/plan only and recording accept as a TS stub not
 worth mirroring - a notice advertising behavior nothing performs is a
 lie in both directions.
 - `/revoke-agent` agent security surface: revokes a local agent identity
- across workspaces with confirmation. The health wave (r35) already
- surfaces revoked agents as fail rows; the revocation ACTION is the
- operator's response path to a compromised identity - security-critical
- operator surface, not administration. MISSING from the wave queue:
- needs wire mutation support (workbench revocation state lives
- server-side). NEW WAVE candidate after r42, small: intent + refusal
- strings + confirmation overlay, mirroring the undo/retry mutation
- pattern exactly.
+  across workspaces with confirmation. The health wave (r35) already
+  surfaces revoked agents as fail rows; the revocation ACTION is the
+  operator's response path to a compromised identity - security-critical
+  operator surface, not administration. MISSING from the wave queue:
+  needs wire mutation support (workbench revocation state lives
+  server-side). NEW WAVE candidate after r42, small: intent + refusal
+  strings + confirmation overlay, mirroring the undo/retry mutation
+  pattern exactly.
 
 # R47 revoke-agent reclassification, superseding the R32 line, 2026-12-02
 
@@ -1155,19 +1155,19 @@ R32 listed revoke-agent among TS-only administration surfaces. Evidence
 gathered during the health wave (r35) supersedes that line:
 
 1. The r35 health surface renders revoked agents as genuine fail rows in
- the operator's health panel - the revocation state is OPERATOR-visible
- security truth, and the operator looking at a compromised identity has
- no response path if revocation stays TS-only. A read surface showing a
- fire alarm with no extinguisher is half a surface.
+   the operator's health panel - the revocation state is OPERATOR-visible
+   security truth, and the operator looking at a compromised identity has
+   no response path if revocation stays TS-only. A read surface showing a
+   fire alarm with no extinguisher is half a surface.
 2. The revocation is local-workbench-scoped by design ("This does not
- revoke the agent on any other node"), not fleet administration: it is
- the same operational scope as undo or settings writes, which the wire
- already carries. The administration boundary (R27) covers cross-node
- and configuration machinery, not per-workbench operator responses.
+   revoke the agent on any other node"), not fleet administration: it is
+   the same operational scope as undo or settings writes, which the wire
+   already carries. The administration boundary (R27) covers cross-node
+   and configuration machinery, not per-workbench operator responses.
 3. The mutation machinery is small and precedented: one intent, the
- settled-refusal discipline, signed workspace evidence appended through
- the existing commit path. Nothing about it requires the TS frontend's
- in-process position.
+   settled-refusal discipline, signed workspace evidence appended through
+   the existing commit path. Nothing about it requires the TS frontend's
+   in-process position.
 
 revoke-agent is therefore wave r44, queued after r42. Fleet-wide revoke
 remains impossible for the reason TS states (no node inventory or
@@ -1220,22 +1220,22 @@ structurally trivial: the protocol is already rebuildable from one
 snapshot plus subsequent events. The hard parts are not wire-shaped:
 
 1. WHO respawns the server: the client process spawned it as a child.
- When the child dies, the client can respawn it, but the workbench state
- (sessions, running turns) lives in the server process memory and dies
- with it. A respawned server is a FRESH workbench: sessions gone, runs
- dead. Recovery is therefore not "reconnect" but "restart with an empty
- world". The honest operator story for that is the TS behavior: the TUI
- exits, the operator restarts it, the workbench reloads durable state
- (ledger, documents) from disk.
+   When the child dies, the client can respawn it, but the workbench state
+   (sessions, running turns) lives in the server process memory and dies
+   with it. A respawned server is a FRESH workbench: sessions gone, runs
+   dead. Recovery is therefore not "reconnect" but "restart with an empty
+   world". The honest operator story for that is the TS behavior: the TUI
+   exits, the operator restarts it, the workbench reloads durable state
+   (ledger, documents) from disk.
 2. Backpressure: the pipe is already lossless and ordered; if the client
- is slow, the server's publish loop is synchronous and never queues
- unboundedly because each publish is a full or incremental frame. There
- is no evidence of a backpressure defect today. Byte-budget trimming of
- the transcript is already the designed answer to unbounded growth.
+   is slow, the server's publish loop is synchronous and never queues
+   unboundedly because each publish is a full or incremental frame. There
+   is no evidence of a backpressure defect today. Byte-budget trimming of
+   the transcript is already the designed answer to unbounded growth.
 3. Durable state coverage: workspace documents/ledger survive restart
- (on disk). Session transcripts do NOT - a restart loses them. The
- strangler migration inherits this from the TS architecture; changing
- it is a product decision (session persistence), not a wire surface.
+   (on disk). Session transcripts do NOT - a restart loses them. The
+   strangler migration inherits this from the TS architecture; changing
+   it is a product decision (session persistence), not a wire surface.
 
 ## Decision
 
@@ -1253,27 +1253,27 @@ management plus one reconnect handshake, both outside the wire boundary.
 ## What remains mutating after r44
 
 1. Settings writes. The TS TUI writes them through the interactive viewer
- editor: workspace.ts calls workbench.patchHarnessSettings({key: value})
- after validating on/off for refinementEnabled and numeric keys against
- HARNESS_SETTINGS. Server-side harnessSettingsPatch already validates by
- name, clamps into range, and refuses unknown keys verbatim. Workbench
- method: patchHarnessSettings(body) -> resolved HarnessSettings.
- Wire shape needed: settings.patch intent + idempotency (convergent like
- settings writes are: same key+value is naturally idempotent, so the
- completion cache mirrors session.model.select's discipline rather than
- the undo/compaction acceptance cache). Approval: NOT needed - harness
- settings are operator preferences about the harness's own behavior,
- non-destructive, reversible by writing again. No approval gate in TS
- either (the mutation applies immediately). r23a candidate, depends on
- r21 (the viewer must exist before the editor).
+   editor: workspace.ts calls workbench.patchHarnessSettings({key: value})
+   after validating on/off for refinementEnabled and numeric keys against
+   HARNESS_SETTINGS. Server-side harnessSettingsPatch already validates by
+   name, clamps into range, and refuses unknown keys verbatim. Workbench
+   method: patchHarnessSettings(body) -> resolved HarnessSettings.
+   Wire shape needed: settings.patch intent + idempotency (convergent like
+   settings writes are: same key+value is naturally idempotent, so the
+   completion cache mirrors session.model.select's discipline rather than
+   the undo/compaction acceptance cache). Approval: NOT needed - harness
+   settings are operator preferences about the harness's own behavior,
+   non-destructive, reversible by writing again. No approval gate in TS
+   either (the mutation applies immediately). r23a candidate, depends on
+   r21 (the viewer must exist before the editor).
 2. Provider operations (connect/disconnect/configure/import). These are
- administration surface per the R27 boundary decision - TS-only
- permanently, the rust client is never the administration surface.
- /login /connect /logout /providers already refuse verbatim in the rust
- client as of r43. NO wire wave ever; recorded here so the queue does
- not re-litigate it.
+   administration surface per the R27 boundary decision - TS-only
+   permanently, the rust client is never the administration surface.
+   /login /connect /logout /providers already refuse verbatim in the rust
+   client as of r43. NO wire wave ever; recorded here so the queue does
+   not re-litigate it.
 3. Undo intents: DONE (r23a-c family in the original numbering landed as
- the undo wire waves earlier).
+   the undo wire waves earlier).
 
 ## Conclusion
 
