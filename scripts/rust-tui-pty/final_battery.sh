@@ -9,6 +9,18 @@
 # logs land in /tmp/battery-<name>.log for failure diagnosis.
 cd "$(dirname "$0")/../.." || exit 2
 FAIL=0
+# Same build prologue as the parallel runner: the drivers exec the debug
+# binary, and `cargo test` below does not link it. Serial stays the
+# authority on real defects, so it must not depend on a stale target/.
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "UNRUN: no cargo toolchain on this runner" >&2
+  exit 2
+fi
+if ! (cd packages/tui-rs && cargo build --offline > /tmp/battery-build.log 2>&1); then
+  echo "FAIL cargo build (see /tmp/battery-build.log)"
+  exit 1
+fi
+
 
 for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
   name=$(basename "$driver" .py)

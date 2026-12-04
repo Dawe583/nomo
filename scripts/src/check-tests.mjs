@@ -432,6 +432,22 @@ const scriptSuites = [
     passes: "lines",
     unrunReason: "no python3 or the POSIX pty modules it needs",
   },
+  // The rust production frontend parity battery: every wave PTY driver
+  // against the real nomo-tui binary, plus cargo and the wire validation
+  // gates, in one artifact. Until 2026-12-04 the battery ran only when a
+  // human remembered scripts/rust-tui-pty/final_battery.sh, so the
+  // production default frontend had no recurring end-to-end gate at all -
+  // the same hole the companion protocol suite sat in. The parallel runner
+  // is the gate form: its isolation facts are documented in the script
+  // header, and its retry-once rule keeps machine-load flakes from
+  // drowning signal while the serial runner stays the authority.
+  {
+    name: "rust-tui-battery",
+    command: ["bash", "scripts/rust-tui-pty/parallel_battery.sh"],
+    unrunPattern: /UNRUN: no cargo toolchain/,
+    passRegex: /BATTERY PASS: (\d+) drivers and gates green/,
+    unrunReason: "no cargo toolchain on this runner",
+  },
 ];
 
 function runScriptSuite(suite) {

@@ -16,12 +16,34 @@
 # win without the flakiness.
 #
 # Usage: bash scripts/rust-tui-pty/parallel_battery.sh
-# Exit 0 when every driver and gate passes, 1 otherwise. Individual driver
-# logs land in /tmp/battery-<name>.log exactly like the serial runner.
+# Exit 0 when every driver and gate passes, 1 otherwise. On failure the
+# state directory is kept and the FAIL lines name it; on success it is
+# removed, since a green battery has nothing to diagnose.
 cd "$(dirname "$0")/../.." || exit 2
+# Verdicts and logs live in a per-run directory: the fixed /tmp/battery-*
+# paths meant two concurrent batteries (the gate plus a manual run) read
+# each other's verdict files and could inherit a pass. mktemp makes the
+# state unique per invocation; logs keep their diagnostic names inside it.
+STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nomo-battery-XXXXXX")"
+
 FAIL=0
 PIDS=""
 CONCURRENCY=4
+
+# Serial prologue: every driver execs packages/tui-rs/target/debug/nomo-tui,
+# and `cargo test` does not produce that binary (measured 2026-12-04: the
+# test harness builds land in target/debug/deps, the bin target never links
+# there). Without this build the battery only ever passed because a stale
+# binary happened to sit in target/ from earlier development. On a clean
+# checkout every driver would have raced a build that never ran.
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "UNRUN: no cargo toolchain on this runner" >&2
+  exit 2
+fi
+if ! (cd packages/tui-rs && cargo build --offline > "$STATE_DIR"/build.log 2>&1); then
+  echo "FAIL cargo build (see $STATE_DIR/build.log)"
+  exit 1
+fi
 
 spawn_driver() {
   driver="$1"
@@ -35,12 +57,12 @@ spawn_driver() {
     # attempt reruns once; a driver that fails BOTH attempts reports
     # FAIL honestly. Serial execution stays the authority on real
     # defects; this only keeps load flakes from drowning the signal.
-    if timeout 180 python3 "$driver" >/tmp/battery-"$name".log 2>&1; then
-      echo "PASS $name" > /tmp/battery-"$name".verdict
-    elif timeout 180 python3 "$driver" >/tmp/battery-"$name"-retry.log 2>&1; then
-      echo "PASS $name (second attempt)" > /tmp/battery-"$name".verdict
+    if timeout 180 python3 "$driver" >"$STATE_DIR"/"$name".log 2>&1; then
+      echo "PASS $name" > "$STATE_DIR"/"$name".verdict
+    elif timeout 180 python3 "$driver" >"$STATE_DIR"/"$name"-retry.log 2>&1; then
+      echo "PASS $name (second attempt)" > "$STATE_DIR"/"$name".verdict
     else
-      echo "FAIL $name (see /tmp/battery-$name.log and -retry.log)" > /tmp/battery-"$name".verdict
+      echo "FAIL $name (see $STATE_DIR/$name.log and -retry.log)" > "$STATE_DIR"/"$name".verdict
     fi
   ) &
   PIDS="$PIDS $!"
@@ -62,47 +84,56 @@ done
 # Gates run concurrently with the drivers: cargo test and the transport
 # test are independent of the PTY chains.
 (
-  if (cd packages/tui-rs && cargo test --offline > /tmp/battery-cargo.log 2>&1); then
-    echo "PASS cargo" > /tmp/battery-gate-cargo.verdict
+  if (cd packages/tui-rs && cargo test --offline > "$STATE_DIR"/cargo.log 2>&1); then
+    echo "PASS cargo" > "$STATE_DIR"/gate-cargo.verdict
   else
-    echo "FAIL cargo test (see /tmp/battery-cargo.log)" > /tmp/battery-gate-cargo.verdict
+    echo "FAIL cargo test (see "$STATE_DIR"/cargo.log)" > "$STATE_DIR"/gate-cargo.verdict
   fi
 ) &
 PIDS="$PIDS $!"
 (
-  if node --test packages/workbench/src/tui-transport-server.test.ts > /tmp/battery-transport.log 2>&1; then
-    echo "PASS transport" > /tmp/battery-gate-transport.verdict
+  if node --test packages/workbench/src/tui-transport-server.test.ts > "$STATE_DIR"/transport.log 2>&1; then
+    echo "PASS transport" > "$STATE_DIR"/gate-transport.verdict
   else
-    echo "FAIL transport tests (see /tmp/battery-transport.log)" > /tmp/battery-gate-transport.verdict
+    echo "FAIL transport tests (see $STATE_DIR/transport.log)" > "$STATE_DIR"/gate-transport.verdict
   fi
 ) &
 PIDS="$PIDS $!"
 
-if node scripts/src/work-graph-check.mjs > /tmp/battery-graph.log 2>&1; then
-  tail -1 /tmp/battery-graph.log
+if node scripts/src/work-graph-check.mjs > "$STATE_DIR"/graph.log 2>&1; then
+  tail -1 "$STATE_DIR"/graph.log
 else
-  echo "FAIL graph-check (see /tmp/battery-graph.log)"
+  echo "FAIL graph-check (see $STATE_DIR/graph.log)"
   FAIL=1
 fi
 
-wait $PIDS
+# Every pid in PIDS that `wait -n` already reaped now reports "not a child
+# of this shell" - expected noise, since the verdict files are the truth and
+# wait only needs to block until the last child exits. The exit status of
+# this wait is never consulted.
+wait $PIDS 2>/dev/null
 
-for verdict in /tmp/battery-*.verdict; do
+PASSES=0
+for verdict in "$STATE_DIR"/*.verdict; do
   [ -f "$verdict" ] || continue
   line=$(cat "$verdict")
   echo "$line"
-  case "$line" in FAIL*) FAIL=1 ;; esac
+  case "$line" in
+    FAIL*) FAIL=1 ;;
+    PASS*) PASSES=$((PASSES + 1)) ;;
+  esac
   rm -f "$verdict"
 done
 
 # Detail lines the serial battery prints for the gates, kept identical so
 # the battery log format does not drift between the two runners.
-grep "test result" /tmp/battery-cargo.log 2>/dev/null | tail -1
-grep -E "^[INFO] (pass|fail)" /tmp/battery-transport.log 2>/dev/null | head -2
+grep "test result" "$STATE_DIR"/cargo.log 2>/dev/null | tail -1
+grep -E "^[INFO] (pass|fail)" "$STATE_DIR"/transport.log 2>/dev/null | head -2
 
 if [ "$FAIL" -eq 0 ]; then
-  echo "BATTERY PASS: all drivers and gates green"
+  rm -rf "$STATE_DIR"
+  echo "BATTERY PASS: $PASSES drivers and gates green"
 else
-  echo "BATTERY FAIL: at least one driver failed"
+  echo "BATTERY FAIL: at least one driver failed (logs in $STATE_DIR)"
 fi
 exit "$FAIL"
