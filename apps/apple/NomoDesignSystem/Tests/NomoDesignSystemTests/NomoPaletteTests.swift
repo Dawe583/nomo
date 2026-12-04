@@ -33,7 +33,13 @@ struct NomoPaletteTests {
 
     @Test func everyRoleCarriesBothAppearances() {
         for role in NomoColorRole.allCases {
-            #expect(role.light != role.dark, "\(role.rawValue) is the same in both appearances")
+            // The decorative brand cells are the recorded exception: the
+            // document fixes them to the measured artwork value in both
+            // appearances, so the invariant applies to every role that
+            // carries meaning and none of the ones that only separate.
+            if !role.isDecorative {
+                #expect(role.light != role.dark, "\(role.rawValue) is the same in both appearances")
+            }
             #expect(role.components(for: .light) == role.light)
             #expect(role.components(for: .dark) == role.dark)
         }
