@@ -1010,8 +1010,11 @@ evaluating migration health.
 
 ### How to verify claims in this document
 
-Never trust session reports, re-run the gate. The canonical battery for
-TUI migration health is `bash scripts/rust-tui-pty/final_battery.sh` (~3
-minutes serially). For the wire protocol: `node --test
+Never trust session reports, re-run the gate. Since 2026-12-04 the full
+gate `pnpm test` includes the rust frontend parity battery as the
+rust-tui-battery suite (parallel form). The canonical manual battery for
+TUI migration health stays `bash scripts/rust-tui-pty/final_battery.sh`
+(serial, the authority on real defects when the parallel form flakes).
+For the wire protocol: `node --test
 packages/workbench/src/tui-transport-server.test.ts` plus both tsc
 invocations, since `node --test` does not typecheck.
