@@ -20,7 +20,14 @@
 - `.agents/skills/`, `.devin/skills/` - the full local skill set, copied for cloud parity
 - `docs/CONTEXT.md`, `docs/DECISIONS.md`, `docs/STANDARDS.md` - authoritative repository contracts
 
-## Open blocker for the endgame: the pi surgery decision (2026-12-02)
+## RESOLVED 2026-12-03: the pi surgery decision (2026-12-02) - outcome 3 executed
+
+The operator chose the revert: surgery debris stashed as
+"pi-surgery-debris-backup-before-revert-2026-12-03", the pi process was
+stopped, and the flip landed on the clean tree (77847fbaf9, recorded in
+c9ea1b80). The section below is kept as the original decision record.
+
+## Original blocker text: the pi surgery decision (2026-12-02)
 
 The pi agent's surgery (14 files in packages/cli/src/tui/ plus
 packages/workbench/src/index.ts, uncommitted, authored 15:17-15:31, idle
