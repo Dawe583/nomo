@@ -18,7 +18,7 @@ const model = createServer(async (req, res) => {
   const message = last.role === 'tool' || !tool
     ? { role: 'assistant', content: 'QA fixture: plan.md was written through the real NOMO document tool. Open Documents & Undo to review the captured change.' }
     : { role: 'assistant', content: 'QA fixture: creating a project plan with captured history.', tool_calls: [{ id: `qa-${Date.now()}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify({ path: 'plan.md', content: '# Project plan\n\n1. Define the scope.\n2. Build the smallest useful version.\n3. Verify every write and its inverse.\n' }) } }] };
-  res.end(JSON.stringify({ choices: [{ message }] }));
+  res.end(JSON.stringify({ choices: [{ message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }] }));
 });
 await new Promise(resolve => model.listen(modelPort, '127.0.0.1', resolve));
 // The caller's environment is passed through, not replaced. An explicit

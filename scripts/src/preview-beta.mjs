@@ -17,10 +17,10 @@ const model = createServer(async (request, response) => {
   let body = ''; for await (const chunk of request) body += chunk;
   const input = JSON.parse(body);
   const last = input.messages.at(-1);
-  if (last.role === 'tool') return response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Illustrative QA session complete. The tool result returned through NOMO. Inspect the signed ledger for the actual decision.' } }], usage: { total_tokens: 0 } }));
+  if (last.role === 'tool') return response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Illustrative QA session complete. The tool result returned through NOMO. Inspect the signed ledger for the actual decision.' }, finish_reason: 'stop' }], usage: { total_tokens: 0 } }));
   const destructive = last.content.toLowerCase().includes('delete');
   const tool = input.tools.find(item => item.function.description.startsWith(destructive ? 'orders_delete:' : 'echo:'));
-  response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Illustrative QA fixture: requesting the configured test tool.', tool_calls: [{ id: `fixture-${Date.now()}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(destructive ? { where: 'status = stale' } : { text: last.content }) } }] } }] }));
+  response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Illustrative QA fixture: requesting the configured test tool.', tool_calls: [{ id: `fixture-${Date.now()}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(destructive ? { where: 'status = stale' } : { text: last.content }) } }] }, finish_reason: 'tool_calls' }] }));
 });
 await new Promise(resolve => model.listen(8083, '127.0.0.1', resolve));
 const app = createControlPlaneServer({ env: { ...process.env, NOMO_LEDGER_DIR: temp, NOMO_UPSTREAM_COMMAND: JSON.stringify([process.execPath, join(root, 'fixtures/e2e-server.mjs')]), NOMO_POLICY_PATH: join(root, 'fixtures/e2e-policy.yaml'), NOMO_PROVIDER_URL: 'http://127.0.0.1:8083/v1', OPENROUTER_API_KEY: 'illustrative-fixture-key' } });

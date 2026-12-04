@@ -124,7 +124,7 @@ async function streamAnswer(response, streamed) {
   if (!streamed) {
     response.setHeader("content-type", "application/json");
     providerBehaviour.lastChunks = 0;
-    return response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: STREAMED_ANSWER } }] }));
+    return response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: STREAMED_ANSWER }, finish_reason: "stop" }] }));
   }
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   const write = (payload) => {
