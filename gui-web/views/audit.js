@@ -2,6 +2,7 @@ window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.audit = function (root) {
   root.innerHTML = "";
   var F = window.NOMO_FIXTURES;
+  var esc = window.NOMO_HTML.esc;
   var wrap = document.createElement("div");
   wrap.className = "section";
   var period = "2026-09";
@@ -24,7 +25,7 @@ window.NOMO_VIEWS.audit = function (root) {
       "<button class='btn-primary btn-small' id='au-exp'>Export signed slice</button></div>" +
       "<p class='muted small' id='au-sum'>" + summary() + "</p></div>" +
       "<div class='card' style='margin-top:16px'><h3>Frame map</h3><div class='table-wrap'><table class='table'><thead><tr><th>Frame</th><th>Ledger fields</th></tr></thead><tbody>" +
-      F.frames.map(function (f) { return "<tr><td>" + f.frame + "</td><td class='mono'>" + f.maps + "</td></tr>"; }).join("") + "</tbody></table></div></div>" +
+      F.frames.map(function (f) { return "<tr><td>" + esc(f.frame) + "</td><td class='mono'>" + esc(f.maps) + "</td></tr>"; }).join("") + "</tbody></table></div></div>" +
       "<div class='card' style='margin-top:16px'><h3>Standalone verifier</h3><p class='muted small'>Walks the hash links of the fixture entries, the same continuity check the export consumer would run. It does not verify a signature, because there is no signature to verify.</p>" +
       "<div class='toolbar'><button class='btn-ghost btn-small' id='au-vok'>Verify current export</button>" +
       "<button class='btn-ghost btn-small' id='au-vbad'>Verify tampered copy</button></div><p id='au-out'></p></div>" +

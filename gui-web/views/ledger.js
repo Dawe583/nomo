@@ -1,6 +1,9 @@
 window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.ledger = function (root) {
   var F = window.NOMO_FIXTURES;
+  var H = window.NOMO_HTML;
+  var esc = H.esc;
+  var tone = H.toneClass;
   var wrap = document.createElement("div");
   wrap.className = "section";
   var q = "";
@@ -22,15 +25,15 @@ window.NOMO_VIEWS.ledger = function (root) {
     var rows = list.length === 0
       ? "<tr><td colspan='6' class='muted'>No entries match.</td></tr>"
       : list.map(function (e) {
-        return "<tr data-seq='" + e.seq + "' tabindex='0' style='cursor:pointer'><td class='mono'>" + e.seq + "</td><td class='mono'>" + e.hash + "</td>" +
-          "<td class='mono'>" + e.prev + "</td><td>" + e.sig + "</td>" +
-          "<td><span class='badge-" + e.cls.toLowerCase() + "'>" + e.cls + "</span></td><td class='mono'>" + e.tool + "</td></tr>";
+        return "<tr data-seq='" + esc(e.seq) + "' tabindex='0' style='cursor:pointer'><td class='mono'>" + esc(e.seq) + "</td><td class='mono'>" + esc(e.hash) + "</td>" +
+          "<td class='mono'>" + esc(e.prev) + "</td><td>" + esc(e.sig) + "</td>" +
+          "<td><span class='badge-" + tone(e.cls) + "'>" + esc(e.cls) + "</span></td><td class='mono'>" + esc(e.tool) + "</td></tr>";
       }).join("");
     wrap.innerHTML = "<h2>Ledger</h2><p class='muted'>Append only, hash chained, per entry signed. Exposes append and read, never update.</p>" +
       "<div class='grid grid-3'><div class='card'><div class='stat-num'>" + F.ledgerEntries.length + "</div><div class='muted'>height</div></div>" +
-      "<div class='card'><div class='mono'>" + head.hash + "</div><div class='muted'>head hash</div></div>" +
+      "<div class='card'><div class='mono'>" + esc(head.hash) + "</div><div class='muted'>head hash</div></div>" +
       "<div class='card'><div class='stat-num' style='color:var(--warn);font-size:20px'>not checked</div><div class='muted'>signatures. This preview verifies hash links only, over fixture data.</div></div></div>" +
-      "<div class='toolbar'><input type='text' id='lg-q' placeholder='Filter tool, hash, class' value='" + q.replace(/"/g, "&quot;") + "'>" +
+      "<div class='toolbar'><input type='text' id='lg-q' placeholder='Filter tool, hash, class' value='" + esc(q) + "'>" +
       "<button class='btn-pearl' id='lg-verify'>Verify chain</button>" +
       "<button class='btn-pearl' id='lg-focus'>Focus mode " + (focus ? "on" : "off") + "</button></div>";
     if (focus && list.length > 0) {
@@ -83,7 +86,7 @@ window.NOMO_VIEWS.ledger = function (root) {
         : "Chain link broken at entry " + bad + ".";
       window.NOMO_LAST_VERIFY = bad < 0 ? "links OK, mock" : "link BROKEN at " + bad;
       if (window.NOMO_TOAST) window.NOMO_TOAST(msg);
-      wrap.querySelector("#lg-detail").innerHTML = "<div class='card'><p>" + msg + "</p></div>";
+      wrap.querySelector("#lg-detail").innerHTML = "<div class='card'><p>" + esc(msg) + "</p></div>";
       if (window.updateStatus) window.updateStatus();
       else {
         var ch = document.getElementById("status-chain");
@@ -93,17 +96,25 @@ window.NOMO_VIEWS.ledger = function (root) {
     function show(seq) {
       var e = F.ledgerEntries.find(function (x) { return x.seq === seq; });
       if (!e) return;
-      wrap.querySelector("#lg-detail").innerHTML = "<div class='card'><h3>Entry " + e.seq + "</h3>" +
-        "<pre class='canonical'>{\n  \"seq\": " + e.seq + ",\n  \"hash\": \"" + e.hash + "\",\n  \"prev\": \"" + e.prev + "\",\n  \"sig\": \"" + e.sig + "\",\n  \"class\": \"" + e.cls + "\",\n  \"tool\": \"" + e.tool + "\"\n}</pre>" +
+      var detail = {
+        seq: e.seq,
+        hash: e.hash,
+        prev: e.prev,
+        sig: e.sig,
+        class: e.cls,
+        tool: e.tool
+      };
+      wrap.querySelector("#lg-detail").innerHTML = "<div class='card'><h3>Entry " + esc(e.seq) + "</h3>" +
+        "<pre class='canonical'>" + esc(JSON.stringify(detail, null, 2)) + "</pre>" +
         "<div class='table-wrap'><table class='table'><tbody>" +
         "<tr><td>agent</td><td class='mono'>demo-agent</td></tr>" +
-        "<tr><td>intent</td><td>" + e.tool + " " + e.decision + "</td></tr>" +
-        "<tr><td>timestamp</td><td class='mono'>2026-09-08T08:0" + (e.seq % 10) + ":00Z</td></tr>" +
-        "<tr><td>payload digest</td><td class='mono'>sha256:" + e.hash + e.prev.slice(0, 2) + "</td></tr>" +
-        "<tr><td>snapshot ref</td><td class='mono'>snap-" + e.seq + " (digest only, never payload)</td></tr>" +
-        "<tr><td>decision</td><td>" + e.decision + "</td></tr>" +
+        "<tr><td>intent</td><td>" + esc(e.tool) + " " + esc(e.decision) + "</td></tr>" +
+        "<tr><td>timestamp</td><td class='mono'>2026-09-08T08:0" + esc(e.seq % 10) + ":00Z</td></tr>" +
+        "<tr><td>payload digest</td><td class='mono'>sha256:" + esc(e.hash) + esc(e.prev.slice(0, 2)) + "</td></tr>" +
+        "<tr><td>snapshot ref</td><td class='mono'>snap-" + esc(e.seq) + " (digest only, never payload)</td></tr>" +
+        "<tr><td>decision</td><td>" + esc(e.decision) + "</td></tr>" +
         "</tbody></table></div>" +
-        "<p class='muted small'>Taint: entry " + e.seq + " orders after entry " + Math.max(1, e.seq - 1) + ". Mock linkage only.</p></div>";
+        "<p class='muted small'>Taint: entry " + esc(e.seq) + " orders after entry " + esc(Math.max(1, e.seq - 1)) + ". Mock linkage only.</p></div>";
     }
     wrap.querySelectorAll("tr[data-seq]").forEach(function (tr) {
       tr.onclick = function () { show(parseInt(tr.getAttribute("data-seq"), 10)); };

@@ -1,6 +1,9 @@
 window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.live = function (root) {
   var F = window.NOMO_FIXTURES;
+  var H = window.NOMO_HTML;
+  var esc = H.esc;
+  var tone = H.toneClass;
   var wrap = document.createElement("div");
   var paused = false;
   var filter = "all";
@@ -22,9 +25,9 @@ window.NOMO_VIEWS.live = function (root) {
     var body = list.length === 0
       ? "<p class='muted'>No calls match this filter.</p>"
       : list.map(function (c, i) {
-        return "<button class='feed-row' data-i='" + i + "' style='display:block;width:100%;text-align:left;background:none;border:none;border-bottom:1px solid var(--divider)'><span class='mono muted'>" + c.t + "</span> " +
-          "<span class='mono'>" + c.tool + "</span> <span class='muted'>" + c.target + "</span> " +
-          "<span class='badge-" + c.cls.toLowerCase() + "'>" + c.cls + "</span> <span class='muted'>" + c.decision + " b" + c.blast + "</span></button>";
+        return "<button class='feed-row' data-i='" + i + "' style='display:block;width:100%;text-align:left;background:none;border:none;border-bottom:1px solid var(--divider)'><span class='mono muted'>" + esc(c.t) + "</span> " +
+          "<span class='mono'>" + esc(c.tool) + "</span> <span class='muted'>" + esc(c.target) + "</span> " +
+          "<span class='badge-" + tone(c.cls) + "'>" + esc(c.cls) + "</span> <span class='muted'>" + esc(c.decision) + " b" + esc(c.blast) + "</span></button>";
       }).join("");
     wrap.innerHTML = "<div class='section'><h2>Live feed</h2><p class='muted'>Intercepted calls, newest first. Select a row for detail.</p>" +
       "<div class='toolbar'><button class='btn-pearl' id='lv-pause'>" + (paused ? "Resume" : "Pause") + "</button>" +
@@ -39,9 +42,9 @@ window.NOMO_VIEWS.live = function (root) {
     wrap.querySelector("#lv-reset").onclick = function () { extra = 0; paint(); };
     function openDetail(btn) {
       var c = list[parseInt(btn.getAttribute("data-i"), 10)];
-      wrap.querySelector("#lv-detail").innerHTML = "<div class='feed-detail'><b>" + c.tool + "</b> <span class='mono'>" + c.target + "</span><br>" +
-        "Class " + c.cls + ", decision " + c.decision + ", blast radius " + c.blast + ".<br>" +
-        "<span class='muted'>" + c.note + "</span></div>";
+      wrap.querySelector("#lv-detail").innerHTML = "<div class='feed-detail'><b>" + esc(c.tool) + "</b> <span class='mono'>" + esc(c.target) + "</span><br>" +
+        "Class " + esc(c.cls) + ", decision " + esc(c.decision) + ", blast radius " + esc(c.blast) + ".<br>" +
+        "<span class='muted'>" + esc(c.note) + "</span></div>";
     }
     wrap.querySelectorAll(".feed-row").forEach(function (btn) {
       btn.onclick = function () { openDetail(btn); };

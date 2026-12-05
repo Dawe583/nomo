@@ -4,6 +4,19 @@ window.NOMO_API = (function () {
   var LS_KEY = "void.provider.v1";
   var LS_MODELS = "void.models.cache.v1";
 
+  function normalizeBase(value) {
+    try {
+      var url = new URL(String(value || ""));
+      if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+      if (url.username || url.password) return null;
+      url.hash = "";
+      url.search = "";
+      return url.href.replace(/\/+$/, "");
+    } catch (e) {
+      return null;
+    }
+  }
+
   function getConfig() {
     var base = "https://openrouter.ai/api/v1";
     var key = "";
@@ -11,22 +24,30 @@ window.NOMO_API = (function () {
       var raw = localStorage.getItem(LS_KEY);
       if (raw) {
         var c = JSON.parse(raw);
-        if (c.base) base = c.base;
+        var normalized = normalizeBase(c.base);
+        if (normalized) base = normalized;
         if (c.key) key = c.key;
       }
     } catch (e) { /* storage unavailable, use defaults */ }
-    return { base: base.replace(/\/+$/, ""), key: key };
+    return { base: base, key: key };
   }
 
   function setConfig(base, key) {
-    localStorage.setItem(LS_KEY, JSON.stringify({ base: base, key: key }));
+    var normalized = normalizeBase(base);
+    if (!normalized) return false;
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ base: normalized, key: key }));
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   function headers() {
     var c = getConfig();
     var h = { "Content-Type": "application/json" };
     if (c.key) h["Authorization"] = "Bearer " + c.key;
-    h["HTTP-Referer"] = location.href;
+    h["HTTP-Referer"] = location.origin + location.pathname;
     h["X-Title"] = "NOMO Workbench";
     return h;
   }
@@ -64,7 +85,7 @@ window.NOMO_API = (function () {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (j) {
-      var ids = ((j && j.data) || []).map(function (m) { return m.id; }).sort();
+      var ids = ((j && j.data) || []).map(function (m) { return m && m.id; }).filter(function (id) { return typeof id === "string" && id.length <= 200; }).sort();
       try { localStorage.setItem(LS_MODELS, JSON.stringify({ at: Date.now(), models: ids })); } catch (e) { /* ignore */ }
       return ids;
     });

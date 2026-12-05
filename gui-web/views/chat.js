@@ -94,24 +94,40 @@ window.NOMO_VIEWS.chat = function (root) {
   }
 
   function esc(s) {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return window.NOMO_HTML.esc(s);
+  }
+  function tone(s) {
+    return window.NOMO_HTML.toneClass(s);
   }
 
-  function md(src) {
-    var h = esc(src);
-    var blocks = [];
-    h = h.replace(/```(\w*)\n([\s\S]*?)(```|$)/g, function (m, lang, code) {
-      blocks.push({ lang: lang || "code", code: code.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") });
-      return "\u0000" + (blocks.length - 1) + "\u0000";
-    });
+  function inlineMd(text) {
+    var h = esc(text);
     h = h.replace(/^### (.*)$/gm, "<b>$1</b>").replace(/^## (.*)$/gm, "<b>$1</b>");
     h = h.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`\n]+)`/g, "<code>$1</code>");
-    h = h.split(/\n{2,}|\n/).map(function (ln) { return ln.trim() ? "<p>" + ln + "</p>" : ""; }).join("");
-    h = h.replace(/\u0000(\d+)\u0000/g, function (m, i) {
-      var b = blocks[parseInt(i, 10)];
-      return "<div class='codeblock'><div class='codehead'><span>" + esc(b.lang) + "</span><span><button class='btn-pearl btn-small' data-copycode='" + i + "'>Copy</button> <button class='btn-pearl btn-small' data-dlcode='" + curMsg + ":" + i + "'>Download</button></span></div><pre>" + esc(b.code) + "</pre></div>";
-    });
-    return h;
+    return h.split(/\n{2,}|\n/).map(function (ln) { return ln.trim() ? "<p>" + ln + "</p>" : ""; }).join("");
+  }
+
+  // Fenced blocks are split before escaping, never through a sentinel embedded
+  // in attacker-controlled text. A NUL or digit sequence in a reply therefore
+  // stays text and cannot collide with block restoration.
+  function md(src) {
+    var text = String(src == null ? "" : src);
+    var parts = [];
+    var re = /```(\w*)\n([\s\S]*?)(```|$)/g;
+    var last = 0;
+    var match;
+    while ((match = re.exec(text)) !== null) {
+      parts.push({ text: text.slice(last, match.index) });
+      parts.push({ lang: match[1] || "code", code: match[2] });
+      last = match.index + match[0].length;
+    }
+    parts.push({ text: text.slice(last) });
+    var blockIdx = 0;
+    return parts.map(function (part) {
+      if (part.text !== undefined) return inlineMd(part.text);
+      var i = blockIdx++;
+      return "<div class='codeblock'><div class='codehead'><span>" + esc(part.lang) + "</span><span><button class='btn-pearl btn-small' data-copycode='" + i + "'>Copy</button> <button class='btn-pearl btn-small' data-dlcode='" + curMsg + ":" + i + "'>Download</button></span></div><pre>" + esc(part.code) + "</pre></div>";
+    }).join("");
   }
   window.NOMO_COPYBLOCKS = [];
 
@@ -168,8 +184,8 @@ window.NOMO_VIEWS.chat = function (root) {
 
   function pdfText(buf) {
     if (typeof pdfjsLib === "undefined") return Promise.reject(new Error("PDF engine offline"));
-    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-    return pdfjsLib.getDocument({ data: buf }).promise.then(function (pdf) {
+    // CVE-2024-4367: never evaluate JavaScript embedded in an attachment.
+    return pdfjsLib.getDocument({ data: buf, isEvalSupported: false }).promise.then(function (pdf) {
       if (pdf.numPages > 1000) throw new Error("PDF over 1000 pages");
       var pages = Math.min(pdf.numPages, 100);
       var jobs = [];
@@ -310,17 +326,17 @@ window.NOMO_VIEWS.chat = function (root) {
   }
 
   function modelOptions(sel) {
-    var seen = {};
+    var seen = Object.create(null);
     var opts = [];
     (F.models || []).forEach(function (m) {
       seen[m.id] = true;
-      opts.push("<option value='" + m.id + "'" + (m.id === sel ? " selected" : "") + ">" + m.id + " (" + m.ctx + ", " + m.price + ")</option>");
+      opts.push("<option value='" + esc(m.id) + "'" + (m.id === sel ? " selected" : "") + ">" + esc(m.id) + " (" + esc(m.ctx) + ", " + esc(m.price) + ")</option>");
     });
     (window.NOMO_REMOTE_MODELS || []).forEach(function (id) {
-      if (!seen[id]) opts.push("<option value='" + id + "'" + (id === sel ? " selected" : "") + ">" + id + " (remote)</option>");
+      if (!seen[id]) opts.push("<option value='" + esc(id) + "'" + (id === sel ? " selected" : "") + ">" + esc(id) + " (remote)</option>");
     });
     if (sel && !seen[sel] && !(window.NOMO_REMOTE_MODELS || []).includes(sel)) {
-      opts.push("<option selected>" + sel + "</option>");
+      opts.push("<option selected>" + esc(sel) + "</option>");
     }
     return opts.join("");
   }
@@ -328,7 +344,7 @@ window.NOMO_VIEWS.chat = function (root) {
   function toolCard(m, i) {
     var st = m.status === "allowed" ? " allowed" : m.status === "skipped" ? " skipped" : "";
     var h = "<div class='toolcard" + st + "'><div class='tool-head'>" + esc(m.tool) + " <span class='dim'>" + esc(m.target) + "</span></div>" +
-      "<div><span class='badge-" + String(m.cls).toLowerCase() + "'>" + m.cls + "</span> <span class='muted small'>blast " + m.blast + "</span></div>" +
+      "<div><span class='badge-" + tone(m.cls) + "'>" + esc(m.cls) + "</span> <span class='muted small'>blast " + esc(m.blast) + "</span></div>" +
       "<div class='muted small'>inverse: " + esc(m.inverse) + "</div>" +
       "<div class='muted small'>" + esc(m.note) + " Mock proposal, nothing executes.</div>" +
       "<div id='tool-detail-" + i + "' hidden><div class='feed-detail'>precondition: " + esc(m.pre || "") + "<br>case: first match wins<br>snapshot: " + esc(m.snap || "") + "</div></div>";
@@ -337,7 +353,7 @@ window.NOMO_VIEWS.chat = function (root) {
         "<button class='btn-pearl btn-small' data-tool='inspect' data-i='" + i + "'>Inspect</button>" +
         "<button class='btn-ghost btn-small' data-tool='skip' data-i='" + i + "'>Skip</button></div>";
     } else {
-      h += "<div class='muted small'>status: " + m.status + "</div>";
+      h += "<div class='muted small'>status: " + esc(m.status) + "</div>";
     }
     return h + "</div>";
   }
@@ -365,7 +381,7 @@ window.NOMO_VIEWS.chat = function (root) {
         : "<button class='btn-pearl btn-small' data-op='copy' data-i='" + i + "'>Copy</button> " +
           "<button class='btn-pearl btn-small' data-op='save' data-i='" + i + "'>Save file</button>" +
           (i === chat.msgs.length - 1 ? " <button class='btn-pearl btn-small' data-op='retry'>Retry</button>" : "");
-      return "<div class='msg " + m.role + "'><div class='msg-role muted small'>" + m.role + (m.model ? " " + esc(m.model) : "") + "</div>" +
+      return "<div class='msg " + (m.role === "user" ? "user" : "assistant") + "'><div class='msg-role muted small'>" + esc(m.role) + (m.model ? " " + esc(m.model) : "") + "</div>" +
         "<div class='msg-body' data-i='" + i + "'>" + body + "</div>" + foot +
         "<div class='msg-ops'>" + ops + "</div></div>";
     }).join("");
@@ -756,7 +772,7 @@ window.NOMO_VIEWS.chat = function (root) {
       return !q || c.title.toLowerCase().indexOf(q.toLowerCase()) >= 0;
     }).slice(0, 8);
     el.innerHTML = list.map(function (c) {
-      return "<button class='side-chat" + (chat && c.id === chat.id ? " active" : "") + "' data-id='" + c.id + "'>" +
+      return "<button class='side-chat" + (chat && c.id === chat.id ? " active" : "") + "' data-id='" + esc(c.id) + "'>" +
         (c.pinned ? "[pinned] " : "") + esc(c.title) + "</button>";
     }).join("") || "<p class='muted small'>No chats yet.</p>";
     el.querySelectorAll(".side-chat").forEach(function (b) {

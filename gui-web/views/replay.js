@@ -2,6 +2,7 @@ window.NOMO_VIEWS = window.NOMO_VIEWS || {};
 window.NOMO_VIEWS.replay = function (root) {
   root.innerHTML = "";
   var F = window.NOMO_FIXTURES;
+  var esc = window.NOMO_HTML.esc;
   var max = F.ledgerEntries.length;
   var wrap = document.createElement("div");
   wrap.className = "section";
@@ -26,15 +27,15 @@ window.NOMO_VIEWS.replay = function (root) {
     planned = slice.length;
     var nodes = slice.map(function (e) {
       var ok = e.cls === "R0" || e.cls === "R1" || e.cls === "R2";
-      return "<i class='node" + (ok ? " on" : "") + "' title='entry " + e.seq + " " + e.cls + "'></i>";
+      return "<i class='node" + (ok ? " on" : "") + "' title='entry " + esc(e.seq) + " " + esc(e.cls) + "'></i>";
     }).join("");
     var html = "<div class='timeline running'><div class='track'>" + nodes + "</div>" +
       "<div class='timeline-labels'><span>" + from + "</span><span>" + to + "</span><span>now</span></div></div>" +
       "<table class='table'><tr><th>Seq</th><th>Step</th></tr>" + slice.map(function (e) {
-      var step = e.cls === "R0" || e.cls === "R1" ? "Apply inverse of " + e.tool + " entry " + e.seq :
-        e.cls === "R2" ? "Apply compensation of " + e.tool + " entry " + e.seq :
-        "Blocked, " + e.tool + " entry " + e.seq + " is irreversible";
-      return "<tr><td class='mono'>" + e.seq + "</td><td>" + step + "</td></tr>";
+      var step = e.cls === "R0" || e.cls === "R1" ? "Apply inverse of " + esc(e.tool) + " entry " + esc(e.seq) :
+        e.cls === "R2" ? "Apply compensation of " + esc(e.tool) + " entry " + esc(e.seq) :
+        "Blocked, " + esc(e.tool) + " entry " + esc(e.seq) + " is irreversible";
+      return "<tr><td class='mono'>" + esc(e.seq) + "</td><td>" + step + "</td></tr>";
     }).join("") + "</table>" +
     "<div class='toolbar'><label><input type='checkbox' id='rp-confirm'> I reviewed the plan</label>" +
     "<button class='btn-ghost btn-small' id='rp-commit'>Commit replay</button></div>";

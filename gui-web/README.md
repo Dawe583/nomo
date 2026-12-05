@@ -52,7 +52,7 @@ gui-web/
   app.js           hash router, sidebar, palette, shortcuts, status line,
                    theme init, boot sequence, service worker
   manifest.json  PWA shell (installable, standalone, dark chrome)
-  sw.js            offline cache for the app shell, network first rest
+  sw.js            network-first offline cache for explicit app shell files
   js/api.js        real OpenAI compatible client (streaming, models, test)
   views/           one file per view, registered on window.NOMO_VIEWS
     chat.js        agent session: streaming, tool cards, plan mode,

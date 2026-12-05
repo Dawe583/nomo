@@ -99,7 +99,7 @@ window.NOMO_FIXTURES = {
     { id: "dev-00", alg: "ed25519", state: "retired", note: "Old entries still verify against retired keys." }
   ],
   providers: [
-    { id: "openrouter", name: "OpenRouter", kind: "gateway, primary", base: "https://openrouter.ai/api/v1", key: "own key set, ends 4f2a", status: "connected", latency: "320ms", note: "BYOK tried before shared endpoints. One key, many models." },
+    { id: "openrouter", name: "OpenRouter", kind: "gateway, primary", base: "https://openrouter.ai/api/v1", key: "set, value not retained", status: "connected", latency: "320ms", note: "BYOK tried before shared endpoints. One key, many models." },
     { id: "ollama", name: "Ollama local", kind: "local", base: "http://localhost:11434/v1", key: "none needed", status: "connected", latency: "45ms", note: "Zero retention by construction, stays on this machine." },
     { id: "openai", name: "OpenAI direct", kind: "direct, fallback", base: "https://api.openai.com/v1", key: "missing", status: "standby", latency: "n/a", note: "Used only when the gateway has no route." },
     { id: "anthropic", name: "Anthropic direct", kind: "direct", base: "https://api.anthropic.com", key: "missing", status: "off", latency: "n/a", note: "Turn on to add a second direct fallback." }
