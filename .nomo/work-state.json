@@ -9220,6 +9220,25 @@
     "Four ungated-verification holes closed in one sweep, each with command-level evidence before wiring: (1) rust frontend parity battery gated as rust-tui-battery - 31/31 green in the real gate run of 2026-12-05 00:44; battery repairs: cargo build prologue (cargo test proven not to link the binary), per-run mktemp state (concurrent verdict contamination), wait-reap noise. (2) typecheck orchestration gated - node --test strips types unvalidated, r19 proved the consequence; extraction probed at 11 project banners. (3) web-build gated - vite/token build failures previously surfaced only at deploy. (4) work-graph check gated independently of the cargo toolchain. Invariant tests added: typecheck-coverage (future ts packages cannot slip past --if-present) and shell-syntax (12 scripts parse under their shebangs). Prologue and UNRUN paths both proven end to end 2026-12-05: cargo build --offline produces target/debug/nomo-tui; cargoless PATH exits 2 with the pattern the harness matches. Scripts suite green in context: 455 tests, 0 fail. Commits 7303ee89 through a7cac22d on origin/main.",
     "Follow-through on the same sweep: the worktree-contamination class surfaced twice more - nitro's workflow scan crawled .worktrees and broke the deploy build on any machine with an active lane (fixed in 9f31a230 by pinning workflow dirs to cloud/, gated as the deploy-artifact suite), and doc-truth's markdown walker scanned 2753 stale files from nested checkouts (fixed in 281ba20c, suite stays 9/9 on the honest 1195-file scan)."
    ]
+  },
+  {
+   "id": "adversarial-hunt-wave-2026-12-05",
+   "title": "adversarial defect-hunting wave on connectors/ledger/proxy/policy/sdk/verifier: 27 defects fixed (1 partial) and independently verified, uncommitted per operator instruction",
+   "status": "done",
+   "dependsOn": [
+    "gate-holes-closure-2026-12"
+   ],
+   "evidence": [
+    "Five parallel hunters plus integrator lane; all fixes uncommitted in main tree per operator instruction. Precise counts: ledger 8 fixed, proxy 5 fixed + 1 partial (unknownLegacy release), policy 3 fixed, postgres 4 fixed, s3 3 fixed, integrator lane 4 fixed + 2 hygiene. Reported-not-fixed items documented for owners in /tmp/nomo-hunt-*.md.",
+    "Ledger (8 fixed, 5 high): bytes mutable under valid signature via duplicate keys/lossy numbers/malformed UTF-8 closed by strict lexical canonicalization; identical outputDigest provenance laundering; resource-key delimiter injection; taint capture boundary gaps; unterminated-tail append corruption; verification-key trust misclassification; unknown-digest zero-radius and quadratic edge memory closed fail-closed. Suite 165 -> 173/173, tsc clean.",
+    "Proxy (5 fixed + 1 partial): answered server requests never released session rows (unbounded production memory growth) closed via releaseServerAnswer plus maxUnansweredRequests cap; upstream-send-failure row leak; unbounded in-flight rows both directions; relay batch id validation; translation throws escaping the line pump. Reported not fixed: verbatim unmapped id pass-through, duplicate server-request ids. Suite 192/192.",
+    "Policy (3 fixed): S07 protection stood on caller-supplied unclassified flag - catch-all allow authorized unmeasured operations; negative radius matched every lte rule; redaction leak. Suite 132/120/0/12 skips.",
+    "Postgres (4 fixed): __proto__/in prototype-chain collapse dropped PK columns from inverse rows - partial restores reported as success; dead broken stateForCaptures; P7 bigint PK precision refusal fail-closed at all three identity entry points. Reported not fixed: unbounded pending map, cascade lock ordering, tenant RLS substring certification. Suite 82/82.",
+    "S3 (3 fixed): inverse never verified before-image digest before writing to bucket; absent-body drift reported invented changed digests; endpoint error text copied into durable capture details. Suite 20/20.",
+    "Integrator/shared infra (6 fixed): dead dangerous fallbackBlastRadius accepting negative radii deleted; predictable sdk tmp policy dir replaced by mkdtemp (local symlink policy-bypass race); unbounded attestation read in verifier capped at MAX_BYTES; case-sensitive startsWith(delete) mislabelling replaced by parsed statement.type; capturedEtag/versionId envelope type validation; //MUTATED debris removed from filesystem/managed.",
+    "Independent verification by integrator, not self-reports: connectors full 431/433 (2 documented skips), reverse-engine cross-layer 9/9, registry roundtrips 29/29, verifier selftest 6/6, tsc clean across connectors/sdk/proxy/policy/ledger/workbench.",
+    "Owner decisions deferred: taint provenance receipt wiring (production writers lack outputDigest/inputDigest); CLI nomo taint passes no verification key; watchLedgerFeed error channel; streaming S3 client; registry reverse-capture TOCTOU; class:unknown rule semantics; cli/recovery.ts unclassified flag pass-through."
+   ]
   }
  ]
 }
