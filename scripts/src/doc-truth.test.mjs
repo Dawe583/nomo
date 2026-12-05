@@ -384,6 +384,12 @@ function markdownFiles() {
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === "node_modules" || entry.name === ".git") continue;
+      // Nested checkouts are not this repository's documentation: each one
+      // carries a full copy of the tree at some older revision, and their
+      // stale records fail rules written for the present tree. Discovered
+      // the hard way on 2026-12-05 alongside the nitro scan contamination;
+      // today thousands of their markdown files rode every scan.
+      if (entry.name === ".worktrees") continue;
       const path = join(dir, entry.name).replace(/\\/g, "/");
       if (entry.isDirectory()) walk(path);
       else if (entry.name.endsWith(".md")) found.push(path);
