@@ -707,6 +707,17 @@ export function managedPostgresAdapter(
       )
     )
       throw new Error("Exact non-null primary key required.");
+    // Refuse what JSON cannot carry exactly: a numeric primary key that is not
+    // a safe integer has already lost precision in transit, so binding it would
+    // mutate a row the operator never named while the evidence still reads
+    // consistent. A refused mutation is honest; a wrong-row write is not.
+    if (
+      target.primaryKey.some(
+        (column) =>
+          typeof key[column] === "number" && !Number.isSafeInteger(key[column] as number),
+      )
+    )
+      throw new Error("Numeric primary key values must be safe integers.");
     if (options.tenant && Object.hasOwn(key, options.tenant.column))
       throw new Error("Tenant scope is server-bound and cannot be requested.");
     const unwritable = Object.keys(values).filter(
@@ -909,7 +920,17 @@ export function managedPostgresAdapter(
       const value = row[column];
       if (value === null || value === undefined || typeof value === "object")
         throw new Error("Captured PostgreSQL primary key is invalid.");
-      key[column] = value;
+      // Refuse what JSON cannot carry exactly: a numeric primary key that is
+      // not a safe integer has already lost precision before it reached this
+      // process, so binding it would capture and restore a row the operator
+      // never named. A refused capture is honest; a wrong-row restore is not.
+      if (typeof value === "number" && !Number.isSafeInteger(value))
+        throw new Error("Captured PostgreSQL primary key is not a safe integer.");
+      // defineProperty, not assignment: a primary key column literally named
+      // `__proto__` assigned onto a plain object silently no-ops through the
+      // inherited setter, dropping the column out of every WHERE clause and
+      // resource identity built from the key.
+      Object.defineProperty(key, column, { value, enumerable: true, writable: true, configurable: true });
     }
     return key;
   }
@@ -1127,51 +1148,6 @@ export function managedPostgresAdapter(
       operationKey: plan.operationKey,
       captures,
       tenant: plan.tenant ?? null,
-    };
-  }
-
-  async function stateForCaptures(
-    connection: ManagedConnection,
-    captures: RowCapture[],
-    planTenant: BoundTenantScope | null,
-    lock = false,
-  ): Promise<ManagedState> {
-    const first = tables.get(captures[0]!.table);
-    if (!first) throw new Error("Recovery capture table is not configured.");
-    const actualTenant = await boundTenant(connection, first);
-    if (canonicalJson(actualTenant) !== canonicalJson(planTenant))
-      throw new Error("Server-bound tenant scope changed since capture.");
-    const lookup = async (capture: RowCapture) => {
-      const target = tables.get(capture.table);
-      if (!target) throw new Error("Recovery capture table is not configured.");
-      return inspectRow(
-        connection,
-        target,
-        capture.key,
-        actualTenant,
-        lock,
-        capture.depth,
-      );
-    };
-    const locks = lock
-      ? new Map(
-          await Promise.all(
-            [...captures]
-              .sort((left, right) =>
-                left.resource.localeCompare(right.resource),
-              )
-              .map(
-                async (capture) =>
-                  [capture.resource, await lookup(capture)] as const,
-              ),
-          ),
-        )
-      : null;
-    return {
-      rows: captures
-        .map((capture) => locks?.get(capture.resource) ?? lookup(capture))
-        .map((value) => value as RowCapture),
-      tenant: actualTenant,
     };
   }
 

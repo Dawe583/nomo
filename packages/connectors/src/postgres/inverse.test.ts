@@ -3,7 +3,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 
 import type { BeforeImage, CapturedRow, QueryExecutor } from "./capture.ts";
-import { buildDriftReport, buildInverse } from "./inverse.ts";
+import { buildDriftReport, buildInverse, updateSql } from "./inverse.ts";
 import { parseStatement } from "./parse.ts";
 import { applyInverse, type ReplayExecutor } from "./replay.ts";
 
@@ -88,6 +88,18 @@ describe("inverse and replay", () => {
     const report = buildDriftReport(image, []);
     assert.equal(report.drifted, true);
     assert.match(report.report, /public.orders id=1 is missing/);
+  });
+  test("updateSql restores columns named after Object.prototype members", () => {
+    const step = buildInverse(
+      parseStatement("update public.orders set constructor = 'after' where id = 1"),
+      beforeImage("update public.orders set constructor = 'after' where id = 1", [
+        row("public.orders", { id: 1 }, { id: 1, constructor: "before", valueOf: 7 }),
+      ]),
+    )[0]!;
+    const statement = updateSql(step);
+    assert.match(statement.sql, /"constructor" = \$1/);
+    assert.match(statement.sql, /"valueOf" = \$2/);
+    assert.deepEqual(statement.params, ["before", 7, "1"]);
   });
 });
 

@@ -74,7 +74,11 @@ export async function currentRowsForImage(exec: QueryExecutor, image: BeforeImag
 }
 
 export function updateSql(step: InverseStep): { readonly sql: string; readonly params: readonly unknown[] } {
-  const columns = Object.keys(step.row).filter((column) => !(column in step.key));
+  // `hasOwn`, not `in`: a non-key column named `constructor`, `valueOf` or any
+  // other Object.prototype member would otherwise test as present in the key
+  // through the prototype chain and be silently dropped from the restore, so
+  // the inverse would leave the mutated value in place while reporting success.
+  const columns = Object.keys(step.row).filter((column) => !Object.hasOwn(step.key, column));
   const assignments = columns.map((column, index) => `${quoteIdentifier(column)} = $${index + 1}`);
   const where = Object.keys(step.key).map((column, index) => `${quoteIdentifier(column)} = $${columns.length + index + 1}`);
   return {
