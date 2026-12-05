@@ -101,6 +101,25 @@ describe("inverse and replay", () => {
     assert.match(statement.sql, /"valueOf" = \$2/);
     assert.deepEqual(statement.params, ["before", 7, "1"]);
   });
+  test("replay refuses when a swallowed write leaves restored rows diverged", async () => {
+    const image = beforeImage("update public.orders set status = 'paid' where id = 1", [row("public.orders", { id: 1 }, { id: 1, status: "draft" })]);
+    const inner = new MemoryExecutor({ "public.orders": [{ id: 1, status: "paid" }] });
+    // A rewrite rule or BEFORE trigger with RETURN NULL swallows the update
+    // without raising: every statement returns success and the row never
+    // changes. The restore must be read back and refused, never reported.
+    const swallowing: ReplayExecutor = {
+      begin: () => inner.begin(),
+      commit: () => inner.commit(),
+      rollback: () => inner.rollback(),
+      query: (sql, params) => (sql.startsWith("update") ? Promise.resolve([]) : inner.query(sql, params)),
+    };
+    const report = await applyInverse(swallowing, buildInverse(image.statement, image), image);
+    assert.equal(report.applied.length, 0);
+    assert.equal(report.refused[0]?.reason, "internal_error");
+    assert.match(report.refused[0]?.report ?? "", /did not match the capture/);
+    assert.equal(inner.rolledBack, true);
+    assert.equal(inner.committed, false);
+  });
 });
 
 function beforeImage(sql: string, rows: readonly CapturedRow[]): BeforeImage {

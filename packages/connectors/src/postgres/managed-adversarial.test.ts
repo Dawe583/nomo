@@ -399,3 +399,133 @@ for (const [name, planted] of [
     );
   });
 }
+
+test("prepare refuses past the pending operations cap instead of pinning more connections", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(
+    "CREATE TABLE account(id integer PRIMARY KEY, balance integer NOT NULL); INSERT INTO account VALUES(1,10),(2,20)",
+  );
+  const options: ManagedPostgresOptions = {
+    workspace: "test",
+    schema: "nomo_recovery",
+    maxPendingOperations: 1,
+    tables: [
+      { table: "public.account", primaryKey: ["id"], columns: ["balance"] },
+    ],
+    connect: async () => ({
+      query: async <T>(sql: string, params?: readonly unknown[]) =>
+        (await db.query<T>(sql, params ? [...params] : [])).rows,
+      close: async () => {},
+    }),
+  };
+  await installManagedPostgres(options);
+  assert.throws(
+    () => managedPostgresAdapter({ ...options, maxPendingOperations: 0 }),
+    RangeError,
+  );
+  const adapter = managedPostgresAdapter(options);
+  const input: Json = {
+    table: "public.account",
+    action: "update",
+    key: { id: 1 },
+    values: { balance: 11 },
+  };
+  const observation = await adapter.preflight(input);
+  await adapter.prepare(input, observation, "first");
+  try {
+    await assert.rejects(
+      adapter.prepare(input, observation, "second"),
+      /Too many prepared operations/,
+    );
+  } finally {
+    await adapter.release("first");
+  }
+});
+
+test("cascade capture takes row locks in one global resource-sorted order", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(
+    "CREATE TABLE parent(id integer PRIMARY KEY, label text NOT NULL); CREATE TABLE child(id integer PRIMARY KEY, parent_id integer NOT NULL REFERENCES parent(id) ON DELETE CASCADE, label text NOT NULL); CREATE TABLE grandchild(id integer PRIMARY KEY, child_id integer NOT NULL REFERENCES child(id) ON DELETE CASCADE, label text NOT NULL); INSERT INTO parent VALUES(1,'remove'); INSERT INTO child VALUES(10,1,'remove-child'); INSERT INTO grandchild VALUES(100,10,'remove-grandchild')",
+  );
+  const lockOrder: string[] = [];
+  const options: ManagedPostgresOptions = {
+    workspace: "test",
+    schema: "nomo_recovery",
+    tables: [
+      { table: "public.parent", primaryKey: ["id"], columns: ["label"] },
+      { table: "public.child", primaryKey: ["id"], columns: ["parent_id", "label"] },
+      { table: "public.grandchild", primaryKey: ["id"], columns: ["child_id", "label"] },
+    ],
+    connect: async () => ({
+      query: async <T>(sql: string, params?: readonly unknown[]) => {
+        if (
+          sql.includes("pg_advisory_xact_lock") &&
+          typeof params?.[0] === "string" &&
+          params[0].startsWith("public.")
+        )
+          lockOrder.push(params[0]);
+        return (await db.query<T>(sql, params ? [...params] : [])).rows;
+      },
+      close: async () => {},
+    }),
+  };
+  await installManagedPostgres(options);
+  const adapter = managedPostgresAdapter(options);
+  const input: Json = {
+    table: "public.parent",
+    action: "delete",
+    key: { id: 1 },
+    values: {},
+  };
+  const observation = await adapter.preflight(input);
+  assert.equal(lockOrder.length, 0);
+  const prepared = await adapter.prepare(input, observation, "ordered");
+  assert.equal(lockOrder.length, 3);
+  // Breadth-first discovery walks parent, child, grandchild — an order shaped
+  // by the data. The locks must land in the one order every concurrent capture
+  // agrees on instead: sorted by resource, which here is child before
+  // grandchild before parent, the reverse of discovery at both ends.
+  assert.deepEqual(lockOrder, [...lockOrder].sort());
+  assert.match(lockOrder[0]!, /^public\.child:/);
+  assert.match(lockOrder[2]!, /^public\.parent:/);
+  assert.ok(prepared);
+  await adapter.release("ordered");
+});
+
+test("a tenant policy binding only a superstring setting does not certify the scope", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(
+    "CREATE TABLE account(id integer PRIMARY KEY, tenant_id text NOT NULL, balance integer NOT NULL); INSERT INTO account VALUES(1,'tenant-a',10); ALTER TABLE account ENABLE ROW LEVEL SECURITY; CREATE POLICY wrong_scope ON account USING (tenant_id=current_setting('void.tenant_idx',true)) WITH CHECK (tenant_id=current_setting('void.tenant_idx',true))",
+  );
+  const options: ManagedPostgresOptions = {
+    workspace: "test",
+    schema: "nomo_recovery",
+    tenant: { column: "tenant_id", setting: "void.tenant_id" },
+    tables: [
+      { table: "public.account", primaryKey: ["id"], columns: ["balance"] },
+    ],
+    connect: async () => ({
+      query: async <T>(sql: string, params?: readonly unknown[]) =>
+        (await db.query<T>(sql, params ? [...params] : [])).rows,
+      close: async () => {},
+    }),
+  };
+  await installManagedPostgres(options);
+  await db.query("SELECT set_config('void.tenant_id','tenant-a',false)");
+  const adapter = managedPostgresAdapter(options);
+  // The policy text contains the bare substring `void.tenant_id` only because
+  // 'void.tenant_idx' contains it; nothing binds the configured setting, so
+  // certification must refuse rather than admit an unscoped policy.
+  await assert.rejects(
+    adapter.preflight({
+      table: "public.account",
+      action: "update",
+      key: { id: 1 },
+      values: { balance: 11 },
+    }),
+    /RLS policy/,
+  );
+});

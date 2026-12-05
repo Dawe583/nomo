@@ -35,6 +35,13 @@ export type ManagedPostgresOptions = {
   schema: string;
   tables: ManagedTable[];
   tenant?: ManagedTenantScope;
+  /**
+   * Cap on concurrently prepared operations. Every prepare pins one dedicated
+   * connection, one open SERIALIZABLE transaction and its advisory locks until
+   * execute or release, so an unbounded prepare stream is a connection-pool
+   * exhaustion primitive. Past the cap, prepare refuses instead of queueing.
+   */
+  maxPendingOperations?: number;
   connect(): Promise<ManagedConnection>;
 };
 
@@ -651,6 +658,9 @@ export function managedPostgresAdapter(
   );
   if (!/^[\w-]{1,100}$/.test(options.workspace))
     throw new Error("Invalid managed workspace.");
+  const maxPendingOperations = options.maxPendingOperations ?? 64;
+  if (!Number.isSafeInteger(maxPendingOperations) || maxPendingOperations < 1)
+    throw new RangeError("maxPendingOperations must be a positive safe integer");
 
   const pending = new Map<
     string,
@@ -792,13 +802,31 @@ export function managedPostgresAdapter(
     );
     const expectedSetting = options.tenant.setting.toLowerCase();
     const expectedColumn = options.tenant.column.toLowerCase();
+    const escape = (literal: string) =>
+      literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // The policies are already constrained to this exact table by the
+    // `polrelid=$1::regclass` lookup, so no unrelated table can certify here.
+    // What substring matching did certify was a policy binding a *different*
+    // object whose name merely contains the configured one: the bare setting
+    // `void.tenant` is a substring of the literal 'void.tenant_evil', and the
+    // bare column `tenant` is a substring of the identifier `tenant_id`, so a
+    // policy binding either would pass while pinning nothing. The match is
+    // tightened to the exact quoted setting literal and the whole identifier.
+    // What remains loose is expression semantics: a disjunctive policy that
+    // mentions both without enforcing equality still passes. That is accepted
+    // because certification is defense-in-depth — every adapter predicate
+    // binds `column = current_setting(setting)` itself, inserts pin the tenant
+    // column, and rows read back out of scope throw — so enforcement never
+    // depended on the policy text.
+    const settingPattern = new RegExp(`'${escape(expectedSetting)}'`);
+    const columnPattern = new RegExp(
+      `(?<![a-z0-9_])${escape(expectedColumn)}(?![a-z0-9_])`,
+    );
     if (
       !policies.some((policy) => {
         const source =
           `${policy.qual ?? ""} ${policy.withCheck ?? ""}`.toLowerCase();
-        return (
-          source.includes(expectedSetting) && source.includes(expectedColumn)
-        );
+        return settingPattern.test(source) && columnPattern.test(source);
       })
     )
       throw new Error(
@@ -1053,7 +1081,7 @@ export function managedPostgresAdapter(
           params.push(tenant.setting);
         }
         const rows = await connection.query<{ row: Json }>(
-          `SELECT to_jsonb(target) AS row FROM ${tableName(child.table)} AS target WHERE ${clauses.join(" AND ")}${lock ? " FOR UPDATE" : ""}`,
+          `SELECT to_jsonb(target) AS row FROM ${tableName(child.table)} AS target WHERE ${clauses.join(" AND ")}`,
           params,
         );
         for (const candidate of rows) {
@@ -1063,7 +1091,7 @@ export function managedPostgresAdapter(
             child,
             key,
             tenant,
-            lock,
+            false,
             parent.depth + 1,
           );
           if (capture.row === null)
@@ -1075,7 +1103,35 @@ export function managedPostgresAdapter(
         }
       }
     }
-    return captures;
+    if (!lock) return captures;
+    // Discovery cannot lock as it walks: breadth-first order is data-shaped,
+    // so two concurrent captures whose cascade trees overlap in a different
+    // order would acquire the same advisory locks in opposite order and
+    // deadlock. The serializable snapshot makes the unlocked discovery read
+    // stable, and every row — the root included — is then re-inspected and
+    // locked in one global resource-sorted order, which is the order every
+    // concurrent capture agrees on. The locked re-read is the authoritative
+    // capture; the discovery read only enumerated what exists.
+    const sorted = [...captures].sort((left, right) =>
+      left.resource.localeCompare(right.resource),
+    );
+    const locked = new Map<string, RowCapture>();
+    for (const capture of sorted) {
+      const target = tables.get(capture.table);
+      if (!target) throw new Error("Cascade table is not configured.");
+      const fresh = await inspectRow(
+        connection,
+        target,
+        capture.key,
+        tenant,
+        true,
+        capture.depth,
+      );
+      if (fresh.row === null)
+        throw new Error("Cascade row disappeared during capture.");
+      locked.set(capture.resource, fresh);
+    }
+    return captures.map((capture) => locked.get(capture.resource)!);
   }
 
   async function inspectState(
@@ -1086,7 +1142,17 @@ export function managedPostgresAdapter(
     await requireCurrentMetadata(connection);
     const target = tables.get(m.table)!;
     const tenant = await boundTenant(connection, target);
-    const root = await inspectRow(connection, target, m.key, tenant, lock);
+    // A delete locks inside captureCascade, in resource-sorted order, because
+    // locking the root ahead of every descendant would invert that order
+    // whenever a descendant sorts before its root. Single-row mutations hold
+    // at most one row lock, so their locking order cannot cycle.
+    const root = await inspectRow(
+      connection,
+      target,
+      m.key,
+      tenant,
+      lock && m.action !== "delete",
+    );
     if (tenant && m.action !== "insert" && root.row === null)
       throw new Error(
         "Target is absent or outside the server-bound tenant scope.",
@@ -1448,6 +1514,8 @@ export function managedPostgresAdapter(
     },
     async prepare(args, observation, id) {
       if (pending.has(id)) throw new Error("Operation already prepared.");
+      if (pending.size >= maxPendingOperations)
+        throw new Error("Too many prepared operations pending dispatch or release.");
       const m = mutation(args);
       const connection = await options.connect();
       try {
