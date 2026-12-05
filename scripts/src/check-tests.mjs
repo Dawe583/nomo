@@ -498,6 +498,18 @@ const scriptSuites = [
     passCountPattern: /^graph-check: duplicate ids 0 \/ dangling deps 0 \/ done without evidence 0$/gm,
     unrunReason: "no node runtime on this runner",
   },
+  // The publish workflow stages and ships the CLI package with zero test
+  // execution in between, trusting the operator's local green run. The
+  // staging script itself is deterministic and offline, so the one thing
+  // that can silently rot - the packaging step - gates here as a smoke:
+  // stage into a private temp dir and validate the shape the publish
+  // depends on.
+  {
+    name: "package-staging",
+    command: ["node", "scripts/src/check-package-staging.mjs"],
+    passes: "lines",
+    unrunReason: "no node runtime on this runner",
+  },
 ];
 
 function runScriptSuite(suite) {
