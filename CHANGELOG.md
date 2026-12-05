@@ -3,6 +3,15 @@
 All notable user-facing changes since the first repository commit.
 
 ## Unreleased
+- Replaced the default interactive `nomo tui` frontend with the Rust terminal
+  client after it reached read and mutation parity across the workspace
+  protocol, panels and approvals. The TypeScript interactive frontend is
+  deprecated and prints a notice when
+  started explicitly with `--frontend ts`; it retires after one release cycle
+  without severity-one regressions. `--once` and `--import-provider` are
+  unaffected. The installer and `nomo update` build the Rust binary with
+  `cargo build --release`; a missing or failed build degrades honestly with
+  printed guidance instead of breaking the install.
 
 - Updated the interactive NOMO workspace with eleven views, mouse and keyboard navigation, model selection, and color themes. Existing approvals, ledger, Workbench actions, and active-session model behavior remain unchanged.
 - The Control Plane exposes an inbound OpenAI-compatible subset at `GET /v1/models`
