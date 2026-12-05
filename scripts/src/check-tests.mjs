@@ -488,6 +488,17 @@ const scriptSuites = [
     passCountPattern: /^NOMO web build ready/gm,
     unrunReason: "no node or vite toolchain on this runner",
   },
+  // The serverless half of the deploy chain. Until now nitro build ran
+  // only in the release pipeline, which is how the workflow scan crawling
+  // into .worktrees/ stayed invisible for days: nothing offline exercised
+  // the artifact per commit even though the whole chain - nitro plus the
+  // static output validation - costs seconds and never touches a network.
+  {
+    name: "deploy-artifact",
+    command: ["node", "scripts/src/check-deploy-artifact.mjs"],
+    passCountPattern: /^NOMO cloud artifact verified/gm,
+    unrunReason: "no node toolchain on this runner",
+  },
   // The work-graph integrity check rode the rust battery only, so a
   // runner without a cargo toolchain (where the battery honestly reports
   // UNRUN) would validate no graph state at all. The check is a second
