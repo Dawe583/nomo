@@ -75,7 +75,7 @@ export type CollectMetricsOptions = {
   readonly ledgerPath: string;
   /** Root holding `journal/` and `vault/`; omitted counters stay out of the report. */
   readonly stateDir?: string | undefined;
-  readonly publicKey: PublicKeyLookup;
+  readonly publicKey?: PublicKeyLookup | undefined;
   readonly journalPublicKey?: PublicKeyLookup | undefined;
 };
 
@@ -174,16 +174,16 @@ export async function collectMetrics(
 
   let journalSigned = false;
   if (!directory && options.stateDir) {
-    if (options.journalPublicKey) {
-      const journal = await journalSamples(
-        options.stateDir,
-        workspace,
-        options.journalPublicKey,
-      );
-      samples.push(...journal.samples);
-      journalSigned = journal.signed;
-      sources.journal = join("journal", `${basename(options.ledgerPath, ".jsonl")}.jsonl`);
-    }
+    // The journal is measured whether or not a key resolved: hash integrity
+    // still counts, and `signed.journal` says which of the two happened.
+    const journal = await journalSamples(
+      options.stateDir,
+      workspace,
+      options.journalPublicKey,
+    );
+    samples.push(...journal.samples);
+    journalSigned = journal.signed;
+    sources.journal = join("journal", `${basename(options.ledgerPath, ".jsonl")}.jsonl`);
     const vault = await readVaultManifest(options.stateDir, workspace);
     samples.push(
       { name: "nomo_vault_present", value: vault.store === "absent" ? 0 : 1 },
@@ -208,8 +208,13 @@ export async function collectMetrics(
     sources,
     // Derived. A directory scan deliberately counts files that failed
     // verification, so claiming the whole report is authenticated would be a
-    // claim about files this report never aggregated from.
-    signed: { ledger: directory ? scan.rejected === 0 : true, journal: journalSigned },
+    // claim about files this report never aggregated from. And no key means
+    // no signature was checked anywhere: hash links alone are integrity, not
+    // authentication, so `true` is only ever reported when a key verified.
+    signed: {
+      ledger: options.publicKey !== undefined && scan.rejected === 0,
+      journal: journalSigned,
+    },
     samples,
   };
 }
@@ -217,7 +222,7 @@ export async function collectMetrics(
 async function journalSamples(
   stateDir: string,
   workspace: string,
-  journalPublicKey: PublicKeyLookup,
+  journalPublicKey: PublicKeyLookup | undefined,
 ): Promise<{ samples: MetricSample[]; signed: boolean }> {
   const path = join(stateDir, "journal", `${workspace}.jsonl`);
   const present = await lstat(path).then(
@@ -298,7 +303,7 @@ async function journalSamples(
 /** One explicitly named ledger: it verifies or the command refuses. */
 async function scanLedgerFile(
   path: string,
-  publicKey: PublicKeyLookup,
+  publicKey: PublicKeyLookup | undefined,
 ): Promise<LedgerScan> {
   const entries = await readLedgerEntries(path);
   const chain = await verifyChain(entries, { publicKey });
@@ -321,7 +326,7 @@ async function scanLedgerFile(
  */
 async function scanLedgerDirectory(
   path: string,
-  publicKey: PublicKeyLookup,
+  publicKey: PublicKeyLookup | undefined,
 ): Promise<LedgerScan> {
   const names = (await readdir(path))
     .filter((name) => name.endsWith(".jsonl"))

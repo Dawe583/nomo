@@ -450,3 +450,84 @@ test('metrics refuse a named ledger that does not verify', async t => {
     /ledger chain invalid/,
   );
 });
+
+test('metrics reject a chain re-signed under a replaced key file when the victim key is pinned', async t => {
+  // Threat model 2.4: an attacker rewrites the ledger wholesale, re-signs it
+  // with their own key and replaces the signing key file. Metrics used to
+  // verify with whatever key file was present and never consulted the pin,
+  // so the forged chain was counted as verified. The pin is the whole point:
+  // it must answer here.
+  const f = await fixture(t);
+  const victimSpki = Buffer.from(
+    (await f.signer.publicKey(await f.signer.currentKeyId()))!,
+  ).toString('base64');
+  const scan = join(f.root, 'scan');
+  await mkdir(scan, { mode: 0o700 });
+  const attackerKeys = join(f.root, 'attacker-keys');
+  const attacker = await devKeyProvider({ dir: attackerKeys, env: {} });
+  const forgedDir = join(f.root, 'forged');
+  const forged = jsonlStore(attacker, { dir: forgedDir });
+  await forged.append({
+    workspace: WORKSPACE,
+    at: '2026-09-25T10:00:00.000Z',
+    tool: 'fixture.echo',
+    klass: 'r0',
+    decision: 'allow',
+    argsDigest: 'c'.repeat(64),
+  });
+  await copyFile(join(forgedDir, `${WORKSPACE}.jsonl`), join(scan, `${WORKSPACE}.jsonl`));
+  const counts = await counters(['--ledger', scan], {
+    ...f,
+    env: { NOMO_VERIFY_KEY: victimSpki, HOME: f.root },
+  });
+  assert.equal(counts.get('nomo_ledger_files_verified_total'), 0);
+  assert.equal(counts.get('nomo_ledger_files_rejected_total'), 1);
+});
+
+test('metrics never create signing key material on a read-only measurement', async t => {
+  // A measurement that mints the private key it then verifies with is not a
+  // measurement. No key path may appear because metrics ran.
+  const root = await mkdtemp(join(tmpdir(), 'nomo-r14-metrics-no-mint-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ledgerDir = join(root, 'ledger');
+  await mkdir(ledgerDir, { recursive: true, mode: 0o700 });
+  const out: string[] = [];
+  const code = await runOperation(
+    'metrics',
+    ['--ledger', ledgerDir, '--format', 'json'],
+    { HOME: root },
+    (text) => out.push(text),
+    () => {},
+  );
+  assert.equal(code, 0);
+  const report = JSON.parse(out.join('\n')) as MetricsReport;
+  assert.equal(report.signed.ledger, false);
+  const { readdir } = await import('node:fs/promises');
+  const tree = async (dir: string): Promise<string[]> => {
+    const names: string[] = [];
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      names.push(entry.name);
+      if (entry.isDirectory()) names.push(...await tree(join(dir, entry.name)));
+    }
+    return names;
+  };
+  assert.ok(!(await tree(root)).some((name) => name === 'dev-ed25519.pkcs8'), 'metrics minted a signing key');
+});
+
+test('export does not create signing key material either', async t => {
+  const f = await fixture(t);
+  const home = join(f.root, 'export-home');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const out: string[] = [];
+  // A pinned key verifies; the export must not mint the fallback signing key
+  // it no longer needs.
+  const victimSpki = Buffer.from(
+    (await f.signer.publicKey(await f.signer.currentKeyId()))!,
+  ).toString('base64');
+  assert.equal(
+    await runOperation('export', ['--ledger', f.ledgerPath], { HOME: home, NOMO_VERIFY_KEY: victimSpki }, (text) => out.push(text)),
+    0,
+  );
+  const { existsSync } = await import('node:fs');
+  assert.equal(existsSync(join(home, '.nomo', 'keys', 'dev-ed25519.pkcs8')), false);
+});

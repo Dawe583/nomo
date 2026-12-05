@@ -16,6 +16,11 @@ import { canonicalJson } from "../../ledger/src/canonical.ts";
 import { sanitizeWorkspace } from "../../ledger/src/hardening.ts";
 import type { KeyProvider } from "../../ledger/src/index.ts";
 import { dataDir } from "../../ledger/src/paths.ts";
+import {
+  pinnedKey,
+  publicKeyFromSpkiBase64,
+  resolveVerificationKey,
+} from "../../ledger/src/verify-key.ts";
 
 export type SnapshotReference = {
   readonly namespace: string;
@@ -151,13 +156,21 @@ export async function runReplayCommand(
       return 0;
     }
     const parsed = await parseReplayArgs(argv, env);
-    const trustedKey = options.publicKey ?? (parsed.key || env.NOMO_VERIFY_KEY ? new Uint8Array(Buffer.from(parsed.key ?? env.NOMO_VERIFY_KEY!, "base64")) : undefined);
+    // The key is resolved exactly as the other verifier surfaces resolve it:
+    // `--key` wins and is validated as a base64 SPKI public key rather than
+    // decoded blind (Node's base64 decoder silently drops invalid characters,
+    // so a mistyped key used to become different bytes without a word), and
+    // without it the environment and the pinned trust file answer, which is
+    // the pin `nomo init --pin-verify-key` provisions.
+    const trustedKey = options.publicKey ?? (parsed.key !== undefined
+      ? pinnedKey(publicKeyFromSpkiBase64(parsed.key, "--key")).publicKey
+      : (await resolveVerificationKey({ env }))?.publicKey);
     const page = await (options.readFeed ?? readLedgerFeed)(parsed.ledger, { publicKey: trustedKey });
     const record = findRecord(page, parsed.seq);
     const manifest = await (options.readManifest ?? readSnapshotManifest)(parsed.snapshotDir);
     const snapshot = findSnapshot(manifest, record);
     if (!parsed.dryRun) {
-      if (!page.signed) throw new Error("Replay apply requires authenticated ledger signatures. Supply --key or NOMO_VERIFY_KEY; legacy history remains available with --dry-run.");
+      if (!page.signed) throw new Error("Replay apply requires authenticated ledger signatures. Pin one with `nomo init --pin-verify-key`, or supply --key or NOMO_VERIFY_KEY; legacy history remains available with --dry-run.");
       if (record.decision !== "execute:completed") throw new Error("Replay apply requires signed execution completion, not an authorization decision.");
       if (record.captureDigest !== snapshot.reference.digest) throw new Error("Snapshot manifest is not bound to the signed captureDigest. Refusing replay apply.");
     }

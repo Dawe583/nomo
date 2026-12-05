@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { appendAnchor } from '../../ledger/src/anchor.ts';
 import { attestLedger, parseAttestationDocument, storeAttestation } from '../../ledger/src/attest.ts';
-import { devKeyProvider, retainedKeyProvider } from '../../ledger/src/sign.ts';
+import { devKeyDir, devKeyProvider, retainedKeyProvider } from '../../ledger/src/sign.ts';
 import { resolveVerificationKey, verificationKeyFromBase64, verificationKeyLine } from '../../ledger/src/verify-key.ts';
 import { readLedgerEntries, verifyChain } from '../../ledger/src/verify.ts';
 import { listPacks, loadPack } from '../../policy/src/packs.ts';
@@ -89,17 +89,22 @@ export async function runOperation(command: string, argv: readonly string[], env
       return 1;
     }
     const state = flags.get('--state');
-    const signer = await devKeyProvider({ env });
-    // A state directory without retained key material still yields metrics; the
-    // report then says the journal was read without checking its signatures.
-    const journal = state
-      ? await retainedKeyProvider({ dir: join(state, 'keys') }).catch(() => null)
-      : null;
+    // Verification resolves the same way every verifier surface resolves it.
+    // What this command must never do is what it used to do: open the signing
+    // key itself, minting one when absent, and verify with it. A chain and the
+    // key file are one trust domain, so an attacker who rewrote the ledger and
+    // replaced the key file was counted as verified even when the operator had
+    // pinned the real key out of band, and a read-only measurement created
+    // private key material as a side effect.
+    const verification = await resolveVerificationKey({
+      env,
+      keyDir: devKeyDir(env.HOME ?? homedir()),
+    });
     const report = await collectMetrics({
       ledgerPath: resolution.path,
       stateDir: state,
-      publicKey: (id) => signer.publicKey(id),
-      journalPublicKey: journal ? (id) => journal.publicKey(id) : undefined,
+      publicKey: verification?.publicKey,
+      journalPublicKey: verification?.publicKey,
     });
     output(format === 'json' ? renderMetricsJson(report) : renderMetricsText(report));
     return 0;
@@ -149,16 +154,31 @@ export async function runOperation(command: string, argv: readonly string[], env
     return 0;
   }
   const { ledger, workspace } = await ledgerPath(flags, env);
-  const signer = await devKeyProvider({ env });
   // The recorder signs; a pinned public key verifies when there is one, and
   // the recorder's own key is the reported fallback rather than a silent one.
-  const verification = await resolveVerificationKey({ env, allowDegraded: true, signingKey: async () => signer });
+  // The fallback reads key material that already exists and never mints any:
+  // export and attest read the chain, and a key created here would verify
+  // nothing the existing key did not sign, so creating one was pure side
+  // effect on what are read paths.
+  const verification = await resolveVerificationKey({
+    env,
+    allowDegraded: true,
+    signingKey: async () =>
+      retainedKeyProvider({ env }).catch((retainedError: unknown) => {
+        if ((retainedError as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw retainedError;
+      }),
+  });
   if (!verification) throw new Error('No verification key is available; pin one with `nomo init --pin-verify-key`.');
   const entries = await readLedgerEntries(ledger);
   const result = await verifyChain(entries, { publicKey: verification.publicKey });
   if (!result.ok) throw new Error('Ledger verification failed; export and attestation refused.');
   if (command === 'attest') {
     if (positional.length > 0) throw new Error('usage: nomo attest [--ledger <file> | --workspace <name>] [--anchor <file>]');
+    // Attest is the one branch that signs, so it is the one branch that opens
+    // the signing key. Creating key material here is the first-run recorder
+    // behavior, not a side effect of a read.
+    const signer = await devKeyProvider({ env });
     const doc = await attestLedger(dirname(ledger), workspace, signer);
     const retained = await storeAttestation(dirname(ledger), doc);
     output(JSON.stringify(doc, null, 2));

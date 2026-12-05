@@ -1,6 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -397,10 +397,16 @@ describe("persisted connector replay", () => {
     t.after(() => rm(fixture.root, { recursive: true, force: true }));
     const statements: string[] = [];
     const events: string[] = [];
+    // The inverse apply verifies the restore by re-reading the rows inside the
+    // transaction before it commits, so the mock has to model the mutation it
+    // acknowledges: the row starts at the after value, the inverse update
+    // rewrites it, and the post-restore read observes the before value.
+    let row = { id: 42, status: "private-after-value" };
     const query: QueryExecutor["query"] = async <T>(sql: string, params?: readonly unknown[]): Promise<T[]> => {
       statements.push(sql);
-      if (sql.startsWith("select")) return [{ id: 42, status: "private-after-value" }] as T[];
+      if (sql.startsWith("select")) return [{ ...row }] as T[];
       assert.deepEqual(params, ["private-before-value", "42"]);
+      row = { ...row, status: "private-before-value" };
       return [];
     };
     const exec: ReplayExecutor = {
@@ -416,8 +422,10 @@ describe("persisted connector replay", () => {
     }, { exec, signer: fixture.signer });
     assert.equal(code, 0, err.join("\n"));
     assert.deepEqual(events, ["begin", "commit"]);
-    assert.equal(statements.length, 2);
-    assert.match(statements[1]!, /^update "public"."accounts"/);
+    assert.equal(statements.length, 3);
+    assert.match(statements[0]!, /^select \* from "public"\."accounts"/);
+    assert.match(statements[1]!, /^update "public"\."accounts"/);
+    assert.match(statements[2]!, /^select \* from "public"\."accounts"/);
     assert.match(out.join("\n"), /applied: update-0-public.accounts/);
   });
 
@@ -529,4 +537,58 @@ test('substituting another valid snapshot in manifest cannot redirect signed rep
   await writeFile(join(directory,'manifest.jsonl'),JSON.stringify({digest:argsDigest,tool:'postgres.row.update',reference:other.reference})+'\n');
   const errors:string[]=[];const code=await runReplayCommand(fixture.argv,{stdout:()=>{},stderr:line=>errors.push(line),env:{}},{exec:{query:async()=>{throw new Error('must not execute')}}});
   assert.equal(code,1);assert.match(errors.join('\n'),/captureDigest/);
+});
+
+test('replay rejects a malformed --key instead of silently decoding it', async () => {
+  // Node's base64 decoder drops invalid characters without a word, so an
+  // unvalidated decode turns a mistyped key into different bytes. The key
+  // must be validated as a base64 SPKI public key before anything is read.
+  const errors: string[] = [];
+  let feedRead = false;
+  const code = await runReplayCommand(
+    ['--ledger', 'unused', '--snapshot-dir', 'unused', '--seq', '7', '--key', '!!!not-a-key!!!'],
+    { stdout: () => {}, stderr: (line) => errors.push(line), env: {} },
+    { readFeed: async () => { feedRead = true; return page; } },
+  );
+  assert.equal(code, 1);
+  assert.equal(feedRead, false);
+  assert.match(errors.join('\n'), /valid base64 SPKI/);
+});
+
+test('replay resolves the pinned trust file when neither --key nor NOMO_VERIFY_KEY is set', async t => {
+  // `nomo init --pin-verify-key` is the documented provisioning flow. Before
+  // the resolution was wired, replay consulted only --key and NOMO_VERIFY_KEY,
+  // so an operator who pinned exactly as documented could never apply.
+  const root = await mkdtemp(join(tmpdir(), 'nomo-replay-trust-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signer = await devKeyProvider({ dir: join(root, 'keys'), env: {} });
+  const spki = await signer.publicKey(await signer.currentKeyId());
+  assert.ok(spki);
+  const trustDir = join(root, '.nomo', 'trust');
+  await mkdir(trustDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(trustDir, 'verify-ed25519.spki'), Buffer.from(spki).toString('base64') + '\n', { mode: 0o400 });
+  const seen: unknown[] = [];
+  let code = await runReplayCommand(
+    ['--ledger', 'unused', '--snapshot-dir', 'unused', '--seq', '7', '--dry-run'],
+    { stdout: () => {}, stderr: () => {}, env: { HOME: root } },
+    {
+      readFeed: async (_path, options) => { seen.push(options?.publicKey); return page; },
+      readManifest: async () => [{ digest: argsDigest, reference, tool: 'postgres.row.update' }],
+      connectors: { postgres: fakeConnector({}) },
+    },
+  );
+  assert.equal(code, 0);
+  assert.ok(seen[0] !== undefined, 'trust-file key was not resolved');
+  // Without the trust file there is no key, and the read must say so.
+  seen.length = 0;
+  code = await runReplayCommand(
+    ['--ledger', 'unused', '--snapshot-dir', 'unused', '--seq', '7', '--dry-run'],
+    { stdout: () => {}, stderr: () => {}, env: { HOME: join(root, 'empty-home') } },
+    {
+      readFeed: async (_path, options) => { seen.push(options?.publicKey); return page; },
+      readManifest: async () => [{ digest: argsDigest, reference, tool: 'postgres.row.update' }],
+      connectors: { postgres: fakeConnector({}) },
+    },
+  );
+  assert.equal(seen[0], undefined);
 });
