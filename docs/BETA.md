@@ -24,7 +24,7 @@ Current capability summary (14 September 2026):
 | Cross-system time rewind | Planned | Illustrations are not a shipped universal recovery feature |
 
 See [recovery coverage](RECOVERY-COVERAGE.md) for exact adapter requirements.
-The [public demo](https://void-tui.vercel.app/) operates only on isolated demo
+The [public demo](https://nomo-vercel-services.vercel.app/) operates only on isolated demo
 documents, with no access to the visitor's computer or connected accounts.
 
 ## Installing and updating on a machine
