@@ -138,6 +138,12 @@ class PendingCall:
 
     def _settle(self, value: Any, error: BaseException | None) -> None:
         with self._lock:
+            if self._done.is_set():
+                # close() fails a pending call with "outcome unknown". If the
+                # worker finishes anyway afterwards, overwriting that verdict
+                # would let two reads of one settled handle disagree. The
+                # first settle wins.
+                return
             self._value = value
             self._error = error
         self._done.set()
@@ -404,6 +410,7 @@ class NomoTransportClient:
                 name=f"nomo-transport-{hold_id}",
                 daemon=True,
             )
+            self._workers = [thread for thread in self._workers if thread.is_alive()]
             self._workers.append(worker)
         worker.start()
         return call
@@ -478,9 +485,11 @@ class NomoTransportClient:
             raise NomoTransportError(
                 f"authentication environment variable {self._token_env} is unset or empty"
             )
-        if any(character in token for character in "\r\n\x00"):
-            # A header injection here would let the environment, not the
-            # operator, choose what the proxy sees.
+        if any(ord(character) < 0x21 or ord(character) > 0x7E for character in token):
+            # Control characters are a header injection the environment, not
+            # the operator, chooses; anything outside visible ASCII either
+            # crashes the latin-1 header encoding with a foreign exception or
+            # goes on the wire as bytes nobody agreed on.
             raise NomoTransportError(
                 f"token in {self._token_env} contains a character that cannot be sent "
                 "in a header"
@@ -566,14 +575,22 @@ class NomoTransportClient:
                     f"proxy answered {status} with a redirect; this client does not "
                     "follow one"
                 )
-            if not expect_body:
-                response.read(0)
-                return status, headers, b""
+            # Error statuses are refused whether or not a body is expected. A
+            # notification is not a free pass: a refusal of the initialized
+            # notification means the handshake never really happened, and
+            # silently accepting it would let the caller believe it did.
             if status in (401, 403):
                 raise NomoTransportError(
                     f"proxy refused the request with {status}; check the token named by "
                     f"{self._token_env or 'this client'}"
                 )
+            if not expect_body:
+                if not 200 <= status < 300:
+                    raise NomoTransportError(
+                        f"proxy answered HTTP {status} to a notification"
+                    )
+                response.read(0)
+                return status, headers, b""
             if status != 200:
                 raise NomoTransportError(f"proxy answered HTTP {status}")
             return status, headers, self._read_bounded(response, headers)
@@ -625,8 +642,19 @@ class NomoTransportClient:
 
     def _remember_session(self, headers: dict[str, str]) -> None:
         session = headers.get(_SESSION_HEADER)
-        if session:
-            self._session_id = session
+        if not session:
+            return
+        # This value goes back out as a header on every later request. An
+        # unbounded or control-carrying id is a peer asking this client to
+        # put bytes on the wire that nobody agreed on, or to die inside the
+        # header encoder with a foreign exception.
+        if len(session) > 1024 or any(
+            ord(character) < 0x20 or ord(character) > 0x7E for character in session
+        ):
+            raise NomoTransportError(
+                "proxy sent a session id that is not printable bounded ASCII"
+            )
+        self._session_id = session
 
     def _single_response(
         self, payload: bytes, headers: dict[str, str], expected_id: int
@@ -643,7 +671,10 @@ class NomoTransportClient:
             raise NomoTransportError("proxy returned an empty body for a request")
         try:
             message = json.loads(payload)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        except (UnicodeDecodeError, ValueError) as error:
+            # ValueError beyond JSONDecodeError: the integer digit ceiling
+            # Python puts on int() is a ValueError that is not a decode error,
+            # and a hostile body can reach it.
             raise NomoTransportError(f"proxy returned malformed JSON: {error}") from error
         if isinstance(message, list):
             raise NomoTransportError("proxy returned a batch; this client sends one request")
@@ -661,7 +692,15 @@ class NomoTransportClient:
         that answers a *different* id is a scope mismatch and refuses the whole
         response, rather than being skipped in favour of a later matching one.
         """
-        text = payload.decode("utf-8", "replace")
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeDecodeError as error:
+            # "replace" here would rewrite the bytes the server signed off on
+            # and then act on the rewrite. Corrupt input is a refusal, not a
+            # best-effort parse.
+            raise NomoTransportError(
+                f"proxy sent an event stream that is not valid UTF-8: {error}"
+            ) from error
         frames: list[dict[str, Any]] = []
         for block in text.replace("\r\n", "\n").split("\n\n"):
             data = [
@@ -676,7 +715,7 @@ class NomoTransportClient:
                 continue
             try:
                 message = json.loads(joined)
-            except json.JSONDecodeError as error:
+            except ValueError as error:
                 raise NomoTransportError(
                     f"proxy sent a malformed event frame: {error}"
                 ) from error
