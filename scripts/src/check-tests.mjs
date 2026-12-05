@@ -448,6 +448,23 @@ const scriptSuites = [
     passRegex: /BATTERY PASS: (\d+) drivers and gates green/,
     unrunReason: "no cargo toolchain on this runner",
   },
+  // The typecheck suite closes the hole the r19 integration proved
+  // empirically: `node --test` strips types without validating them, so a
+  // broken type import passes every test suite in this file while the
+  // compiler refuses it. Until now the typecheck lived only in `pnpm
+  // check`, a command nothing in the documented gate path invokes, and
+  // the wave runbook carried the tsc invocations as manual steps. The
+  // suite runs the root typecheck orchestration verbatim, so a newly
+  // added package is covered the day its manifest gains the script. The
+  // pass count is informational: the banner lines pnpm prints per
+  // project, because tsc itself is silent on success and the exit code
+  // is the real verdict.
+  {
+    name: "typecheck",
+    command: ["pnpm", "run", "typecheck"],
+    passCountPattern: /^> @[\w/-]+@[\w.]+ typecheck \//gm,
+    unrunReason: "no pnpm or TypeScript toolchain on this runner",
+  },
 ];
 
 function runScriptSuite(suite) {
@@ -499,9 +516,11 @@ function runScriptSuite(suite) {
       ? Number.parseInt(suitePass[1], 10)
       : suite.passes === "lines"
         ? (output.match(/^PASS:/gm) ?? []).length
-        : generated
-          ? Number.parseInt(generated[1], 10)
-          : -1;
+        : suite.passCountPattern
+          ? (output.match(suite.passCountPattern) ?? []).length
+          : generated
+            ? Number.parseInt(generated[1], 10)
+            : -1;
   return {
     name: suite.name,
     runner: "script",
