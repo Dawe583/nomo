@@ -508,7 +508,7 @@ for (const name of ["runs", "usage", "overview"])
     const all = await sessions(req.owner);
     const metricEvents = (
       await database().query(
-        "SELECT session_id,jsonb_agg(event ORDER BY seq) AS events FROM void_cloud_events WHERE owner=$1 AND (event->>'kind'='usage' OR event->>'type' IN ('tool.started','run.status','run.error') OR event->>'kind'='user') GROUP BY session_id",
+        "SELECT session_id,jsonb_agg(event ORDER BY seq) AS events FROM public.void_cloud_events WHERE owner=$1 AND (event->>'kind'='usage' OR event->>'type' IN ('tool.started','run.status','run.error') OR event->>'kind'='user') GROUP BY session_id",
         [req.owner],
       )
     ).rows;
@@ -1223,7 +1223,7 @@ app.post("/api/runs/:id/stop", stopSession);
 app.get("/api/approvals", async (req, res) => {
   const rows = (
     await database().query(
-      "SELECT document FROM void_cloud_state WHERE owner=$1 AND key LIKE 'hold:%'",
+      "SELECT document FROM public.void_cloud_state WHERE owner=$1 AND key LIKE 'hold:%'",
       [req.owner],
     )
   ).rows.map((r) => ({

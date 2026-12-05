@@ -140,14 +140,15 @@ function memory() {
       write: async (owner, key, value) => {
         rows.set(`${owner}|${key}`, structuredClone(value));
       },
-      transaction: async (owner, _key, run) => {
-        const previous = locks.get(owner) ?? Promise.resolve();
+      transaction: async (owner, key, run) => {
+        const lockKey = `${owner}|${key}`;
+        const previous = locks.get(lockKey) ?? Promise.resolve();
         let release;
         const held = new Promise((resolve) => {
           release = resolve;
         });
         locks.set(
-          owner,
+          lockKey,
           previous.then(() => held),
         );
         await previous;
@@ -170,9 +171,28 @@ function memory() {
 async function fixture(t, { env = ENV, owner = "account-one", configured = true } = {}) {
   const store = memory();
   const verified = [];
+  const polarCalls = [];
+  const customerOwners = new Map([
+    [CUSTOMER, owner],
+    ["customer_2222", owner],
+  ]);
+  const fetchImpl = async (url, init) => {
+    polarCalls.push({ url: String(url), init });
+    const match = String(url).match(/^https:\/\/sandbox-api\.polar\.sh\/v1\/customers\/([^/?]+)$/);
+    if (!match) return Response.json({}, { status: 500 });
+    const id = decodeURIComponent(match[1]);
+    const externalId = customerOwners.get(id);
+    if (!externalId) return Response.json({}, { status: 404 });
+    return Response.json({
+      id,
+      external_id: externalId,
+      organization_id: env.NOMO_POLAR_ORGANIZATION_ID,
+    });
+  };
   const service = configured
     ? billingFromEnv(env, {
         ...store.dep,
+        fetchImpl,
         loadWebhooks: async () => ({
           ...webhooks,
           validateEvent: (...args) => {
@@ -224,7 +244,7 @@ async function fixture(t, { env = ENV, owner = "account-one", configured = true 
     const text = await response.text();
     return { status: response.status, body: JSON.parse(text) };
   };
-  return { ...store, app, service, verified, deliver, get, post, url, as: (who) => (caller.owner = who) };
+  return { ...store, app, service, verified, customerOwners, polarCalls, deliver, get, post, url, as: (who) => (caller.owner = who) };
 }
 
 test("a signature over the exact bytes Polar sent is accepted and applied", async (t) => {
@@ -246,7 +266,7 @@ test("a signature over the exact bytes Polar sent is accepted and applied", asyn
     configured: true,
     subscribed: true,
     status: "active",
-    currentPeriodEnd: "2026-11-01T00:00:00Z",
+    currentPeriodEnd: "2026-11-01T00:00:00.000Z",
     cancelAtPeriodEnd: false,
     product: PRODUCT,
   });
@@ -466,10 +486,10 @@ test("the same webhook id applies once, even delivered twice at once", async (t)
   // transaction. These two calls both enter before either writes, which is the
   // case the advisory lock exists for. Which one wins is not decided, so the
   // assertion is that the survivor is the one that reported applying.
-  const race = (id, status) => ({
-    type: "subscription.active",
-    data: { ...JSON.parse(subscription({ id, status })).data },
-  });
+  const race = (id, status) => {
+    const parsed = JSON.parse(subscription({ id, status }));
+    return { type: parsed.type, timestamp: parsed.timestamp, data: parsed.data };
+  };
   const [one, two] = await Promise.all([
     f.service.applySubscription(race("sub_a", "trialing"), "msg_race"),
     f.service.applySubscription(race("sub_b", "past_due"), "msg_race"),
@@ -501,6 +521,55 @@ test("the same webhook id applies once, even delivered twice at once", async (t)
     ["msg_same", "msg_race"],
     "each event id is remembered once",
   );
+});
+
+test("an older subscription state cannot overwrite a newer cancellation", async (t) => {
+  const f = await fixture(t);
+  await f.service.linkCustomer("account-one", CUSTOMER);
+  const cancelled = subscription({
+    status: "canceled",
+    modified_at: "2026-10-03T12:00:00Z",
+  });
+  const first = await f.deliver(cancelled, signed(cancelled, { id: "msg_newer" }));
+  assert.equal(first.body.applied, true);
+  assert.equal((await f.get("/api/billing")).body.subscribed, false);
+
+  const older = subscription({
+    status: "active",
+    modified_at: "2026-10-02T12:00:00Z",
+  });
+  const replayed = await f.deliver(older, signed(older, { id: "msg_older" }));
+
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(replayed.body, {
+    ok: true,
+    applied: false,
+    ignored: "stale_event",
+  });
+  const read = await f.get("/api/billing");
+  assert.equal(read.body.status, "canceled", "the older replay must not reopen access");
+  assert.equal(read.body.subscribed, false);
+  assert.deepEqual(
+    f.rows.get(f.at("account-one", "billing:webhooks")).ids,
+    ["msg_newer", "msg_older"],
+    "the stale delivery is still idempotently remembered",
+  );
+});
+
+test("a signed payload with unbounded field text is not made durable", async (t) => {
+  const f = await fixture(t);
+  await f.service.linkCustomer("account-one", CUSTOMER);
+  const malformed = subscription({ status: "active; drop table void_cloud_state" });
+
+  const delivered = await f.deliver(malformed, signed(malformed, { id: "msg_shape" }));
+
+  assert.equal(delivered.status, 200);
+  assert.deepEqual(delivered.body, {
+    ok: true,
+    applied: false,
+    ignored: "payload_not_applicable",
+  });
+  assert.equal(f.has("account-one", "billing:subscription"), false);
 });
 
 test("a delivery carries no owner: the request cannot choose one", async (t) => {
@@ -686,6 +755,19 @@ test("two accounts cannot claim the same Polar customer", async (t) => {
   const f = await fixture(t);
   await f.service.linkCustomer("account-one", CUSTOMER);
 
+  const unproven = await f.service.linkCustomer("account-two", CUSTOMER).then(
+    () => null,
+    (error) => error,
+  );
+  assert.ok(unproven, "a customer Polar does not bind to the caller is refused");
+  assert.equal(unproven.status, 403);
+  assert.equal(f.has("account-two", "billing:customer"), false);
+  assert.equal(f.rows.get(f.at(OPERATOR_OWNER, `billing:index:${CUSTOMER}`)).owner, "account-one");
+
+  // If the provider-side ownership is moved afterwards, the local uniqueness
+  // rule is still the backstop: the new owner may not seize a customer whose
+  // index entry has not been released.
+  f.customerOwners.set(CUSTOMER, "account-two");
   const steal = await f.service.linkCustomer("account-two", CUSTOMER).then(
     () => null,
     (error) => error,
@@ -701,6 +783,7 @@ test("two accounts cannot claim the same Polar customer", async (t) => {
 
   // An owner claiming the same customer again is not a conflict: it is the
   // same binding, and refusing it would make a retry look like an attack.
+  f.customerOwners.set(CUSTOMER, "account-one");
   f.as("account-one");
   const again = await f.post("/api/billing/customer", { customerId: CUSTOMER });
   assert.equal(again.status, 200);

@@ -153,7 +153,7 @@ const REFERENCE =
 /** The owner of one reference, if this block writes one out. */
 const isBound = (reference, block, single, masked) => {
   const { table, alias } = reference;
-  if (/\binsert\s+into\s+$/i.test(block.text.slice(0, reference.at)))
+  if (/\binsert\s+into\s+(?:public\.)?$/i.test(block.text.slice(0, reference.at)))
     return /\bowner\b/.test(
       masked.slice(reference.at + table.length).match(/^\s*\(([^)]*)\)/)?.[1] ?? "",
     );
@@ -454,7 +454,7 @@ test("the owner reaches the statement as a bound parameter, not as text", async 
   await store.allEvents("account-one", "a", client);
   assert.equal(calls.length, 4, "one event insert plus three statements");
   for (const call of calls) {
-    assert.match(call.sql, /\bowner\s*=\s*\$1|INSERT INTO void_cloud_\w+\(owner,/);
+    assert.match(call.sql, /\bowner\s*=\s*\$1|INSERT INTO (?:public\.)?void_cloud_\w+\(owner,/);
     assert.equal(
       call.params[0],
       "account-one",
@@ -517,7 +517,7 @@ test("the migration is additive first, idempotent, and never leaves a trigger of
   assert.equal(steps[0], "BEGIN");
   assert.match(
     steps[1],
-    /^ALTER TABLE IF EXISTS void_cloud_state ADD COLUMN IF NOT EXISTS owner text$/,
+    /^ALTER TABLE IF EXISTS public\.void_cloud_state ADD COLUMN IF NOT EXISTS owner text$/,
   );
   // No default, so a statement that forgot the owner cannot land somewhere.
   assert.doesNotMatch(body, /owner text[^;]*DEFAULT/);
@@ -530,15 +530,15 @@ test("the migration is additive first, idempotent, and never leaves a trigger of
   ]) {
     assert.match(
       body,
-      new RegExp(`ALTER TABLE IF EXISTS ${table} ADD COLUMN IF NOT EXISTS owner text`),
+      new RegExp(`ALTER TABLE IF EXISTS public\\.${table} ADD COLUMN IF NOT EXISTS owner text`),
     );
     assert.match(
       body,
-      new RegExp(`ALTER TABLE IF EXISTS ${table} ALTER COLUMN owner SET NOT NULL`),
+      new RegExp(`ALTER TABLE IF EXISTS public\\.${table} ALTER COLUMN owner SET NOT NULL`),
     );
     assert.match(
       body,
-      new RegExp(`to_regclass\\('${table}'\\) IS NOT NULL`),
+      new RegExp(`to_regclass\\('public\\.${table}'\\) IS NOT NULL`),
     );
   }
   assert.match(body, /current_key IS DISTINCT FROM target\.wanted/);
@@ -547,8 +547,8 @@ test("the migration is additive first, idempotent, and never leaves a trigger of
   // The append-only triggers refuse an UPDATE, so the backfill lifts them and
   // puts them back, and it does so entirely inside this one transaction.
   const disable = body.indexOf("DISABLE TRIGGER void_cloud_immutable");
-  const backfill = body.indexOf("UPDATE void_cloud_ledger SET owner");
-  const events = body.indexOf("UPDATE void_cloud_events SET owner");
+  const backfill = body.indexOf("UPDATE public.void_cloud_ledger SET owner");
+  const events = body.indexOf("UPDATE public.void_cloud_events SET owner");
   const enable = body.indexOf("ENABLE TRIGGER void_cloud_immutable");
   assert.ok(disable > 0, "the migration must lift the append-only trigger");
   assert.ok(backfill > disable, "the ledger backfill must run with its trigger off");
@@ -600,7 +600,7 @@ test("the trigger is restored under the same guard that lifted it", () => {
       assert.match(
         body,
         new RegExp(
-          `IF EXISTS \\(SELECT 1 FROM pg_trigger\\s+WHERE tgrelid = \\w+\\s+AND tgname = '${trigger}' AND NOT tgisinternal\\) THEN\\s+EXECUTE 'ALTER TABLE ${table} ${action} TRIGGER ${trigger}'`,
+          `IF EXISTS \\(SELECT 1 FROM pg_trigger\\s+WHERE tgrelid = \\w+\\s+AND tgname = '${trigger}' AND NOT tgisinternal\\) THEN\\s+EXECUTE 'ALTER TABLE public.${table} ${action} TRIGGER ${trigger}'`,
         ),
         `${action} TRIGGER ${trigger} must be guarded by the same pg_trigger lookup`,
       );

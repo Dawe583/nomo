@@ -54,7 +54,7 @@ test("the ledger append locks the owner and workspace before it reads a sequence
     await append(owner, body, client);
 
     const lock = client.calls.findIndex((c) => /pg_advisory_xact_lock/.test(c.text));
-    const read = client.calls.findIndex((c) => /FROM void_cloud_ledger/.test(c.text));
+    const read = client.calls.findIndex((c) => /FROM public\.void_cloud_ledger/.test(c.text));
     assert.notEqual(lock, -1, "append must take an advisory lock");
     assert.notEqual(read, -1, "append must read the previous entry");
     assert.ok(

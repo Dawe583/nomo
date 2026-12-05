@@ -203,20 +203,66 @@ const view = (stored, productId) => {
 };
 
 /**
+ * Bounded shapes a verified payload still has to satisfy before any of its
+ * text becomes durable. A webhook signature proves the bytes came from Polar;
+ * it is not a licence to store whatever shape those bytes happen to carry.
+ */
+const SUBSCRIPTION_STATUS = /^[a-z][a-z0-9_]{0,40}$/;
+const boundedIdentifier = (value) =>
+  typeof value === "string" && IDENTIFIER.test(value);
+const timestamp = (value) => {
+  if (typeof value !== "string" || value.length > 64) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? { at, iso: new Date(at).toISOString() } : null;
+};
+
+/**
+ * The ordering fact for one subscription state. `modified_at` is the object's
+ * own version clock; the event timestamp is the fallback for a payload whose
+ * object has not been modified since creation. An invalid first timestamp is
+ * not skipped for a later one: that payload is not applicable at all.
+ */
+const subscriptionInstant = (event, data) => {
+  for (const value of [data.modified_at, event?.timestamp, data.created_at]) {
+    if (value === undefined || value === null) continue;
+    return timestamp(value);
+  }
+  return null;
+};
+
+/**
  * The stored form of a subscription. Written from the verified payload only.
  * `customerId` stays in the document because the index resolves through it,
- * and it is not published: the read path drops it.
+ * and it is not published: the read path drops it. Fields are normalized here,
+ * so a string that merely looked date-like or identifier-like never reaches a
+ * durable record or another tenant's read model.
  */
-const stored = (data, type) => ({
-  subscriptionId: typeof data.id === "string" ? data.id : null,
-  customerId: typeof data.customer_id === "string" ? data.customer_id : null,
-  product: typeof data.product_id === "string" ? data.product_id : null,
-  status: typeof data.status === "string" ? data.status : null,
-  currentPeriodEnd:
-    typeof data.current_period_end === "string" ? data.current_period_end : null,
-  cancelAtPeriodEnd: data.cancel_at_period_end === true,
-  lastEvent: typeof type === "string" ? type : null,
-});
+const stored = (data, type, instant) => {
+  const periodEnd = timestamp(data.current_period_end);
+  if (
+    !boundedIdentifier(data.id) ||
+    !boundedIdentifier(data.customer_id) ||
+    !boundedIdentifier(data.product_id) ||
+    typeof data.status !== "string" ||
+    !SUBSCRIPTION_STATUS.test(data.status) ||
+    !periodEnd ||
+    typeof type !== "string" ||
+    !EVENT_TYPE.test(type) ||
+    !type.startsWith("subscription.") ||
+    !instant
+  )
+    return null;
+  return {
+    subscriptionId: data.id,
+    customerId: data.customer_id,
+    product: data.product_id,
+    status: data.status,
+    currentPeriodEnd: periodEnd.iso,
+    cancelAtPeriodEnd: data.cancel_at_period_end === true,
+    lastEvent: type,
+    stateUpdatedAt: instant.iso,
+  };
+};
 
 /**
  * The three SDK error classes, under the short names the classifier uses.
@@ -239,7 +285,7 @@ const errorClasses = (namespace) => ({
  * the same object with the real functions.
  */
 export function createBillingService(config, overrides = {}) {
-  const deps = { read, write, transaction, loadWebhooks, ...overrides };
+  const deps = { read, write, transaction, loadWebhooks, fetchImpl: fetch, ...overrides };
   let errors;
   /**
    * Read through the environment on every call rather than copying the value
@@ -247,6 +293,68 @@ export function createBillingService(config, overrides = {}) {
    * so no copy of it exists anywhere it could be printed by accident.
    */
   const secret = () => envValue("NOMO_POLAR_WEBHOOK_SECRET", config.env);
+  const configured = (name, direct) => envValue(name, config.env) ?? direct;
+  const accessToken = () =>
+    configured("NOMO_POLAR_ACCESS_TOKEN", config.accessToken);
+  const organizationId = () =>
+    configured("NOMO_POLAR_ORGANIZATION_ID", config.organizationId);
+  const environment = () =>
+    configured("NOMO_POLAR_ENVIRONMENT", config.environment) ?? "production";
+  const polarFailure = (status, message) =>
+    Object.assign(new Error(message), { status });
+
+  /**
+   * Prove that the Polar customer belongs to this owner before writing either
+   * half of the link. `external_id` is Polar's customer-in-your-system field:
+   * without that provider-side binding, a customer id is just a guessable
+   * reference one tenant could use to claim another tenant's subscription.
+   */
+  async function verifyCustomerOwnership(owner, customerId) {
+    const token = accessToken();
+    const organization = organizationId();
+    if (!token || !organization || !ENVIRONMENT.has(environment()))
+      throw polarFailure(502, "Polar customer verification is not configured.");
+    const base =
+      environment() === "sandbox"
+        ? "https://sandbox-api.polar.sh"
+        : "https://api.polar.sh";
+    let response;
+    try {
+      response = await deps.fetchImpl(
+        `${base}/v1/customers/${encodeURIComponent(customerId)}`,
+        {
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+    } catch {
+      throw polarFailure(502, "Polar customer verification failed.");
+    }
+    if (response.status === 404)
+      throw polarFailure(403, "That Polar customer is not linked to this account.");
+    if (!response.ok)
+      throw polarFailure(502, "Polar customer verification failed.");
+    const text = await response.text();
+    if (text.length > 65536)
+      throw polarFailure(502, "Polar customer verification failed.");
+    let customer;
+    try {
+      customer = JSON.parse(text);
+    } catch {
+      customer = null;
+    }
+    if (
+      customer?.id !== customerId ||
+      customer?.external_id !== owner ||
+      customer?.organization_id !== organization
+    )
+      throw polarFailure(403, "That Polar customer is not linked to this account.");
+  }
+
 
   return {
     /**
@@ -293,24 +401,16 @@ export function createBillingService(config, overrides = {}) {
     /**
      * Bind an owner to a Polar customer, in both directions.
      *
-     * The owner's namespace records which customer is theirs, and the operator's
-     * index records which owner a customer belongs to, because the webhook has
-     * only the second one to start from. An existing binding to a different
-     * owner is refused rather than replaced: without that, one account could
-     * claim another's customer id and start receiving their subscription events.
+     * Polar must first prove the binding with `external_id`: a customer id by
+     * itself is only a reference, so accepting it as ownership would let one
+     * tenant claim another tenant's subscription events. The write then runs
+     * under one operator index lock rather than the caller's per-account lock.
+     * Two accounts never serialise on the same owner key, so the lock has to
+     * name the shared resource they are claiming.
      *
-     * The two documents answer different durability questions, and the split is
-     * deliberate. A Polar customer id is not a durable identity here: it is not
-     * a Supabase user id, and a provider migration changes the owner and
-     * orphans the index entry that named the old one. The
-     * owner's own document is the half that travels with the account, and the
-     * index is derived from it, so recovery is one authenticated call from the
-     * new owner rather than anything Polar has to confirm. The refusal above is
-     * the honest cost of it: until an operator clears the stale entry, a
-     * migrated owner cannot re-link, and clearing it deliberately requires
-     * confirming with Polar that they hold the customer. That confirmation is
-     * the first thing `NOMO_POLAR_ACCESS_TOKEN` is for, and it is not built in
-     * this change.
+     * An existing binding to a different owner is refused rather than replaced.
+     * A provider migration can make that refusal visible to the migrated owner;
+     * clearing it is an operator decision, not something this route may infer.
      */
     async linkCustomer(owner, customerId) {
       assertOwner(owner);
@@ -318,7 +418,8 @@ export function createBillingService(config, overrides = {}) {
         throw Object.assign(new Error("That Polar customer id is not one."), {
           status: 400,
         });
-      await deps.transaction(owner, CUSTOMER_KEY, async (client) => {
+      await verifyCustomerOwnership(owner, customerId);
+      await deps.transaction(OPERATOR_OWNER, "billing:index", async (client) => {
         const claimed = await deps.read(OPERATOR_OWNER, indexKey(customerId), client);
         if (claimed && claimed.owner !== owner)
           throw Object.assign(
@@ -361,6 +462,10 @@ export function createBillingService(config, overrides = {}) {
         return { applied: false, ignored: "payload_not_applicable" };
       if (typeof data.customer_id !== "string" || !IDENTIFIER.test(data.customer_id))
         return { applied: false, ignored: "payload_not_applicable" };
+      const instant = subscriptionInstant(event, data);
+      const record = stored(data, event.type, instant);
+      if (!record)
+        return { applied: false, ignored: "payload_not_applicable" };
       const mapping = await deps.read(OPERATOR_OWNER, indexKey(data.customer_id));
       if (!isOwner(mapping?.owner))
         return { applied: false, ignored: "customer_not_linked" };
@@ -371,7 +476,16 @@ export function createBillingService(config, overrides = {}) {
         const seen = await deps.read(mapping.owner, WEBHOOKS_KEY, client);
         if (Array.isArray(seen?.ids) && seen.ids.includes(webhookId))
           return { applied: false, duplicate: true };
-        await deps.write(mapping.owner, SUBSCRIPTION_KEY, stored(data, event.type), client);
+        const current = await deps.read(mapping.owner, SUBSCRIPTION_KEY, client);
+        const currentAt = Date.parse(current?.stateUpdatedAt ?? "");
+        const stale = Number.isFinite(currentAt) && instant.at < currentAt;
+        // Polar does not promise webhook ordering. A redelivered older state
+        // must not overwrite a newer cancellation, or a replay becomes a free
+        // entitlement. Equal timestamps carry no ordering fact, so they are
+        // applied in arrival order; a strictly older one is remembered and
+        // dropped.
+        if (!stale)
+          await deps.write(mapping.owner, SUBSCRIPTION_KEY, record, client);
         const ids = [...(Array.isArray(seen?.ids) ? seen.ids : []), webhookId];
         await deps.write(
           mapping.owner,
@@ -379,9 +493,12 @@ export function createBillingService(config, overrides = {}) {
           { ids: ids.slice(-WEBHOOK_MEMORY) },
           client,
         );
-        return { applied: true };
+        return stale
+          ? { applied: false, ignored: "stale_event" }
+          : { applied: true };
       });
     },
+
   };
 }
 
@@ -392,10 +509,9 @@ export function createBillingService(config, overrides = {}) {
  * All five variables are read here, at call time, and never at module load, so
  * a process that starts before its environment is complete still reads the
  * truth at the moment it asks. The access token and the organization id are
- * required even though this change makes no Polar API call: a deployment
- * holding a webhook secret without them is half configured, and answering
- * `configured: false` for it is more honest than serving an entitlement from an
- * account nobody can manage.
+ * required because customer linking is proved against Polar itself: a
+ * deployment holding only a webhook secret cannot know which tenant a customer
+ * belongs to.
  */
 export function billingFromEnv(env = process.env, overrides = {}) {
   const environment = envValue("NOMO_POLAR_ENVIRONMENT", env) ?? "production";
@@ -405,14 +521,9 @@ export function billingFromEnv(env = process.env, overrides = {}) {
     Boolean(envValue("NOMO_POLAR_ORGANIZATION_ID", env)) &&
     Boolean(envValue("NOMO_POLAR_WEBHOOK_SECRET", env));
   if (!complete) return undefined;
-  // Only what is read later is kept: `env`, because the secret is read through
-  // it on every verification, and `productId`, because it decides which of
-  // Polar's products this deployment counts as paid. The access token and the
-  // organization id are deliberately not held on the service: nothing in this
-  // change uses them, and a credential carried on an object is a credential one
-  // careless log statement can print. They are required to be present anyway,
-  // because a deployment holding only a webhook secret cannot manage the
-  // account that secret belongs to.
+  // Only what is read later is kept: `env`, because credentials are read
+  // through it on every verification, and `productId`, because it decides
+  // which of Polar's products this deployment counts as paid.
   return createBillingService(
     { env, productId: envValue("NOMO_POLAR_PRODUCT_TEAM", env) },
     overrides,
@@ -534,21 +645,27 @@ export function billingRoutes(app, service) {
     try {
       return res.json(await service.linkCustomer(req.owner, req.body?.customerId));
     } catch (error) {
-      // A refused identifier is the caller's mistake and is answered as one; a
-      // storage failure is this deployment's and is not dressed as either.
+      // A refused identifier or customer binding is the caller's mistake and
+      // is answered as one; a storage or provider failure is this
+      // deployment's and is not dressed as either.
       const conflict = error?.status === 409;
       const invalid = error?.status === 400;
-      return res.status(conflict ? 409 : invalid ? 400 : 502).json({
+      const notOwned = error?.status === 403;
+      return res.status(conflict ? 409 : invalid ? 400 : notOwned ? 403 : 502).json({
         error: conflict
           ? "customer_already_linked"
           : invalid
             ? "invalid_customer_id"
-            : "billing_unavailable",
+            : notOwned
+              ? "customer_not_owned"
+              : "billing_unavailable",
         message: conflict
           ? "That Polar customer is linked to another account."
           : invalid
             ? "That Polar customer id is not one."
-            : "Billing could not be updated.",
+            : notOwned
+              ? "That Polar customer is not linked to this account."
+              : "Billing could not be updated.",
       });
     }
   });

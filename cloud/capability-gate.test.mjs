@@ -91,6 +91,7 @@ function memory() {
 /** The subscription shape Polar's own `subscription.*` events carry. */
 const event = (status, over = {}) => ({
   type: `subscription.${status}`,
+  timestamp: new Date().toISOString(),
   data: {
     id: "sub_3333",
     customer_id: CUSTOMER,
@@ -109,8 +110,23 @@ let webhookIds = 0;
 function wired() {
   const store = memory();
   const service = createBillingService(
-    { env: {}, productId: PRODUCT },
-    store.dep,
+    {
+      env: {
+        NOMO_POLAR_ACCESS_TOKEN: "polar-test-token",
+        NOMO_POLAR_ORGANIZATION_ID: "org_2222",
+        NOMO_POLAR_ENVIRONMENT: "sandbox",
+      },
+      productId: PRODUCT,
+    },
+    {
+      ...store.dep,
+      fetchImpl: async () =>
+        Response.json({
+          id: CUSTOMER,
+          external_id: OWNER,
+          organization_id: "org_2222",
+        }),
+    },
   );
   const gate = createCapabilityGate(service);
   return {

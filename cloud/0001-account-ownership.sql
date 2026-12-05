@@ -53,9 +53,9 @@
 BEGIN;
 
 -- 1. Additive. The owner does not exist yet and nothing reads it.
-ALTER TABLE IF EXISTS void_cloud_state ADD COLUMN IF NOT EXISTS owner text;
-ALTER TABLE IF EXISTS void_cloud_ledger ADD COLUMN IF NOT EXISTS owner text;
-ALTER TABLE IF EXISTS void_cloud_events ADD COLUMN IF NOT EXISTS owner text;
+ALTER TABLE IF EXISTS public.void_cloud_state ADD COLUMN IF NOT EXISTS owner text;
+ALTER TABLE IF EXISTS public.void_cloud_ledger ADD COLUMN IF NOT EXISTS owner text;
+ALTER TABLE IF EXISTS public.void_cloud_events ADD COLUMN IF NOT EXISTS owner text;
 
 -- Pin the append-only trigger function to an empty search path. Its body uses
 -- no database objects, so it does not need schema lookup.
@@ -72,21 +72,21 @@ END $$;
 -- to evaluate the right side of an AND first.
 DO $$
 DECLARE
-  ledger regclass := to_regclass('void_cloud_ledger');
-  events regclass := to_regclass('void_cloud_events');
+  ledger regclass := to_regclass('public.void_cloud_ledger');
+  events regclass := to_regclass('public.void_cloud_events');
 BEGIN
   IF ledger IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM pg_trigger
                 WHERE tgrelid = ledger
                   AND tgname = 'void_cloud_immutable' AND NOT tgisinternal) THEN
-      EXECUTE 'ALTER TABLE void_cloud_ledger DISABLE TRIGGER void_cloud_immutable';
+      EXECUTE 'ALTER TABLE public.void_cloud_ledger DISABLE TRIGGER void_cloud_immutable';
     END IF;
   END IF;
   IF events IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM pg_trigger
                 WHERE tgrelid = events
                   AND tgname = 'void_cloud_events_immutable' AND NOT tgisinternal) THEN
-      EXECUTE 'ALTER TABLE void_cloud_events DISABLE TRIGGER void_cloud_events_immutable';
+      EXECUTE 'ALTER TABLE public.void_cloud_events DISABLE TRIGGER void_cloud_events_immutable';
     END IF;
   END IF;
 END $$;
@@ -96,22 +96,22 @@ END $$;
 -- ever drift apart. No other identity exists yet, so this loses nothing.
 DO $$
 BEGIN
-  IF to_regclass('void_cloud_state') IS NOT NULL THEN
-    EXECUTE 'UPDATE void_cloud_state SET owner = ''operator'' WHERE owner IS NULL';
+  IF to_regclass('public.void_cloud_state') IS NOT NULL THEN
+    EXECUTE 'UPDATE public.void_cloud_state SET owner = ''operator'' WHERE owner IS NULL';
   END IF;
-  IF to_regclass('void_cloud_ledger') IS NOT NULL THEN
-    EXECUTE 'UPDATE void_cloud_ledger SET owner = ''operator'' WHERE owner IS NULL';
+  IF to_regclass('public.void_cloud_ledger') IS NOT NULL THEN
+    EXECUTE 'UPDATE public.void_cloud_ledger SET owner = ''operator'' WHERE owner IS NULL';
   END IF;
-  IF to_regclass('void_cloud_events') IS NOT NULL THEN
-    EXECUTE 'UPDATE void_cloud_events SET owner = ''operator'' WHERE owner IS NULL';
+  IF to_regclass('public.void_cloud_events') IS NOT NULL THEN
+    EXECUTE 'UPDATE public.void_cloud_events SET owner = ''operator'' WHERE owner IS NULL';
   END IF;
 END $$;
 
 -- 4. No default is set, on purpose. A statement that forgets the owner must
 --    fail rather than land in a namespace nobody chose.
-ALTER TABLE IF EXISTS void_cloud_state ALTER COLUMN owner SET NOT NULL;
-ALTER TABLE IF EXISTS void_cloud_ledger ALTER COLUMN owner SET NOT NULL;
-ALTER TABLE IF EXISTS void_cloud_events ALTER COLUMN owner SET NOT NULL;
+ALTER TABLE IF EXISTS public.void_cloud_state ALTER COLUMN owner SET NOT NULL;
+ALTER TABLE IF EXISTS public.void_cloud_ledger ALTER COLUMN owner SET NOT NULL;
+ALTER TABLE IF EXISTS public.void_cloud_events ALTER COLUMN owner SET NOT NULL;
 
 -- 5. The primary keys. The constraint names are the ones PostgreSQL gives an
 --    inline PRIMARY KEY, which is how all three tables were created. The column
@@ -131,7 +131,7 @@ BEGIN
       ('void_cloud_events', ARRAY['owner','session_id','seq'])
     ) AS t(table_name, wanted)
   LOOP
-    IF to_regclass(target.table_name) IS NULL THEN
+    IF to_regclass('public.' || target.table_name) IS NULL THEN
       CONTINUE;
     END IF;
     SELECT ARRAY(
@@ -140,16 +140,16 @@ BEGIN
       CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
       JOIN pg_attribute a
         ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-      WHERE c.conrelid = target.table_name::regclass AND c.contype = 'p'
+      WHERE c.conrelid = to_regclass('public.' || target.table_name) AND c.contype = 'p'
       ORDER BY k.ord
     ) INTO current_key;
     IF current_key IS DISTINCT FROM target.wanted THEN
-      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I',
+      EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I',
                      target.table_name, target.table_name || '_pkey');
       SELECT string_agg(want, ', ' ORDER BY ord)
       INTO wanted_columns
       FROM unnest(target.wanted) WITH ORDINALITY AS w(want, ord);
-      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I PRIMARY KEY (%s)',
+      EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I PRIMARY KEY (%s)',
                      target.table_name, target.table_name || '_pkey',
                      wanted_columns);
     END IF;
@@ -174,21 +174,21 @@ END $$;
 --    absent, and a planner is free to evaluate the right side of an AND first.
 DO $$
 DECLARE
-  ledger regclass := to_regclass('void_cloud_ledger');
-  events regclass := to_regclass('void_cloud_events');
+  ledger regclass := to_regclass('public.void_cloud_ledger');
+  events regclass := to_regclass('public.void_cloud_events');
 BEGIN
   IF ledger IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM pg_trigger
                 WHERE tgrelid = ledger
                   AND tgname = 'void_cloud_immutable' AND NOT tgisinternal) THEN
-      EXECUTE 'ALTER TABLE void_cloud_ledger ENABLE TRIGGER void_cloud_immutable';
+      EXECUTE 'ALTER TABLE public.void_cloud_ledger ENABLE TRIGGER void_cloud_immutable';
     END IF;
   END IF;
   IF events IS NOT NULL THEN
     IF EXISTS (SELECT 1 FROM pg_trigger
                 WHERE tgrelid = events
                   AND tgname = 'void_cloud_events_immutable' AND NOT tgisinternal) THEN
-      EXECUTE 'ALTER TABLE void_cloud_events ENABLE TRIGGER void_cloud_events_immutable';
+      EXECUTE 'ALTER TABLE public.void_cloud_events ENABLE TRIGGER void_cloud_events_immutable';
     END IF;
   END IF;
 END $$;
@@ -198,12 +198,12 @@ END $$;
 --    an event can never be filed under an owner its session does not have.
 DO $$
 BEGIN
-  IF to_regclass('void_cloud_state') IS NOT NULL
-     AND to_regclass('void_cloud_events') IS NOT NULL THEN
+  IF to_regclass('public.void_cloud_state') IS NOT NULL
+     AND to_regclass('public.void_cloud_events') IS NOT NULL THEN
     EXECUTE $recover$
-      INSERT INTO void_cloud_events(owner,session_id,seq,event)
+      INSERT INTO public.void_cloud_events(owner,session_id,seq,event)
       SELECT owner, document->>'id', (event->>'seq')::integer, event
-      FROM void_cloud_state
+      FROM public.void_cloud_state
       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(document->'events','[]'::jsonb)) event
       WHERE key LIKE 'session:%'
       ON CONFLICT DO NOTHING
@@ -211,10 +211,10 @@ BEGIN
   END IF;
 END $$;
 -- Public Data API roles never query the server-owned account rows.
-ALTER TABLE void_cloud_state ENABLE ROW LEVEL SECURITY;
-ALTER TABLE void_cloud_ledger ENABLE ROW LEVEL SECURITY;
-ALTER TABLE void_cloud_events ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE void_cloud_state, void_cloud_ledger, void_cloud_events FROM PUBLIC;
+ALTER TABLE public.void_cloud_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.void_cloud_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.void_cloud_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.void_cloud_state, public.void_cloud_ledger, public.void_cloud_events FROM PUBLIC;
 DO $$
 DECLARE role_name text;
 BEGIN

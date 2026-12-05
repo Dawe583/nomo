@@ -101,6 +101,12 @@ test("the cookie is host prefixed, HttpOnly, Secure and Lax", () => {
     "sealed",
   );
   assert.equal(readSessionCookie({ headers: { cookie: "other=1" } }), undefined);
+  // A malformed percent escape is visitor-controlled input, not a server fault:
+  // it reads as no cookie rather than throwing through the account middleware.
+  assert.equal(
+    readSessionCookie({ headers: { cookie: `${SESSION_COOKIE}=%E0%A4%A` } }),
+    undefined,
+  );
 });
 
 test("a deployment with no provider configured can issue no session", async () => {
