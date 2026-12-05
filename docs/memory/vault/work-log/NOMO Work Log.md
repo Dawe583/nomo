@@ -10757,3 +10757,7 @@ Full gate suite on a calm machine after the sweep commits: 24 suites, 4825 tests
 ## 2026-12-05 - HEAD gate validation after the full sweep
 
 Full gate at HEAD after the hole-closing and contamination fixes: 25 suites, 4856 tests. tui-pty passed in-gate 54/54 for the first time on the calm machine, package-staging executed in-gate for the first time (6/6), battery 31, typecheck 11, web-build and work-graph green. The single failure was no-dash catching em-dashes in the sweep's own worklog entry - enforcement working as designed; fixed in 18abe23e and verified standalone. Newly gated since: deploy-artifact (nitro build plus static output validation) entered the gate with the scan-contamination fix.
+
+## 2026-12-05 - Final gate validation, perfect sweep
+
+Full gate after the deploy-artifact wiring: 26 suites, 4858 tests, zero failures. The deploy-artifact suite executed in-gate for the first time and passed; tui-pty repeated green 54/54 in-gate; the dash-fixed scripts suite confirmed 454/454. The typecheck negative path got its empirical proof the same day without touching the tree: pnpm propagates a nonzero script exit as-is (scratch-package probe), tsc exits nonzero on type errors, and the && chain composition therefore cannot green-light a type error. Every gate row on the recurring path is now backed by an executed end-to-end validation at the current head.
