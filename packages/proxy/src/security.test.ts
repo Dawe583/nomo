@@ -12,6 +12,8 @@ import { join } from "node:path";
 import { runProxy } from "./bin.ts";
 import type { UpstreamEvents } from "./bin.ts";
 import { createHttpRequestRelay } from "./relay/http-requests.ts";
+import { generateKeyPairSync } from "node:crypto";
+import { keyProviderFromPkcs8 } from "../../ledger/src/sign.ts";
 import type { UpstreamProcess } from "./transport/stdio.ts";
 
 const call = { tool: "postgres.row.delete", connector: "postgres", args: {} };
@@ -435,6 +437,217 @@ test("an answered server-originated request retires its session row", async (t) 
   await pollFor(
     () => output.filter((m) => m.method === "roots/list").length === 3,
     "server requests after the answer relayed",
+  );
+  queue.close();
+  await run;
+});
+
+test("an agent response no server request asked for never reaches the upstream", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-sec-junkresp-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const policyPath = await policyFile(dir);
+
+  const errors: string[] = [];
+  const upstreamSent: unknown[] = [];
+  const queue = lineQueue();
+  const run = runProxy({
+    upstreamSpawn: () => ({
+      send(line) { upstreamSent.push(JSON.parse(line)); },
+      close() {},
+      onStderr() { return () => {}; },
+    }),
+    policyPath,
+    posture: "observe-only",
+    input: queue.iterable,
+    output: () => {},
+    error: (line) => errors.push(line),
+  });
+  t.after(() => queue.close());
+  // A response with a small minted-shaped id and one with an arbitrary id:
+  // neither names a server-originated request, so neither may go upstream.
+  queue.push(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { rootUris: [] } }));
+  queue.push(JSON.stringify({ jsonrpc: "2.0", id: "srv-guess", result: {} }));
+  await pollFor(
+    () => errors.filter((line) => line.includes("without a live server request")).length === 2,
+    "both junk responses dropped",
+  );
+  assert.equal(upstreamSent.length, 0, "unmapped responses never reach the upstream");
+  queue.close();
+  await run;
+});
+
+test("a cancellation naming no live outbound request never reaches the upstream", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-sec-junkcancel-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const policyPath = await policyFile(dir);
+
+  const errors: string[] = [];
+  const upstreamSent: Array<{ method?: string }> = [];
+  const queue = lineQueue();
+  const run = runProxy({
+    upstreamSpawn: () => ({
+      send(line) { upstreamSent.push(JSON.parse(line) as { method?: string }); },
+      close() {},
+      onStderr() { return () => {}; },
+    }),
+    policyPath,
+    posture: "observe-only",
+    input: queue.iterable,
+    output: () => {},
+    error: (line) => errors.push(line),
+  });
+  t.after(() => queue.close());
+  queue.push(JSON.stringify({
+    jsonrpc: "2.0",
+    method: "notifications/cancelled",
+    params: { requestId: 7 },
+  }));
+  await pollFor(
+    () => errors.some((line) => line.includes("without a live outbound request")),
+    "unmapped cancellation dropped",
+  );
+  assert.equal(
+    upstreamSent.filter((m) => m.method === "notifications/cancelled").length,
+    0,
+    "the untranslatable cancellation never reaches the upstream",
+  );
+  queue.close();
+  await run;
+});
+
+test("a duplicate live server request id is refused before it reaches the agent", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-sec-dupe-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const policyPath = await policyFile(dir);
+
+  const output: Array<Record<string, unknown>> = [];
+  const errors: string[] = [];
+  let upstreamEvents: UpstreamEvents | null = null;
+  const queue = lineQueue();
+  const run = runProxy({
+    upstreamSpawn: (events) => {
+      upstreamEvents = events;
+      return { send() {}, close() {}, onStderr() { return () => {}; } };
+    },
+    policyPath,
+    posture: "observe-only",
+    input: queue.iterable,
+    output: (line) => output.push(JSON.parse(line) as Record<string, unknown>),
+    error: (line) => errors.push(line),
+  });
+  t.after(() => queue.close());
+  await pollFor(() => upstreamEvents !== null, "upstream spawn");
+
+  const serverRequest = JSON.stringify({ jsonrpc: "2.0", id: 42, method: "roots/list", params: {} });
+  upstreamEvents!.onMessage(serverRequest);
+  upstreamEvents!.onMessage(serverRequest);
+  await pollFor(
+    () => output.some((m) => m.method === "roots/list"),
+    "first server request relayed",
+  );
+  await pollFor(
+    () => errors.some((line) => line.includes("upstream message handling failed")),
+    "duplicate refused",
+  );
+  assert.equal(
+    output.filter((m) => m.method === "roots/list").length,
+    1,
+    "the duplicate never reaches the agent",
+  );
+  queue.close();
+  await run;
+});
+
+test("an unknown-outcome legacy exchange retires every row when the late response lands", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-sec-legacylife-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const policyPath = await policyFile(dir);
+
+  const output: Array<Record<string, unknown>> = [];
+  const upstreamSent: Array<{ id?: number | string; method?: string }> = [];
+  let upstreamEvents: UpstreamEvents | null = null;
+  const captureDigest = `sha256:${"a".repeat(64)}`;
+  const binding = {
+    tool: "postgres.row.update",
+    async capture(call: { tool: string; workspace?: string }, argsDigest: string) {
+      return {
+        schema: "void.legacy.capture.v1" as const,
+        at: new Date().toISOString(),
+        tool: call.tool,
+        workspace: call.workspace,
+        argsDigest,
+        captureDigest,
+        reference: { namespace: "test/postgres", digest: captureDigest, uri: "file:///snapshot" },
+      };
+    },
+    async dispatched() {},
+    async outcome(evidence: { tool: string; workspace?: string; argsDigest: string }, response: unknown) {
+      const status = response === null ? "unknown" : "error" in (response as object) ? "failed" : "completed";
+      return {
+        schema: "void.legacy.outcome.v1" as const,
+        at: new Date().toISOString(),
+        status: status as "unknown" | "failed" | "completed",
+        tool: evidence.tool,
+        workspace: evidence.workspace,
+        argsDigest: evidence.argsDigest,
+        captureDigest,
+      };
+    },
+  };
+  const queue = lineQueue();
+  const run = runProxy({
+    keyProvider: keyProviderFromPkcs8(
+      generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }),
+    ),
+    upstreamSpawn: (events) => {
+      upstreamEvents = events;
+      return {
+        send(line) {
+          const message = JSON.parse(line) as { id?: number | string; method?: string };
+          upstreamSent.push(message);
+          if (message.method === "tools/call") {
+            // The malformed line marks the pending legacy outcome unknown; the
+            // late response then lands in a session whose rows must retire.
+            events.onMessage("not json");
+            events.onMessage(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { applied: true } }));
+          }
+        },
+        close() {},
+        onStderr() { return () => {}; },
+      };
+    },
+    policyPath,
+    posture: "fail-closed",
+    ledgerDir: join(dir, "ledger"),
+    workspace: "test",
+    input: queue.iterable,
+    output: (line) => output.push(JSON.parse(line) as Record<string, unknown>),
+    error: () => {},
+    legacyBinding: ((call: { tool: string }) => (call.tool === binding.tool ? binding : null)) as never,
+    maxUnansweredRequests: 1,
+  });
+  t.after(() => queue.close());
+  await pollFor(() => upstreamEvents !== null, "upstream spawn");
+
+  const call = (id: number) => JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name: "postgres.row.update", arguments: {} },
+  });
+  queue.push(call(1));
+  await pollFor(() => upstreamSent.some((m) => m.method === "tools/call"), "legacy call dispatched");
+  // The unknown outcome plus its late, dropped response must retire every row:
+  // with a cap of one, a second call is admitted only if nothing leaks.
+  queue.push(call(2));
+  await pollFor(
+    () => upstreamSent.filter((m) => m.method === "tools/call").length === 2,
+    "second call admitted after the rows retired",
+  );
+  assert.equal(
+    output.filter((m) => (m.error as { code?: number } | undefined)?.code === -32000).length,
+    0,
+    "no busy refusal: the unknown-outcome exchange left no rows behind",
   );
   queue.close();
   await run;

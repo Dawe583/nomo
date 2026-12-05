@@ -251,6 +251,15 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       readonly evidence: LegacyCaptureEvidence;
     }
   >();
+  // Lifetime invariant: an entry names an upstream id whose legacy outcome
+  // was recorded unknown while a response may still arrive, and it exists
+  // only to drop that response with a named log instead of relaying it. The
+  // entry dies with the response (its rows retire with it, so duplicates
+  // then drop as unknown), with the connection (nothing can arrive after
+  // close), and with cancellation of the request. Every surviving entry
+  // corresponds to a live session row, so the unanswered-request cap bounds
+  // the set; entries for sends that never reached the upstream are dead on
+  // arrival and removed there.
   const unknownLegacy = new Set<JsonRpcId>();
   let upstreamWork = Promise.resolve();
   let inflightUpstreamMessages = 0;
@@ -393,6 +402,10 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       session.drop(request.id);
       try {
         await finishLegacy(translated.id, null);
+        // The send never reached the upstream, so no response can ever
+        // arrive for it: the unknown-outcome entry finishLegacy just added
+        // is dead on arrival rather than a lifetime the session must carry.
+        unknownLegacy.delete(translated.id);
       } catch {
         throw new Error(`legacy send and unknown evidence recording failed for request ${JSON.stringify(translated.id)}`);
       }
@@ -416,10 +429,17 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     try {
       if (isResponse(message) && message.id !== undefined) {
         if (unknownLegacy.has(message.id)) {
-          // Minted upstream ids are never reused within a session, so once
-          // the late response has been dropped this entry can never fire
-          // again; keeping it would grow the set with every unknown outcome.
           unknownLegacy.delete(message.id);
+          // The exchange is terminal even though this response is dropped:
+          // the rows must retire with it or they would leak with every
+          // unknown outcome. Translation performs the retirement as its
+          // documented side effect; the translated frame is not relayed.
+          // Once the rows are gone a duplicate of this response drops as
+          // unknown on its own, which is why the entry can die here.
+          const completedToolId = activeToolCallsByUpstream.get(message.id);
+          session.translateInbound(message);
+          activeToolCallsByUpstream.delete(message.id);
+          if (completedToolId !== undefined) activeToolCalls.delete(completedToolId);
           writeError("late legacy response dropped after unknown outcome");
           return;
         }
@@ -512,6 +532,12 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     drainHolds();
     upstreamWork = upstreamWork
       .then(markPendingLegacyUnknown)
+      // No response can arrive after close, so every unknown-outcome entry —
+      // including the ones the mark above just recorded — is dead with the
+      // connection rather than held for the rest of the process.
+      .then(() => {
+        unknownLegacy.clear();
+      })
       .finally(resolveUpstreamClosed);
   };
 
@@ -705,26 +731,53 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
             sendUpstream(cancel);
           } finally {
             const upstreamId = cancel.params?.requestId;
-            if (typeof upstreamId === "number" || typeof upstreamId === "string")
+            if (typeof upstreamId === "number" || typeof upstreamId === "string") {
               activeToolCallsByUpstream.delete(upstreamId);
+              // Cancellation retires the session row, so a late response for
+              // it drops as unknown on its own and the entry is dead weight.
+              unknownLegacy.delete(upstreamId);
+            }
             if (typeof requestId === "number" || typeof requestId === "string")
               activeToolCalls.delete(requestId);
           }
+          return;
+        }
+        if (message.method === "notifications/cancelled") {
+          // cancellationFromAgent already returned null, so no live outbound
+          // row claims this id: the upstream has nothing to stop, and the
+          // untranslatable id must not pass through verbatim — a guessed
+          // minted id could otherwise retire the wrong in-flight request.
+          writeError("agent cancellation without a live outbound request dropped");
           return;
         }
         sendUpstream(relayNotification(message, session.maps).notification);
         return;
       }
 
-      try {
-        sendUpstream(relayServerResponse(message as JsonRpcResponse, session.maps.upstreamToAgent));
-      } finally {
-        // The answer is the terminal frame of the server-originated exchange
-        // whether or not the send landed: the agent will not answer twice, so
-        // the row must retire here or every answered server request leaks it.
-        if ("id" in message && message.id !== undefined)
-          session.releaseServerAnswer(message.id);
+      // A response is only ever an answer to a server-originated request.
+      // The translation must be computed while the row is still live, because
+      // it is the row that maps the agent id back to the upstream id. The
+      // release right after decides both remaining questions on the same
+      // tick: a live row means the upstream asked, and its answer is terminal
+      // whether or not the send lands, so the row retires here either way.
+      // Anything else — an id no server request ever carried, one a live
+      // client request still claims, a second answer, or no id at all — is
+      // protocol noise in the wrong direction and is dropped rather than
+      // relayed verbatim upstream.
+      const relayedAnswer = relayServerResponse(
+        message as JsonRpcResponse,
+        session.maps.upstreamToAgent,
+      );
+      const answerId = (message as JsonRpcResponse).id;
+      if (
+        answerId === undefined ||
+        answerId === null ||
+        !session.releaseServerAnswer(answerId)
+      ) {
+        writeError("agent response without a live server request dropped");
+        return;
       }
+      sendUpstream(relayedAnswer);
     } catch (error) {
       writeError(`request failed: ${errorMessage(error)}`);
       sendLocal(jsonRpcError(responseId, INTERNAL_ERROR, "Internal error"));

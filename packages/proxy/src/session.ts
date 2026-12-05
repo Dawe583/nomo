@@ -47,10 +47,17 @@ export class Session {
    * session minted for something else would make that reply ambiguous.
    */
   recordServerRequest(upstreamId: JsonRpcId, agentId: JsonRpcId): void {
-    this.#upstreamToAgent.set(
-      assertRequestId(upstreamId),
-      assertRequestId(agentId),
-    );
+    assertRequestId(upstreamId);
+    assertRequestId(agentId);
+    if (this.#upstreamToAgent.has(upstreamId)) {
+      // A live in-flight id is the upstream's routing key. Reusing it is a
+      // protocol violation, and overwriting the row would orphan the first
+      // request's agent id so neither answer routes again. The duplicate is
+      // refused before anything mutates; reuse after the first exchange
+      // completes is fine because the row retired with its answer.
+      throw new Error("server request id is already in flight");
+    }
+    this.#upstreamToAgent.set(upstreamId, agentId);
     this.#rememberId(upstreamId);
     this.#rememberId(agentId);
   }
@@ -157,10 +164,12 @@ export class Session {
    * still claims is protocol noise in the wrong direction, and releasing
    * nothing for it keeps the client row the real response is routed by.
    */
-  releaseServerAnswer(agentId: JsonRpcId): void {
-    if (this.#agentToUpstream.has(agentId)) return;
+  releaseServerAnswer(agentId: JsonRpcId): boolean {
+    if (this.#agentToUpstream.has(agentId)) return false;
     const serverUpstreamId = this.#upstreamIdForServerRequest(agentId);
-    if (serverUpstreamId !== null) this.#releaseServerRequest(serverUpstreamId);
+    if (serverUpstreamId === null) return false;
+    this.#releaseServerRequest(serverUpstreamId);
+    return true;
   }
 
   /**
@@ -279,6 +288,11 @@ export class Session {
     // Server-originated ids stay typed: "42" never becomes 42, so a string
     // id and its numeric lookalike route independently.
     const upstreamId = assertRequestId(message.id);
+    if (this.#upstreamToAgent.has(upstreamId)) {
+      // Same refusal as recordServerRequest: a duplicate live in-flight id
+      // is a protocol violation, never a row overwrite.
+      throw new Error("server request id is already in flight");
+    }
     this.#rememberId(upstreamId);
     const agentId = this.#allocateId();
     this.#upstreamToAgent.set(upstreamId, agentId);

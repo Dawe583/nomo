@@ -343,15 +343,23 @@ describe("Session typed request identity", () => {
     });
   }
 
-  test("duplicate inbound server request ids get distinct agent ids", () => {
+  test("a duplicate live server request id is refused, reuse after completion is fine", () => {
     const session = new Session();
     const first = session.translateInbound(request(42, "roots/list"));
-    const second = session.translateInbound(request(42, "roots/list"));
 
-    assert.notEqual(
-      (first as JsonRpcRequest).id,
-      (second as JsonRpcRequest).id,
+    // While the first exchange is in flight the id is the upstream's routing
+    // key: a second request with it is a protocol violation, and accepting it
+    // would overwrite the row the first answer is routed by.
+    assert.throws(
+      () => session.translateInbound(request(42, "roots/list")),
+      /already in flight/,
     );
+
+    // Once the agent's answer retires the row the id completes its exchange,
+    // and a compliant upstream may use it again.
+    session.drop((first as JsonRpcRequest).id);
+    const reused = session.translateInbound(request(42, "roots/list"));
+    assert.notEqual((reused as JsonRpcRequest).id, null);
   });
 
   test("S11: server-originated numeric strings never coerce to their numeric lookalike", () => {
