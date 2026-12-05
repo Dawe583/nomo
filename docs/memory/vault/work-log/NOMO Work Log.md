@@ -10765,3 +10765,7 @@ Full gate after the deploy-artifact wiring: 26 suites, 4858 tests, zero failures
 ## 2026-12-05 - pi-lane ratatui acceptance battery
 
 pi's migration plan names omp as the owner of scripts/rust-tui-pty and asks for a battery rerun against the worktree before any release. Ran the serial authority battery against pi's uncommitted state (binary built from .worktrees/tui-gui-components at 03:42, hash distinct from main): all 29 PTY drivers green including narrow_verify, cargo test 376/376 in the worktree, transport tests green, graph-check clean. This is a validation snapshot of work in flight, not a release approval - pi still owns the crate and the landing decision.
+
+## 2026-12-05 - HEAD validation and the npm-launcher cascade
+
+Full gate at HEAD (04:37): 24 of 26 suites green including tui-pty 54/54 and rust-tui-battery 31/31, but web-build and deploy-artifact failed in-gate while passing standalone. Root cause isolated: the run was launched with npm test instead of the documented pnpm test, and build-web forwarded the npm-shaped npm_execpath into a pnpm-only --filter invocation that exits 1 without building. Not a tree regression - a launcher mismatch. Fixed at the source in 0ca7ed43 (execpath honored only when pnpm-shaped), both suites verified green post-fix. Lesson recorded: the documented launcher is load-bearing, and the gate now survives the mistake.
