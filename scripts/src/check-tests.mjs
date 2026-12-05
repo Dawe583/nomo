@@ -465,6 +465,20 @@ const scriptSuites = [
     passCountPattern: /^> @[\w/-]+@[\w.]+ typecheck \//gm,
     unrunReason: "no pnpm or TypeScript toolchain on this runner",
   },
+  // The web build is the last compile surface no test reaches: the ui
+  // tests exercise sources through node --test, and a broken vite build
+  // (a bad import the typechecker tolerates through paths, a token
+  // regression in the generator) would otherwise first fail at deploy
+  // time. build-web.mjs is the canonical entry - it regenerates design
+  // tokens and runs the ui build, so gating it covers both. Deployment
+  // nitro packaging stays release evidence, heavier than a per-commit
+  // gate should be.
+  {
+    name: "web-build",
+    command: ["node", "scripts/src/build-web.mjs"],
+    passCountPattern: /^NOMO web build ready/gm,
+    unrunReason: "no node or vite toolchain on this runner",
+  },
 ];
 
 function runScriptSuite(suite) {
