@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -396,8 +396,7 @@ export class NomoClient implements McpLikeClient {
 
   async #ensureDefaultPolicyPath(): Promise<string> {
     if (this.#defaultPolicyPath !== undefined) return this.#defaultPolicyPath;
-    const dir = join(tmpdir(), `nomo-sdk-${process.pid}-${Date.now().toString(36)}`);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(tmpdir(), "nomo-sdk-"));
     const path = join(dir, "policy.yaml");
     await writeFile(path, "version: 1\nrules:\n  - match: {}\n    decision: deny\n    rationale: configure an SDK policy before forwarding writes\n");
     this.#defaultPolicyPath = path;
