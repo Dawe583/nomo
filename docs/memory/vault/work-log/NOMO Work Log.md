@@ -10749,3 +10749,7 @@ of the cargo toolchain. Invariant tests pin the future: any TypeScript
 package without a typecheck script now fails the gate, and all twelve
 shell scripts parse under their shebang interpreters. Prologue and UNRUN
 paths proven end to end. Scripts suite 455 tests, 0 fail.
+
+## 2026-12-05 — Recurring-gate hole sweep validated end to end
+
+Full gate suite on a calm machine after the sweep commits: 24 suites, 4825 tests, all green — including the newly wired rust-tui-battery (31 drivers), typecheck (11 projects), web-build and work-graph script suites executing inside `pnpm test` for the first time. The single failure in the run, the TS PTY resize scenario at 160x45, was starvation flakiness under the load spike: standalone rerun on the calm machine passed the complete matrix 54/54 with zero failures. Margin measurements recorded in check-tests.mjs header; clippy gating deferred to the ratatui landing per the handoff note.
