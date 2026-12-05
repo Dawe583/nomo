@@ -582,6 +582,21 @@ test("pairing needs no device identity, mints one credential, and then proves it
   assert.equal((limit.error as { code: string }).code, "device_limit");
 });
 
+test("envelope pairing refuses an empty scope list", async t => {
+  // Same poisoned-registry refusal as the internal path: a scopeless device
+  // record violates the store contract on load, so it must never be minted.
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const scopeless = envelope({ invitation: await mint(harness), label: "x", scopes: [] }, { operation: "device.pair", operationId: "op-pair-007", idempotencyKey: "idem-pair-007" });
+  delete scopeless.deviceId;
+  delete scopeless.workspaceId;
+  assertRefusal(await (await post(harness, scopeless)).json() as Envelope, { httpStatus: 403, outcome: "denied" });
+
+  // A well formed pair afterwards proves the registry was never written.
+  const device = await pair(harness, [readScope], "ordinary device");
+  assert.deepEqual(device.scopes, [readScope]);
+});
+
 test("the envelope route stays behind the existing cross-site protections", async t => {
   const harness = await startHarness();
   t.after(() => harness.close());

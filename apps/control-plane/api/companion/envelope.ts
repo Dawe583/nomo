@@ -342,7 +342,10 @@ function parsePairingBody(
   const label = body.label ?? "companion device";
   if (typeof label !== "string" || !plainLabel(label)) return null;
   const requested = body.scopes ?? readOnlyScopes;
-  if (!Array.isArray(requested) || requested.length > 2) return null;
+  // An empty scope list is refused rather than paired, for the same reason
+  // the internal path refuses it: a scopeless record violates the registry
+  // contract on load and poisons every later authentication.
+  if (!Array.isArray(requested) || requested.length === 0 || requested.length > 2) return null;
   const granted: CompanionScope[] = [];
   for (const scope of requested) {
     // The write scope is the operator's decision, never the caller's, and it

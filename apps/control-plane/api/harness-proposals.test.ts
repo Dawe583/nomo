@@ -164,3 +164,21 @@ test("POST rollback of a digest nobody activated reads as refused", async (t) =>
   const refused = (await rolled.json()) as { message?: string };
   assert.match(refused.message ?? "", /No activated refinement matches that digest\./);
 });
+
+test("a rejection reason is bounded before it is written into the ledger", async (t) => {
+  const f = await fixture(t);
+  const created = await f.app.refineHarness(f.session.id, proposal("approval pattern"));
+
+  // The reason lands in the durable rejection record verbatim, so overlong or
+  // control-carrying text is a shape refusal and the proposal stays pending.
+  for (const reason of ["x".repeat(2001), "bad\x07reason"]) {
+    const refused = await f.decide(created.proposalDigest!, "reject", { reason });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: "invalid_rejection_reason" });
+  }
+  assert.equal((await f.list()).proposals.length, 1, "a refused rejection decided the proposal");
+
+  // Prose whitespace inside the bound stays legal and rejects as before.
+  const accepted = await f.decide(created.proposalDigest!, "reject", { reason: "one call\nis not a pattern" });
+  assert.equal(accepted.status, 200);
+});

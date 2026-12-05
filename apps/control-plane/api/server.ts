@@ -1149,7 +1149,16 @@ async function route(
         reason?: unknown;
       };
       // A rejection names its reason, because a rejection without one reads to
-      // the next reviewer as a decision with no argument behind it.
+      // the next reviewer as a decision with no argument behind it. The reason
+      // is written into the ledger verbatim, so it carries the same bound as
+      // an approval decision's reason: bounded length, no control text.
+      if (
+        body.reason !== undefined &&
+        (typeof body.reason !== "string" ||
+          body.reason.length > 2000 ||
+          hasControlText(body.reason, true))
+      )
+        return sendJson(response, 400, { error: "invalid_rejection_reason" });
       await wb.rejectHarnessProposal(
         id,
         digest,
@@ -1947,11 +1956,19 @@ async function route(
     parsed.pathname,
   );
   if (request.method === "POST" && approvalMatch !== null) {
+    // A malformed percent escape is a bad request, not a server fault:
+    // decodeURIComponent throws URIError out of it.
+    let holdId: string;
+    try {
+      holdId = decodeURIComponent(approvalMatch[1]!);
+    } catch {
+      return sendJson(response, 400, { error: "invalid_decision" });
+    }
     return handleApprovalDecision(
       request,
       response,
       options.approvals,
-      decodeURIComponent(approvalMatch[1]!),
+      holdId,
       options.fleetEvents,
     );
   }
@@ -2154,11 +2171,26 @@ async function handleApprovalDecision(
     });
   }
 
-  const body = await readJsonBody(request);
+  // A body that never parses is the same shape refusal as one that parses to
+  // the wrong shape; only a too large body keeps its own status, propagated
+  // to the request catch as the 413 sendRequestError answers.
+  const body = await readJsonBody(request).catch((error: unknown) => {
+    if (error instanceof RequestBodyTooLarge) throw error;
+    return null;
+  });
   const decision = parseDecision(body);
   if (decision === null)
     return sendJson(response, 400, { error: "invalid_decision" });
-  const result = await approvals.decide(holdId, decision);
+  // A decision against a hold that is expired, already decided or unknown is
+  // a conflict with the recorded state, not a server fault: holds time out in
+  // seconds, so this race is routine and must not read as an internal error.
+  // No branch answers success, because the decision was not recorded.
+  let result: unknown;
+  try {
+    result = await approvals.decide(holdId, decision);
+  } catch {
+    return sendJson(response, 409, { error: "decision_refused" });
+  }
   fleetEvents.record({
     kind: "approval",
     agentId: holdId,
@@ -2453,6 +2485,18 @@ async function readPendingApprovals(
   if (approvals?.listPending !== undefined) return approvals.listPending();
   if (approvals?.pending !== undefined) return approvals.pending();
   return [];
+}
+
+/** Control characters a terminal or log view interprets rather than displays.
+ * Whitespace prose uses, tab, newline and carriage return, is control text a
+ * reason may carry and an identity may not. */
+function hasControlText(value: string, allowWhitespace: boolean): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (allowWhitespace && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
 }
 
 function parseDecision(value: unknown): ApprovalDecision | null {

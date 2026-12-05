@@ -2653,3 +2653,86 @@ test("OpenAI chat disconnect cancels only its Workbench run", { timeout: 5_000 }
     assert.equal(workbench.list().length, 1);
   }, { workbench });
 });
+
+test("decision input is bounded before it reaches durable evidence", async () => {
+  const ledgerPath = await seedLedger(1);
+  const decideCalls: unknown[] = [];
+  const approvals: ApprovalBroker = {
+    pending: () => [],
+    decide(holdId, decision) {
+      decideCalls.push({ holdId, decision });
+      return { status: "approved" };
+    },
+  };
+  await withServer(ledgerPath, async (origin) => {
+    const post = (body: unknown) =>
+      fetch(`${origin}/api/approvals/hold-1/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    // An overlong or control-carrying identity or reason is the same shape
+    // refusal as a missing one: it never reaches the broker.
+    for (const body of [
+      { kind: "approved", by: "x".repeat(161) },
+      { kind: "approved", by: "ope\x00rator" },
+      { kind: "approved", by: "ope\x1brator" },
+      { kind: "approved", by: "operator", reason: "x".repeat(2001) },
+      { kind: "approved", by: "operator", reason: "bad\x07reason" },
+      { kind: "approved", by: "operator", reason: "bad\x9creason" },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body).slice(0, 60));
+      assert.deepEqual(await response.json(), { error: "invalid_decision" });
+    }
+    assert.deepEqual(decideCalls, [], "a refused decision reached the broker");
+    // Prose whitespace and boundary lengths stay legal.
+    const fine = await post({ kind: "approved", by: "x".repeat(160), reason: `line one\nline two\t${"x".repeat(1982)}` });
+    assert.equal(fine.status, 200);
+    assert.equal(decideCalls.length, 1);
+  }, { approvals });
+});
+
+test("a malformed hold id encoding is a bad request, not a server fault", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/%zz/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "approved", by: "operator" }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid_decision" });
+  }, { approvals: { pending: () => [], decide: () => ({}) } as ApprovalBroker });
+});
+
+test("a decision the broker refuses is a conflict, not an internal error", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/hold-gone/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "approved", by: "operator" }),
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: "decision_refused" });
+  }, {
+    approvals: {
+      pending: () => [],
+      decide: () => { throw new Error('no pending hold matches "hold-gone"'); },
+    } as ApprovalBroker,
+  });
+});
+
+test("malformed JSON on the decision route is a bad request, not a server fault", async () => {
+  const ledgerPath = await seedLedger(1);
+  await withServer(ledgerPath, async (origin) => {
+    const response = await fetch(`${origin}/api/approvals/hold-1/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not json",
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "invalid_decision" });
+  }, { approvals: { pending: () => [], decide: () => ({}) } as ApprovalBroker });
+});
