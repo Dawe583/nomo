@@ -130,12 +130,20 @@ deployments green within minutes of each push, including the nitro
 scan fix). Two server-side configurations did not survive the move:
 `/api/models` answers 503 `setup_required` and `/api/demo/*` answers
 `Public demo is not configured`. Restoring them is operator
-infrastructure work: the demo needs `NOMO_PUBLIC_DEMO=1`,
-`NOMO_DEMO_NVIDIA_KEY` and `NOMO_SECRET_KEY` in the new project, and
-the cloud access env set whatever it was before. Until then the docs
-still linking `void-tui.vercel.app` (BETA.md is the user-facing one)
-point at a dead origin, and the OAuth callback URLs in
-docs/OAUTH-INTEGRATIONS.md no longer match production.
+infrastructure work: a read-only API probe on 2026-12-05 confirmed the
+new project carries **zero environment variables** - everything the
+deployment needs must be re-entered, not just the demo keys. The cloud
+surface reads `NOMO_DATABASE_URL` / `NOMO_CONTROL_TOKEN` (account store
+and owner access, without them `/api/models` stays 503),
+`NOMO_ACCOUNT_SEAL_KEY`, `NOMO_PUBLIC_ORIGIN` (set it to
+`https://nomo-vercel-services.vercel.app` or a custom domain so OAuth
+callbacks register correctly), the Polar billing quintet if billing is
+live, `NOMO_BRIDGE_TOKEN`, and for the public demo `NOMO_PUBLIC_DEMO=1`
+plus `NOMO_DEMO_NVIDIA_KEY` and `NOMO_SECRET_KEY`. Until then the docs
+still linking `void-tui.vercel.app` (BETA.md was corrected to the live
+origin; historical records keep the old one) and the OAuth callback
+URLs in docs/OAUTH-INTEGRATIONS.md describe the target state the
+operator must re-register provider-side.
 
 ## Verified state at migration completion (2026-12-02)
 
