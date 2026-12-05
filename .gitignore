@@ -74,6 +74,9 @@ graphify-out/
 packages/*/src/**/*.js
 packages/*/src/**/*.js.map
 .vercel
+# nitro's default output directory: the vercel preset writes .vercel/output
+# instead, but a preset change must never start polluting the tree silently.
+.output
 .env*
 /.swc
 
