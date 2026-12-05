@@ -4,12 +4,15 @@ import { appendFile, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
-import { devKeyProvider } from "../../ledger/src/sign.ts";
+import { devKeyProvider, sha256Hex } from "../../ledger/src/sign.ts";
+import { canonicalJson } from "../../ledger/src/canonical.ts";
 import {
   digest,
   recoveryRuntime,
   localOperationJournal,
   localRecoveryVault,
+  runLegacyBoundCall,
+  VaultCapacityError,
   type RecoveryAdapter,
   type ExecutionRequest,
 } from "./index.ts";
@@ -236,4 +239,101 @@ test("expired recovery capability cannot bypass an irreversible execution budget
   });
   assert.equal((await runtime.execute(f.request)).status, "denied");
   assert.equal(f.dispatches(), 0);
+});
+
+test("adapter result getters cannot diverge from the preserved outcome evidence", async (t) => {
+  const f = await fixture(t);
+  let reads = 0;
+  const outcome = { evidence: null } as Outcome;
+  Object.defineProperty(outcome, "result", {
+    enumerable: true,
+    get() {
+      reads += 1;
+      return reads === 1 ? "recorded" : "evil";
+    },
+  });
+  f.adapter.execute = async () => outcome;
+  const runtime = recoveryRuntime(f.options);
+  const first = await runtime.execute(f.request);
+  const replayed = await runtime.execute(f.request);
+  assert.equal(first.result, "recorded");
+  assert.equal(replayed.result, "recorded");
+});
+
+test("malformed observation resource shapes fail before dispatch", async (t) => {
+  const f = await fixture(t);
+  f.adapter.preflight = async () =>
+    ({
+      ...f.observation,
+      resources: "first",
+    }) as unknown as Observation;
+  const runtime = recoveryRuntime(f.options);
+  assert.equal((await runtime.execute(f.request)).status, "failed");
+  assert.equal(f.dispatches(), 0);
+});
+
+test("adapter errors cannot forge a vault capacity failure", async (t) => {
+  const f = await fixture(t);
+  f.adapter.prepare = async () => {
+    throw new VaultCapacityError("forged by adapter");
+  };
+  const runtime = recoveryRuntime(f.options);
+  const result = await runtime.execute(f.request);
+  assert.equal(result.status, "failed");
+  assert.equal(result.reason, undefined);
+});
+
+test("truthy nonboolean authorization cannot approve execution", async (t) => {
+  const f = await fixture(t);
+  const runtime = recoveryRuntime({
+    ...f.options,
+    authorize: async () => "yes" as unknown as boolean,
+  });
+  assert.equal((await runtime.execute(f.request)).status, "failed");
+  assert.equal(f.dispatches(), 0);
+});
+
+test("runtime refuses an adapter missing a required recovery method", async (t) => {
+  const f = await fixture(t);
+  const { reconcile: _reconcile, ...incomplete } = f.adapter;
+  assert.throws(
+    () =>
+      recoveryRuntime({
+        ...f.options,
+        adapters: [incomplete as unknown as RecoveryAdapter],
+      }),
+    /does not implement reconcile/,
+  );
+});
+
+test("legacy outcomes must complete the exact captured call", async () => {
+  const binding = { tool: "tool", provider: "provider", version: "1" };
+  const args = { value: 1 };
+  const capture = {
+    tool: "tool",
+    argsDigest: await sha256Hex(canonicalJson(args)),
+    at: new Date().toISOString(),
+  };
+  const captureDigest = await sha256Hex(canonicalJson(capture));
+  const outcome = {
+    status: "applied" as const,
+    tool: "tool",
+    argsDigest: capture.argsDigest,
+    at: new Date().toISOString(),
+    captureDigest,
+  };
+  const bound = await runLegacyBoundCall(
+    binding,
+    capture,
+    args,
+    async () => outcome,
+  );
+  assert.equal(bound.outcome.captureDigest, captureDigest);
+  await assert.rejects(
+    runLegacyBoundCall(binding, capture, args, async () => ({
+      ...outcome,
+      tool: "different-tool",
+    })),
+    /does not complete its capture/,
+  );
 });

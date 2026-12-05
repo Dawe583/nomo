@@ -10,11 +10,13 @@ import { DatabaseSync } from "node:sqlite";
 import { devKeyProvider } from "../../ledger/src/sign.ts";
 import {
   BudgetStateError,
+  digest,
   localOperationJournal,
   localRecoveryVault,
   recoveryRuntime,
   serverBudgetLedger,
   sqliteBudgetStore,
+  type OperationEvent,
   type RecoveryAdapter,
 } from "./index.ts";
 
@@ -95,6 +97,95 @@ test("SIGKILL releases the writer mutex; restarted executor records unknown with
     "one actual effect",
   );
   assert.equal((await runtime.reconcile("test", "op")).status, "unknown");
+});
+
+test("interrupted pre-dispatch stages close as failed and release preparation holds", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-pre-dispatch-crash-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const signer = await devKeyProvider({ dir: join(dir, "keys"), env: {} });
+  const key = randomBytes(32);
+  const vault = localRecoveryVault(join(dir, "vault"), { key }, "key");
+  const journal = localOperationJournal(join(dir, "journal"), signer);
+  const releases: string[] = [];
+  const adapter: RecoveryAdapter = {
+    id: "fixture",
+    version: "1",
+    async preflight() {
+      return {
+        effect: "write",
+        reversibility: "r1",
+        readiness: "verified",
+        scope: "fixture",
+        resources: ["value"],
+        revision: null,
+        blastRadius: { count: 1, precision: "exact" },
+      };
+    },
+    async prepare() {
+      return { before: null, plan: null };
+    },
+    async execute() {
+      return { result: null, evidence: null };
+    },
+    async release(id) {
+      releases.push(id);
+    },
+    async reconcile() {
+      return { status: "unknown" };
+    },
+    async recover() {
+      return { status: "restored", evidence: null };
+    },
+  };
+  const runtime = recoveryRuntime({
+    journal,
+    vault,
+    adapters: [adapter],
+    authorize: async () => true,
+  });
+  for (const [operationId, finalStage] of [
+    ["crash-received", "received"],
+    ["crash-authorized", "authorized"],
+    ["crash-prepared", "prepared"],
+  ] as const) {
+    const request = {
+      workspace: "test",
+      agentId: "agent",
+      runId: "run",
+      operationId,
+      adapterId: adapter.id,
+      arguments: null,
+    };
+    await journal.transaction("test", async (tx) => {
+      const identity: OperationEvent = {
+        schema: "void.operation.v1",
+        workspace: request.workspace,
+        operationId,
+        requestDigest: digest(request),
+        adapterId: adapter.id,
+        adapterVersion: adapter.version,
+        agentId: request.agentId,
+        runId: request.runId,
+        at: new Date().toISOString(),
+        stage: "received",
+        data: null,
+      };
+      await tx.append(identity);
+      if (finalStage !== "received")
+        await tx.append({ ...identity, stage: "authorized" });
+      if (finalStage === "prepared") {
+        const capture = await vault.put("test", { operationId });
+        await tx.append({
+          ...identity,
+          stage: "prepared",
+          data: capture as unknown as OperationEvent["data"],
+        });
+      }
+    });
+    assert.equal((await runtime.execute(request)).status, "failed");
+    assert.equal((await runtime.execute(request)).status, "failed");
+  }
+  assert.equal(releases.length, 3);
 });
 
 test("independent processes cannot enter the local journal transaction together", async (t) => {

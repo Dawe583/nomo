@@ -245,6 +245,28 @@ test("per agent cap refuses the same agent the journal derivation refuses", asyn
   assert.deepEqual(spend.perAgent, { "agent-a": 1, "agent-b": 1 });
 });
 
+test("prototype-named agents cannot bypass the per-agent budget", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-budget-prototype-"));
+  const ledger = serverBudgetLedger({
+    store: await store(t, dir),
+    account: "shared",
+    budget: { dailyLimit: 5, perAgentDailyLimit: 1 },
+    now: () => new Date(AT),
+  });
+  const first = await ledger.reserve({
+    operationId: "op-proto-1",
+    agentId: "__proto__",
+  });
+  const second = await ledger.reserve({
+    operationId: "op-proto-2",
+    agentId: "__proto__",
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.reason, "exhausted");
+  assert.equal((await ledger.snapshot()).perAgent["__proto__"], 1);
+});
+
 test("exhausted, unreadable and contradictory budget state all refuse", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "nomo-budget-refuse-"));
   const file = join(dir, "budget.sqlite");
@@ -350,6 +372,16 @@ test("exhausted, unreadable and contradictory budget state all refuse", async (t
     },
     { operationId: "x", agentId: "a", units: 2, state: "reserved", reservedAt: AT },
     { operationId: "x", agentId: "a", units: 1, state: "pending", reservedAt: AT },
+    { operationId: "x", agentId: "a", units: 1, state: "constructor", reservedAt: AT },
+    {
+      operationId: "x",
+      agentId: "a",
+      units: 1,
+      state: "settled",
+      outcome: "constructor",
+      reservedAt: AT,
+      settledAt: AT,
+    },
   ]) {
     corrupt(hold);
     await assert.rejects(

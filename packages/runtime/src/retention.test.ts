@@ -332,6 +332,33 @@ test("a denied collection collects nothing and records the refusal", async (t) =
   ]);
 });
 
+test("a truthy nonboolean collection approval is refused", async (t) => {
+  const f = await fixture(t);
+  const released = await f.put("released");
+  await f.mark(released);
+  await f.age(released);
+  await assert.rejects(
+    collectVaultGarbage({
+      root: f.root,
+      index: f.index,
+      workspace: WORKSPACE,
+      journal: f.journal,
+      operationId: "gc-truthy",
+      agentId: "agent",
+      runId: "run",
+      policy: AGE_POLICY,
+      clock: () => new Date(BASE),
+      authorize: async () => "yes" as unknown as boolean,
+    }),
+    /retention was denied/,
+  );
+  assert.deepEqual(await f.artifacts(), [released.digest]);
+  assert.deepEqual(stages((await f.events("gc-truthy")) as OperationEventLike[]), [
+    "received",
+    "denied",
+  ]);
+});
+
 test("lifecycle evidence is recorded once and never silently released", async (t) => {
   const f = await fixture(t);
   const reference = await f.put("artifact");

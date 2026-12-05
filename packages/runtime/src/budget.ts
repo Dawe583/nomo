@@ -294,7 +294,7 @@ const parseHold = (raw: unknown): BudgetHold => {
     throw new BudgetStateError("Budget hold has no agent id.");
   if (units !== 1)
     throw new BudgetStateError("Budget hold units must be 1.");
-  if (typeof state !== "string" || !HOLD_STATES[state])
+  if (typeof state !== "string" || !Object.hasOwn(HOLD_STATES, state))
     throw new BudgetStateError(
       `Budget hold has an unknown state: ${String(state)}.`,
     );
@@ -303,7 +303,7 @@ const parseHold = (raw: unknown): BudgetHold => {
     !Number.isFinite(Date.parse(reservedAt))
   )
     throw new BudgetStateError("Budget hold has no valid reservation time.");
-  if (outcome !== undefined && (typeof outcome !== "string" || !OUTCOMES[outcome]))
+  if (outcome !== undefined && (typeof outcome !== "string" || !Object.hasOwn(OUTCOMES, outcome)))
     throw new BudgetStateError(
       `Budget hold has an unknown outcome: ${String(outcome)}.`,
     );
@@ -392,18 +392,18 @@ const tally = (holds: readonly BudgetHold[]) => {
     reserved = 0,
     settled = 0,
     expired = 0;
-  const perAgent: Record<string, number> = {};
+  const perAgent = new Map<string, number>();
   for (const hold of holds) {
     // Only a confirmed non-execution stops counting. Unknown and expired stay
     // spent, exactly as the journal derivation above treats them.
     if (hold.state === "released") continue;
     total += hold.units;
-    perAgent[hold.agentId] = (perAgent[hold.agentId] ?? 0) + hold.units;
+    perAgent.set(hold.agentId, (perAgent.get(hold.agentId) ?? 0) + hold.units);
     if (hold.state === "reserved") reserved += hold.units;
     if (hold.state === "settled") settled += hold.units;
     if (hold.state === "expired") expired += hold.units;
   }
-  return { total, perAgent, reserved, settled, expired };
+  return { total, perAgent: Object.fromEntries(perAgent), reserved, settled, expired };
 };
 
 const latestHold = (
@@ -595,7 +595,7 @@ export function serverBudgetLedger(
     },
     async settle(input) {
       const operationId = identifier(input.operationId, "operation id");
-      if (typeof input.outcome !== "string" || !OUTCOMES[input.outcome])
+      if (typeof input.outcome !== "string" || !Object.hasOwn(OUTCOMES, input.outcome))
         throw new Error(
           `Settling accepts only ${Object.keys(OUTCOMES).join(" and ")}; a confirmed non-execution belongs in release(). Got ${String(input.outcome)}.`,
         );
