@@ -10753,3 +10753,7 @@ paths proven end to end. Scripts suite 455 tests, 0 fail.
 ## 2026-12-05 - Recurring-gate hole sweep validated end to end
 
 Full gate suite on a calm machine after the sweep commits: 24 suites, 4825 tests, all green - including the newly wired rust-tui-battery (31 drivers), typecheck (11 projects), web-build and work-graph script suites executing inside `pnpm test` for the first time. The single failure in the run, the TS PTY resize scenario at 160x45, was starvation flakiness under the load spike: standalone rerun on the calm machine passed the complete matrix 54/54 with zero failures. Margin measurements recorded in check-tests.mjs header; clippy gating deferred to the ratatui landing per the handoff note.
+
+## 2026-12-05 - HEAD gate validation after the full sweep
+
+Full gate at HEAD after the hole-closing and contamination fixes: 25 suites, 4856 tests. tui-pty passed in-gate 54/54 for the first time on the calm machine, package-staging executed in-gate for the first time (6/6), battery 31, typecheck 11, web-build and work-graph green. The single failure was no-dash catching em-dashes in the sweep's own worklog entry - enforcement working as designed; fixed in 18abe23e and verified standalone. Newly gated since: deploy-artifact (nitro build plus static output validation) entered the gate with the scan-contamination fix.
