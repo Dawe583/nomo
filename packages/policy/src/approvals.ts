@@ -501,14 +501,34 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Control characters a terminal or log view interprets rather than displays.
+ * The whitespace prose uses - tab, newline, carriage return - is control text a
+ * reason may carry and an identity may not. */
+function hasControlText(value: string, allowWhitespace: boolean): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (allowWhitespace && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function validateDecision(value: unknown): asserts value is ApprovalDecision {
   if (!isObject(value)) throw new Error("invalid approval decision: expected a JSON object");
   if (value.kind !== "approved" && value.kind !== "denied")
     throw new Error(`invalid approval decision: kind must be "approved" or "denied", got ${JSON.stringify(value.kind)}`);
+  // by and reason persist into durable decision evidence the broker and the
+  // ledger consume, so they are bounded here at the shared layer and not only
+  // at individual edges: an unbounded or control-carrying string is evidence
+  // corruption every consumer would otherwise have to refuse separately.
   if (typeof value.by !== "string" || value.by.trim() === "")
     throw new Error("invalid approval decision: by must be a non-empty string");
+  if (value.by.length > 160 || hasControlText(value.by, false))
+    throw new Error("invalid approval decision: by must be at most 160 characters without control text");
   if (value.reason !== undefined && typeof value.reason !== "string")
     throw new Error("invalid approval decision: reason must be a string when present");
+  if (typeof value.reason === "string" && (value.reason.length > 2000 || hasControlText(value.reason, true)))
+    throw new Error("invalid approval decision: reason must be at most 2000 characters without control text beyond prose whitespace");
   const unknown = Object.keys(value).filter((key) => !["kind", "by", "reason"].includes(key));
   if (unknown.length) throw new Error(`invalid approval decision: unknown field ${JSON.stringify(unknown[0])}`);
 }

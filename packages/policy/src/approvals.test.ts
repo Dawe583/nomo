@@ -86,6 +86,35 @@ describe("ApprovalBroker", () => {
     assert.match(body.message, /Do not retry the same call/);
     assert.equal(body.data.result, "denied");
   });
+
+  test("decision evidence text is bounded and control-free at the shared layer", () => {
+    const queue = new HoldQueue();
+    void queue.hold(heldCall(), 60);
+    const broker = new ApprovalBroker();
+    const record = broker.register(queue, policyCall());
+
+    assert.throws(
+      () => broker.decide(record.holdId, { kind: "approved", by: "a".repeat(161) }),
+      /at most 160 characters/,
+    );
+    assert.throws(
+      () => broker.decide(record.holdId, { kind: "approved", by: "ada\x1b[31m" }),
+      /without control text/,
+    );
+    assert.throws(
+      () => broker.decide(record.holdId, { kind: "denied", by: "ada", reason: "r".repeat(2001) }),
+      /at most 2000 characters/,
+    );
+    assert.throws(
+      () => broker.decide(record.holdId, { kind: "denied", by: "ada", reason: "ok\x07bell" }),
+      /control text/,
+    );
+    // Prose whitespace in a reason is legitimate evidence formatting.
+    assert.equal(
+      broker.decide(record.holdId, { kind: "denied", by: "ada", reason: "line one\nline two\ttabbed" }),
+      true,
+    );
+  });
 });
 
 function policyCall(): PolicyCall {
