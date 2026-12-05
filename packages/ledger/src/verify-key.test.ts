@@ -1,6 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readLedgerEntries, verifyChain, type PublicKeyLookup } from "./verify.ts";
@@ -216,6 +216,65 @@ describe("pinVerificationKey", () => {
     // answer says so rather than reporting a clean pin.
     assert.equal(after?.operatorSupplied, false);
     assert.equal(after?.source, "trust-file");
+  });
+
+  test("only a trust path outside NOMO state is reported operator supplied", async (t) => {
+    const dir = await scratch(t, "nomo-pin-location-");
+    const key = await seed(dir);
+    const keyId = await key.currentKeyId();
+    const spki = await key.publicKey(keyId);
+    assert.ok(spki !== null);
+
+    const outsideDir = join(dir, "outside-trust");
+    await pinVerificationKey(spki, {
+      file: join(outsideDir, PINNED_KEY_FILE_NAME),
+      anchoredFrom: "operator-spki",
+    });
+    const outside = await resolveVerificationKey({
+      env: { [TRUST_DIR_ENV]: outsideDir },
+      home: dir,
+    });
+    assert.equal(outside?.keyId, keyId);
+    assert.equal(outside?.operatorSupplied, true);
+
+    const insideDir = join(dir, ".nomo", "operator-named-trust");
+    await pinVerificationKey(spki, {
+      file: join(insideDir, PINNED_KEY_FILE_NAME),
+      anchoredFrom: "operator-spki",
+    });
+    const inside = await resolveVerificationKey({
+      env: { [TRUST_DIR_ENV]: insideDir },
+      home: dir,
+    });
+    assert.equal(inside?.keyId, keyId);
+    assert.equal(inside?.operatorSupplied, false);
+  });
+
+  test("a symlinked trust file is refused instead of followed", async (t) => {
+    if (process.platform === "win32") return;
+    const dir = await scratch(t, "nomo-pin-symlink-");
+    const key = await seed(dir);
+    const spki = await key.publicKey(await key.currentKeyId());
+    assert.ok(spki !== null);
+    const attacker = await devKeyProvider({ dir: join(dir, "attacker-keys"), env: {} });
+    const attackerSpki = await attacker.publicKey(await attacker.currentKeyId());
+    assert.ok(attackerSpki !== null);
+
+    const target = join(dir, "attacker-controlled.spki");
+    await writeFile(target, `${Buffer.from(attackerSpki).toString("base64")}\n`, { mode: 0o400 });
+    const trustDir = join(dir, "trust");
+    await mkdir(trustDir, { recursive: true });
+    const file = join(trustDir, PINNED_KEY_FILE_NAME);
+    await symlink(target, file);
+
+    await assert.rejects(
+      pinVerificationKey(spki, { file, anchoredFrom: "operator-spki" }),
+      /symbolic link/,
+    );
+    await assert.rejects(
+      resolveVerificationKey({ env: { NOMO_VERIFY_KEY_FILE: file }, home: dir }),
+      /symbolic link/,
+    );
   });
   test("repinning a different key is refused", async (t) => {
     const dir = await scratch(t, "nomo-pin-repin-");

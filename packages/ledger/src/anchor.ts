@@ -26,7 +26,8 @@
  * prints on every anchor write.
  */
 
-import { mkdir, open, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import {
@@ -35,6 +36,7 @@ import {
   type AnchorMatch,
   type AttestationDocument,
 } from "./attest.ts";
+import { utf8Evidence } from "./canonical.ts";
 import type { JsonlEntry } from "./store.ts";
 import type { PublicKeyLookup } from "./verify.ts";
 
@@ -61,6 +63,33 @@ export type AnchorsRead =
   | { readonly ok: true; readonly anchors: readonly AttestationDocument[] }
   | { readonly ok: false; readonly reason: string };
 
+const ANCHOR_READ_MAX_BYTES = 1024 * 1024;
+
+async function readAnchorBytes(path: string): Promise<Buffer> {
+  const noFollow = process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0);
+  const handle = await open(path, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error(`anchor path ${path} is not a regular file`);
+    if (info.size > ANCHOR_READ_MAX_BYTES)
+      throw new Error(`anchor file ${path} exceeds the ${ANCHOR_READ_MAX_BYTES} byte read limit`);
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    for (;;) {
+      const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, ANCHOR_READ_MAX_BYTES - bytes + 1));
+      const result = await handle.read(buffer, 0, buffer.length, null);
+      if (result.bytesRead === 0) break;
+      bytes += result.bytesRead;
+      if (bytes > ANCHOR_READ_MAX_BYTES)
+        throw new Error(`anchor file ${path} exceeds the ${ANCHOR_READ_MAX_BYTES} byte read limit`);
+      chunks.push(buffer.subarray(0, result.bytesRead));
+    }
+    return Buffer.concat(chunks, bytes);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Read an anchor file. A malformed or half-written line is a failed read with
  * a reason, not an exception: a caller holding an anchor set expects the same
@@ -70,7 +99,7 @@ export type AnchorsRead =
 export async function readAnchors(path: string): Promise<AnchorsRead> {
   let text: string;
   try {
-    text = await readFile(path, "utf8");
+    text = utf8Evidence(await readAnchorBytes(path), `anchor file ${path}`);
   } catch (error) {
     return {
       ok: false,

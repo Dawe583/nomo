@@ -16,9 +16,10 @@
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { FileHandle } from "node:fs/promises";
-
 import type { KeyProvider, LedgerStore } from "./index.ts";
-import { GENESIS_PREV, canonicalJson, entryHash } from "./canonical.ts";
+
+import { GENESIS_PREV, assertJsonEvidenceLexemes, canonicalJson, entryHash, utf8Evidence } from "./canonical.ts";
+import { LEDGER_READ_MAX_BYTES, LEDGER_READ_MAX_ENTRIES } from "./read-limits.ts";
 import { readLedgerReason } from "./attribution.ts";
 import { readLedgerReversal, reversalFinding } from "./reversal.ts";
 import { sha256Hex, verifySignature } from "./sign.ts";
@@ -281,7 +282,7 @@ export function jsonlStore(
     // static import would close a cycle the package resolves at run time.
     const { signingPreimage } = await import("./index.ts");
     const preimage = signingPreimage(signer.alg, keyId, hash);
-    const signature = await signer.sign(preimage);
+    const signature = await signer.sign(preimage, keyId);
     const entry: JsonlEntry = {
       workspace,
       seq,
@@ -330,8 +331,14 @@ export function jsonlStore(
       if (!(await assertPrivateDirectoryIfPresent(dir, "ledger directory", true)))
         return;
       const text = await readOrEmpty(file(workspace));
-      for (const line of text.split("\n")) {
+      let entries = 0;
+      for (const rawLine of text.split("\n")) {
+        const line = rawLine.trim();
         if (line === "") continue;
+        if (entries >= LEDGER_READ_MAX_ENTRIES)
+          throw new Error(`ledger file ${file(workspace)} exceeds the ${LEDGER_READ_MAX_ENTRIES} entry read limit`);
+        entries += 1;
+        assertJsonEvidenceLexemes(line, `ledger file ${file(workspace)} entry ${entries}`);
         yield JSON.parse(line) as JsonlEntry;
       }
     },
@@ -441,10 +448,10 @@ function workspaceOf(body: unknown): string {
 }
 
 /**
- * How much of the file the tail read looks at before it gives up and reads the
- * whole thing. An entry is one line, so a healthy ledger's last entry is
- * always inside one window; a file whose last line is longer than this, or a
- * body larger than the window, is read in full rather than guessed at.
+ * How much of the file the tail read looks at before it widens the window. An
+ * entry is one line, so a healthy ledger's last entry is always inside one
+ * window. The window never grows past the shared ledger read ceiling: a
+ * hostile final line must be refused, not buffered without bound.
  */
 const TAIL_WINDOW_BYTES = 64 * 1024;
 
@@ -453,9 +460,11 @@ const TAIL_WINDOW_BYTES = 64 * 1024;
  * the tail to find the next seq, so reading the whole ledger here made append
  * cost grow with the ledger and made N appends cost O(N squared) in bytes read.
  *
- * A trailing fragment with no newline is a record another writer has not
- * finished writing. It is skipped rather than parsed, which is the same chain
- * the reader would see after the writer's own crash.
+ * A file that does not end in a newline is refused rather than skipped. The
+ * append-only format cannot resume after a trailing fragment without either
+ * rewriting the fragment or concatenating the next JSON object onto it, and
+ * both destroy the evidence the store exists to preserve. A crash therefore
+ * becomes an operator-visible repair decision, never a silent forked append.
  */
 async function lastEntry(file: string): Promise<JsonlReceipt | null> {
   let handle: FileHandle;
@@ -467,26 +476,41 @@ async function lastEntry(file: string): Promise<JsonlReceipt | null> {
   }
   try {
     const { size } = await handle.stat();
+    if (size === 0) return null;
+    const terminal = Buffer.allocUnsafe(1);
+    await handle.read(terminal, 0, 1, size - 1);
+    if (terminal[0] !== 0x0a)
+      throw new Error(`ledger file ${file} does not end at a line boundary; refusing to append to a possibly truncated entry`);
     let window = Math.min(TAIL_WINDOW_BYTES, size);
+    const windowLimit = Math.min(size, LEDGER_READ_MAX_BYTES);
     for (;;) {
       const buffer = Buffer.allocUnsafe(window);
       await handle.read(buffer, 0, window, size - window);
-      // The text between the last two newlines is the final line the file
-      // finished; anything after the last newline is a fragment.
-      const text = buffer.toString("utf8");
-      const end = text.lastIndexOf("\n");
-      const line = end < 0 ? "" : text.slice(text.lastIndexOf("\n", end - 1) + 1, end);
-      if (line !== "") {
+      // The bytes between the last two newlines are the final line the file
+      // finished. Newline is ASCII and cannot occur inside a UTF-8 multibyte
+      // sequence, so byte offsets are safe here; only the candidate line is
+      // decoded, because the window itself may begin in the middle of a code
+      // point from an earlier line.
+      const end = buffer.lastIndexOf(0x0a);
+      const start = end <= 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      const rawLine = end < 0 ? Buffer.alloc(0) : buffer.subarray(start + 1, end);
+      if (rawLine.length !== 0) {
         try {
-          return JSON.parse(line) as JsonlReceipt;
+          const line = utf8Evidence(rawLine, `ledger file ${file} tail`).trim();
+          if (line !== "") {
+            assertJsonEvidenceLexemes(line, `ledger file ${file} tail`);
+            return JSON.parse(line) as JsonlReceipt;
+          }
         } catch (error) {
           // A line that is not JSON is a corrupt tail, not a short window:
-          // only a full read can tell those apart.
+          // only a wider read can tell those apart.
           if (window >= size) throw error;
         }
       }
       if (window >= size) return null;
-      window = Math.min(size, window * 2);
+      if (window >= windowLimit)
+        throw new Error(`ledger file ${file} tail exceeds the ${LEDGER_READ_MAX_BYTES} byte read limit`);
+      window = Math.min(windowLimit, window * 2);
     }
   } finally {
     await handle.close();
@@ -495,7 +519,10 @@ async function lastEntry(file: string): Promise<JsonlReceipt | null> {
 
 async function readOrEmpty(file: string): Promise<string> {
   try {
-    return (await readPrivateFile(file, "ledger file")).toString("utf8");
+    return utf8Evidence(
+      await readPrivateFile(file, "ledger file", LEDGER_READ_MAX_BYTES),
+      `ledger file ${file}`,
+    );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;

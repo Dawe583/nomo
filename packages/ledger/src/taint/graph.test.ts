@@ -6,7 +6,7 @@ import { exportTaint } from "./capture.ts";
 import type { JsonlEntry } from "../store.ts";
 
 function entry(seq: number, body: Record<string, unknown>): JsonlEntry {
-  const hash = `${seq}`.repeat(64).slice(0, 64);
+  const hash = seq.toString(16).padStart(64, "0");
   return {
     workspace: "taint-test",
     seq,
@@ -18,7 +18,7 @@ function entry(seq: number, body: Record<string, unknown>): JsonlEntry {
       argsDigest: `${seq + 1}`.repeat(64).slice(0, 64),
       ...body,
     },
-    prev_hash: `${seq - 1}`.repeat(64).slice(0, 64),
+    prev_hash: (seq - 1).toString(16).padStart(64, "0"),
     hash,
     key_id: "test-key",
     alg: "ed25519",
@@ -41,7 +41,7 @@ describe("buildGraph", () => {
         from: entries[0]!.hash,
         to: entries[1]!.hash,
         kind: "resource",
-        via: "s3.object.delete:bucket=docs:key=a.txt",
+        via: "\"s3.object.delete\":bucket=\"docs\":key=\"a.txt\"",
         bindingType: "observed-resource",
       },
     ]);
@@ -56,6 +56,21 @@ describe("buildGraph", () => {
     assert.deepEqual(graph.edges, []);
   });
 
+  test("delimiter-shaped resource fields cannot overwrite another resource's provenance", () => {
+    const entries = [
+      entry(1, { tool: "s3.object.delete", args: { bucket: "docs:key=a.txt", key: "crafted" } }),
+      entry(2, { tool: "s3.object.delete", args: { bucket: "docs", key: "a.txt:key=crafted" } }),
+      entry(3, { tool: "s3.object.delete", args: { bucket: "docs:key=a.txt", key: "crafted" } }),
+    ];
+
+    const graph = buildGraph(entries);
+
+    assert.deepEqual(
+      graph.edges.map((edge) => [edge.from, edge.to]),
+      [[entries[0]!.hash, entries[2]!.hash]],
+    );
+  });
+
   test("skips data edges without outputDigest and exports the honesty note", () => {
     const graph = buildGraph([
       entry(1, { tool: "postgres.row.select", args: { table: "orders", rowPredicateDigest: "where-1" } }),
@@ -66,12 +81,71 @@ describe("buildGraph", () => {
     assert.equal(exportTaint(graph).includes(DATA_EDGE_HONESTY_NOTE), true);
   });
 
-  test("links outputDigest to a later input when the ledger carries it", () => {
+  test("an argument string matching outputDigest is conservative, not confirmed", () => {
     const graph = buildGraph([
       entry(1, { tool: "postgres.row.select", args: { table: "orders", rowPredicateDigest: "where-1" }, outputDigest: "result-1" }),
       entry(2, { tool: "stripe.payout.create", args: { source: "result-1" } }),
     ]);
 
-    assert.equal(graph.edges.some((edge) => edge.kind === "data" && edge.via === "result-1"), true);
+    assert.equal(
+      graph.edges.some((edge) =>
+        edge.kind === "data" && edge.via === "result-1" && edge.bindingType === "conservative-potential"
+      ),
+      true,
+    );
+    assert.equal(graph.edges.some((edge) => edge.bindingType === "confirmed-data"), false);
+  });
+
+  test("a unique explicitly receipted input is confirmed data evidence", () => {
+    const graph = buildGraph([
+      entry(1, { tool: "postgres.row.select", args: {}, outputDigest: "result-1" }),
+      entry(2, { tool: "stripe.payout.create", args: {}, inputDigest: "result-1" }),
+    ]);
+
+    assert.deepEqual(
+      graph.edges.filter((edge) => edge.kind === "data").map((edge) => edge.bindingType),
+      ["confirmed-data"],
+    );
+  });
+
+  test("identical output digests keep every producer as conservative evidence", () => {
+    const entries = [
+      entry(1, { tool: "tenant.a.export", args: {}, outputDigest: "shared" }),
+      entry(2, { tool: "tenant.b.export", args: {}, outputDigest: "shared" }),
+      entry(3, { tool: "tenant.c.write", args: {}, inputDigest: "shared" }),
+    ];
+    const graph = buildGraph(entries);
+    const dataEdges = graph.edges.filter((edge) => edge.kind === "data");
+
+    assert.deepEqual(
+      dataEdges.map((edge) => [edge.from, edge.to, edge.bindingType]),
+      [
+        [entries[0]!.hash, entries[2]!.hash, "conservative-potential"],
+        [entries[1]!.hash, entries[2]!.hash, "conservative-potential"],
+      ],
+    );
+    assert.equal(dataEdges.some((edge) => edge.from === entries[0]!.hash && edge.to === entries[1]!.hash), false);
+  });
+
+  test("whole-argument equality is conservative resource evidence", () => {
+    const graph = buildGraph([
+      entry(1, { tool: "custom.call", args: {}, argsDigest: "same-arguments" }),
+      entry(2, { tool: "custom.call", args: {}, argsDigest: "same-arguments" }),
+    ]);
+
+    assert.deepEqual(graph.edges.map((edge) => edge.bindingType), ["conservative-potential"]);
+  });
+
+  test("repeated shared outputs fail closed instead of amplifying into an unbounded graph", () => {
+    const entries = Array.from({ length: 450 }, (_, index) =>
+      entry(index + 1, {
+        tool: "repeat.output",
+        args: {},
+        inputDigest: "shared-output",
+        outputDigest: "shared-output",
+      }),
+    );
+
+    assert.throws(() => buildGraph(entries), /edge limit/);
   });
 });

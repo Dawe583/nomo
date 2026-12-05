@@ -68,6 +68,19 @@ describe("taintFromLedger", () => {
 
     await assert.rejects(() => taintFromLedger(dir, workspace), /body does not match digest/);
   });
+
+  test("refuses a ledger copied under another workspace name", async () => {
+    const { dir, file } = await seedLedger();
+    await writeFile(join(dir, "copied.jsonl"), await readFile(file, "utf8"));
+
+    await assert.rejects(() => taintFromLedger(dir, "copied"), /belongs to workspace/);
+  });
+
+  test("refuses workspace names that escape the ledger directory", async () => {
+    const { dir } = await seedLedger();
+
+    await assert.rejects(() => taintFromLedger(dir, "../copied"), /workspace must match/);
+  });
 });
 
 describe("taint export", () => {
@@ -85,5 +98,34 @@ describe("taint export", () => {
     assert.deepEqual([...verified.nodes.values()], [...graph.nodes.values()]);
     assert.deepEqual(verified.edges, graph.edges);
     void dir;
+  });
+
+  test("rejects forged provenance metadata instead of laundering it", async () => {
+    const { file } = await seedLedger();
+    const graph = buildGraph((await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as never));
+    const exported = JSON.parse(exportTaint(graph)) as {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+
+    exported.edges[0]!.bindingType = "forged";
+    assert.throws(() => verifyTaint(JSON.stringify(exported)), /bindingType/);
+  });
+
+  test("rejects type-confused node metadata and backward causal edges", async () => {
+    const { file } = await seedLedger();
+    const graph = buildGraph((await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as never));
+    const exported = JSON.parse(exportTaint(graph)) as {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+
+    exported.nodes[0]!.revision = { forged: true };
+    assert.throws(() => verifyTaint(JSON.stringify(exported)), /node revision/);
+
+    exported.nodes[0]!.revision = undefined;
+    const edge = exported.edges[0]!;
+    [edge.from, edge.to] = [edge.to, edge.from];
+    assert.throws(() => verifyTaint(JSON.stringify(exported)), /causal order/);
   });
 });

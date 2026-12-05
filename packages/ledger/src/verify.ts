@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 
-import { GENESIS_PREV, entryHash } from "./canonical.ts";
+import { GENESIS_PREV, assertJsonEvidenceLexemes, entryHash, utf8Evidence } from "./canonical.ts";
+import { LEDGER_READ_MAX_BYTES, LEDGER_READ_MAX_ENTRIES } from "./read-limits.ts";
 import { readLedgerReason } from "./attribution.ts";
 import { readLedgerReversal, reversalFinding } from "./reversal.ts";
 import { sha256Hex, verifySignature } from "./sign.ts";
@@ -54,8 +55,7 @@ export type ReadLedgerEntriesOptions = {
   readonly maxEntries?: number;
 };
 
-export const LEDGER_READ_MAX_BYTES = 64 * 1024 * 1024;
-export const LEDGER_READ_MAX_ENTRIES = 100_000;
+export { LEDGER_READ_MAX_BYTES, LEDGER_READ_MAX_ENTRIES } from "./read-limits.ts";
 const LEDGER_READ_CHUNK_BYTES = 64 * 1024;
 
 export async function readLedgerEntries(
@@ -97,7 +97,7 @@ export async function readLedgerEntries(
         throw new Error(`ledger file ${path} exceeds the ${maxBytes} byte read limit`);
       chunks.push(buffer.subarray(0, result.bytesRead));
     }
-    text = Buffer.concat(chunks, bytesRead).toString("utf8");
+    text = utf8Evidence(Buffer.concat(chunks, bytesRead), `ledger file ${path}`);
   } finally {
     await handle.close();
   }
@@ -111,6 +111,7 @@ export async function readLedgerEntries(
         `ledger file ${path} exceeds the ${maxEntries} entry read limit at line ${index + 1}`,
       );
     }
+    assertJsonEvidenceLexemes(line, `ledger line ${index + 1}`);
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
