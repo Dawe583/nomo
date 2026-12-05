@@ -84,7 +84,11 @@ Exactly one item remains, and it is the operator's: the interactive smoke
 starts the TS deprecation horizon clock.
 
 The smoke as a five-minute checklist, run from this checkout with the
-release binary already built at `packages/tui-rs/target/release/nomo-tui`:
+release binary already built at `packages/tui-rs/target/release/nomo-tui`.
+The binary is a build artifact: it was rebuilt 2026-12-05 (the previous one
+was five days stale, missing waves r19-r46), but any crate commit since the
+last build invalidates it again. When in doubt, refresh it first with
+`(cd packages/tui-rs && cargo build --release --offline)`:
 
 1. `node packages/cli/bin/nomo.mjs tui` in a real terminal (no --frontend
    flag: the rust client must be the default that boots).
