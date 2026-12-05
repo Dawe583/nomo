@@ -30,6 +30,15 @@ const packagesDir = join(root, "packages");
  * report a failure that never was. The default is local test policy, not a
  * hosted job budget; no remote CI is configured for this repository.
  *
+ * Measured margins on the development machine (2026-12-05, otherwise
+ * idle): connectors completes in 288s, dominated by the git.managed
+ * files that wait real timeout and signal grace periods; the full
+ * typecheck orchestration is 230s cold and under 10s warm because
+ * tsbuildinfo persists locally. Under a saturated load average the
+ * serial suites stretch several-fold, so a timeout failure on a loaded
+ * machine is evidence of starvation first and a wedge second - rerun
+ * the single suite before believing it.
+ *
  * `NOMO_SUITE_TIMEOUT_MS` overrides it, and accepts `0` to disable the bound
  * for a deliberate long run.
  */
