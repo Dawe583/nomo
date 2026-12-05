@@ -185,7 +185,11 @@ describe("holds, the precondition evaluator", () => {
   test("not, all and any compose", () => {
     const facts = { a: "1", b: "2" };
     assert.equal(holds({ kind: "not", of: { kind: "fact", fact: "a" } }, facts, {}), false);
-    assert.equal(holds({ kind: "not", of: { kind: "fact", fact: "c" } }, facts, {}), true);
+    // An undeclared fact is unknown, not false: not(unknown) is unknown and a
+    // guard that cannot decide does not hold. Before the tri-state fix this
+    // line answered true, so a low-tone case gated on not(fact) classified
+    // whenever the operator had simply never declared the fact.
+    assert.equal(holds({ kind: "not", of: { kind: "fact", fact: "c" } }, facts, {}), false);
     assert.equal(holds({ kind: "all", of: [
       { kind: "fact", fact: "a" },
       { kind: "fact", fact: "b" },
@@ -204,10 +208,97 @@ describe("holds, the precondition evaluator", () => {
     ] }, facts, {}), false);
   });
 
+  test("negation still decides when the fact is declared", () => {
+    // Fail closed on absence must not paralyze negation: with the fact
+    // declared and the inner guard decidably false, not holds.
+    const facts = { "target.is-production": "false" };
+    assert.equal(
+      holds({ kind: "not", of: { kind: "fact", fact: "target.is-production", is: "true" } }, facts, {}),
+      true,
+    );
+  });
+
+  test("argument equals never coerces arrays, objects, null or absence", () => {
+    // The live registry shape: SkipFinalSnapshot equals "false" guards the
+    // recoverable case. An array coerces to the same string under String(),
+    // but the tool receives the array and reads it as truthy, so the guard
+    // would have classified destruction without a snapshot as recoverable.
+    const guard = { kind: "argument", argument: "SkipFinalSnapshot", operator: "equals", value: "false" } as const;
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: false }), true);
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: "false" }), true);
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: ["false"] }), false);
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: [["false"]] }), false);
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: { toString: () => "false" } }), false);
+    assert.equal(holds(guard, {}, { SkipFinalSnapshot: null }), false);
+    assert.equal(holds(guard, {}, {}), false);
+    const undef = { kind: "argument", argument: "mode", operator: "equals", value: "undefined" } as const;
+    assert.equal(holds(undef, {}, {}), false);
+    // Numbers are scalars with one canonical string form, so they may coerce.
+    assert.equal(
+      holds({ kind: "argument", argument: "port", operator: "equals", value: "5432" }, {}, { port: 5432 }),
+      true,
+    );
+  });
+
+  test("Object.prototype names are not facts or arguments", () => {
+    // Reads go through own-property lookup: an inherited constructor or
+    // toString must never print as a present argument or a declared fact.
+    assert.equal(holds({ kind: "argument", argument: "constructor", operator: "present" }, {}, {}), false);
+    assert.equal(holds({ kind: "argument", argument: "toString", operator: "absent" }, {}, {}), true);
+    assert.equal(holds({ kind: "fact", fact: "constructor" }, {}, {}), false);
+    assert.equal(
+      holds({ kind: "argument", argument: "constructor", operator: "present" }, {}, JSON.parse('{"constructor": 1}')),
+      true,
+    );
+  });
+
   test("preconditions nesting past the bound throw rather than overflow the stack", () => {
     let deep: Precondition = { kind: "fact", fact: "x" };
     for (let i = 0; i < 40; i += 1) deep = { kind: "not", of: deep };
     assert.throws(() => holds(deep, { x: "1" }, {}), TypeError);
+  });
+});
+
+describe("evaluate, negated guards and absent facts", () => {
+  const negated: RegistryEntry = {
+    id: "specimen.negated.delete",
+    vendor: "specimen",
+    surface: "Specimens",
+    summary: "Test fixture for a negated fact guard.",
+    tags: ["test"],
+    cases: [
+      { when: "not production", tone: "r1", inverse: null, window: "none", note: "specimen",
+        if: { kind: "not", of: { kind: "fact", fact: "target.is-production", is: "true" } } },
+      { when: "always", tone: "r3", inverse: null, window: "none", note: "specimen",
+        if: { kind: "always" } },
+    ],
+  };
+
+  test("an undeclared fact under not never classifies the better tone", () => {
+    // Before the tri-state fix the absent fact read as false, the negation
+    // held, and an operator who simply never declared the fact saw every
+    // call classified r1, production or not.
+    const result = evaluate(negated, { facts: {}, args: {} });
+    assert.equal(result.outcome, "classified");
+    if (result.outcome !== "classified") return;
+    assert.equal(result.tone, "r3");
+    assert.equal(result.caseIndex, 1);
+  });
+
+  test("the same entry classifies r1 once the fact is declared negative", () => {
+    const result = evaluate(negated, { facts: { "target.is-production": "false" }, args: {} });
+    assert.equal(result.outcome, "classified");
+    if (result.outcome !== "classified") return;
+    assert.equal(result.tone, "r1");
+  });
+
+  test("a negation-only case with no fallback names the missing fact", () => {
+    const half: RegistryEntry = { ...negated, cases: negated.cases.slice(0, 1) };
+    const result = evaluate(half, { facts: {}, args: {} });
+    assert.equal(result.outcome, "unclassified");
+    if (result.outcome !== "unclassified") return;
+    assert.ok(result.missingFacts.includes("target.is-production"));
+    assert.equal(result.assumeTone, "r1");
   });
 });
 

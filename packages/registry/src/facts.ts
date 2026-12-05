@@ -92,15 +92,19 @@ export function loadFacts(
   now: Date,
   staleAfterHours = 168,
 ): FactsReport {
-  const values: Record<string, FactValue> = {};
+  // Null prototype: a fact named __proto__ is data like any other, not an
+  // invitation to silently drop it or rewrite the object's shape.
+  const values: Record<string, FactValue> = Object.create(null);
   const statuses: FactStatus[] = [];
   const stale: FactStatus[] = [];
   for (const [name, entry] of Object.entries(file.facts)) {
     const verifiedMs = Date.parse(entry.verifiedAt);
-    // ageHours rounds down so a fact one second short of the window is not
-    // yet stale; the boundary test pins this behaviour.
-    const ageHours = Math.floor((now.getTime() - verifiedMs) / HOUR_MS);
-    const isStale = ageHours > staleAfterHours;
+    const ageMs = now.getTime() - verifiedMs;
+    // ageHours rounds down for display; the staleness test itself compares
+    // milliseconds, because flooring first would keep a fact fresh for up to
+    // an hour past the window. Exactly at the boundary is not yet stale.
+    const ageHours = Math.floor(ageMs / HOUR_MS);
+    const isStale = ageMs > staleAfterHours * HOUR_MS;
     const status: FactStatus = {
       name,
       value: entry.value,

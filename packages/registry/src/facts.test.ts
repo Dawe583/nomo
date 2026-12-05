@@ -75,6 +75,31 @@ describe("loadFacts, staleness as a warning", () => {
     assert.equal(report.stale.length, 1);
     assert.equal(report.values["bucket.versioning"], "Disabled");
   });
+
+  test("a fact past the window by minutes is stale, the floor does not hide it", () => {
+    // Before the millisecond comparison, flooring the age to whole hours
+    // first kept a fact fresh for up to an hour past the window: 168h 59m
+    // old floored to 168, and 168 is not greater than the 168 window.
+    const pastWindow: FactsFile = {
+      facts: { f: { value: "v", verifiedAt: at(168.5), source: "manual" } },
+    };
+    assert.equal(loadFacts(pastWindow, now, 168).statuses[0].stale, true);
+    const justShort: FactsFile = {
+      facts: { f: { value: "v", verifiedAt: at(167.5), source: "manual" } },
+    };
+    assert.equal(loadFacts(justShort, now, 168).statuses[0].stale, false);
+  });
+
+  test("a fact named __proto__ is data, not a shape change", () => {
+    // JSON.parse gives __proto__ as an own key; assigning it on a plain
+    // object either rewrites the prototype or silently drops the fact.
+    const parsed = JSON.parse('{"facts": {"__proto__": {"value": "x", "verifiedAt": "' +
+      now.toISOString() + '", "source": "manual"}}}') as FactsFile;
+    const report = loadFacts(parsed, now);
+    assert.equal(report.statuses.length, 1);
+    assert.equal(Object.hasOwn(report.values, "__proto__"), true);
+    assert.equal(report.values["__proto__" as keyof typeof report.values], "x");
+  });
 });
 
 describe("toEvaluationContext, wiring to the evaluator", () => {

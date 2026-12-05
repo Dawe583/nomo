@@ -158,40 +158,87 @@ function validatePreconditionAt(
  */
 const MAX_DEPTH = 32;
 
-export function holds(
+/**
+ * Three valued evaluation: true, false or unknown. A fact the operator never
+ * declared is not false, it is unknown, and unknown propagates through not,
+ * all and any the way Kleene logic says. Absence of proof must never print
+ * as presence: a guard that cannot decide for missing facts does not hold,
+ * and the evaluator upstream uses the unknown answer to name the gap instead
+ * of classifying on a guess. Reads are own property only, so an argument or
+ * fact that collides with Object.prototype does not pretend to be there.
+ */
+export type TriState = true | false | "unknown";
+
+export function assess(
   precondition: Precondition,
   facts: Readonly<Record<string, string | boolean | undefined>>,
   args: Readonly<Record<string, unknown>>,
   depth = 0,
-): boolean {
+): TriState {
   if (depth > MAX_DEPTH)
     throw new TypeError("precondition nests deeper than 32 levels");
   switch (precondition.kind) {
     case "fact": {
+      if (!Object.hasOwn(facts, precondition.fact) || facts[precondition.fact] === undefined)
+        return "unknown";
       const value = facts[precondition.fact];
       if (precondition.is === undefined)
         return value === true || (typeof value === "string" && value !== "");
       return value === precondition.is;
     }
-    case "not":
-      return !holds(precondition.of, facts, args, depth + 1);
+    case "not": {
+      const inner = assess(precondition.of, facts, args, depth + 1);
+      return inner === "unknown" ? "unknown" : !inner;
+    }
     case "argument": {
-      const value = args[precondition.argument];
+      const present = Object.hasOwn(args, precondition.argument);
+      const value = present ? args[precondition.argument] : undefined;
       switch (precondition.operator) {
         case "present":
           return value !== undefined && value !== null;
         case "absent":
-          return value === undefined || value === null;
-        case "equals":
+          return !present || value === undefined || value === null;
+        case "equals": {
+          // Scalar arguments only. String(value) on an array, an object, null
+          // or undefined is a type confusion oracle: ["false"] coerces to the
+          // string "false" and would satisfy a guard written for the boolean,
+          // while the tool downstream receives the array and reads it as true.
+          if (value === undefined || value === null) return false;
+          const type = typeof value;
+          if (type !== "string" && type !== "number" && type !== "boolean")
+            return false;
           return String(value) === precondition.value;
+        }
       }
       return false;
     }
-    case "all":
-      return precondition.of.every((item) => holds(item, facts, args, depth + 1));
-    case "any":
-      return precondition.of.some((item) => holds(item, facts, args, depth + 1));
+    case "all": {
+      let unknown = false;
+      for (const item of precondition.of) {
+        const result = assess(item, facts, args, depth + 1);
+        if (result === false) return false;
+        if (result === "unknown") unknown = true;
+      }
+      return unknown ? "unknown" : true;
+    }
+    case "any": {
+      let unknown = false;
+      for (const item of precondition.of) {
+        const result = assess(item, facts, args, depth + 1);
+        if (result === true) return true;
+        if (result === "unknown") unknown = true;
+      }
+      return unknown ? "unknown" : false;
+    }
     case "always":
       return true;
   }
+}
+
+export function holds(
+  precondition: Precondition,
+  facts: Readonly<Record<string, string | boolean | undefined>>,
+  args: Readonly<Record<string, unknown>>,
+): boolean {
+  return assess(precondition, facts, args) === true;
 }
