@@ -510,3 +510,28 @@ test("--help explains the install and an unknown argument is refused", () => {
     rmSync(box.home, { recursive: true, force: true });
   }
 });
+test("the installer rust build step keeps its documented contract", () => {
+  // The default frontend is the rust client, so the installer's build
+  // step is the difference between a working install and a bare launcher.
+  // Exercising cargo in a test is minutes of compile time, but the
+  // realistic breakage is drift in the step itself: a wrong crate path,
+  // a missing release profile, or the fallback guidance disappearing.
+  // Pinning the contract statically costs nothing and catches exactly
+  // that drift.
+  const script = readFileSync(installer, "utf8");
+  assert.match(
+    script,
+    /packages\/tui-rs.*cargo build --release|cargo build --release/s,
+    "the installer must build the crate in the release profile",
+  );
+  assert.match(
+    script,
+    /cargo build failed; the default rust frontend will be unavailable/,
+    "a failed build must warn rather than break the install",
+  );
+  assert.match(
+    script,
+    /--frontend ts/,
+    "the fallback guidance must name the TypeScript frontend",
+  );
+});
