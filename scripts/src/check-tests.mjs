@@ -718,6 +718,17 @@ for (const r of results) {
         }
       }
     }
+    // Script suites (not TAP) fail with their own error phrasing, which
+    // none of the patterns above may match. Falling back to the tail of
+    // the output keeps the cause visible - a failing step almost always
+    // says so on its way out - instead of the empty-detail dead end.
+    if (detail.length === 0) {
+      const tail = lines
+        .map((l) => l.trimEnd())
+        .filter((l) => l.length > 0)
+        .slice(-12);
+      detail.push(...tail.map((l) => l.slice(0, 160)));
+    }
     console.log(
       detail
         .slice(0, 80)
