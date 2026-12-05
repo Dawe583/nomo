@@ -98,3 +98,28 @@ Rules that prevent a repeat:
 - The transport server tests and both typechecks are the fastest probe of
   whether the shared tree is currently operable; run them before assuming a
   failure is yours.
+
+## The recurring gate, 2026-12-05
+
+`pnpm test` is the canonical gate and runs everything: unit and integration
+suites, the Swift suites, the python transport, both PTY matrices, the
+typecheck orchestration, the web build, the work-graph check and the
+package staging smoke. What an agent needs to know before trusting or
+doubting its output:
+
+- The rust PTY battery runs in parallel inside the gate with retry-once per
+  driver; the serial form (`bash scripts/rust-tui-pty/final_battery.sh`,
+  ~15 minutes) stays the authority on real defects. The battery builds the
+  crate itself in a serial prologue - a driver failure that looks like a
+  missing binary means the prologue, not the drivers.
+- Suite timeouts are starvation-prone on a loaded machine: connectors is
+  dominated by git.managed tests that wait real timeout and signal grace
+  periods. A timeout failure under load means rerun the single suite first;
+  the margin measurements live in the check-tests.mjs header.
+- The typecheck is part of the gate because node --test strips types
+  without validating them; a wave is not verified until the gate's
+  typecheck row is green. tsbuildinfo makes it under 10 seconds warm.
+- The TS PTY resize scenario is the one known load-sensitive flake; it
+  passes standalone on a calm machine. Treat a lone resize failure under
+  load as starvation until a calm rerun says otherwise.
+
