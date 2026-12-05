@@ -81,7 +81,28 @@ boot (9ca9386c), and the missing-binary guidance names the real build path
 
 Exactly one item remains, and it is the operator's: the interactive smoke
 (boot, send, approve, quit) in a real terminal. It is inherently human and
-starts the TS deprecation horizon clock. Nothing in the graph is blocked by
+starts the TS deprecation horizon clock.
+
+The smoke as a five-minute checklist, run from this checkout with the
+release binary already built at `packages/tui-rs/target/release/nomo-tui`:
+
+1. `node packages/cli/bin/nomo.mjs tui` in a real terminal (no --frontend
+   flag: the rust client must be the default that boots).
+2. Boot: the frame renders inside the terminal bounds, the status line
+   shows the session and model, no deprecation notice (that notice is the
+   TS surface's, not this one's).
+3. Send: press `i`, type a short prompt, Enter. Tokens stream into the
+   transcript; the frame never overflows the terminal while streaming.
+4. Approve: trigger an approval (a tool call the policy gates) and press
+   `a`. The approval resolves and the run continues; `d` denies.
+5. Quit: `q` (or double Ctrl+D). The shell prompt returns with the
+   terminal sane - no stuck alternate screen, no broken echo, no
+   lingering bracketed paste.
+
+Everything on that list is already machine-verified across the PTY
+matrix (31 rust drivers, cargo 376, transport 61/61); the human pass
+exists to catch what a harness cannot see, and one green pass starts the
+clock. Nothing in the graph is blocked by
 anything else: h17 needs human labels. rfs-p04-02 was resolved on 2026-12-04
 without an Xcode machine: the suite was migrated to Swift Testing, runs on
 CommandLineTools, and its first execution exposed and closed the companion
