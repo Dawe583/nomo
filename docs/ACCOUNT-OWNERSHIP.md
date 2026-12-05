@@ -229,6 +229,19 @@ trigger lifted. It recovers GUI events that only exist inside pre-existing
 session documents, takes the owner from the row the event came from, and runs
 after the keys are in place so every row it writes already carries an owner.
 
+## Follow-up migrations 0002 and 0003
+
+Two later migrations close holes outside the ownership rewrite, and an existing
+deployment needs both. `cloud/0002-immutable-function-search-path.sql` sets the
+immutability trigger function's search path to empty so the function resolves
+nothing through the caller's search_path. `cloud/0003-append-only-truncate.sql`
+adds statement-level TRUNCATE triggers to the append-only tables: the row
+triggers this document describes fire on UPDATE and DELETE, never on TRUNCATE,
+which is statement-level DDL. Both migrations are idempotent, every object in
+them is schema-qualified, and running them against a database provisioned from
+the current `cloud/schema.sql` is a no-op because the schema already carries
+their shape.
+
 Steps 4 and 5 take `ACCESS EXCLUSIVE` and build a unique index per table. On a
 beta sized table that is short, but it is a lock: run it once, in a quiet
 moment, with the deploy paused.

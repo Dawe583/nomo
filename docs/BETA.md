@@ -298,6 +298,16 @@ same transaction. Skipping it leaves the server writing a column the database
 does not have, and every cloud read fails until it is applied. See
 [account ownership](ACCOUNT-OWNERSHIP.md).
 
+Two follow-up migrations close holes the first one does not touch, and both are
+idempotent and safe to run against a live database in any pause window:
+`cloud/0002-immutable-function-search-path.sql` pins the immutability trigger
+function's search path so it cannot resolve cloud tables through a caller's
+search_path, and `cloud/0003-append-only-truncate.sql` adds statement-level
+triggers that refuse TRUNCATE on the append-only tables, which the row-level
+UPDATE/DELETE triggers never fire for. Existing deployments should apply both;
+databases provisioned from the current `cloud/schema.sql` already carry the
+final shape and running the migrations there is a no-op.
+
 NOMO has no default provider and no default model. Configure `NVIDIA_API_KEY`
 or `DASHSCOPE_API_KEY` in the local runtime environment, then use the explicit
 Settings check to validate the provider catalog, or connect another provider
