@@ -118,6 +118,21 @@ battery runs cargo test only. The crate is pi's lane until the ratatui
 migration completes; the clippy standard is a coordination decision for
 that landing, not something a parallel session should impose mid-flight.
 
+Production deployment moved, operator action needed (found 2026-12-05):
+the Vercel project transferred teams - it is now `sitespot/nomo`, the
+old `void-tui.vercel.app` answers `DEPLOYMENT_NOT_FOUND`, and the live
+production alias is `https://nomo-vercel-services.vercel.app` (200,
+deployments green within minutes of each push, including the nitro
+scan fix). Two server-side configurations did not survive the move:
+`/api/models` answers 503 `setup_required` and `/api/demo/*` answers
+`Public demo is not configured`. Restoring them is operator
+infrastructure work: the demo needs `NOMO_PUBLIC_DEMO=1`,
+`NOMO_DEMO_NVIDIA_KEY` and `NOMO_SECRET_KEY` in the new project, and
+the cloud access env set whatever it was before. Until then the docs
+still linking `void-tui.vercel.app` (BETA.md is the user-facing one)
+point at a dead origin, and the OAuth callback URLs in
+docs/OAUTH-INTEGRATIONS.md no longer match production.
+
 ## Verified state at migration completion (2026-12-02)
 
 The Rust TUI migration is complete. The production client is
