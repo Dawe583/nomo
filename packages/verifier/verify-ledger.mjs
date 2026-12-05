@@ -633,8 +633,10 @@ function main(argv) {
     `VERIFIED ${result.checked} entries, head ${result.head} (${scope})`,
   );
   if (attestationPath !== undefined) {
-    let doc;
     try {
+      const attestationInfo = statSync(attestationPath);
+      if (!attestationInfo.isFile() || attestationInfo.size > MAX_BYTES)
+        throw new Error(`attestation is not a regular file within the ${MAX_BYTES} byte read limit`);
       doc = parseAttestation(JSON.parse(readFileSync(attestationPath, "utf8")));
     } catch (error) {
       console.error(`FAILED: attestation unreadable: ${error.message}`);
