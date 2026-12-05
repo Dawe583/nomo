@@ -271,3 +271,67 @@ test("a receipt is stored once, in the s3-restore namespace, without its own dig
   assert.equal(receipt.reference, sha256(entry!.bytes));
   assert.equal(receipt.verifiedAt.length > 0, true);
 });
+test("a snapshot store whose bytes do not hash to the reference digest refuses before any write", async () => {
+  // The store interface does not promise digest verification, so the inverse
+  // must measure the before-image itself. A corrupt or hostile store that
+  // answers with bytes other than the captured ones would otherwise choose
+  // what lands in the bucket while the receipt names the captured digest.
+  const wrong = new TextEncoder().encode("not-the-captured-bytes");
+  const before = await recorder();
+  const store = {
+    ...before.store,
+    get: async () => wrong,
+  };
+  let writes = 0;
+  const client: S3Client = {
+    getObject: async () => {
+      throw { name: "NoSuchKey" };
+    },
+    putObject: async () => {
+      writes += 1;
+      return {};
+    },
+    deleteObject: async () => ({}),
+    getBucketVersioning: async () => ({}),
+  };
+
+  const report = await applyRestore(store, client, {
+    stepId: "restore",
+    call,
+    reference,
+    capturedEtag: "known-etag",
+  });
+
+  assert.equal(writes, 0, "a write happened for a before-image that was never verified");
+  assert.deepEqual(report.applied, []);
+  assert.equal(report.refused[0]?.reason, "verification_unavailable");
+  assert.deepEqual(report.refused[0]?.changed, []);
+  assert.equal(report.receipts, undefined);
+  assert.equal(before.kept.length, 0, "a refused restore stored a receipt");
+});
+
+test("an etag drift refusal without a readable body reports no fabricated content digest", async () => {
+  // The etag mismatch is enough to refuse, but the current content digest is
+  // a measurement the system never made when the read carried no body. The
+  // hash of an empty object in its place would be fabricated evidence.
+  const before = await recorder();
+  const client: S3Client = {
+    getObject: async () => ({ etag: "different-etag" }),
+    putObject: async () => ({}),
+    deleteObject: async () => ({}),
+    getBucketVersioning: async () => ({}),
+  };
+
+  const report = await applyRestore(before.store, client, {
+    stepId: "restore",
+    call,
+    reference,
+    capturedEtag: "known-etag",
+  });
+
+  assert.deepEqual(report.applied, []);
+  assert.equal(report.refused[0]?.reason, "drift");
+  assert.deepEqual(report.refused[0]?.changed, [], "absent body evidence was fabricated");
+  assert.equal(report.receipts, undefined);
+  assert.equal(before.kept.length, 0);
+});

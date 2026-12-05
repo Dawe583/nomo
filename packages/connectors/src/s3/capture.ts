@@ -34,7 +34,10 @@ export class CaptureFailedError extends Error {
 export async function captureObject(store: SnapshotStore, client: S3Client, call: S3DeleteCall, now: () => Date = () => new Date()): Promise<CaptureObjectResult> {
   const capturedAt = now().toISOString();
   const object = await client.getObject(call).catch((error: unknown) => {
-    throw new CaptureFailedError("failed to read S3 object before delete", { bucket: call.bucket, key: call.key, error: String(error) });
+    // The upstream error text is endpoint-controlled and can carry response
+    // bodies, URLs, or credential material the SDK copied into its message, so
+    // it stays out of the details that durable state and logs may serialize.
+    throw new CaptureFailedError("failed to read S3 object before delete", { bucket: call.bucket, key: call.key });
   });
 
   if (object.body === undefined) {
@@ -48,7 +51,7 @@ export async function captureObject(store: SnapshotStore, client: S3Client, call
     etag: object.etag ?? "",
     capturedAt,
   }).catch((error: unknown) => {
-    throw new CaptureFailedError("failed to store S3 before image", { bucket: call.bucket, key: call.key, error: String(error) });
+    throw new CaptureFailedError("failed to store S3 before image", { bucket: call.bucket, key: call.key });
   });
 
   const digest = sha256(object.body);
