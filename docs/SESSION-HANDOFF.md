@@ -89,6 +89,14 @@ endpoint trailing-slash validation gap (ccf6e5b7). pi is resolved too: the
 full repo suite ran to completion green on 2026-12-04 (19 suites, 4740
 tests, 0 fail), evidence on the graph node.
 
+Deferred quality question for whoever owns the crate after the ratatui
+migration lands: `cargo clippy` reports 20 warnings on the crate today
+(measured 2026-12-05). Gating clippy with -D warnings would fail the
+battery immediately, and gating it without -D is toothless, so the
+battery runs cargo test only. The crate is pi's lane until the ratatui
+migration completes; the clippy standard is a coordination decision for
+that landing, not something a parallel session should impose mid-flight.
+
 ## Verified state at migration completion (2026-12-02)
 
 The Rust TUI migration is complete. The production client is
