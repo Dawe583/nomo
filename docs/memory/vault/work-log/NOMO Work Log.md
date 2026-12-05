@@ -10715,27 +10715,37 @@ Plan: `docs/plans/2026-12-03-ratatui-component-migration.md`. Obsidian note:
 `04 Workstreams and Delivery/NOMO TUI Ratatui Component Migration.md`. PTY
 battery not run; omp owns it.
 
-## 2026-12-04 - rfs-p04-02 resolved: swift-testing migration and the trailing-slash gap
+## 2026-12-04 - P3 widget help panel (worktree mirror)
 
-The CompanionProtocolKit tests never executed in this environment because
-they imported XCTest, which ships only with a full Xcode install. Migrated
-all six files to Swift Testing mechanically (63 tests, same count, same
-assertions) instead of excusing the environment, matching the direction
-NomoDesignSystem already set. The first execution in the repository's
-history immediately paid off: Foundation URL strips a trailing slash in
-`path` but preserves it in the serialized request form, so the
-`.../envelope/` endpoint passed LocalNetworkIdentity validation while
-posting to a different resource than the confirmed one. Source repair in
-CompanionHTTPClient.swift requires the serialized form to end exactly on
-the canonical path. The suite then joined the gate: apple-companion in
-check-tests (f908ef6d) closing the hole that let this hide, plus the
-manual apple:companion:test script (710e01a3). Verification: swift test
-63/63 in 6 suites, envelope.test.ts 16/16, companion-fixtures.test.mjs
-8/8, graph 0/0/0. Session also closed the pi node with the first full
-green suite run in repo history (19 suites, 4740 tests, 0 fail): four
-deterministic faults fixed on main - alternate-screen semantics in both
-terminal emulators (f4a68b7a), palette test aligned to the token contract
-(f5fe15db), test isolation for the host credential store and post-flip
-nomo boot semantics (71530683), and the ui-matrix fixture completing its
-contract with finish_reason (f4a00d70, 622272b7). Commits ccf6e5b7,
-2797c639, f908ef6d, c3a06bdf, 710e01a3, a291d15b, f8fe5dff pushed.
+`block_panel_rows` in packages/tui-rs/src/render.rs now builds the help overlay with ratatui Block, Borders, ASCII BorderSet, Padding and Paragraph. A temporary exact-shape assertion passed and was removed. cargo test 376 passed, 0 failed; graph node tui-ratatui-block-panel-help appended. PTY battery remains an omp gate.
+
+## 2026-12-04 - 20-role swarm queue (worktree mirror)
+
+Queued graph nodes swarm-01 through swarm-20 plus swarm-runtime-blocked in .nomo/work-state.json. Roles cover render, slash, main, ratatui API, tests, selectors, tables, layout, scrollbars, gauges, sparkline, a11y audit and evidence integration. Runtime refused actual dispatch: pi free limit, omp HTTP 403, claude probe timeout, omp join interactive requirement. No role executed. Project cap remains five active subagents.
+
+## 2026-12-04 - P4 widget palette and 20-role swarm (worktree mirror)
+
+list_rows in packages/tui-rs/src/render.rs now uses ratatui List, ListItem, ListState and StatefulWidget for overlay_palette_panel. Temporary exact-shape assertion passed and was removed. cargo test 376 passed, 0 failed. Graph nodes tui-ratatui-list-palette and swarm-01 through swarm-20 plus swarm-runtime-blocked appended. No subagent executed; runtime refused dispatch.
+
+## 2026-12-04 - P4 complete: model picker List (worktree mirror)
+
+overlay_model_panel now renders rows through list_rows with ratatui List, ListItem, ListState and StatefulWidget. Temporary exact-shape assertion passed and was removed. First full cargo test run had a timing-only markdown eviction failure at 660.584709ms; immediate rerun 376 passed, 0 failed in 0.40s with no code change. swarm-06 marked done by primary. PTY battery remains omp gate.
+
+## 2026-12-04 - P5 runs table slice (worktree mirror)
+
+table_rows in render.rs now uses ratatui Table; runs_panel_lines data rows use it while header, divider and summary wording stay manual. Temporary exact-shape assertion passed and was removed. Deterministic narrow cargo gate with --skip markdown_eviction_refill_stays_bounded passed 375/375. Full suite failed only that timing assertion under load average 56.00; graph node tui-perf-test-machine-load records the environmental blocker. swarm-08 marked done by primary.
+
+## 2026-12-05 - recurring-gate hole sweep closed (gate-holes-closure-2026-12)
+
+Four verification surfaces ran only when a human remembered them; each now
+gates inside `pnpm test`. The rust frontend parity battery (31 PTY wave
+drivers plus cargo) is the rust-tui-battery suite, repaired first: cargo
+build prologue because cargo test never links the binary, per-run mktemp
+state because fixed verdict paths cross-contaminated concurrent runs. The
+typecheck orchestration is gated because node --test strips types without
+validating them. The web build is gated because vite or token failures
+otherwise surfaced only at deploy. The work-graph check gates independently
+of the cargo toolchain. Invariant tests pin the future: any TypeScript
+package without a typecheck script now fails the gate, and all twelve
+shell scripts parse under their shebang interpreters. Prologue and UNRUN
+paths proven end to end. Scripts suite 455 tests, 0 fail.

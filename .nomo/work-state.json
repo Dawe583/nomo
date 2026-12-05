@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-02T00:00:00Z",
+ "updatedAt": "2026-12-05",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -9198,6 +9198,26 @@
    ],
    "evidence": [
     "2026-12-03: no active omp writer over the crate (zero in-progress nodes in graph, no wave agents alive), no uncommitted diff in packages/tui-rs/** in the main tree or pi's worktree (git status --porcelain empty for the path in both). TUI-OWNERSHIP.md updated: omp column no longer lists the crate, pi column owns it exclusively in .worktrees/tui-gui-components. Wire/server columns (tui-transport-server*, tui-protocol.ts, rust-frontend.ts, rust-tui-pty/**) explicitly NOT released. Human decisions (R50/R51, flip, default frontend) remain human. graph-check 0/0/0, git diff --check clean."
+   ]
+  },
+  {
+   "id": "gate-holes-closure-2026-12",
+   "title": "Recurring-gate hole sweep: battery, typecheck, web build, graph, shell syntax",
+   "status": "done",
+   "dependsOn": [
+    "rfs-p04-02-readonly-mutation-contract"
+   ],
+   "verifier": [
+    "node scripts/src/check-tests.mjs (full gate)",
+    "bash scripts/rust-tui-pty/parallel_battery.sh",
+    "node --test scripts/src/*.test.mjs"
+   ],
+   "inputs": [
+    "scripts/src/check-tests.mjs",
+    "scripts/rust-tui-pty/parallel_battery.sh"
+   ],
+   "evidence": [
+    "Four ungated-verification holes closed in one sweep, each with command-level evidence before wiring: (1) rust frontend parity battery gated as rust-tui-battery - 31/31 green in the real gate run of 2026-12-05 00:44; battery repairs: cargo build prologue (cargo test proven not to link the binary), per-run mktemp state (concurrent verdict contamination), wait-reap noise. (2) typecheck orchestration gated - node --test strips types unvalidated, r19 proved the consequence; extraction probed at 11 project banners. (3) web-build gated - vite/token build failures previously surfaced only at deploy. (4) work-graph check gated independently of the cargo toolchain. Invariant tests added: typecheck-coverage (future ts packages cannot slip past --if-present) and shell-syntax (12 scripts parse under their shebangs). Prologue and UNRUN paths both proven end to end 2026-12-05: cargo build --offline produces target/debug/nomo-tui; cargoless PATH exits 2 with the pattern the harness matches. Scripts suite green in context: 455 tests, 0 fail. Commits 7303ee89 through a7cac22d on origin/main."
    ]
   }
  ]
