@@ -131,6 +131,15 @@ export type ProxyOptions = {
    * bound. Past the cap, further lines are dropped with one named refusal.
    */
   readonly maxInflightUpstreamMessages?: number;
+  /**
+   * Cap for unanswered requests in either direction. Every forwarded request
+   * holds a session row until its response arrives, so a peer that reads
+   * everything and answers nothing — or an upstream flooding server-originated
+   * requests the agent never answers — would grow those rows without bound.
+   * Past the cap a new agent request is refused busy and a new server request
+   * is dropped with one named refusal.
+   */
+  readonly maxUnansweredRequests?: number;
   readonly outboundMaxBytes?: number;
   readonly shutdownSignals?: ProxyShutdownSignals | false;
 };
@@ -145,6 +154,10 @@ const INVALID_REQUEST = -32600;
 const INTERNAL_ERROR = -32603;
 const REQUEST_CANCELLED = -32800;
 const DEFAULT_MAX_INFLIGHT_UPSTREAM_MESSAGES = 512;
+// Unanswered-request rows share the same order of magnitude: a live session
+// never legitimately pipelines hundreds of requests with no response coming
+// back in either direction.
+const DEFAULT_MAX_UNANSWERED_REQUESTS = 512;
 // Bound agent-side tool work independently of upstream response buffering.
 const DEFAULT_MAX_PENDING_TOOL_CALLS = 16;
 const SERVER_BUSY = -32000;
@@ -161,6 +174,11 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     options.maxInflightUpstreamMessages ?? DEFAULT_MAX_INFLIGHT_UPSTREAM_MESSAGES;
   if (!Number.isSafeInteger(maxInflightUpstreamMessages) || maxInflightUpstreamMessages < 1) {
     throw new RangeError("maxInflightUpstreamMessages must be a positive safe integer");
+  }
+  const maxUnansweredRequests =
+    options.maxUnansweredRequests ?? DEFAULT_MAX_UNANSWERED_REQUESTS;
+  if (!Number.isSafeInteger(maxUnansweredRequests) || maxUnansweredRequests < 1) {
+    throw new RangeError("maxUnansweredRequests must be a positive safe integer");
   }
   // The default stdout writer is drain aware: when a valid notification flood
   // leaves more than the queue cap unflushed, the line is refused with a named
@@ -237,6 +255,7 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
   let upstreamWork = Promise.resolve();
   let inflightUpstreamMessages = 0;
   let upstreamBacklogRefused = false;
+  let serverRequestCapRefused = false;
   let upstream: UpstreamProcess | null = null;
 
   const sendJson = (message: unknown): void => {
@@ -261,7 +280,16 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
 
   const forwardAfterTranslate = (request: JsonRpcRequest): JsonRpcRequest => {
     const translated = session.translateRequestOut(request);
-    sendUpstream(translated);
+    try {
+      sendUpstream(translated);
+    } catch (error) {
+      // A send that never reached the upstream must not leave the session rows
+      // behind: no response can ever arrive for them, they would pin the agent
+      // id as a permanent duplicate, and a hostile upstream that fills its
+      // write buffer would grow the maps with every retried line.
+      session.drop(request.id);
+      throw error;
+    }
     return translated;
   };
 
@@ -313,7 +341,14 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     };
     if (bound === null) {
       checkBeforeDispatch();
-      sendUpstream(translated);
+      try {
+        sendUpstream(translated);
+      } catch (error) {
+        // Same contract as the legacy path below: an undispatched send drops
+        // its session rows instead of pinning the agent id forever.
+        session.drop(request.id);
+        throw error;
+      }
       onDispatched?.(translated.id);
       return translated;
     }
@@ -381,6 +416,10 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     try {
       if (isResponse(message) && message.id !== undefined) {
         if (unknownLegacy.has(message.id)) {
+          // Minted upstream ids are never reused within a session, so once
+          // the late response has been dropped this entry can never fire
+          // again; keeping it would grow the set with every unknown outcome.
+          unknownLegacy.delete(message.id);
           writeError("late legacy response dropped after unknown outcome");
           return;
         }
@@ -390,6 +429,20 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       }
 
       if (isRequest(message)) {
+        if (session.maps.upstreamToAgent.size >= maxUnansweredRequests) {
+          // A server-originated request holds a session row until the agent
+          // answers it. An upstream flooding requests the agent never answers
+          // would grow those rows without bound, so past the cap the request
+          // is dropped with one named refusal rather than relayed.
+          if (!serverRequestCapRefused) {
+            serverRequestCapRefused = true;
+            writeError(
+              `unanswered server requests reached ${maxUnansweredRequests}; further server requests are dropped until the agent answers`,
+            );
+          }
+          return;
+        }
+        serverRequestCapRefused = false;
         sendJson(relayServerRequest(message, session));
         return;
       }
@@ -538,13 +591,29 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
           sendLocal(jsonRpcError(message.id, INVALID_REQUEST, "Duplicate request id"));
           return;
         }
+        if (session.maps.agentToUpstream.size >= maxUnansweredRequests) {
+          // Every forwarded request holds a session row until its response
+          // arrives. An upstream that reads everything and answers nothing
+          // would otherwise let a flooding agent grow those rows without
+          // bound; the busy refusal mirrors the pending tool call cap.
+          sendLocal(jsonRpcError(message.id, SERVER_BUSY, "Too many unanswered upstream requests"));
+          return;
+        }
         if (message.method === "initialize") {
           const translated = session.translateRequestOut(message);
           initializeByUpstream.set(translated.id, {
             agentId: message.id,
             requestedVersion: readProtocolVersion(message.params),
           });
-          sendUpstream(translated);
+          try {
+            sendUpstream(translated);
+          } catch (error) {
+            // Roll the registration back with the session rows: the upstream
+            // never saw this initialize, so neither row may outlive the send.
+            initializeByUpstream.delete(translated.id);
+            session.drop(message.id);
+            throw error;
+          }
           return;
         }
 
@@ -647,7 +716,15 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
         return;
       }
 
-      sendUpstream(relayServerResponse(message as JsonRpcResponse, session.maps.upstreamToAgent));
+      try {
+        sendUpstream(relayServerResponse(message as JsonRpcResponse, session.maps.upstreamToAgent));
+      } finally {
+        // The answer is the terminal frame of the server-originated exchange
+        // whether or not the send landed: the agent will not answer twice, so
+        // the row must retire here or every answered server request leaks it.
+        if ("id" in message && message.id !== undefined)
+          session.releaseServerAnswer(message.id);
+      }
     } catch (error) {
       writeError(`request failed: ${errorMessage(error)}`);
       sendLocal(jsonRpcError(responseId, INTERNAL_ERROR, "Internal error"));

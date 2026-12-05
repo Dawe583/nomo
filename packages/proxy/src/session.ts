@@ -149,6 +149,21 @@ export class Session {
   }
 
   /**
+   * Retires the row of a server-originated request the agent has answered.
+   * The answer is the terminal frame for that exchange, and nothing the
+   * upstream can send afterwards would ever name the minted agent id, so
+   * without this release every answered server request would hold its row
+   * for the rest of the session. A frame whose id a live client request
+   * still claims is protocol noise in the wrong direction, and releasing
+   * nothing for it keeps the client row the real response is routed by.
+   */
+  releaseServerAnswer(agentId: JsonRpcId): void {
+    if (this.#agentToUpstream.has(agentId)) return;
+    const serverUpstreamId = this.#upstreamIdForServerRequest(agentId);
+    if (serverUpstreamId !== null) this.#releaseServerRequest(serverUpstreamId);
+  }
+
+  /**
    * Releases the row of a server-originated request, keyed by the upstream id
    * it arrived with, plus the progress token filed under its agent id. Only
    * the upstream can name that key, so a frame carrying it is the upstream
