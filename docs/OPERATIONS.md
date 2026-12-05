@@ -545,7 +545,11 @@ NOMO refuses drift to avoid overwriting later human work.
 
 ## Taint
 
-Taint uses the verified ledger to show what later calls depend on a prior call.
+Taint shows the neighbourhood of a ledger entry: which later calls share its
+resources, and which depend on it through data edges. The CLI reads the ledger
+without signature verification today, so treat the output as inspection aid,
+not verified evidence. Most edges are resource co-access inference; explicit
+data-flow receipts are not yet emitted by production writers.
 
 ```sh
 node packages/cli/bin/nomo.mjs taint --ledger <ledger-dir-or-file> --seq <n>
