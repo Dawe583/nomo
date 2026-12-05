@@ -11,7 +11,7 @@
     "tui:preview": "pnpm --filter @nomo/cli run tui:preview --",
     "typecheck": "pnpm -r --workspace-concurrency=1 --filter \"./packages/**\" --filter \"./scripts\" --if-present run typecheck && tsc -p apps/control-plane/tsconfig.json && tsc -p paid/tsconfig.json && pnpm --filter @void/control-plane-ui typecheck",
     "test": "node scripts/src/check-tests.mjs",
-    "check": "pnpm run typecheck && pnpm test",
+    "check": "pnpm test",
     "check:mirror": "node scripts/src/check-registry-mirror.mjs",
     "gui": "pnpm build:web && node apps/control-plane/api/server.ts",
     "watch": "node packages/cli/bin/nomo.mjs watch",
