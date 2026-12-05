@@ -479,6 +479,16 @@ const scriptSuites = [
     passCountPattern: /^NOMO web build ready/gm,
     unrunReason: "no node or vite toolchain on this runner",
   },
+  // The work-graph integrity check rode the rust battery only, so a
+  // runner without a cargo toolchain (where the battery honestly reports
+  // UNRUN) would validate no graph state at all. The check is a second
+  // of work and independent of the toolchain, so it gates on its own.
+  {
+    name: "work-graph",
+    command: ["node", "scripts/src/work-graph-check.mjs"],
+    passCountPattern: /^graph-check: duplicate ids 0 \/ dangling deps 0 \/ done without evidence 0$/gm,
+    unrunReason: "no node runtime on this runner",
+  },
 ];
 
 function runScriptSuite(suite) {
