@@ -1,5 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,6 +109,45 @@ describe("runTaintCommand", () => {
 
     assert.equal(code, 1);
     assert.match(err.join("\n"), /ledger dir missing/);
+  });
+
+  test("a configured verification key reaches the graph loader", async () => {
+    const ledger = await ledgerFile();
+    const spki = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" });
+    let seenKey: unknown;
+    const code = await runTaintCommand(["--ledger", ledger, "--seq", "1"], {
+      stdout: () => {},
+      stderr: () => {},
+      env: { NOMO_VERIFY_KEY: Buffer.from(spki).toString("base64") },
+    }, {
+      readFeed: async () => page,
+      loadGraph: async (_l, publicKey) => {
+        seenKey = publicKey;
+        return graph;
+      },
+    });
+
+    assert.equal(code, 0);
+    assert.ok(seenKey !== undefined, "expected the resolved verification key to reach the graph loader");
+  });
+
+  test("without a configured key the graph loader sees no key", async () => {
+    const ledger = await ledgerFile();
+    let seenKey: unknown = "sentinel";
+    const code = await runTaintCommand(["--ledger", ledger, "--seq", "1"], {
+      stdout: () => {},
+      stderr: () => {},
+      env: {},
+    }, {
+      readFeed: async () => page,
+      loadGraph: async (_l, publicKey) => {
+        seenKey = publicKey;
+        return graph;
+      },
+    });
+
+    assert.equal(code, 0);
+    assert.equal(seenKey, undefined);
   });
 });
 
