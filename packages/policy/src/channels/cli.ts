@@ -21,25 +21,75 @@ export type ApprovalView = {
 // A y or n on a held write is a decision about specific values, so the screen
 // must carry them: an operator who approves `aws.s3.object.delete` without
 // seeing the key approves a key name they never read. Secrets are redacted
-// with the same patterns the workbench shell rows use, and long payloads are
-// bounded so one oversized argument cannot scroll the queue past the prompt.
-const redactSecrets = (value: string): string =>
+// before the row is ever a string, because string patterns over serialised
+// JSON miss every shape the serialiser changes: array values, nested objects,
+// and the escaping of quoted headers all defeated the pattern matching that
+// used to run after stringify. The walk is structural first — a value under a
+// key that names a credential is redacted whole, whatever shape it has — and
+// lexical second, for the credential shapes that hide inside a plain string:
+// URI userinfo, bearer tokens, authorization headers and key=value forms.
+// What cannot be recognised is not claimed to be redacted: a secret the
+// operator pasted into a generically named field is theirs to see, and long
+// payloads are bounded so one oversized argument cannot scroll the queue past
+// the prompt.
+
+/**
+ * A key whose value is credential material whatever shape the value has.
+ * Substring matching is deliberate — `apiKey`, `api_key` and `api-key` are
+ * the same secret — and plain `key` is absent because S3 object keys are
+ * exactly what the operator must read. Over-redaction costs a glance, under-
+ * redaction costs a credential.
+ */
+const keyIsSensitive = (key: string): boolean => {
+  const flattened = key.toLowerCase().replace(/[-_]/g, "");
+  return [
+    "password", "passwd", "passphrase", "pwd", "secret", "token",
+    "credential", "authorization", "apikey", "privatekey",
+  ].some((part) => flattened.includes(part));
+};
+
+// Lexical redaction inside a single string, ordered so the longest credential
+// shapes go first: URI userinfo, then a bearer token, then what is left of an
+// authorization header, then key=value forms. Bearer runs before the header
+// pattern so the token is already gone when the header match consumes its
+// first word — the ordering bug that used to leave the token half-eaten and
+// fully visible.
+const redactInline = (value: string): string =>
   value
-    .replace(/-H\s+"Authorization:[^"]*"/gi, "[redacted]")
-    .replace(/Authorization:\s*\S+/gi, "[redacted]")
-    .replace(/Bearer\s+\S+/g, "[redacted]")
-    .replace(/\b(?:token|key|password)=\S+/gi, "[redacted]")
-    // The row prints compact JSON, where an argument has no equals sign:
-    // {"password":"x"} would read in full if only the key=value pattern ran,
-    // so the JSON argument shape is redacted by its argument name instead.
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:]+:[^@\s/]+@/g, "$1[redacted]@")
+    .replace(/Bearer\s+\S+/g, "Bearer [redacted]")
+    .replace(/Authorization:\s*\S+/gi, "Authorization: [redacted]")
     .replace(
-      /("(?:[^"]*?(?:api[-_]?key|secret|token|password|credential|authorization)[^"]*?)"\s*:\s*)"[^"]*"/gi,
-      '$1"[redacted]"',
+      /\b((?:token|key|password|passwd|secret|pwd|passphrase|credential|api[-_]?key)=)(\S+)/gi,
+      "$1[redacted]",
     );
+
+/**
+ * Builds a redacted copy; the held arguments are never mutated. A sensitive
+ * key redacts its whole subtree, array values included, before any shape the
+ * serialiser would have hidden them in can exist.
+ */
+const redactValue = (key: string | undefined, value: unknown): unknown => {
+  if (key !== undefined && keyIsSensitive(key)) return "[redacted]";
+  if (typeof value === "string") return redactInline(value);
+  if (Array.isArray(value))
+    return value.map((item) => redactValue(undefined, item));
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+        k,
+        redactValue(k, v),
+      ]),
+    );
+  return value;
+};
 
 const renderArgs = (args: Readonly<Record<string, unknown>>): string => {
   if (Object.keys(args).length === 0) return "";
-  const bounded = redactSecrets(JSON.stringify(args)).slice(0, 200);
+  const redacted = Object.fromEntries(
+    Object.entries(args).map(([key, value]) => [key, redactValue(key, value)]),
+  );
+  const bounded = JSON.stringify(redacted).slice(0, 200);
   const ellipsis = bounded.length === 200 ? "..." : "";
   return ` args ${bounded}${ellipsis}`;
 };

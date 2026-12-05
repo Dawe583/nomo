@@ -147,4 +147,54 @@ describe("the CLI approval channel", () => {
     assert.ok(line.includes("..."));
     assert.ok(line.length < 400);
   });
+
+  test("renderHold redacts secrets in the shapes serialised JSON hid", () => {
+    const line = renderHold(
+      {
+        ...call,
+        id: "h0014",
+        heldAt: 1,
+        expiresAt: Date.now() + 60_000,
+        args: {
+          objectKey: "2026/oct-final.pdf",
+          passwords: ["sekret-array-1", "sekret-array-2"],
+          nested: { passphrase: "sekret-nested" },
+          private_key: "sekret-pem",
+          connectionString: "postgres://user:sekret-uri@host/db",
+          cmd: 'curl -H "Authorization: Bearer sekret-bearer" https://x',
+        },
+      },
+      12,
+      Date.now(),
+    );
+    for (const leaked of [
+      "sekret-array-1",
+      "sekret-array-2",
+      "sekret-nested",
+      "sekret-pem",
+      "sekret-uri",
+      "sekret-bearer",
+    ])
+      assert.ok(!line.includes(leaked), `${leaked} must not reach the row`);
+    assert.ok(
+      line.includes("2026/oct-final.pdf"),
+      "a non-secret object key stays readable",
+    );
+  });
+
+  test("renderHold never mutates the held arguments while redacting", () => {
+    const args = { credentials: { password: "sekret-99" }, note: "visible" };
+    renderHold(
+      {
+        ...call,
+        id: "h0015",
+        heldAt: 1,
+        expiresAt: Date.now() + 60_000,
+        args,
+      },
+      13,
+      Date.now(),
+    );
+    assert.equal(args.credentials.password, "sekret-99");
+  });
 });

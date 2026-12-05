@@ -101,15 +101,36 @@ function matchesOne(rule: Rule, call: PolicyCall): boolean {
  * format. An unknown call side never matches: the loader already rejected
  * anything but exactly one operator, so a rule reaching this function has
  * a threshold to compare against and a non-match is the fail-closed side.
+ *
+ * The radius itself is held to the measured-count contract before any
+ * comparison runs: only a nonnegative safe integer is a measurement. A
+ * negative radius would satisfy every lt and lte rule, reading an absurd
+ * input as a small one, which is exactly the widening the contract exists
+ * to prevent, and a non-finite or fractional one is corruption, not a
+ * count. None of them may authorize anything.
  */
 function radiusMatches(rawValue: unknown, radius: number | undefined): boolean {
   if (radius === undefined) return false;
+  if (!Number.isSafeInteger(radius) || radius < 0) return false;
   const condition = rawValue as BlastRadiusCondition;
   if ("lt" in condition) return radius < condition.lt;
   if ("lte" in condition) return radius <= condition.lte;
   if ("gt" in condition) return radius > condition.gt;
   return radius >= condition.gte;
 }
+
+/**
+ * The measured reversibility vocabulary. The registry speaks exactly these
+ * four classes and the grammar validates rules against the same set, so a
+ * call carrying anything else was never classified: either the caller forgot
+ * the unclassified flag or the value is not a measurement at all. The decider
+ * is the chokepoint every consumer shares, and a consumer can pass a raw
+ * vocabulary value without the flag — the recovery runtime's observations can
+ * literally carry the class "unknown" — so the flag alone is not the whole
+ * defence: an unmeasured class is an unclassified call here whatever the
+ * caller claimed.
+ */
+const MEASURED_CLASSES: readonly string[] = ["r0", "r1", "r2", "r3"];
 
 function valueMatches(expected: unknown, actual: string): boolean {
   if (Array.isArray(expected)) return expected.includes(actual);
@@ -178,7 +199,10 @@ export function decide(policy: LoadedPolicy, call: PolicyCall): PolicyDecision {
     );
   for (let index = 0; index < policy.policy.rules.length; index += 1) {
     const rule = policy.policy.rules[index]!;
-    if (rule.decision === "allow" && call.unclassified === true) {
+    if (
+      rule.decision === "allow" &&
+      (call.unclassified === true || !MEASURED_CLASSES.includes(call.klass))
+    ) {
       // The klass is the assumed worst, never a measured class, so klass
       // comparison would let any broad allow authorize it. Only an explicit
       // unknown opt-in matches, with the remaining keys checked normally.
