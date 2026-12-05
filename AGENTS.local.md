@@ -122,4 +122,9 @@ doubting its output:
 - The TS PTY resize scenario is the one known load-sensitive flake; it
   passes standalone on a calm machine. Treat a lone resize failure under
   load as starvation until a calm rerun says otherwise.
+- The deploy-artifact suite builds the nitro serverless bundle and validates
+  the output shape statically. Its failure mode to know: the workflow scan
+  is pinned to cloud/ precisely because repo-root scans crawl nested
+  checkouts under .worktrees/ - never widen that scan to fix a discovery
+  problem.
 
