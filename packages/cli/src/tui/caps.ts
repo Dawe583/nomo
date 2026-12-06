@@ -23,7 +23,11 @@ export function detectCapabilities(
   const tty = stream.isTTY === true;
   const dumb = env.TERM === "dumb";
   const ci = positive(env.CI);
-  const noColor = positive(env.NO_COLOR) && !positive(env.FORCE_COLOR);
+  // NOMO_TUI_COLOR=0 is the explicit product override and wins over
+  // FORCE_COLOR; otherwise NO_COLOR applies unless FORCE_COLOR is set.
+  const noColor =
+    env.NOMO_TUI_COLOR === "0" ||
+    (positive(env.NO_COLOR) && !positive(env.FORCE_COLOR));
 
   if (!tty)
     return {
