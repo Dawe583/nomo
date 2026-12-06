@@ -10785,3 +10785,8 @@ Verification observed: ledger 173/173, proxy 192/192, policy 132 tests 120 pass 
 ## 2026-12-06 - Rust verification and CPU/GitHub follow-up
 
 Network approval resolved the earlier Rust blocker: `cargo build --manifest-path packages/tui-rs/Cargo.toml` finished in 24.04 s and `cargo test` passed 376/376. `python3 scripts/src/verify-tui-terminal.py` passed every PTY size after the TUI lifecycle edits. The combined `pnpm test:tui` run failed once with `no marker rendered (160x45)` under machine load while the standalone PTY verifier stayed green, matching the documented starvation flake. CLI typecheck and `scripts/tui-raw-mode-safety.mjs` remained green. Background node/bun/Chrome MCP helpers were set to nice 19 with `renice`; `/tmp/nomo-nice-background.sh` reapplies it. Six atomic TUI commits were pushed to origin/main: 5156313f, e4f2714b, d81a999f, 6a66a763, 425b5324, e3be63b4. Xcode MCP was still not invoked.
+
+## 2026-12-06 - Xcode MCP removed completely
+
+At the user's explicit request the xcodebuild MCP server was removed from this machine: the global pi entry in ~/.pi/agent/mcp.json, the Devin entry in ~/.config/devin/mcp_config.json, the Prime backup entry, four running xcodebuildmcp processes (SIGTERM), both symlinks (~/.local/bin/xcodebuildmcp and xcodebuildmcp-doctor) and the 145 MB npm package at ~/.local/lib/node_modules/xcodebuildmcp. Config backups were kept outside the repo at /tmp/devin-mcp_config.json.bak and /tmp/prime-mcp.json.bak. Verified: no processes, no paths, no pi MCP entry, no Devin or backup entry. The already-loaded tools in the current session cannot be unloaded at runtime; they are simply not used. Xcode itself and the xtool skill are untouched.
+
