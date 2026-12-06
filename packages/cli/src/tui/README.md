@@ -158,8 +158,9 @@ for the semantic mapping and license. Interactive mode runs directly on Node
 
 `NOMO_TUI_SYMBOLS=nerd` selects named Codicons glyphs from the Nerd Fonts 3.5.1
 glyph map for screen categories, status, Chat activity, and Settings. It needs a
-compatible Nerd Font installed in the terminal. Use `NOMO_TUI_SYMBOLS=unicode`
-or `NOMO_TUI_SYMBOLS=ascii` when the terminal shows missing private-use glyphs.
+compatible Nerd Font installed in the terminal. Use `NOMO_TUI_SYMBOLS=unicode`,
+`NOMO_TUI_SYMBOLS=classic` or `NOMO_TUI_SYMBOLS=ascii` when the terminal shows
+missing private-use glyphs.
 The default remains `unicode`; NOMO does not assume a patched font or probe the
 user's terminal font. Each glyph sits beside a text label, and activity counts
 remain tied to runtime data. The glyph map is derived from the project's
