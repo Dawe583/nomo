@@ -483,7 +483,7 @@ test("cascade capture takes row locks in one global resource-sorted order", asyn
   assert.equal(lockOrder.length, 0);
   const prepared = await adapter.prepare(input, observation, "ordered");
   assert.equal(lockOrder.length, 3);
-  // Breadth-first discovery walks parent, child, grandchild — an order shaped
+  // Breadth-first discovery walks parent, child, grandchild - an order shaped
   // by the data. The locks must land in the one order every concurrent capture
   // agrees on instead: sorted by resource, which here is child before
   // grandchild before parent, the reverse of discovery at both ends.

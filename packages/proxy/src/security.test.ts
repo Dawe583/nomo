@@ -214,7 +214,7 @@ test("a failed upstream send releases the session rows on every non-legacy path"
 
   // Each sub-case exercises one forward path whose send never reaches the
   // upstream: resources/prompts (forwardAfterTranslate), initialize, and the
-  // non-legacy tools/call path. The reused id must reach the send again —
+  // non-legacy tools/call path. The reused id must reach the send again -
   // a "Duplicate request id" answer means the rows leaked.
   const cases: Array<{ readonly label: string; readonly make: (id: number) => Record<string, unknown> }> = [
     { label: "resources", make: (id) => ({ jsonrpc: "2.0", id, method: "resources/list", params: {} }) },

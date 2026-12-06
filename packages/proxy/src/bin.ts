@@ -134,8 +134,8 @@ export type ProxyOptions = {
   /**
    * Cap for unanswered requests in either direction. Every forwarded request
    * holds a session row until its response arrives, so a peer that reads
-   * everything and answers nothing — or an upstream flooding server-originated
-   * requests the agent never answers — would grow those rows without bound.
+   * everything and answers nothing - or an upstream flooding server-originated
+   * requests the agent never answers - would grow those rows without bound.
    * Past the cap a new agent request is refused busy and a new server request
    * is dropped with one named refusal.
    */
@@ -532,8 +532,8 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     drainHolds();
     upstreamWork = upstreamWork
       .then(markPendingLegacyUnknown)
-      // No response can arrive after close, so every unknown-outcome entry —
-      // including the ones the mark above just recorded — is dead with the
+      // No response can arrive after close, so every unknown-outcome entry -
+      // including the ones the mark above just recorded - is dead with the
       // connection rather than held for the rest of the process.
       .then(() => {
         unknownLegacy.clear();
@@ -745,7 +745,7 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
         if (message.method === "notifications/cancelled") {
           // cancellationFromAgent already returned null, so no live outbound
           // row claims this id: the upstream has nothing to stop, and the
-          // untranslatable id must not pass through verbatim — a guessed
+          // untranslatable id must not pass through verbatim - a guessed
           // minted id could otherwise retire the wrong in-flight request.
           writeError("agent cancellation without a live outbound request dropped");
           return;
@@ -760,8 +760,8 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
       // release right after decides both remaining questions on the same
       // tick: a live row means the upstream asked, and its answer is terminal
       // whether or not the send lands, so the row retires here either way.
-      // Anything else — an id no server request ever carried, one a live
-      // client request still claims, a second answer, or no id at all — is
+      // Anything else - an id no server request ever carried, one a live
+      // client request still claims, a second answer, or no id at all - is
       // protocol noise in the wrong direction and is dropped rather than
       // relayed verbatim upstream.
       const relayedAnswer = relayServerResponse(

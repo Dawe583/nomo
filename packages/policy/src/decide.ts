@@ -125,8 +125,8 @@ function radiusMatches(rawValue: unknown, radius: number | undefined): boolean {
  * call carrying anything else was never classified: either the caller forgot
  * the unclassified flag or the value is not a measurement at all. The decider
  * is the chokepoint every consumer shares, and a consumer can pass a raw
- * vocabulary value without the flag — the recovery runtime's observations can
- * literally carry the class "unknown" — so the flag alone is not the whole
+ * vocabulary value without the flag - the recovery runtime's observations can
+ * literally carry the class "unknown" - so the flag alone is not the whole
  * defence: an unmeasured class is an unclassified call here whatever the
  * caller claimed.
  */

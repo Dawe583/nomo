@@ -814,9 +814,9 @@ export function managedPostgresAdapter(
     // tightened to the exact quoted setting literal and the whole identifier.
     // What remains loose is expression semantics: a disjunctive policy that
     // mentions both without enforcing equality still passes. That is accepted
-    // because certification is defense-in-depth — every adapter predicate
+    // because certification is defense-in-depth - every adapter predicate
     // binds `column = current_setting(setting)` itself, inserts pin the tenant
-    // column, and rows read back out of scope throw — so enforcement never
+    // column, and rows read back out of scope throw - so enforcement never
     // depended on the policy text.
     const settingPattern = new RegExp(`'${escape(expectedSetting)}'`);
     const columnPattern = new RegExp(
@@ -1108,7 +1108,7 @@ export function managedPostgresAdapter(
     // so two concurrent captures whose cascade trees overlap in a different
     // order would acquire the same advisory locks in opposite order and
     // deadlock. The serializable snapshot makes the unlocked discovery read
-    // stable, and every row — the root included — is then re-inspected and
+    // stable, and every row - the root included - is then re-inspected and
     // locked in one global resource-sorted order, which is the order every
     // concurrent capture agrees on. The locked re-read is the authoritative
     // capture; the discovery read only enumerated what exists.

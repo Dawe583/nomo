@@ -24,8 +24,8 @@ export type ApprovalView = {
 // before the row is ever a string, because string patterns over serialised
 // JSON miss every shape the serialiser changes: array values, nested objects,
 // and the escaping of quoted headers all defeated the pattern matching that
-// used to run after stringify. The walk is structural first — a value under a
-// key that names a credential is redacted whole, whatever shape it has — and
+// used to run after stringify. The walk is structural first - a value under a
+// key that names a credential is redacted whole, whatever shape it has - and
 // lexical second, for the credential shapes that hide inside a plain string:
 // URI userinfo, bearer tokens, authorization headers and key=value forms.
 // What cannot be recognised is not claimed to be redacted: a secret the
@@ -35,8 +35,8 @@ export type ApprovalView = {
 
 /**
  * A key whose value is credential material whatever shape the value has.
- * Substring matching is deliberate — `apiKey`, `api_key` and `api-key` are
- * the same secret — and plain `key` is absent because S3 object keys are
+ * Substring matching is deliberate - `apiKey`, `api_key` and `api-key` are
+ * the same secret - and plain `key` is absent because S3 object keys are
  * exactly what the operator must read. Over-redaction costs a glance, under-
  * redaction costs a credential.
  */
@@ -52,7 +52,7 @@ const keyIsSensitive = (key: string): boolean => {
 // shapes go first: URI userinfo, then a bearer token, then what is left of an
 // authorization header, then key=value forms. Bearer runs before the header
 // pattern so the token is already gone when the header match consumes its
-// first word — the ordering bug that used to leave the token half-eaten and
+// first word - the ordering bug that used to leave the token half-eaten and
 // fully visible.
 const redactInline = (value: string): string =>
   value
