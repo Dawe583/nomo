@@ -6065,7 +6065,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         notice = Some(match mode {
                             crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
                             crate::state::Mode::Accept => slash::ACCEPT_MODE_NOTICE,
-                            crate::state::Mode::Normal => slash::NORMAL_MODE_NOTICE,
+                            crate::state::Mode::Normal => slash::NORMAL_MODE_CYCLE_NOTICE,
                         }
                         .to_string());
                         redraw = true;

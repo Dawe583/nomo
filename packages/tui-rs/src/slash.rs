@@ -4388,6 +4388,10 @@ pub const ACCEPT_MODE_NOTICE: &str = "Accept mode. Shorter edit keys, approvals 
 /// The TS verbatim restore notice when plan mode toggles off into normal
 /// (workspace.ts:4374).
 pub const NORMAL_MODE_NOTICE: &str = "Normal mode restored. Every change and approval needs your key.";
+/// The TS verbatim notice when Shift+Tab cycles into normal
+/// (workspace.ts:4361). Distinct from the plan-toggle restore wording.
+pub const NORMAL_MODE_CYCLE_NOTICE: &str =
+    "Normal mode. Every change and approval needs your key.";
 /// The TS verbatim restore notice when plan mode toggles back into accept
 /// (workspace.ts:4372).
 pub const ACCEPT_RESTORED_NOTICE: &str = "Accept mode restored. Tool approvals stay explicit.";
