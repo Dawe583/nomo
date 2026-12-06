@@ -56,8 +56,17 @@ export function checkSlackWebhookUrl(value: string): string | undefined {
 }
 
 function operatorText(text: string, webhookUrl: string): string {
-  const path = webhookUrl.split("/");
-  const secret = path[path.length - 1] ?? "";
+  // The secret is the last non-empty path segment. Naive splitting on "/"
+  // reads an empty string whenever the pasted URL carries a trailing slash,
+  // and then nothing redacts the one substring that must never print.
+  let secret = "";
+  try {
+    const segments = new URL(webhookUrl).pathname.split("/").filter((segment) => segment !== "");
+    secret = segments[segments.length - 1] ?? "";
+  } catch {
+    const fallback = webhookUrl.split("/").filter((segment) => segment !== "");
+    secret = fallback[fallback.length - 1] ?? "";
+  }
   const withoutSecret =
     secret === ""
       ? text
@@ -94,6 +103,24 @@ export type SlackPayload = {
   readonly blocks: readonly SlackBlock[];
 };
 
+/**
+ * Slack mrkdwn treats `<` as a link/ping opener: `<!here>` pings the channel
+ * and `<https://evil.example|click here>` renders a disguised link. The
+ * rationale and the tool identity come from the held agent, so both are
+ * escaped before they enter a mrkdwn context; the plain-text fallback keeps
+ * the original bytes because it is not a mrkdwn context.
+ */
+function escapeMrkdwn(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * The decision URLs are bearer capabilities: whoever opens one must land on a
+ * confirmation page that applies the decision through an authenticated POST,
+ * never on an endpoint that mutates on GET. Link unfurlers, preview bots and
+ * browser prefetch all issue GETs, and a decision applied by one of those is
+ * an approval no human made.
+ */
 function touched(call: HeldCall): string {
   return call.blastRadius === undefined ? "unknown" : `${call.blastRadius}`;
 }
@@ -107,8 +134,8 @@ export function slackPayload(call: HeldCall, resolveUrl: (id: string) => string)
     text: `${title}
 ${rationale}`,
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text: `*${title}*
-${rationale}` } },
+      { type: "section", text: { type: "mrkdwn", text: `*${escapeMrkdwn(title)}*
+${escapeMrkdwn(rationale)}` } },
       {
         type: "actions",
         elements: [
