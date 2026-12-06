@@ -98,7 +98,7 @@ fn frame_rows_of(
             symbols: &UNICODE_SYMBOLS,
             scroll,
             composer: None,
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             search: None,
             search_hits: None,
@@ -427,7 +427,7 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 symbols: &ASCII_SYMBOLS,
                 scroll: 0,
                 composer: None,
-                color: false,
+                theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
                 search: None,
                 search_hits: None,
@@ -477,7 +477,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             symbols: &UNICODE_SYMBOLS,
             scroll: 0,
             composer: Some(&composer),
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             search: None,
             search_hits: None,
@@ -536,19 +536,20 @@ fn role_labels_are_styled_without_changing_text() {
     let backend = TestBackend::new(30, 1);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| draw_lines(frame, &lines, true, None))
+        .draw(|frame| draw_lines(frame, &lines, crate::theme::UiTheme::default(), None))
         .expect("draw styled line");
     let buffer = terminal.backend().buffer();
     let text = (0..30).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
     assert_eq!(text.trim_end(), "  assistant answer");
-    assert_eq!(buffer[(2, 0)].fg, Color::Green);
+    // The default palette's success tone is the TS #5cc094 green.
+    assert_eq!(buffer[(2, 0)].fg, Color::Rgb(0x5c, 0xc0, 0x94));
     assert!(buffer[(2, 0)].modifier.contains(Modifier::BOLD));
     assert_eq!(buffer[(11, 0)].fg, Color::Reset);
     // NO_COLOR path: no foreground, bold/dim degradation only.
     let backend = TestBackend::new(30, 1);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| draw_lines(frame, &lines, false, None))
+        .draw(|frame| draw_lines(frame, &lines, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false), None))
         .expect("draw uncolored line");
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(2, 0)].fg, Color::Reset);
@@ -1098,7 +1099,7 @@ fn status_strip_row_is_muted_dim() {
     let backend = TestBackend::new(10, 2);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| draw_lines(frame, &lines, true, Some(1)))
+        .draw(|frame| draw_lines(frame, &lines, crate::theme::UiTheme::default(), Some(1)))
         .expect("draw");
     let buffer = terminal.backend().buffer();
     assert!(
@@ -1244,7 +1245,7 @@ use crate::markdown::{bold_style, code_style, italic_style, parse_markdown};
 use crate::render::transcript_rich_lines;
 
 fn md_render(state: &ClientState, width: usize) -> Vec<crate::render::FrameRow> {
-    transcript_rich_lines(state, width, &UNICODE_SYMBOLS, true)
+    transcript_rich_lines(state, width, &UNICODE_SYMBOLS, crate::theme::UiTheme::default())
 }
 
 fn assistant_state(text: &str) -> ClientState {
@@ -1676,11 +1677,11 @@ fn markdown_cache_makes_repeat_paints_cheap() {
     let mut cache = MarkdownCache::new();
     // first paint populates
     let start = std::time::Instant::now();
-    let first = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, true, &mut cache);
+    let first = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(), &mut cache);
     let cold = start.elapsed();
     // second paint is all cache hits
     let start = std::time::Instant::now();
-    let second = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, true, &mut cache);
+    let second = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(), &mut cache);
     let warm = start.elapsed();
     assert_eq!(first.len(), second.len());
     assert_eq!(
@@ -2055,7 +2056,7 @@ fn notice_band_renders_above_the_footer() {
             symbols: &UNICODE_SYMBOLS,
             scroll: 0,
             composer: None,
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some(
                 "/vim is not available in the Rust frontend yet, use nomo tui (TypeScript) for it",
             ),
@@ -2094,7 +2095,7 @@ fn notice_band_coexists_with_the_open_composer() {
             symbols: &UNICODE_SYMBOLS,
             scroll: 0,
             composer: Some(&composer),
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("Prompt copied to clipboard."),
             search: None,
             search_hits: None,
@@ -2255,7 +2256,7 @@ fn search_hit_rows_get_gutter_marker() {
     use crate::render::line_index_of_seq;
     let state = transcript_with(&["alpha one", "beta two", "alpha three"]);
     let width = 76;
-    let lines = crate::render::transcript_rich_lines(&state, width, &UNICODE_SYMBOLS, false);
+    let lines = crate::render::transcript_rich_lines(&state, width, &UNICODE_SYMBOLS, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false));
     // seq 1 is 'alpha one', first row of the transcript lines
     assert_eq!(line_index_of_seq(&lines, 1), Some(0));
     let beta_at = line_index_of_seq(&lines, 2).expect("seq 2 present");
@@ -2270,7 +2271,7 @@ fn search_hit_rows_get_gutter_marker() {
             symbols: &UNICODE_SYMBOLS,
             scroll: 0,
             composer: None,
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             search: None,
             search_hits: Some(&hits),
@@ -2300,7 +2301,7 @@ fn search_hit_rows_get_gutter_marker() {
             symbols: &ASCII_SYMBOLS,
             scroll: 0,
             composer: None,
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             search: None,
             search_hits: Some(&hits),
@@ -2338,7 +2339,7 @@ fn search_input_renders_find_prompt() {
             symbols: &UNICODE_SYMBOLS,
             scroll: 0,
             composer: None,
-            color: false,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             search: Some(&input),
             search_hits: None,
@@ -2908,7 +2909,7 @@ fn table_separator_line_and_ascii_preset() {
         &table_state("| a | c |\n|---|---|\n| b | d |"),
         80,
         &ASCII_SYMBOLS,
-        true,
+        crate::theme::UiTheme::default(),
     );
     let text = rows_text(&rows);
     assert!(text.contains(" | "), "ascii padded separator: {text}");
@@ -3122,10 +3123,10 @@ fn minimap_gap_insertion_mirrors_ts() {
 
 #[test]
 fn minimap_empty_transcript_paints_bare_track() {
-    let rows = render_minimap_rows(&[], 4, None, true, &UNICODE_SYMBOLS);
+    let rows = render_minimap_rows(&[], 4, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|(ch, _)| *ch == '\u{2502}'));
-    let ascii = render_minimap_rows(&[], 3, None, true, &ASCII_SYMBOLS);
+    let ascii = render_minimap_rows(&[], 3, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
     assert!(ascii.iter().all(|(ch, _)| *ch == '|'));
 }
 
@@ -3139,7 +3140,7 @@ fn minimap_position_math_edges() {
         .collect();
     // fewer events than height: row / max(1, height - 1) spread, first row
     // maps to event 0, last row to the final event.
-    let rows = render_minimap_rows(&events, 10, None, true, &UNICODE_SYMBOLS);
+    let rows = render_minimap_rows(&events, 10, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert_eq!(rows.len(), 10);
     assert_eq!(rows[0].0, '\u{25ae}');
     assert_eq!(rows[9].0, '\u{25ae}'); // total=3 all user glyphs
@@ -3163,7 +3164,7 @@ fn minimap_position_math_edges() {
             seq: seq as u64,
         })
         .collect();
-    let rows = render_minimap_rows(&eight, 4, None, true, &ASCII_SYMBOLS);
+    let rows = render_minimap_rows(&eight, 4, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
     let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
     assert_eq!(
         glyphs,
@@ -3173,7 +3174,7 @@ fn minimap_position_math_edges() {
     );
     // total == height maps every event exactly: row/(height-1) endpoints
     // inclusive, row0 -> event0, last row -> final event.
-    let rows = render_minimap_rows(&eight, 8, None, true, &ASCII_SYMBOLS);
+    let rows = render_minimap_rows(&eight, 8, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
     let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
     assert_eq!(glyphs, vec!['#', 'x', '#', '*', '#', '^', '#', '!']);
     // huge transcript: all rows resolve inside range without panic
@@ -3183,13 +3184,13 @@ fn minimap_position_math_edges() {
             seq,
         })
         .collect();
-    let rows = render_minimap_rows(&big, 2, None, true, &UNICODE_SYMBOLS);
+    let rows = render_minimap_rows(&big, 2, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert_eq!(rows.len(), 2);
     // height 1 never divides by zero
-    let one = render_minimap_rows(&events, 1, None, true, &UNICODE_SYMBOLS);
+    let one = render_minimap_rows(&events, 1, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert_eq!(one.len(), 1);
     // zero height is clamped to one row by the renderer
-    let zero = render_minimap_rows(&events, 0, None, true, &UNICODE_SYMBOLS);
+    let zero = render_minimap_rows(&events, 0, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert_eq!(zero.len(), 1);
 }
 
@@ -3202,7 +3203,7 @@ fn minimap_viewport_override_uses_accent_marker() {
         })
         .collect();
     // viewport covers seqs 5..=10: rows mapping there paint the override
-    let rows = render_minimap_rows(&events, 10, Some((5, 10)), true, &UNICODE_SYMBOLS);
+    let rows = render_minimap_rows(&events, 10, Some((5, 10)), crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     let marks: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
     assert!(
         marks.contains(&'\u{25b8}'),
@@ -3215,10 +3216,10 @@ fn minimap_viewport_override_uses_accent_marker() {
         marks
     );
     // no viewport -> no markers at all
-    let none = render_minimap_rows(&events, 10, None, true, &UNICODE_SYMBOLS);
+    let none = render_minimap_rows(&events, 10, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
     assert!(!none.iter().any(|(ch, _)| *ch == '\u{25b8}'));
     // ascii preset
-    let ascii = render_minimap_rows(&events, 10, Some((5, 10)), true, &ASCII_SYMBOLS);
+    let ascii = render_minimap_rows(&events, 10, Some((5, 10)), crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
     assert!(ascii.iter().any(|(ch, _)| *ch == '>'));
     assert!(ascii.iter().any(|(ch, _)| *ch == '-'));
 }
@@ -3236,7 +3237,7 @@ fn minimap_ascii_glyphs() {
     ];
     let events = build_minimap_events(&rows);
     // one row per event so every glyph shows (height == total)
-    let rendered = render_minimap_rows(&events, events.len(), None, true, &ASCII_SYMBOLS);
+    let rendered = render_minimap_rows(&events, events.len(), None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
     let glyphs: Vec<char> = rendered.iter().map(|(ch, _)| *ch).collect();
     assert_eq!(glyphs, vec!['#', '-', '*', 'x', '!', '^', '.', '#']);
 }
@@ -3269,7 +3270,7 @@ fn minimap_paints_only_at_wide_terminals() {
         &state,
         MINIMAP_MIN_WIDTH - 10,
         &UNICODE_SYMBOLS,
-        true,
+        crate::theme::UiTheme::default(),
     );
     let _ = narrow; // width helper shape check below uses frame_lines
     let frame = frame_of(&state, MINIMAP_MIN_WIDTH - 2, 24, 0);
@@ -6975,7 +6976,7 @@ fn health_panel_scroll_clamps_inside_overlay() {
         &rows,
         usize::MAX,
         &UNICODE_SYMBOLS,
-        false,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
     );
     let text: String = frame_rows
         .iter()
@@ -7011,7 +7012,7 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_health_panel(&mut frame_rows, 90, 24, &rows, 0, &UNICODE_SYMBOLS, true);
+    crate::render::overlay_health_panel(&mut frame_rows, 90, 24, &rows, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     // At least one frame row carries spans now (the check rows).
     let spanned: Vec<&crate::render::FrameRow> = frame_rows
         .iter()
@@ -8909,7 +8910,7 @@ fn expand_error_rows_cap_at_six_lines() {
     row.payload = None;
     let mut state = fixture_state();
     state.transcript = vec![row];
-    let lines = transcript_rich_lines(&state, 24, &UNICODE_SYMBOLS, false);
+    let lines = transcript_rich_lines(&state, 24, &UNICODE_SYMBOLS, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false));
     let text: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
     assert!(
         text.iter().any(|line| line.contains("more lines")),
@@ -9890,42 +9891,68 @@ fn discover_lines_group_and_absent_tail() {
 #[test]
 fn theme_command_shapes() {
     use crate::slash::{theme_command, ThemeOutcome};
-    // Bare /theme: the informational detail naming the current preset.
-    match theme_command(None, "unicode") {
+    // Bare /theme: the informational detail naming both current choices.
+    match theme_command(None, "unicode", "default") {
         ThemeOutcome::Detail(rows) => {
             let text = rows.join("\n");
-            assert!(text.contains("THEME: symbols unicode"), "{text}");
-            assert!(text.contains("▸ unicode"), "the active preset marks: {text}");
-            assert!(text.contains("no color themes"), "the honest scope: {text}");
+            assert!(text.contains("THEME: color default | symbols unicode"), "{text}");
+            assert!(text.contains("\u{25b8} unicode"), "the active preset marks: {text}");
+            assert!(text.contains("\u{25b8} default"), "the active color marks: {text}");
+            assert!(text.contains("solarized-dark"), "every TS theme lists: {text}");
+            assert!(text.contains("No terminal background"), "the background rule: {text}");
         }
         _ => panic!("bare /theme is informational"),
     }
-    // list prints presets without a current marker.
-    match theme_command(Some("list"), "unicode") {
-        ThemeOutcome::Detail(rows) => assert!(rows.join("\n").contains("ascii")),
+    // list prints both families.
+    match theme_command(Some("list"), "unicode", "default") {
+        ThemeOutcome::Detail(rows) => {
+            let text = rows.join("\n");
+            assert!(text.contains("ascii"), "{text}");
+            assert!(text.contains("paper"), "{text}");
+        }
         _ => panic!("list is informational"),
     }
-    // A valid preset switches.
-    match theme_command(Some("ascii"), "unicode") {
-        ThemeOutcome::Switch { preset, .. } => assert_eq!(preset, "ascii"),
+    // A valid symbol preset switches alone.
+    match theme_command(Some("ascii"), "unicode", "default") {
+        ThemeOutcome::Switch { color, preset, .. } => {
+            assert_eq!(preset, Some("ascii"));
+            assert_eq!(color, None);
+        }
         _ => panic!("ascii switches"),
+    }
+    // TS color theme names now switch the palette, exactly one token each.
+    match theme_command(Some("dark"), "unicode", "default") {
+        ThemeOutcome::Switch { color, preset, .. } => {
+            assert_eq!(color, Some("dark"));
+            assert_eq!(preset, None);
+        }
+        _ => panic!("dark is a color theme"),
+    }
+    // Both families in one command.
+    match theme_command(Some("paper ascii"), "unicode", "default") {
+        ThemeOutcome::Switch { color, preset, .. } => {
+            assert_eq!(color, Some("paper"));
+            assert_eq!(preset, Some("ascii"));
+        }
+        _ => panic!("color and symbol combine"),
     }
     // reset restores the environment default.
     assert!(matches!(
-        theme_command(Some("reset"), "ascii"),
+        theme_command(Some("reset"), "ascii", "dark"),
         ThemeOutcome::Reset { .. }
     ));
-    // TS color themes are honestly absent here: /theme dark is an unknown
-    // preset, never a silent acceptance.
-    match theme_command(Some("dark"), "unicode") {
+    // Unknown names refuse honestly instead of silently accepting.
+    match theme_command(Some("nonsense"), "unicode", "default") {
         ThemeOutcome::Notice(note) => {
-            assert!(note.contains("Unknown symbol preset: dark"), "{note}")
+            assert!(note.contains("Unknown theme or symbol preset: nonsense"), "{note}")
         }
-        _ => panic!("color theme names refuse honestly"),
+        _ => panic!("unknown names refuse honestly"),
     }
     // The nerd preset TS ships has no rust equivalent.
-    match theme_command(Some("nerd"), "unicode") {
-        ThemeOutcome::Notice(note) => assert!(note.contains("Unknown symbol preset"), "{note}"),
+    match theme_command(Some("nerd"), "unicode", "default") {
+        ThemeOutcome::Notice(note) => {
+            assert!(note.contains("Unknown theme or symbol preset"), "{note}")
+        }
         _ => panic!("nerd refuses honestly"),
     }
 }

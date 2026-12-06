@@ -7,7 +7,7 @@
 //! color is enabled; otherwise they degrade to bold/dim modifiers.
 
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::Paragraph,
     Frame,
@@ -15,6 +15,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::state::ClientState;
+use crate::theme::{Tone, UiTheme};
 
 // ---------------------------------------------------------------------------
 // Symbols
@@ -1048,26 +1049,26 @@ pub fn transcript_rich_lines_cached(
     state: &ClientState,
     width: usize,
     symbols: &Symbols,
-    color: bool,
+    theme: UiTheme,
     cache: &mut MarkdownCache,
 ) -> Vec<FrameRow> {
-    transcript_rich_lines_impl(state, width, symbols, color, Some(cache))
+    transcript_rich_lines_impl(state, width, symbols, theme, Some(cache))
 }
 
 pub fn transcript_rich_lines(
     state: &ClientState,
     width: usize,
     symbols: &Symbols,
-    color: bool,
+    theme: UiTheme,
 ) -> Vec<FrameRow> {
-    transcript_rich_lines_impl(state, width, symbols, color, None)
+    transcript_rich_lines_impl(state, width, symbols, theme, None)
 }
 
 fn transcript_rich_lines_impl(
     state: &ClientState,
     width: usize,
     symbols: &Symbols,
-    color: bool,
+    theme: UiTheme,
     mut cache: Option<&mut MarkdownCache>,
 ) -> Vec<FrameRow> {
     let mut rows = Vec::new();
@@ -1084,7 +1085,7 @@ fn transcript_rich_lines_impl(
                     && (event.payload.is_some() || event.payload_capped)
         })
     {
-        let label_style = role_style(&event.kind, color);
+        let label_style = role_style(&event.kind, theme);
         if event.kind == "assistant" {
             if let Some(cache) = cache.as_deref_mut() {
                 rows.extend(cache.rows_for(
@@ -1194,7 +1195,7 @@ pub struct FrameOptions<'a> {
     pub search_hits: Option<&'a std::collections::HashSet<u64>>,
     /// Color resolution happens at build time so role spans are fixed in the
     /// rows; NO_COLOR therefore costs zero work at paint time.
-    pub color: bool,
+    pub theme: UiTheme,
 }
 
 /// Build the exact `rows x columns` frame. Every row is exactly `columns`
@@ -1241,9 +1242,9 @@ fn frame_lines_impl(
     // viewport geometry can never disagree with what is painted.
     let lines = match cache {
         Some(cache) => {
-            transcript_rich_lines_cached(state, body_width, symbols, options.color, cache)
+            transcript_rich_lines_cached(state, body_width, symbols, options.theme, cache)
         }
-        None => transcript_rich_lines(state, body_width, symbols, options.color),
+        None => transcript_rich_lines(state, body_width, symbols, options.theme),
     };
     let max_scroll = lines.len().saturating_sub(budget);
     let clamped_scroll = options.scroll.min(max_scroll);
@@ -1380,7 +1381,7 @@ fn frame_lines_impl(
             .filter_map(|row| row.source)
             .min()
             .zip(visible.iter().filter_map(|row| row.source).max());
-        let rail = render_minimap_rows(&events, budget, viewport_seqs, options.color, symbols);
+        let rail = render_minimap_rows(&events, budget, viewport_seqs, options.theme, symbols);
         for (body_row, (glyph, style)) in rail.iter().enumerate() {
             let out_index = 5 + body_row;
             if out_index >= out.len() {
@@ -1471,29 +1472,28 @@ fn frame_lines_impl(
 // Styled painting
 // ---------------------------------------------------------------------------
 
-pub fn role_style(kind: &str, color: bool) -> Style {
-    let mut style = Style::default();
-    if color {
-        style = style.fg(match kind {
-            "assistant" => Color::Green,
-            "user" => Color::Cyan,
-            "tool" => Color::Yellow,
-            "error" => Color::Red,
-            "usage" => Color::Magenta,
-            _ => Color::Reset,
-        });
-    }
+pub fn role_style(kind: &str, theme: UiTheme) -> Style {
+    let tone = match kind {
+        "assistant" => Tone::Success,
+        "user" => Tone::User,
+        "tool" => Tone::Warning,
+        "error" => Tone::Error,
+        "usage" => Tone::Info,
+        _ => Tone::Fg,
+    };
+    let mut style = theme.style(tone);
     match kind {
-        "assistant" | "user" | "error" => style.add_modifier(Modifier::BOLD),
-        "tool" | "usage" => style.add_modifier(Modifier::DIM),
-        _ => style,
+        "assistant" | "user" | "error" => style = style.add_modifier(Modifier::BOLD),
+        "tool" | "usage" => style = style.add_modifier(Modifier::DIM),
+        _ => {}
     }
+    style
 }
 
 /// Paint semantic role labels without changing the emitted text. Only the
 /// first role token of a row is styled; continuation text stays unstyled so
 /// user-authored content is never recolored. No background is ever painted.
-pub fn styled_line(line: &str, color: bool) -> Line<'static> {
+pub fn styled_line(line: &str, theme: UiTheme) -> Line<'static> {
     let indent = line.len() - line.trim_start().len();
     let rest = &line[indent..];
     for kind in ["assistant", "user", "tool", "error", "usage"] {
@@ -1501,7 +1501,7 @@ pub fn styled_line(line: &str, color: bool) -> Line<'static> {
         if rest.starts_with(&prefix) {
             return Line::from(vec![
                 Span::raw(line[..indent].to_string()),
-                Span::styled(kind.to_string(), role_style(kind, color)),
+                Span::styled(kind.to_string(), role_style(kind, theme)),
                 Span::raw(rest[kind.len()..].to_string()),
             ]);
         }
@@ -1513,14 +1513,14 @@ pub fn styled_line(line: &str, color: bool) -> Line<'static> {
 /// dim. Rows carrying spans render exactly those spans; spanless rows fall
 /// back to legacy role-label detection so plain callers keep role colors.
 /// No background is ever painted, muted means modifier-only dimming.
-pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], color: bool, muted_row: Option<usize>) {
+pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], theme: UiTheme, muted_row: Option<usize>) {
     let rows = lines
         .iter()
         .enumerate()
         .map(|(index, row)| {
             let mut spans: Vec<Span<'static>> = Vec::new();
             if row.spans.is_empty() {
-                spans = styled_line(&row.text, color).spans;
+                spans = styled_line(&row.text, theme).spans;
             } else {
                 let mut cursor = 0usize;
                 for (start, end, style) in &row.spans {
@@ -3362,15 +3362,15 @@ fn minimap_glyph(kind: MinimapKind, symbols: &Symbols) -> char {
 /// Tone per kind, mirroring the TS palette discipline. Colors are baked at
 /// row build time like every other role color; NO_COLOR degrades to no
 /// color while the glyph still carries the meaning.
-fn minimap_tone(kind: MinimapKind) -> Color {
+fn minimap_tone(kind: MinimapKind) -> Tone {
     match kind {
-        MinimapKind::User => Color::Cyan,
-        MinimapKind::Assistant => Color::DarkGray,
-        MinimapKind::Tool => Color::Green,
-        MinimapKind::Error => Color::Red,
-        MinimapKind::Approval => Color::Yellow,
-        MinimapKind::Usage => Color::Magenta,
-        MinimapKind::Gap | MinimapKind::Unknown => Color::DarkGray,
+        MinimapKind::User => Tone::User,
+        MinimapKind::Assistant => Tone::Muted,
+        MinimapKind::Tool => Tone::Success,
+        MinimapKind::Error => Tone::Error,
+        MinimapKind::Approval => Tone::Warning,
+        MinimapKind::Usage => Tone::Info,
+        MinimapKind::Gap | MinimapKind::Unknown => Tone::Muted,
     }
 }
 
@@ -3382,7 +3382,7 @@ pub fn render_minimap_rows(
     events: &[MinimapEvent],
     height: usize,
     viewport_seqs: Option<(u64, u64)>,
-    color: bool,
+    theme: UiTheme,
     symbols: &Symbols,
 ) -> Vec<(char, Style)> {
     let height = height.max(1);
@@ -3395,11 +3395,7 @@ pub fn render_minimap_rows(
             .map(|_| {
                 (
                     track,
-                    if color {
-                        Style::default().fg(Color::DarkGray)
-                    } else {
-                        Style::default()
-                    },
+                    theme.style(Tone::Muted),
                 )
             })
             .collect();
@@ -3422,22 +3418,12 @@ pub fn render_minimap_rows(
             if in_viewport {
                 (
                     viewport_mark,
-                    if color {
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    },
+                    theme.styled(Tone::Accent, Modifier::BOLD),
                 )
             } else {
                 (
                     minimap_glyph(event.kind, symbols),
-                    if color {
-                        Style::default().fg(minimap_tone(event.kind))
-                    } else {
-                        Style::default()
-                    },
+                    theme.style(minimap_tone(event.kind)),
                 )
             }
         })
@@ -3623,7 +3609,7 @@ pub fn overlay_health_panel(
     rows: &[crate::slash::HealthPanelRow],
     scroll: usize,
     symbols: &Symbols,
-    color: bool,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 8 {
         return;
@@ -3637,9 +3623,9 @@ pub fn overlay_health_panel(
 
     let health_style = |lane: &str| -> Style {
         match lane {
-            "ok" if color => Style::default().fg(Color::Green),
-            "warn" if color => Style::default().fg(Color::Yellow),
-            "fail" if color => Style::default().fg(Color::Red),
+            "ok" if theme.color => theme.style(Tone::Success),
+            "warn" if theme.color => theme.style(Tone::Warning),
+            "fail" if theme.color => theme.style(Tone::Error),
             // unmeasured, unknown and skipped are dim in every mode:
             // absent evidence must never read as a pass.
             _ => Style::default().add_modifier(Modifier::DIM),

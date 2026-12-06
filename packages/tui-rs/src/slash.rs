@@ -169,11 +169,10 @@ pub enum SlashAction {
     /// /keybindings [QUERY], the static binding inspector over the crate's
     /// own binding table.
     OpenKeybindings { query: Option<String> },
-    /// /theme [ARGS], client-local render settings. The rust render carries
-    /// exactly two compile-time symbol presets (unicode/ascii) and no color
-    /// theme machinery at all, so the honest scope is listing and switching
-    /// the symbol preset only; the raw argument text rides into the handler
-    /// which owns the refusal texts.
+    /// /theme [ARGS], client-local render settings: the TS color palettes
+    /// ported in `crate::theme` plus the two compile-time symbol presets
+    /// (unicode/ascii). The raw argument text rides into the handler which
+    /// owns the parsing and refusal texts.
     ThemeCommand { argument: Option<String> },
     /// /plan, client-local plan mode: prompts gain the TS verbatim prefix
     /// at send time. Accept mode is not implemented anywhere in rust (TS
@@ -4207,7 +4206,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/plan", "Switch to plan mode"),
     ("/diff", "Outstanding document changes"),
     ("/diff-next", "Next outstanding change"),
-    ("/theme", "Symbol preset for this session"),
+    ("/theme", "Theme (color and symbols) for this session"),
     ("/pet", "The pet display decoration (unimplemented here)"),
     ("/keybindings", "Keyboard shortcut reference"),
     ("/exit", "Quit"),
@@ -4402,73 +4401,113 @@ pub const ACCEPT_RESTORED_NOTICE: &str = "Accept mode restored. Tool approvals s
 pub const PET_NOTICE: &str =
     "the pet display decoration has no render surface in the rust client: /pet is unimplemented here, use nomo tui (TypeScript) for it";
 
-/// The /theme detail rows and switches, scoped to what the rust render
-/// actually has: two compile-time symbol presets (unicode/ascii) and NO
-/// color theme machinery. TS ships color themes plus ascii/unicode/nerd
-/// symbol presets with a live preview flow; the rust divergence is
-/// recorded in the wave decision log. `current` is the active preset word,
-/// `argument` the raw text after the command.
-/// Returns either detail rows (the informational forms) or a notice plus
-/// the preset the render should switch to.
+/// The /theme detail rows and switches. Color themes are the TS palettes
+/// ported in `crate::theme`; symbol presets remain unicode/ascii because the
+/// rust render has exactly two compile-time glyph sets. `current_symbols` is
+/// the active preset word, `current_color` the active color-theme id.
 pub enum ThemeOutcome {
     Detail(Vec<String>),
     Notice(String),
-    Switch { preset: &'static str, notice: String },
+    Switch {
+        color: Option<&'static str>,
+        preset: Option<&'static str>,
+        notice: String,
+    },
     Reset { notice: String },
 }
 
-pub fn theme_command(argument: Option<&str>, current: &str) -> ThemeOutcome {
-    let presets = ["unicode", "ascii"];
+const SYMBOL_PRESETS: [&str; 2] = ["unicode", "ascii"];
+
+fn theme_list_rows(current_color: &str, current_symbols: &str) -> Vec<String> {
+    let mut rows = vec!["COLOR THEMES:".to_string()];
+    for theme in crate::theme::ColorTheme::ALL {
+        rows.push(format!(
+            "  {} {}",
+            if theme.id() == current_color { "▸" } else { " " },
+            theme.id()
+        ));
+    }
+    rows.push(String::new());
+    rows.push("SYMBOL PRESETS:".to_string());
+    for preset in SYMBOL_PRESETS {
+        rows.push(format!(
+            "  {} {}",
+            if preset == current_symbols { "▸" } else { " " },
+            preset
+        ));
+    }
+    rows
+}
+
+pub fn theme_command(
+    argument: Option<&str>,
+    current_symbols: &str,
+    current_color: &str,
+) -> ThemeOutcome {
     let Some(raw) = argument else {
         let mut rows = vec![
-            format!("THEME: symbols {current}"),
+            format!("THEME: color {current_color} | symbols {current_symbols}"),
             String::new(),
-            "Usage: /theme <unicode|ascii> | list | reset".to_string(),
-            "The choice is client-local and holds for this session. NOMO_TUI_SYMBOLS sets the launch default.".to_string(),
+            "Usage: /theme <color|symbol> [symbol] | list | preview | reset".to_string(),
+            "The choice is client-local and holds for this session. NOMO_TUI_THEME and NOMO_TUI_SYMBOLS set the launch defaults.".to_string(),
             String::new(),
-            "Symbol presets:".to_string(),
         ];
-        for preset in presets {
-            rows.push(format!(
-                "  {} {}",
-                if preset == current { "▸" } else { " " },
-                preset
-            ));
-        }
+        rows.extend(theme_list_rows(current_color, current_symbols));
         rows.push(String::new());
         rows.push(
-            "The rust client has no color themes and no nerd preset: glyphs and color roles are compile-time.".to_string(),
+            "No terminal background is painted. The nerd preset is not available in the rust client.".to_string(),
         );
         return ThemeOutcome::Detail(rows);
     };
     let parts: Vec<&str> = raw.split_whitespace().collect();
     let sub = parts.first().copied().unwrap_or("").to_lowercase();
     if sub == "list" {
-        return ThemeOutcome::Detail(vec![
-            "SYMBOL PRESETS:".to_string(),
-            "  unicode".to_string(),
-            "  ascii".to_string(),
-            String::new(),
-            "The rust client has no color themes.".to_string(),
-        ]);
+        return ThemeOutcome::Detail(theme_list_rows(current_color, current_symbols));
     }
     if sub == "reset" {
         return ThemeOutcome::Reset {
-            notice: "symbol preset reset to the environment default".to_string(),
+            notice: "theme and symbol preset reset to the environment defaults".to_string(),
         };
     }
-    if sub == "preview" {
-        // TS preview assumes color themes exist; the rust client has none,
-        // so the subcommand is honestly absent rather than half-wired.
+    let preview = sub == "preview";
+    let requested = if preview { &parts[1..] } else { &parts[..] };
+    let mut color: Option<&'static str> = None;
+    let mut preset: Option<&'static str> = None;
+    for word in requested {
+        let word = word.to_lowercase();
+        if let Some(theme) = crate::theme::ColorTheme::parse(&word) {
+            color = Some(theme.id());
+        } else if let Some(found) = SYMBOL_PRESETS.iter().find(|candidate| **candidate == word) {
+            preset = Some(found);
+        } else {
+            return ThemeOutcome::Notice(format!(
+                "Unknown theme or symbol preset: {word}. Run /theme list."
+            ));
+        }
+    }
+    if color.is_none() && preset.is_none() {
         return ThemeOutcome::Notice(
-            "/theme preview needs color themes the rust client does not have: /theme unicode or /theme ascii switches the symbol preset directly".to_string(),
+            "/theme preview needs a color theme or symbol preset. Run /theme list.".to_string(),
         );
     }
-    if presets.contains(&sub.as_str()) {
-        return ThemeOutcome::Switch {
-            preset: if sub == "ascii" { "ascii" } else { "unicode" },
-            notice: format!("symbol preset {sub} for this session"),
-        };
+    let mut applied = Vec::new();
+    if let Some(color) = color {
+        applied.push(format!("color {color}"));
     }
-    ThemeOutcome::Notice(format!("Unknown symbol preset: {sub}. Run /theme list."))
+    if let Some(preset) = preset {
+        applied.push(format!("symbols {preset}"));
+    }
+    let notice = if preview {
+        format!(
+            "Preview: {}. In-memory only, the rust client has no confirmation step; /theme reset restores the environment defaults.",
+            applied.join(" + ")
+        )
+    } else {
+        format!("{} for this session", applied.join(" + "))
+    };
+    ThemeOutcome::Switch {
+        color,
+        preset,
+        notice,
+    }
 }

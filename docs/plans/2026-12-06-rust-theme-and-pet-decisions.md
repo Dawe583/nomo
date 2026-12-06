@@ -1,6 +1,6 @@
 # Rust TUI remaining parity decisions, 2026-12-06
 
-Status: decision record, not implemented. The Rust client is the default
+Status: color themes implemented 2026-12-06; `/pet` remains a product decision. The Rust client is the default
 `nomo tui` surface. Accept mode landed 2026-12-06 (commit ad7f9914); the items
 below are the remaining TS/Rust divergences found by a read-only parity audit.
 
@@ -8,7 +8,7 @@ below are the remaining TS/Rust divergences found by a read-only parity audit.
 
 | Item | Current Rust behavior | TS reference | Decision needed |
 |---|---|---|---|
-| Color themes | `/theme` switches unicode/ascii symbols only; transcript and minimap colors are hardcoded ratatui colors | `packages/cli/src/tui/theme-config.ts` defines six themes: `default`, `paper`, `dark`, `high-contrast`, `solarized-light`, `solarized-dark` | Product scope: port all six palettes or a subset |
+| Color themes | Implemented: `theme.rs` carries all six TS palettes, `/theme` switches color and symbols, `NOMO_TUI_THEME` sets the launch default | `packages/cli/src/tui/theme-config.ts` defines six themes: `default`, `paper`, `dark`, `high-contrast`, `solarized-light`, `solarized-dark` | Resolved: all six ported, foreground only |
 | Pet (`/pet`) | Honest notice; no render surface | `packages/cli/src/tui/pet.ts` animated NIB with dock/perch placement | Product scope: the Rust client has no motion frame, so this is a larger feature |
 | Model picker pane | Single list; Shift+Tab is swallowed | TS cycles providers/models panes with Tab | Decide whether to add a provider/model pane split |
 

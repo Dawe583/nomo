@@ -196,6 +196,7 @@ mod search;
 mod share;
 mod slash;
 mod state;
+mod theme;
 #[cfg(test)]
 mod tests;
 
@@ -577,12 +578,12 @@ fn jump_to_match(
     search: &search::Search,
     width: usize,
     symbols: &render::Symbols,
-    color: bool,
+    theme: theme::UiTheme,
     cache: &mut render::MarkdownCache,
     rows_count: usize,
     notice_present: bool,
 ) -> usize {
-    let lines = render::transcript_rich_lines_cached(app, width, symbols, color, cache);
+    let lines = render::transcript_rich_lines_cached(app, width, symbols, theme, cache);
     match line_index_of_seq(&lines, search.target_seq()) {
         Some(line) => search::scroll_to_line(
             lines.len(),
@@ -597,10 +598,10 @@ fn transcript_len(
     app: &ClientState,
     width: usize,
     symbols: &render::Symbols,
-    color: bool,
+    theme: theme::UiTheme,
     cache: &mut render::MarkdownCache,
 ) -> usize {
-    render::transcript_rich_lines_cached(app, width, symbols, color, cache).len()
+    render::transcript_rich_lines_cached(app, width, symbols, theme, cache).len()
 }
 
 /// Install the SIGHUP-ignore disposition BEFORE the input thread starts
@@ -897,7 +898,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // client-locally for the rest of the session; the environment value
     // remains the launch default exactly like TS treats its own overrides.
     let mut symbols = symbols_from_env();
-    let color = std::env::var_os("NO_COLOR").is_none();
+    let mut ui_theme = theme::UiTheme::from_env();
     let mut protocol_out = std::io::stdout();
     // Clipboard copy outcomes arrive here from detached copy threads: the
     // spawn must never block the UI loop, and the OSC52 write itself happens
@@ -1552,7 +1553,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
         let tail_rows = app.take_tail_appended();
-        let total = transcript_len(&app, body_width, &symbols, color, &mut markdown_cache);
+        let total = transcript_len(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
         let mut max_scroll = total.saturating_sub(budget);
         if session_changed {
             scroll = 0;
@@ -1632,7 +1633,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     symbols: &symbols,
                     scroll,
                     composer: composer.as_ref(),
-                    color,
+                    theme: ui_theme,
                     notice: notice.as_deref(),
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
@@ -1849,7 +1850,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     health_at,
                     &symbols,
-                    color,
+                    ui_theme,
                 );
             }
             if let Some(tools_at) = tools_panel_scroll {
@@ -2144,7 +2145,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             let strip_row = size.1.saturating_sub(1) as usize;
-            terminal.draw(|frame| draw_lines(frame, &lines, color, Some(strip_row)))?;
+            terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
             redraw = false;
             // Test-only hook: proves the panic path end-to-end (hook capture,
             // guard unwind, post-restore stderr print). Never fires without
@@ -2184,7 +2185,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 {
                     let width = render::transcript_width(size.0 as usize);
-                    let total = transcript_len(&app, width, &symbols, color, &mut markdown_cache);
+                    let total = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
                     let budget = render::body_budget_with_notice(size.1 as usize, notice.is_some());
                     let row_index = (mouse.row as usize).saturating_sub(2).min(budget - 1);
                     scroll = render::minimap_scroll_at_row(row_index, budget, total, budget)
@@ -4033,7 +4034,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     &active,
                                     width,
                                     &symbols,
-                                    color,
+                                    ui_theme,
                                     &mut markdown_cache,
                                     size.1 as usize,
                                     notice.is_some(),
@@ -4409,7 +4410,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     }
                                     SlashAction::ThemeCommand { argument } => {
                                         let current = if symbols.ascii { "ascii" } else { "unicode" };
-                                        match slash::theme_command(argument.as_deref(), current) {
+                                        match slash::theme_command(
+                                            argument.as_deref(),
+                                            current,
+                                            ui_theme.name.id(),
+                                        ) {
                                             slash::ThemeOutcome::Detail(rows) => {
                                                 detail_panel = Some((
                                                     "theme".to_string(),
@@ -4425,16 +4430,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             slash::ThemeOutcome::Notice(text) => {
                                                 notice = Some(text)
                                             }
-                                            slash::ThemeOutcome::Switch { preset, notice: note } => {
-                                                symbols = if preset == "ascii" {
-                                                    render::ASCII_SYMBOLS
-                                                } else {
-                                                    render::UNICODE_SYMBOLS
-                                                };
+                                            slash::ThemeOutcome::Switch {
+                                                color,
+                                                preset,
+                                                notice: note,
+                                            } => {
+                                                if let Some(color) = color {
+                                                    if let Some(theme) = theme::ColorTheme::parse(color) {
+                                                        ui_theme = theme::UiTheme::new(theme, ui_theme.color);
+                                                    }
+                                                }
+                                                if let Some(preset) = preset {
+                                                    symbols = if preset == "ascii" {
+                                                        render::ASCII_SYMBOLS
+                                                    } else {
+                                                        render::UNICODE_SYMBOLS
+                                                    };
+                                                }
                                                 notice = Some(note);
                                             }
                                             slash::ThemeOutcome::Reset { notice: note } => {
                                                 symbols = symbols_from_env();
+                                                ui_theme = theme::UiTheme::from_env();
                                                 notice = Some(note);
                                             }
                                         }
@@ -5938,7 +5955,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 active,
                                 width,
                                 &symbols,
-                                color,
+                                ui_theme,
                                 &mut markdown_cache,
                                 size.1 as usize,
                                 notice.is_some(),
@@ -5956,7 +5973,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 active,
                                 width,
                                 &symbols,
-                                color,
+                                ui_theme,
                                 &mut markdown_cache,
                                 size.1 as usize,
                                 notice.is_some(),
@@ -6414,7 +6431,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Event::Resize(columns, rows) => {
                 size = (columns, rows);
                 let width = render::transcript_width(columns as usize);
-                max_scroll = transcript_len(&app, width, &symbols, color, &mut markdown_cache)
+                max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
                     .saturating_sub(body_budget_with_notice(rows as usize, notice.is_some()));
                 scroll = scroll.min(max_scroll);
                 redraw = true;
