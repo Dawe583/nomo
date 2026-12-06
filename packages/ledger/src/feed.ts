@@ -52,6 +52,12 @@ export type FeedClock = {
 export type WatchLedgerFeedOptions = {
   readonly pollMs?: number;
   readonly clock?: FeedClock;
+  // Called when a read or verification rejects. Without it the rejection is
+  // unhandled: the feed freezes at the last good page with no sign anywhere,
+  // and a frozen ledger view reads stale state as though it were live. The
+  // watcher keeps polling either way, because a mid-rotation or replaced file
+  // can read badly once and cleanly the next tick.
+  readonly onError?: (error: unknown) => void;
 };
 
 export type LedgerFeedWatch = {
@@ -97,15 +103,20 @@ export function watchLedgerFeed(
   const tick = (): void => {
     if (closed || running) return;
     running = true;
-    void readLedgerFeed(ledgerPath)
-      .then((page) => {
+    void readLedgerFeed(ledgerPath).then(
+      (page) => {
         if (closed) return;
         if (page.head !== lastHead) onChange(page);
         lastHead = page.head;
-      })
-      .finally(() => {
-        running = false;
-      });
+      },
+      // Two-argument then, not catch: a throw inside the consumer's onChange
+      // is the consumer's own bug and must not report as a ledger read error.
+      (error) => {
+        if (!closed) options.onError?.(error);
+      },
+    ).finally(() => {
+      running = false;
+    });
   };
 
   if (options.clock !== undefined) {

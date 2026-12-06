@@ -1,6 +1,6 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -136,5 +136,58 @@ describe("watchLedgerFeed", () => {
     }
     watcher.close();
     assert.equal((pages[pages.length - 1] as { records: readonly unknown[] }).records.length, 2);
+  });
+
+  test("a rejecting read reports through onError and the watch survives", async () => {
+    const { file, dir } = await seedLedger(1);
+    const callbacks: Array<() => void> = [];
+    const clock: FeedClock = {
+      setInterval(callback) {
+        callbacks.push(callback);
+        return callback;
+      },
+      clearInterval() {},
+    };
+    const pages: unknown[] = [];
+    const errors: string[] = [];
+    const watcher = watchLedgerFeed(file, (page) => pages.push(page), {
+      clock,
+      pollMs: 1,
+      onError: (error) => errors.push(error instanceof Error ? error.message : String(error)),
+    });
+    const firstDeadline = Date.now() + 5000;
+    while (pages.length < 1 && Date.now() < firstDeadline) {
+      callbacks[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(pages.length, 1);
+    // Corrupt the ledger mid-watch: the failure must reach onError rather
+    // than become an unhandled rejection, and the watch must keep polling.
+    await writeFile(file, "this is not a ledger line\n");
+    const corruptDeadline = Date.now() + 5000;
+    while (errors.length === 0 && Date.now() < corruptDeadline) {
+      callbacks[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(errors.length > 0, true, "expected the corrupt read to reach onError");
+    assert.equal(pages.length, 1, "a failed read must not emit a page");
+    // Restore a valid ledger: the next successful read resumes the feed.
+    await rm(file, { force: true });
+    const signer = await devKeyProvider({ dir: join(dir, "keys"), env: {} });
+    await jsonlStore(signer, { dir }).append({
+      workspace,
+      at: "2026-09-03T00:00:01.000Z",
+      tool: "postgres.row.insert",
+      klass: "r3",
+      decision: "hold:denied",
+      argsDigest: "b".repeat(64),
+    });
+    const healDeadline = Date.now() + 5000;
+    while (pages.length < 2 && Date.now() < healDeadline) {
+      callbacks[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    watcher.close();
+    assert.equal(pages.length, 2, "the watch resumes after the ledger reads cleanly again");
   });
 });

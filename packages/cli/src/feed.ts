@@ -26,8 +26,19 @@ export async function runFeedCommand(
     const page = await readFeed(parsed.ledger);
     let lastPrinted = printPage(page, parsed.json, io.stdout, 0, parsed.follow);
     if (!parsed.follow) return 0;
+    // Every read failure prints once per distinct message: a broken ledger
+    // must announce itself instead of letting the frozen view read as live,
+    // but a file mid-rotation must not spam the terminal on every poll.
+    let lastErrorText = "";
     activeWatch = watchFeed(parsed.ledger, (next) => {
       lastPrinted = printPage(next, parsed.json, io.stdout, lastPrinted, true);
+    }, {
+      onError: (error) => {
+        const text = error instanceof Error ? error.message : String(error);
+        if (text === lastErrorText) return;
+        lastErrorText = text;
+        io.stderr(`nomo feed: ledger read failed: ${text}`);
+      },
     });
     return 0;
   } catch (error) {
