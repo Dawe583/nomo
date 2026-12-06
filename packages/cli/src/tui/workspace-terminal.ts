@@ -2,6 +2,7 @@ import type { Key } from "node:readline";
 import { emitKeypressEvents } from "node:readline";
 import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { fit } from "./layout.ts";
 
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
@@ -234,7 +235,10 @@ export function createWorkspaceTerminal(
       previousFrameLines = undefined;
     }
     if (frame === previousFrame) return;
-    const nextLines = frame.split("\n");
+    // A frame can be rendered for the old width and flushed after SIGWINCH.
+    // Clip every row to the current columns so the renderer never writes past
+    // the right edge; fit keeps graphemes and wide cells intact.
+    const nextLines = frame.split("\n").map((line) => fit(line, columns));
     const previousLines = previousFrameLines ?? [];
     const updates: string[] = [];
     const rowCount = Math.max(previousLines.length, nextLines.length);
