@@ -10799,3 +10799,10 @@ Control-plane: unbounded decision evidence text with control characters bounded 
 - dash cleanup 269ab0ff: em/en dashes in comments replaced across 6 files, no-dash gate green again.
 - Connectors 900s budget timeout diagnosed as NOT a regression: file-by-file 191/191 pass, progressive starvation 740ms first quartile to 10.2s last quartile within one serial file; machine-state degradation (spotlightknowledged churn, 1135 stale test tmpdirs cleaned). Subagent hunting the in-process accumulation hypothesis.
 - Owner decisions sharpened: recovery artifact eviction does not exist anywhere in cloud/ (quota bytes grow monotonically per session, capacity eventually bricks recovery permanently); hunter negative-drift mechanism disproven by simulation.
+
+## 2026-12-06 - Four parallel subagents, Rust accept mode, doc truth
+
+Four read-only pi subagents ran in parallel (Rust parity, TUI verification, GUI gaps, plan truth; all exit 0, reports under /tmp/nomo-subagents-4). Integrated results: Rust missed accept mode, color themes and /pet; GUI default-provider docs contradicted the current no-default contract; many plans carried stale proposal statuses; the verification subagent was blocked because another session held a heavy node test for the whole window.
+
+Implemented Rust accept mode: `Mode { Normal, Accept, Plan }`, Shift+Tab cycling, plan toggle restoring the previous mode, mode word in the status strip (commit ad7f9914; cargo build 4.50 s, cargo test 376/376). Color themes and /pet remain product decisions. Documentation batch marked GUI and plan snapshots historical and scoped the GUI docs to `apps/control-plane/ui` (commit 005b1737). Full `pnpm test:tui` rerun remains pending machine availability; earlier PTY verification was green and the combined run's lone 160x45 failure matched the documented starvation flake.
+

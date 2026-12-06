@@ -101,3 +101,7 @@ machinery, attest (R38: no operator use case, deferred).
    mixed-version chains fail loudly through invalidProtocolMessage
    rejections. Satisfied by construction since r0.
 5. Human flip decision: open, not mine.
+
+## 2026-12-06 update
+
+Accept mode landed in the Rust client: `Mode { Normal, Accept, Plan }`, Shift+Tab cycling, plan-mode restore of the previous mode, and the active mode in the status strip (commit ad7f9914). `cargo test` 376/376 and `cargo build` 4.50 s observed. Color themes and `/pet` remain product decisions, not hidden work.
