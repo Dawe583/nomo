@@ -163,25 +163,3 @@ export function renderMinimap(
     return paint(glyph, inViewport ? "accent" : (MINIMAP_TONES[kind] ?? "muted"));
   });
 }
-
-/** Build a compact positional summary for a status row. */
-export function minimapSummary(
-  events: readonly MinimapEvent[],
-  viewportStart: number,
-  viewportEnd: number,
-  width: number,
-  ascii = false,
-): string {
-  if (events.length === 0) return "";
-  const marks = glyphs(ascii);
-  const viewportMark = ascii ? ">" : "▸";
-  const displayWidth = Math.max(8, Math.min(24, width - 4));
-  const step = Math.max(1, Math.ceil(events.length / displayWidth));
-  let out = "";
-  for (let index = 0; index < events.length; index += step) {
-    const event = events[index]!;
-    const inViewport = index >= viewportStart && index < viewportEnd;
-    out += inViewport ? viewportMark : (marks[event.kind] ?? marks.unknown);
-  }
-  return `${out} ${viewportEnd}/${events.length}`;
-}

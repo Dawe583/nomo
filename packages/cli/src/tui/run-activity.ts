@@ -32,7 +32,7 @@ export function redactToolDetail(value: string): string {
     );
 }
 
-export const PRIVATE_TOOL_DETAIL_KEY =
+const PRIVATE_TOOL_DETAIL_KEY =
   /(?:^|[_-])(?:chain[_-]?of[_-]?thought|(?:private|internal)[_-]?(?:reasoning|thoughts?)|reasoning|thoughts?)(?:$|[_-])/i;
 
 export function isPrivateToolDetailKey(key: string): boolean {
