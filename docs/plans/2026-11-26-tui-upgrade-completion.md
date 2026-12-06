@@ -2,6 +2,12 @@
 
 Status: completed scoped TypeScript TUI upgrade audit. The gaps below were the audit baseline; U2-U7 record their resolution or deliberate deferral. This is not a claim that NOMO is release-ready or that the Rust migration is complete.
 
+> Rust status note (2026-12-05): statements below that Rust remains a
+> bounded spike with no production wiring describe the 2026-11-26 audit
+> baseline. The Rust frontend became the default `nomo tui` surface on
+> 2026-12-03 (`packages/cli/src/tui/rust-frontend.ts`), and the production
+> transport and wiring nodes rs1-rs4 are done in `.nomo/work-state.json`.
+
 ## Already complete and not to be duplicated
 
 The original TUI improvement plan is implemented: T1 design contract, T2 panel parity for runs/MCP/status/documents/usage, T3 composer density, T4 narrow terminals, T5 motion/pet, T6 mouse parity, T7 keyboard/focus parity, T8 snapshot/PTY refresh, T9 accessibility, T10 performance, T11/T12 library spike verdicts, T13 session browser, T14 diff panel, T15 model picker, T16 ledger view, T17 command palette and T18 theme system are all done in `.nomo/work-state.json`. The later TypeScript transcript position indicator and palette aliases are also done.
@@ -16,7 +22,7 @@ The command palette already has fuzzy ranking, aliases, frecency and a width-gat
 4. Terminal writes are row-damaged, not cell-damaged, and do not use scroll regions. This is a performance optimization only; current measured frame cost already has a large margin.
 5. Clipboard uses OS commands, not OSC52. OSC52 would be a useful terminal-native fallback but must not replace the working OS path blindly.
 6. There is no chat minimap, unread/new-output marker, or unified application chrome beyond the existing tab/status surfaces. These are product additions beyond the original completed plan, not unfinished T1-T18 work.
-7. Rust remains a bounded spike and is explicitly deferred by the owner. No production Rust wiring is part of this TypeScript completion track.
+7. Rust remains a bounded spike and is explicitly deferred by the owner. No production Rust wiring is part of this TypeScript completion track. (Superseded 2026-12-03: the Rust frontend is now the default surface; see the status note above.)
 
 ## Completion order
 
@@ -87,6 +93,6 @@ The scoped TypeScript TUI upgrade track is complete. The formerly orphaned modul
 
 Final evidence on this checkout: CLI typecheck exit 0; full CLI suite 901/901 passing; focused perf budget 2/2 with steady-state p95 4.44 ms at 200x48 and 3.38 ms at 80x24 against a 50 ms budget; transcript row scaling exactly 2.00x with paired median time 2.02x; full PTY matrix PASS for every scenario at 40x12, 80x24, 120x40, 160x45 and 200x48, including bracketed paste, mouse, terminal restore and exit paths; work graph 0/0/0; doc-truth 9/9; `git diff --check` exit 0. The only dirty worktree entry is the protected `nomo-web` submodule/dirty marker, which was not touched.
 
-Deliberate residual non-goals: cell-level damage tracking and scroll-region optimization remain deferred because measured frame cost has a large margin; terminal-specific tmux/OSC52 passthrough negotiation and clipboard readback remain out of scope because terminals do not portably acknowledge clipboard acceptance; production Rust wiring and R16 reconnect/backpressure remain deferred by owner direction. These are documented non-goals, not hidden incomplete work.
+Deliberate residual non-goals: cell-level damage tracking and scroll-region optimization remain deferred because measured frame cost has a large margin; terminal-specific tmux/OSC52 passthrough negotiation and clipboard readback remain out of scope because terminals do not portably acknowledge clipboard acceptance; production Rust wiring and reconnect/backpressure (analysed under R22/R25) remain deferred by owner direction. (Rust wiring was superseded 2026-12-03; the reconnect/backpressure decision remains a residual.) These are documented non-goals, not hidden incomplete work.
 
 Out-of-scope product blockers remain unchanged: H16 needs explicit operator opt-in and reviewed real runs; H17 depends on H16 and human-labelled validation; G1 needs trainable model/hardware; G3 needs explicit paid-benchmark authorization; G4 needs owner release/version/tag/deploy decisions. Real-service E2E, distribution/publication and physical device evidence are separate release-readiness lanes, not missing pieces of this TypeScript TUI track.

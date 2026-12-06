@@ -1,5 +1,12 @@
 # TUI harness map, evidence for "Surface the harness in the TUI"
 
+> Historical reconnaissance, written 2026-10-05. The structural counts and
+> the tab list below are that day's snapshot and are known to be outdated:
+> `workspace.ts` is now about 16.8k lines and the workspace has 13 tabs
+> without `overview`. Current source is authoritative. For the completed
+> TypeScript TUI track see `docs/plans/2026-11-26-tui-upgrade-completion.md`;
+> for the operator surface see `docs/TUI-WORKSPACE.md`.
+
 Reconnaissance only. Every claim carries a `file.ts:line` citation. Anything not
 verifiable from the source is marked **unverified**. Where a comment, a doc or a
 test contradicts the code, both are quoted.

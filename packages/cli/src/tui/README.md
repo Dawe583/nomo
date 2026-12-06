@@ -113,10 +113,10 @@ must never enter this render model.
 
 ## Known limitation
 
-WP-09b's fourth exit criterion, `node scripts/moment.mjs --tui`, cannot run
-yet: it needs the WP-05 hold path and the WP-08 blast radius. What will prove
-it is the WP-05 moment resolved with one keypress in the terminal the agent
-already runs in. Until then the render model is proven by the scripts above.
+Historical note (2026-11-26 baseline, not re-verified): WP-09b's fourth exit
+criterion, `node scripts/moment.mjs --tui`, could not run yet: it needed the
+WP-05 hold path and the WP-08 blast radius. What would prove it is the WP-05
+moment resolved with one keypress in the terminal the agent already runs in. Until then the render model is proven by the scripts above.
 
 ## Live ledger watch
 

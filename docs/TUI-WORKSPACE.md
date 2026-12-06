@@ -56,15 +56,16 @@ a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
 v `packages/workbench/src/tui-transport-server.ts`. Feature parity je
-dokončená pro všechny operátorské povrchy vln r18-r32 včetně mutací:
+dokončená pro operátorské povrchy vln r18-r46 včetně mutací:
 transcript, composer, slash příkazy, schvalování, modely, usage, ledger,
 dokumenty s diff náhledy a undo, nastavení se zápisem, recovery, fronta
 promptů (Ctrl+Q/Ctrl+Enter zařadí, Alt+Up/Shift+Up obnoví do composeru),
-vyhledávání, /filter. Klíče se liší jen tam, kde TS vazba koliduje:
-`D` dokumenty (malé `d` zamítá schválení), `S` nastavení (malé `s` stopne
-běh). Vědomě chybí: clipboard copy (výběr myší zůstává nativní),
-administrace providerů (zůstává CLI: `nomo provider ...`), přejmenování
-konverzace (žádný takový povrch neexistuje ani v TS TUI).
+vyhledávání, /filter. Klíče se liší tam, kde TS vazba koliduje (například
+`D` dokumenty, `S` nastavení); Rust má navíc vlastní panely. Vědomě chybí:
+administrace providerů (zůstává CLI: `nomo provider ...`). Přejmenování
+konverzace existuje v Rust klientovi (`/rename`), v TS TUI chybí (tam je jen
+`/mcp rename`). Clipboard copy je hotový: `Ctrl+Y` v Rust klientovi zkopíruje
+draft přes OS clipboard s OSC52 záložkou; výběr myší zůstává nativní.
 
 Chování při pádu serveru je poctivé ukončení: transport server je stdio
 vrstva nad workbenchem v jednom procesu, jeho smrt znamená smrt stavu
@@ -72,14 +73,15 @@ konverzace, takže klient obnoví terminál, vypíše poctivý stderr řádek a
 skončí rc 0. Přerušené práce se neztrácejí: recovery žurnál je trvanlivý
 a další spuštění je nabídne poctivě.
 
-Ověření parity: `bash scripts/rust-tui-pty/final_battery.sh` projede všech
-15 PTY driverů vln plus transport a cargo gates v jednom sweepu.
+Ověření parity: `bash scripts/rust-tui-pty/final_battery.sh` projede všechny
+PTY drivery vln (`r*_verify.py`) a `narrow_verify.py` plus transport a cargo
+gates v jednom sweepu.
 
-Výchozí provider je NVIDIA NIM, model `z-ai/glm-5.3-flash`, endpoint
-`https://integrate.api.nvidia.com/v1`. Klíč se čte pouze z proměnné
-`NVIDIA_API_KEY`; nikdy se nezadává do příkazové historie ani do repozitáře.
-Bez klíče je stav `Setup required`. NOMO nikdy tiše nepřepne na jiný
-providera a nikdy neodhadne cenu. `/sources` ukáže další dostupné zdroje:
+Výchozím providerem nových konverzací je OpenCode Zen s modelem
+`opencode/muse-spark-1.3-contributor-free`; glm modely se v NOMO nepoužívají.
+Klíč se čte pouze z proměnné prostředí, nikdy se nezadává do historie příkazů
+ani do repozitáře. Bez klíče je stav `Setup required`. NOMO nikdy tiše
+nepřepne na jiný provider a nikdy neodhadne cenu. `/sources` ukáže další dostupné zdroje:
 OpenCode Zen, TokenRouter, OpenRouter, Anthropic, Google, Groq, DeepSeek,
 Vercel AI Gateway, Ollama a LM Studio. Model pro nové konverzace vybírá
 ověřený katalog; žádný tichý placený fallback. existující konverzace si

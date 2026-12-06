@@ -1,6 +1,9 @@
 # TUI improvement plan, 2026-11-25
 
-Status: proposal. Nothing here is implemented by this document.
+Status: historical proposal (2026-11-25). The T1-T18 track it proposed is
+implemented: `.nomo/work-state.json` records the completed nodes and
+`docs/plans/2026-11-26-tui-upgrade-completion.md` is the completion audit.
+The counts below are that day's snapshot, not current measurements.
 
 ## What exists (verified)
 
