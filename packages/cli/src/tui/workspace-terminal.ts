@@ -356,23 +356,37 @@ export function createWorkspaceTerminal(
       if (stopped) return;
       if (specialTimer !== undefined) clearTimeout(specialTimer);
       finishCellPixelQuery(undefined);
-      if (!suspended) writeModes(false);
-      input.pause();
-      input.setRawMode?.(initialRaw);
-      suspended = true;
-      input.off("data", onData);
-      output.off("resize", handleResize);
-      if (onDrain) output.off("drain", onDrain);
-      onDrain = undefined;
-      pendingFrame = undefined;
-      outputBlocked = false;
-      keyInput.removeAllListeners();
-      keyInput.end();
-      stopped = true;
-      onKey = undefined;
-      onPaste = undefined;
-      onMouse = undefined;
-      onResize = undefined;
+      // Teardown must be best-effort: a write failure must not leave raw
+      // mode on or the listeners attached. Every step is isolated.
+      try {
+        if (!suspended) writeModes(false);
+      } finally {
+        suspended = true;
+        try {
+          input.pause();
+        } finally {
+          try {
+            input.setRawMode?.(initialRaw);
+          } finally {
+            input.off("data", onData);
+            output.off("resize", handleResize);
+            if (onDrain) output.off("drain", onDrain);
+            onDrain = undefined;
+            pendingFrame = undefined;
+            outputBlocked = false;
+            try {
+              keyInput.removeAllListeners();
+            } finally {
+              keyInput.end();
+              stopped = true;
+              onKey = undefined;
+              onPaste = undefined;
+              onMouse = undefined;
+              onResize = undefined;
+            }
+          }
+        }
+      }
     },
     get columns() {
       return output.columns ?? 80;

@@ -98,16 +98,32 @@ export async function promptForHold(
     if (restored) return;
     restored = true;
     if (timer !== undefined) clearInterval(timer);
-    input.setRawMode?.(false);
-    input.pause();
+    // Best-effort teardown: a failing write or stream call must not leave
+    // raw mode on or the screen hidden, so no cleanup step guards another.
+    try {
+      input.setRawMode?.(false);
+    } catch {
+      // Continue with the remaining restoration steps.
+    }
+    try {
+      input.pause();
+    } catch {
+      // Continue with the remaining restoration steps.
+    }
     if (onData !== undefined) input.off("data", onData);
     if (onError !== undefined) input.off("error", onError);
     for (const [signal, handler] of signalHandlers)
       process.off(signal, handler);
     if (exitHandler !== undefined) process.off("exit", exitHandler);
-    if (exceptionHandler !== undefined)
+    if (exceptionHandler !== undefined) {
       process.off("uncaughtException", exceptionHandler);
-    output.write("\u001b[?25h\u001b[?1049l\n");
+      process.off("unhandledRejection", exceptionHandler);
+    }
+    try {
+      output.write("\u001b[?25h\u001b[?1049l\n");
+    } catch {
+      // The screen may already be gone; raw mode and listeners are restored.
+    }
   };
 
   return await new Promise<HoldResolution>((resolve, reject) => {
@@ -160,6 +176,7 @@ export async function promptForHold(
       input.on("data", onData);
       process.once("exit", exitHandler);
       process.once("uncaughtException", exceptionHandler);
+      process.once("unhandledRejection", exceptionHandler);
       for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
         const handler = (): void => {
           restore();
