@@ -1751,6 +1751,7 @@ export async function runWorkspaceTui(
       process.off("SIGINT", stopOnSigint);
       process.off("SIGTERM", stopOnSigterm);
       process.off("SIGHUP", stopOnSighup);
+      process.off("unhandledRejection", stopOnUnhandledRejection);
       process.off("exit", restoreTerminal);
       process.off("uncaughtExceptionMonitor", restoreTerminal);
       if (ui.localTabIcons) {
@@ -1792,19 +1793,16 @@ export async function runWorkspaceTui(
         },
       );
     };
-    const stopOnSigint = () => {
-      const now = Date.now();
-      if (signalQuitAction(now, lastCtrlC) === "stop") {
-        lastCtrlC = 0;
-        stop();
-        return;
-      }
-      lastCtrlC = now;
-      ui.notice = "Press Ctrl+C again to exit.";
-      draw();
-    };
+    // In raw mode Ctrl+C arrives as a keypress, so a process SIGINT is an
+    // external signal: restore the terminal and stop on the first one. The
+    // in-TUI double Ctrl+C confirmation lives in the key handler below.
+    const stopOnSigint = () => stop();
     const stopOnSigterm = () => stop();
     const stopOnSighup = () => stop();
+    // Use the full stop path so a fatal rejection still saves the draft and
+    // closes the workbench, not just restores the terminal. The promise
+    // resolves with a failure code instead of throwing from the handler.
+    const stopOnUnhandledRejection = () => stop();
     const suspendToBackground = () => {
       if (process.platform === "win32") {
         ui.notice = "Ctrl+Z suspend is not supported on Windows.";
@@ -1822,6 +1820,7 @@ export async function runWorkspaceTui(
       const suspendedAt = Date.now();
       suspendKeepalive = setInterval(() => {}, 2 ** 30);
       resumeOnContinue = () => {
+        if (stopped) return;
         if (suspendKeepalive) clearInterval(suspendKeepalive);
         suspendKeepalive = undefined;
         resumeOnContinue = undefined;
@@ -2210,7 +2209,7 @@ export async function runWorkspaceTui(
         ctrlC &&
         !input.pasting &&
         !input.value &&
-        isDoubleEscape(Date.now(), lastCtrlC)
+        signalQuitAction(Date.now(), lastCtrlC) === "stop"
       ) {
         lastCtrlC = 0;
         stop();
@@ -2268,7 +2267,7 @@ export async function runWorkspaceTui(
             ui.notice = message(error);
           }
           draw();
-        } else if (isDoubleEscape(Date.now(), lastCtrlC)) {
+        } else if (signalQuitAction(Date.now(), lastCtrlC) === "stop") {
           lastCtrlC = 0;
           stop();
         } else {
@@ -3341,6 +3340,7 @@ export async function runWorkspaceTui(
     process.on("SIGINT", stopOnSigint);
     process.on("SIGTERM", stopOnSigterm);
     process.on("SIGHUP", stopOnSighup);
+    process.once("unhandledRejection", stopOnUnhandledRejection);
     process.once("exit", restoreTerminal);
     process.once("uncaughtExceptionMonitor", restoreTerminal);
     terminal.start(
