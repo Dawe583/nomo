@@ -10803,3 +10803,8 @@ Control-plane: unbounded decision evidence text with control characters bounded 
 ## 2026-12-06 - Connectors degradation root cause: renice x contention, not repo code
 
 Subagent investigation (full report /tmp/nomo-degradation-report.md): identical priority-0 iterations flat at mean 2083ms, spread 8.25%; the same workload after renice to 19 means 10951ms (4.02x). Cause is low scheduling priority under CPU contention, amplified by ~215 git subprocesses per lifecycle test (95% of wall time). No fd/handle/timer leak, no TMPDIR effect, no repo priority manipulation. The renice came from the operator-requested nice-watchdog. Mitigation: watchdog now age-gates at 300s - finite verification completes at full speed, only long-running load gets deprioritized. Earlier starvation notes in this log attributing the cause to spotlight churn were incomplete: spotlight contributes contention, but the amplification factor is the renice.
+
+## 2026-12-06 - TUI resize overflow fixed and full suite green
+
+The full `pnpm test:tui` run exposed a real narrow-terminal defect: the resize scenario wrote past the right edge 163 times at 40x12 because `renderFrame` could flush a frame rendered for the old width after SIGWINCH. `workspace-terminal.ts` now clips every row to the current columns with the grapheme-aware `fit` helper before diffing or writing. Verification observed after the fix: PTY verifier 54/54 PASS (exit 0, every scenario at every size) and node TUI suite 566/566 pass, 0 fail (duration 62.3 s). Commit follows the accept-mode and docs commits on origin/main.
+
