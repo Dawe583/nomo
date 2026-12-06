@@ -21,7 +21,7 @@
  * `--once` runs a single tick and exits, which is what the launchd job calls.
  * `--dry-run` prints the decisions without creating or deleting a schedule.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -167,6 +167,25 @@ export function scheduleFor(graph, schedules) {
   };
 }
 
+/** Persist the graph atomically.
+ *
+ * This file is the shared task state every session reads, and this loop is a
+ * launchd job with no operator watching: a tick killed halfway through a plain
+ * writeFileSync leaves a truncated document behind, and every later reader -
+ * the loop itself included - dies on the parse error. A temporary written
+ * beside the target and renamed over it is atomic inside one directory, so a
+ * killed tick leaves the old graph or the new one, never half of one. The same
+ * pattern as the version setter, for the same reason. */
+export function writeGraph(path, graph) {
+  const temporary = `${path}.autoloop-tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(graph, null, 2)}\n`);
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 function loadGraph(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
@@ -182,7 +201,7 @@ function appendProposals(path, graph) {
   if (found.length === 0) return 0;
   graph.nodes = [...(graph.nodes ?? []), ...found];
   graph.updatedAt = new Date().toISOString();
-  writeFileSync(path, `${JSON.stringify(graph, null, 2)}\n`);
+  writeGraph(path, graph);
   return found.length;
 }
 
@@ -225,7 +244,7 @@ async function main(argv) {
     if (results.length > 0) {
       const settledGraph = loadGraph(options.graph);
       const settled = recordFirings(settledGraph, results, workbench.listSchedules());
-      if (settled.length > 0) writeFileSync(options.graph, `${JSON.stringify(settledGraph, null, 2)}\n`);
+      if (settled.length > 0) writeGraph(options.graph, settledGraph);
       for (const entry of settled) console.log(`  settled ${entry.name}: ${entry.reason} -> ${entry.status}`);
     }
     return 0;

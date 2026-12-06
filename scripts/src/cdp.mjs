@@ -2,7 +2,7 @@
 // No new dependency: Node's global WebSocket plus a Chromium binary this
 // machine already has. Everything binds to 127.0.0.1 only.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -77,13 +77,25 @@ export function chromiumAvailable() {
   return findChromium() !== null;
 }
 
+/** The browser profile directory, created fresh and unpredictable.
+ *
+ * The previous form joined tmpdir with the process pid, a name any other local
+ * process can predict or pre-create. On a shared /tmp that hands the profile
+ * of a QA browser - which can carry signed-in sessions - to whoever planted
+ * the directory first. mkdtemp randomises the suffix and creates the directory
+ * with 0700 permissions, so the profile is private to this user and cannot be
+ * pre-created by a sibling process. */
+export function createBrowserProfileDir() {
+  return mkdtempSync(join(tmpdir(), "nomo-qa-chrome-"));
+}
+
 export async function launchBrowser() {
   const binary = findChromium();
   if (binary === null)
     throw new Error(
       "No local Chromium binary found on this platform; set NOMO_QA_CHROMIUM to run the browser gates.",
     );
-  const profile = join(tmpdir(), "nomo-qa-chrome-" + process.pid);
+  const profile = createBrowserProfileDir();
   const child = spawn(binary, [
     "--headless=new",
     "--remote-debugging-port=0",

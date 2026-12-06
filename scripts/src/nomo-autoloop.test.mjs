@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,6 +81,7 @@ test("an empty graph exits 3 so a clock can stop cleanly", () => {
 
 const settle = (await import("./nomo-autoloop-cycle.mjs")).settleFiring;
 const recordFirings = (await import("./nomo-autoloop-cycle.mjs")).recordFirings;
+const writeGraph = (await import("./nomo-autoloop-cycle.mjs")).writeGraph;
 
 const firing = (outcome = "idle") => ({ scheduleId: "sched-1", sessionId: "sess-1", outcome });
 const node = (extra = {}) => ({ id: "x", status: "in-progress", evidence: [], verifier: ["node --test a.test.ts"], ...extra });
@@ -148,4 +149,28 @@ test("recordFirings maps a schedule back to the node named after it", () => {
   assert.deepEqual(results.map((entry) => [entry.name, entry.status]), [["x", "done"]]);
   assert.equal(target.status, "done");
   assert.notEqual(graph.updatedAt, "old");
+});
+
+test("writeGraph leaves a complete parseable graph and no temporary behind", () => {
+  // The graph is the shared task state every session reads, and the loop that
+  // writes it is an unattended launchd job. A plain writeFileSync killed halfway
+  // leaves a truncated document every later reader dies on; the write must go
+  // through a temporary renamed over the target, so readers only ever see the
+  // old graph or the new one.
+  const dir = mkdtempSync(join(tmpdir(), "nomo-writegraph-"));
+  try {
+    const path = join(dir, "graph.json");
+    writeFileSync(path, JSON.stringify({ nodes: [], updatedAt: "old" }));
+    const next = { nodes: [{ id: "a", status: "done" }], updatedAt: "new" };
+    writeGraph(path, next);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), next);
+    assert.equal(existsSync(`${path}.autoloop-tmp`), false);
+    // A second write over the first is the steady state of the loop, and the
+    // content stays the whole document rather than a fragment of either write.
+    const again = { nodes: [], updatedAt: "newer" };
+    writeGraph(path, again);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), again);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -428,6 +428,68 @@ describe("the distribution bundle", () => {
     }
   });
 
+  test("refuses to clear a directory that is not a previous bundle output", async () => {
+    // `--out` is wiped recursively before the chunks land, so a wrong value is
+    // data loss rather than a failed write. A directory that holds unrelated
+    // content and no entry file at its root must survive the attempt untouched.
+    const parent = mkdtempSync(join(tmpdir(), "nomo-guard-test-"));
+    const victim = join(parent, "not-a-bundle");
+    try {
+      mkdirSync(victim, { recursive: true });
+      writeFileSync(join(victim, "precious.txt"), "do not delete\n");
+      await assert.rejects(
+        buildBundle({ root, outDir: victim, quiet: true }),
+        /refusing to clear/,
+      );
+      assert.equal(
+        readFileSync(join(victim, "precious.txt"), "utf8"),
+        "do not delete\n",
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a symlinked output directory", async () => {
+    // A symlink at the output path is never something this script wrote, and
+    // clearing through it would empty a directory nobody named.
+    const parent = mkdtempSync(join(tmpdir(), "nomo-guard-link-test-"));
+    const target = join(parent, "target");
+    const link = join(parent, "link");
+    try {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, ENTRY_FILE), "not a real bundle\n");
+      symlinkSync(target, link);
+      await assert.rejects(
+        buildBundle({ root, outDir: link, quiet: true }),
+        /refusing to clear/,
+      );
+      assert.equal(
+        readFileSync(join(target, ENTRY_FILE), "utf8"),
+        "not a real bundle\n",
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("rebuilds over a previous bundle output", async () => {
+    // The positive control for the refusal above: a directory the bundler
+    // itself wrote is cleared and rebuilt, because its root carries the entry
+    // file. Without this path every second build of the default dist would die.
+    const parent = mkdtempSync(join(tmpdir(), "nomo-rebuild-test-"));
+    const out = join(parent, "dist");
+    try {
+      await buildBundle({ root, outDir: out, quiet: true });
+      writeFileSync(join(out, "stale-chunk.mjs"), "// stale\n");
+      await buildBundle({ root, outDir: out, quiet: true });
+      assert.equal(existsSync(join(out, "stale-chunk.mjs")), false);
+      assert.equal(existsSync(join(out, ENTRY_FILE)), true);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   test("the default output directory is the one the manifest ships", () => {
     assert.equal(DEFAULT_OUT_DIR, "packages/cli/dist");
     assert.match(read("packages/cli/package.json"), /"dist\/"/);

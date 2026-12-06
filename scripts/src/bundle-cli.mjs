@@ -16,6 +16,7 @@
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   rmSync,
@@ -96,7 +97,27 @@ export async function buildBundle({
 
     // Cleared first, so a chunk from an earlier build cannot survive into a
     // tarball as dead weight and then be imported by a chunk that no longer
-    // needs it.
+    // needs it. The clear is a recursive delete of whatever `--out` names, so
+    // a wrong value is data loss rather than a failed write: `--out .` would
+    // empty the repository itself. The only directory this build may clear is
+    // one it is about to create, an empty one, or one a previous bundle wrote
+    // - and a previous bundle always carries the entry file at its root.
+    // Anything else is refused rather than emptied, and a symlink is never a
+    // bundle output this script wrote.
+    if (existsSync(out)) {
+      const stat = lstatSync(out);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new Error(
+          `refusing to clear ${out}: not a real output directory`,
+        );
+      }
+      const entries = readdirSync(out);
+      if (entries.length > 0 && !entries.includes(ENTRY_FILE)) {
+        throw new Error(
+          `refusing to clear ${out}: no ${ENTRY_FILE} at its root, so it is not a previous bundle output`,
+        );
+      }
+    }
     rmSync(out, { recursive: true, force: true });
     mkdirSync(out, { recursive: true });
     for (const chunk of chunks) {
