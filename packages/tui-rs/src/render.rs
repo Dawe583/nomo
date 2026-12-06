@@ -865,10 +865,11 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
         _ => " · ",
     };
     let mut parts: Vec<String> = vec![format!("{} {}", state.status, state.model)];
-    // Plan mode prints in the strip exactly like the TS mode word: an
-    // invisible prefixing mode would surprise the operator at send time.
-    if state.plan_mode {
-        parts.push("plan".to_string());
+    // The active mode prints in the strip exactly like the TS mode word: an
+    // invisible prefixing mode would surprise the operator at send time, and
+    // accept mode must be visible even though it never bypasses approvals.
+    if state.mode != crate::state::Mode::Normal {
+        parts.push(state.mode.word().to_string());
     }
     let pending = state.pending_approvals().len();
     if pending > 0 {
@@ -1621,6 +1622,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+O", action: "cycle compact, details and expanded agent activity" },
     KeyHelp { context: "global", keys: "Alt+P", action: "choose a model for the current conversation, provider stays fixed" },
     KeyHelp { context: "global", keys: "Alt+Shift+P", action: "toggle plan mode; prompts ask for a plan before any tool runs" },
+    KeyHelp { context: "global", keys: "Shift+Tab", action: "cycle mode: normal, accept, plan" },
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states; j/k select, Enter inspects the run, R or Esc closes" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
     KeyHelp { context: "global", keys: "T", action: "tools panel, session-scoped catalog with schemas; j/k select, Enter expands, T or Esc closes" },

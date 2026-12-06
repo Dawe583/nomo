@@ -1472,7 +1472,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // The plan prefix applies at send time exactly like the direct
             // submit path: the queue stores the raw draft (TS queues raw
             // text and prefixes on dispatch, workspace.ts:8690).
-            let outgoing = if app.plan_mode {
+            let outgoing = if app.plan_mode() {
                 format!("{}{}", slash::PLAN_PROMPT_PREFIX, prompt)
             } else {
                 prompt.clone()
@@ -4142,7 +4142,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             // it, and the transcript records
                                             // the prompt as sent, prefix
                                             // included, exactly like TS.
-                                            let outgoing = if app.plan_mode {
+                                            let outgoing = if app.plan_mode() {
                                                 format!("{}{}", slash::PLAN_PROMPT_PREFIX, prompt)
                                             } else {
                                                 prompt.clone()
@@ -4440,7 +4440,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::EnterPlanMode => {
-                                        app.plan_mode = true;
+                                        app.set_plan_mode();
                                         notice = Some(slash::PLAN_MODE_NOTICE.to_string());
                                     }
                                     SlashAction::PetNotice => {
@@ -6049,15 +6049,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // required in the guard: most terminals fold the shift
                     // into the uppercase char and report ALT alone.
                     KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::ALT) => {
-                        app.plan_mode = !app.plan_mode;
-                        notice = Some(
-                            if app.plan_mode {
-                                slash::PLAN_MODE_NOTICE
-                            } else {
-                                slash::NORMAL_MODE_NOTICE
-                            }
-                            .to_string(),
-                        );
+                        let mode = app.toggle_plan_mode();
+                        notice = Some(match mode {
+                            crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
+                            crate::state::Mode::Accept => slash::ACCEPT_RESTORED_NOTICE,
+                            crate::state::Mode::Normal => slash::NORMAL_MODE_NOTICE,
+                        }
+                        .to_string());
+                        redraw = true;
+                    }
+                    // Shift+Tab cycles normal -> accept -> plan exactly like
+                    // the TS binding (workspace.ts:16304).
+                    KeyCode::BackTab => {
+                        let mode = app.cycle_mode();
+                        notice = Some(match mode {
+                            crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
+                            crate::state::Mode::Accept => slash::ACCEPT_MODE_NOTICE,
+                            crate::state::Mode::Normal => slash::NORMAL_MODE_NOTICE,
+                        }
+                        .to_string());
                         redraw = true;
                     }
                     KeyCode::Char('P') => {

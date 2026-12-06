@@ -4383,10 +4383,14 @@ pub const PLAN_PROMPT_PREFIX: &str =
 
 /// The TS verbatim plan-mode notice (workspace.ts:4366).
 pub const PLAN_MODE_NOTICE: &str = "Plan mode. Prompts ask for a plan before any tool runs.";
+/// The TS verbatim accept-mode notice (workspace.ts:4358).
+pub const ACCEPT_MODE_NOTICE: &str = "Accept mode. Shorter edit keys, approvals stay explicit.";
 /// The TS verbatim restore notice when plan mode toggles off into normal
-/// (workspace.ts:4374, the accept branch never applies: accept mode does
-/// not exist in this client).
+/// (workspace.ts:4374).
 pub const NORMAL_MODE_NOTICE: &str = "Normal mode restored. Every change and approval needs your key.";
+/// The TS verbatim restore notice when plan mode toggles back into accept
+/// (workspace.ts:4372).
+pub const ACCEPT_RESTORED_NOTICE: &str = "Accept mode restored. Tool approvals stay explicit.";
 
 /// The /pet honest notice: the rust render has no pet surface at all, so
 /// the command names the absence instead of faking a toggle. Recorded as a

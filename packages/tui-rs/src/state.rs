@@ -111,6 +111,28 @@ pub fn retain_payload(
 }
 
 
+/// Client-local TUI mode, mirroring the TS `TuiMode` union. Accept mode is
+/// presentation only in TS: it shortens the edit-key surface but never
+/// weakens tool approvals, so the Rust client carries it as a real mode word
+/// without inventing a bypass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Normal,
+    Accept,
+    Plan,
+}
+
+impl Mode {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Accept => "accept",
+            Self::Plan => "plan",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ClientState {
     /// True once the first snapshot has arrived; before that the UI shows a
@@ -211,12 +233,13 @@ pub struct ClientState {
     /// rendering derives from it and every caller already threads state.
     /// Never on the wire, never persisted in this wave.
     pub activity_mode: ToolActivityMode,
-    /// Client-local plan mode (r43): prompts gain the TS verbatim prefix at
-    /// send time. Lives in state because the footer strip renders it and
-    /// every caller already threads state, exactly like activity_mode.
-    /// Accept mode is deliberately absent: TS has no consumer for it
-    /// (verified R46), so the mode is a boolean rather than an enum.
-    pub plan_mode: bool,
+    /// Client-local TUI mode (r43): plan mode prefixes prompts at send time,
+    /// accept mode is presentation only. The wire never sees an unprefixed
+    /// plan prompt, and the prefix never becomes part of the composer draft.
+    pub mode: Mode,
+    /// Mode to restore when plan mode toggles off, exactly like TS
+    /// `modeBeforePlan`. Accept mode must survive a plan round trip.
+    pub mode_before_plan: Option<Mode>,
     pub palette_len: usize,
     /// Palette command metadata exactly as the wire carries it. May be
     /// empty, the palette panel then shows the honest empty state.
@@ -283,6 +306,45 @@ impl ClientState {
 
     pub fn has_active_session(&self) -> bool {
         self.connected && !self.session_id.is_empty()
+    }
+
+    /// True while plan mode prefixes outgoing prompts.
+    pub fn plan_mode(&self) -> bool {
+        self.mode == Mode::Plan
+    }
+
+    /// Enter plan mode, remembering the mode to restore on toggle off.
+    pub fn set_plan_mode(&mut self) {
+        if self.mode != Mode::Plan {
+            self.mode_before_plan = Some(self.mode);
+        }
+        self.mode = Mode::Plan;
+    }
+
+    /// Toggle plan mode and return the resulting mode.
+    pub fn toggle_plan_mode(&mut self) -> Mode {
+        if self.mode == Mode::Plan {
+            self.mode = self.mode_before_plan.take().unwrap_or(Mode::Normal);
+        } else {
+            self.set_plan_mode();
+        }
+        self.mode
+    }
+
+    /// Cycle normal -> accept -> plan -> normal, exactly like TS `cycleMode`.
+    pub fn cycle_mode(&mut self) -> Mode {
+        let previous = self.mode;
+        self.mode = match self.mode {
+            Mode::Normal => Mode::Accept,
+            Mode::Accept => Mode::Plan,
+            Mode::Plan => Mode::Normal,
+        };
+        self.mode_before_plan = if self.mode == Mode::Plan {
+            Some(previous)
+        } else {
+            None
+        };
+        self.mode
     }
 
     pub fn pending_approvals(&self) -> Vec<&WireApproval> {
