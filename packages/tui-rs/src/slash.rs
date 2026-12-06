@@ -4502,6 +4502,10 @@ pub fn theme_command(
             "Preview: {}. In-memory only, the rust client has no confirmation step; /theme reset restores the environment defaults.",
             applied.join(" + ")
         )
+    } else if color.is_none() {
+        // Keep the established symbol-only wording for compatibility with
+        // the r43 PTY driver.
+        format!("symbol preset {} for this session", preset.unwrap_or_default())
     } else {
         format!("{} for this session", applied.join(" + "))
     };
