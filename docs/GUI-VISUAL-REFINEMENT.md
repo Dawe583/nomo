@@ -2,7 +2,7 @@
 
 Production: https://void-tui.vercel.app. Deployment `dpl_G6to5pSvCNZVxM6vqK9e3pekAYqB` is READY; build took 15 seconds. Exact URL: https://void-5btdfhuu8-sitespot.vercel.app.
 
-Post-deploy authenticated API smoke passed (provider, preferences, sessions, documents, runs, usage, overview, connectors). TokenRouter returned 137 models and GLM remained the default. The deployment error-log query returned no entries at verification time.
+Post-deploy authenticated API smoke passed (provider, preferences, sessions, documents, runs, usage, overview, connectors). TokenRouter returned 137 models and GLM was the default at that time (historical; no default provider or model is sent now). The deployment error-log query returned no entries at verification time.
 
 ## Changes
 

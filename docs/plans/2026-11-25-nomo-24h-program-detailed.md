@@ -1,5 +1,10 @@
 # NOMO 24-hour program: detailed work packages, 2026-11-25
 
+> Historical plan note (2026-12-06): this is the original work-package
+> expansion, not current state. Many nodes were executed; `.nomo/work-state.json`
+> is the authoritative record and `docs/plans/2026-11-25-program-handoff.md`
+> summarizes the delivered slice.
+
 This file expands `docs/plans/2026-11-25-nomo-24h-program.md` into per-node work
 packages. The summary file stays the index; this file is what an executing agent
 reads before touching a file.

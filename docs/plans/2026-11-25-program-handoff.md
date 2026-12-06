@@ -3,6 +3,9 @@
 Date: 2026-11-25. Branch: `tui-merge-main`. Canonical work record:
 `.nomo/work-state.json`. If this file and the graph disagree, the graph wins.
 
+> Historical handoff note (2026-12-06): the "next ready node" pointer below
+> is stale. The graph is authoritative.
+
 ## Verified base
 
 Last full local dry run was recorded in Q8 and merged to `main` as `96675914`.

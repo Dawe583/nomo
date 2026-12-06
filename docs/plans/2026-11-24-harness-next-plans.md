@@ -1,5 +1,9 @@
 # NOMO harness next plans
 
+> Historical note (2026-12-06): this 2026-11-24 snapshot is superseded.
+> `.nomo/work-state.json` is the current work record; the test counts and
+> module states quoted below are not current measurements.
+
 Status: proposed 2026-11-24 from a source audit at HEAD `1620bbe0`. Plan A is
 in progress; plans C and D are open; plan B's TUI slice and plan E are done.
 Ordered by evidence, not ambition.

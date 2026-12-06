@@ -1,5 +1,10 @@
 # Harness learning loop and RL plan, 2026-11-25
 
+> Historical proposal note (2026-12-06): the H1-H3 measurement track and the
+> later bandit nodes described here are implemented and recorded as done in
+> `.nomo/work-state.json`. The text below is kept as the original design
+> record, not as current status.
+
 Status: proposal. Nothing here is implemented by this document.
 
 ## What exists (verified)

@@ -108,5 +108,5 @@ zadne chyby v konzoli.
 | A11 | overeno, zustava uzavreno | ApprovalReview ukazuje tridu, workspace, blast radius i presnost a duvod politiky; chybejici udaje zustavaji explicitne nezname. |
 | A16 | overeno, zustava uzavreno | Spotreba cte strukturovane provider reporty; cena zustava unknown, nic se nevymysli. |
 | A05, A06, A09 | overeno, zustava uzavreno | Vsechny tabulky pouzivaji serverove hledani a cursor strankovani pres `DataTable`; zadny linearni prepad v prohlizeci. |
-| mazani konverzace | otevreno | Server nema endpoint pro smazani session; DELETE rusi beh. Cesta je archivace s potvrzenim. Vyzaduje novy kontrakt; do spolecneho kontraktu patri jen po dohode s TUI drahou. |
+| mazani konverzace | otevreno | Server nema endpoint pro smazani session; DELETE rusi beh. Cesta je archivace s potvrzenim. Vyzaduje novy kontrakt; do spolecneho kontraktu patri jen po dohode s TUI drahou. Soucasne chovani (2026-12-06): pouze archivace, zadny hard delete. |
 | thinking toggle | otevreno | Zadny serverovy kontrakt pro extended thinking; do GUI se nepridalo nic vymysleneho. |

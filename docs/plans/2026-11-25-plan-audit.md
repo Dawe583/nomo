@@ -1,6 +1,8 @@
 # Audit: does the 24-hour program move NOMO forward?
 
-Date: 2026-11-25. Verdict first, evidence second, correction last.
+Date: 2026-11-25. Point-in-time note (2026-12-06): the graph counts below
+are that day's snapshot, not current.
+ Verdict first, evidence second, correction last.
 
 ## Verdict
 

@@ -1,5 +1,8 @@
 # GUI upgrade, předání 2026-09-11
 
+> Scope note (2026-12-06): this delivery covers `apps/control-plane/ui` and
+> `apps/control-plane/api`; the root `gui-web/` directory is a prototype.
+
 Produkce: https://void-tui.vercel.app. Implementace na větvi `codex/gui-upgrade`.
 Plán: [GUI-UPGRADE-PLAN.md](GUI-UPGRADE-PLAN.md), původní audit: [GUI-UPGRADE-AUDIT.md](GUI-UPGRADE-AUDIT.md).
 

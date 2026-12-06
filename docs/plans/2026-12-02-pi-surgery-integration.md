@@ -1,5 +1,9 @@
 # Pi surgery integration assessment, 2026-12-02
 
+> Historical snapshot note (2026-12-06): the surgery described below was
+> reverted by operator decision. The current tree is not parked in that state;
+> this file is kept for the incident record only.
+
 ## What is parked in the main worktree
 
 An interactive terminal agent (pid visible as `pi`, running since 20:19 on

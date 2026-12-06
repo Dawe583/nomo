@@ -1,10 +1,14 @@
 # NOMO, plán velkého upgradu GUI
 
+> Scope note (2026-12-06): this plan targets `apps/control-plane/ui` and
+> `apps/control-plane/api`. The root `gui-web/` directory is a prototype and
+> is not the upgraded GUI.
+
 ## Current contract and delivery boundary
 
 The deployment statement below refers only to the dated historical delivery. This integration's [verification record](UPGRADE-VERIFICATION.md) distinguishes local evidence from push, CI and deployment.
 
-NVIDIA NIM with `z-ai/glm-5.3-flash` supersedes the old TokenRouter default in the goals, E1, scenarios and DoD below. Explicit historical provider snapshots remain supported. Deterministic provider fixtures do not certify live NVIDIA generation.
+Current contract (2026-12-06): NOMO sends no default provider or model (`providerId` and `defaultModel` are null); the workspace chooses from its own verified catalog. The TokenRouter/GLM and NVIDIA/GLM statements in the goals, E1, scenarios and DoD below are historical snapshots, superseded by this contract. Explicit historical provider snapshots remain supported. Deterministic provider fixtures do not certify live generation.
 
 The old API proposal is partially delivered: local `/projects`, `/agents`, session `/compact`, `/runs/:id/stop`, and session `/recovery-jobs/plan`, `/recovery-jobs/apply`, `/recovery-jobs/:job` exist. Cloud does not advertise local projects, custom profiles, hooks or background queue support. E8/E9 and whole-upgrade DoD retain external, mobile hardware, production and rollback execution gates.
 
@@ -21,7 +25,7 @@ Pevné požadavky:
 
 1. Jeden společný shell, stabilní navigace a adresovatelné konverzace.
 2. Samostatně navržená desktopová, tabletová a mobilní kompozice.
-3. Výchozí nová konverzace: **TokenRouter / GLM 5.3 Free**.
+3. Výchozí nová konverzace: **TokenRouter / GLM 5.3 Free** (historické; aktuálně se výchozí provider ani model neposílá).
 4. Bohaté zprávy, průběžné odpovědi, interaktivní tool cards, dokumenty a diff.
 5. Přehled všech konverzací, běhů, nástrojů, konektorů, modelů, schválení, změn a ledgeru.
 6. Úplná dostupná historie se serverovým vyhledáváním, stránkováním a exportem; viditelně přiznaná starší chybějící data.
@@ -330,7 +334,7 @@ Odhady jsou plánovací rozpětí soustředěné práce, nikoli závazný kalend
 | Etapa | Rozsah a hlavní soubory | Závisí na | Důkaz dokončení | Odhad |
 |---|---|---|---|---|
 | E0 | Baseline, kontrakty, anonymizované QA datasety, desktop/mobile reference; tests + docs | Tento plán | Reprodukovatelné stavy a seznam stávajících API | 1-2 dny |
-| E1 | TokenRouter preset, serverový default, migrace preference; provider/index/cloud | E0 | Čistý browser volí GLM, živý smoke na preview, stará session beze změny | 1-2 dny |
+| E1 | TokenRouter preset, serverový default, migrace preference; provider/index/cloud (historické, nahrazeno kontraktem bez výchozího providera) | E0 | Čistý browser vybírá z ověřeného katalogu, živý smoke na preview, stará session beze změny | 1-2 dny |
 | E2 | Vite/React shell, router, login gate, tokens, sidebar/drawer; build/server/desktop | E0 | 320-1920 px, deep link refresh, stejný build v lokálu a preview | 3-4 dny |
 | E3 | Chat Markdown, composer, draft, model picker, tool cards, session správa | E1+E2 | Chat a dokumentový write přes reálné API, focus/scroll/draft zachován | 3-5 dnů |
 | E4 | Structured events, historie, stream adapter, SSE, reconnect, usage | E3 | Přerušit browser, obnovit bez duplicity; cancel a tool fragments správně | 3-6 dnů |
@@ -338,7 +342,7 @@ Odhady jsou plánovací rozpětí soustředěné práce, nikoli závazný kalend
 | E6 | DataTable, serverové filtry, přehled, runs, ledger, approvals | E2+E4 | Najde se starý záznam mimo první stránku; agregace sedí s API | 3-5 dnů |
 | E7 | Konektory, tool katalog, modely/usage, settings, uložené pohledy | E3+E6 | Skutečné capability, žádné smyšlené ceny, úplné loading/error stavy | 2-4 dny |
 | E8 | Mobilní klávesnice, a11y, dlouhé historie, výkon, CSP a regresní opravy | Průběžně; finálně E1-E7 | Testovací matice níže projde, doložené screenshoty a měření | 3-5 dnů |
-| E9 | Aditivní migrace, Vercel preview, produkční release, rollback smoke | E8 | Funkční produkční story včetně default modelu a Undo | 1-3 dny |
+| E9 | Aditivní migrace, Vercel preview, produkční release, rollback smoke | E8 | Funkční produkční story včetně výběru modelu a Undo | 1-3 dny |
 
 Každý checkpoint obsahuje demo URL nebo lokální příkaz, reálný dataset, screenshot desktop/mobile, výsledek testu a známé limity. Po dokončení E3 je použitelný nový chat; práce pokračuje E4-E9, aby splnila celé zadání.
 
@@ -346,7 +350,7 @@ Každý checkpoint obsahuje demo URL nebo lokální příkaz, reálný dataset, 
 
 | Scénář | Očekávaný výsledek |
 |---|---|
-| Nový workspace / prázdné browser storage | TokenRouter + GLM předvolen; bez klíče jasné připojení |
+| Nový workspace / prázdné browser storage | Žádný výchozí provider/model se neposílá; bez klíče jasné připojení |
 | Existující session s jiným providerem | Zachová původní provider/model a obsah |
 | Odpojit a obnovit internet během odpovědi | Běh pokračuje serverově, UI obnoví chybějící seq bez duplicit |
 | Stop během modelu / nástroje | Pravdivé stavy; žádná nová akce po účinném storno |
@@ -378,7 +382,7 @@ Rollback: vrátit předchozí funkční deployment bez smazání nové historie 
 
 ## 17. Definice dokončení celého upgradu
 
-- Nový uživatel otevře web, připojí workspace a pracuje s výchozím GLM 5.3 Free přes TokenRouter.
+- Nový uživatel otevře web, připojí workspace a vybere provider/model z ověřeného katalogu (žádný výchozí se neposílá).
 - Na telefonu může psát bez odscrollování celé stránky; historie, dokumenty a schvalování mají vlastní funkční plochy.
 - Chat zobrazuje Markdown/kód/tabulky, skutečný průběh agenta a detail nástrojů, zachovává draft a scroll.
 - Každá entita uvedená v přehledové matici má seznam, detail, dostupné akce a serverový zdroj dat.

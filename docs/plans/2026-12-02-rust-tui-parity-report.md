@@ -1,5 +1,9 @@
 # Rust TUI operator-surface parity report (living document)
 
+> Living-snapshot caveat (2026-12-06): the in-flight statements below are
+> stale. Nodes r41-r46 are done in `.nomo/work-state.json`; current source is
+> authoritative.
+
 Status as of 2026-12-02 evening, HEAD 9c1dc301. This document is the
 evidence package for the strangler migration's completion assessment:
 every claim cites the gate that verified it. It is updated as the final

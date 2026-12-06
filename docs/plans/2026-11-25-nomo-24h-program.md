@@ -1,5 +1,9 @@
 # NOMO 24-hour program, 2026-11-25
 
+> Historical program note (2026-12-06): large parts of this program were
+> executed. See `docs/plans/2026-11-25-program-handoff.md` and the canonical
+> `.nomo/work-state.json`; the proposal status below is the original one.
+
 Status: proposal and execution order. Nothing in this file is implemented by
 writing it. It is the work queue for the next ~26 hours of clean work, with
 ~6 hours of optional/gated work on top.

@@ -17,6 +17,9 @@ Make NOMO a coherent coding workspace across web, packaged desktop, and TUI, wit
 
 ### Provider
 
+> Historical design note (2026-09-21). The default-model decision below is
+> superseded: NOMO now sends no default provider or model.
+
 Add an NVIDIA preset with:
 
 - id: `nvidia`
