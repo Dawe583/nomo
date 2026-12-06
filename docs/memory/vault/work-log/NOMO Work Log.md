@@ -10808,3 +10808,7 @@ Subagent investigation (full report /tmp/nomo-degradation-report.md): identical 
 
 The full `pnpm test:tui` run exposed a real narrow-terminal defect: the resize scenario wrote past the right edge 163 times at 40x12 because `renderFrame` could flush a frame rendered for the old width after SIGWINCH. `workspace-terminal.ts` now clips every row to the current columns with the grapheme-aware `fit` helper before diffing or writing. Verification observed after the fix: PTY verifier 54/54 PASS (exit 0, every scenario at every size) and node TUI suite 566/566 pass, 0 fail (duration 62.3 s). Commit follows the accept-mode and docs commits on origin/main.
 
+
+## 2026-12-06 - Second review wave and remaining Rust decisions
+
+Four read-only subagents reviewed the accept-mode and resize-clip commits. Fixed: Shift+Tab into normal now uses the TS cycle notice rather than the plan-restore wording (b6f052df); the work-log entry removed by a concurrent write was restored. Verification observed: cargo test 376/376 after the notice fix; node TUI suite 566/566 and PTY verifier 54/54 after the clip fix. Remaining documented divergences: the Rust model picker has a single pane so BackTab cannot cycle providers/models; clipped rows lose ANSI styling and rely on the existing grapheme width table; Rust color themes and /pet remain product decisions. The theme implementation sketch and decision table are stored in docs/plans/2026-12-06-rust-theme-and-pet-decisions.md so they survive the ephemeral /tmp reports.
