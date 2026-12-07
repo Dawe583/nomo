@@ -26,23 +26,36 @@ export function holdHandle(
   const clock = options.clock ?? defaultClock;
   const pollMs = options.pollMs ?? 10;
 
-  const wait = (): Promise<ApprovalRecord> => new Promise((resolve, reject) => {
-    let timer: unknown;
-    const check = (): void => {
-      const record = broker.get(holdId);
-      if (record === undefined) {
-        reject(new Error(`unknown hold ${holdId}`));
-        return;
-      }
-      if (record.status !== "pending") {
-        resolve(record);
-        return;
-      }
-      timer = clock.setTimeout(check, pollMs);
-    };
-    check();
-    void timer;
-  });
+  // One polling loop per handle, started lazily on the first `then` and
+  // shared by every later one. Previously each `then` chained a fresh wait,
+  // so a handle inspected twice ran two pollers for one hold.
+  let waiting: Promise<ApprovalRecord> | undefined;
+  const wait = (): Promise<ApprovalRecord> => {
+    waiting ??= new Promise((resolve, reject) => {
+      const check = (): void => {
+        const record = broker.get(holdId);
+        if (record === undefined) {
+          reject(new Error(`unknown hold ${holdId}`));
+          return;
+        }
+        if (record.status !== "pending") {
+          resolve(record);
+          return;
+        }
+        const timer = clock.setTimeout(check, pollMs);
+        // A pending hold that nobody ever decides must not keep the host
+        // process alive on its own.
+        if (
+          typeof timer === "object" && timer !== null &&
+          "unref" in timer && typeof timer.unref === "function"
+        ) {
+          timer.unref();
+        }
+      };
+      check();
+    });
+    return waiting;
+  };
 
   return {
     holdId,

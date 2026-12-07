@@ -693,3 +693,83 @@ test("error retention is bounded and reports what it dropped", async (t) => {
   assert.ok(client.errorsDropped > 0, "the dropped error count must be reported");
   assert.match(client.errors.join(" "), /malformed JSON-RPC/);
 });
+
+test("a held request that times out settles awaitHold with an honest error instead of hanging it", async (t) => {
+  const client = new NomoClient({
+    ledgerDir: await mkdtemp(join(tmpdir(), "nomo-sdk-ledger-")),
+    workspace: "hold-timeout",
+    policyPath: await fixturePolicy(),
+    connect: { upstreamCommand: [process.execPath, fixtureServer] },
+    requestTimeoutMs: 400,
+  });
+  t.after(() => client.close());
+  const call = client.request("tools/call", { name: "orders_delete", arguments: { where: "status = stale", rows: 2 } }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  const held = await waitFor(() => client.pendingHolds()[0], "pending hold");
+  const awaited = client.awaitHold(held.holdId).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  // Nobody decides the hold: the request deadline must end both waits.
+  const callError = await call;
+  assert.ok(callError instanceof Error);
+  assert.match(callError.message, /timed out/);
+  const holdError = await awaited;
+  assert.ok(holdError instanceof Error, "awaitHold hung past the request timeout");
+  assert.match(holdError.message, /outcome of this call is unknown/);
+});
+
+test("concurrent calls to one tool bind each hold to its own invocation", async (t) => {
+  const client = await makeClient("concurrent-binding");
+  t.after(() => client.close());
+  const first = client.request("tools/call", { name: "orders_delete", arguments: { where: "status = stale", rows: 2 } });
+  const second = client.request("tools/call", { name: "orders_delete", arguments: { where: "id = 9" } });
+  await waitFor(() => (client.pendingHolds().length >= 2 ? true : undefined), "two pending holds");
+  for (const held of client.pendingHolds()) {
+    assert.equal(client.hold(held.holdId).decide({ kind: "approved", by: "tester" }), true);
+  }
+  const firstResult = await first;
+  const secondResult = await second;
+  assert.equal(textFrom(firstResult), "deleted 2");
+  assert.equal(textFrom(secondResult), "deleted 1");
+  // The approval of one invocation must never resolve through the outcome of
+  // the other: each hold id settles with the result of its own arguments.
+  const results = [textFrom(firstResult), textFrom(secondResult)].sort();
+  assert.deepEqual(results, ["deleted 1", "deleted 2"]);
+});
+
+test("an error frame with a non-object error member rejects the request instead of hanging it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-sdk-baderror-"));
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const upstreamScript = join(dir, "upstream.mjs");
+  await writeFile(upstreamScript, `
+import { createInterface } from "node:readline";
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+input.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "baderror", version: "1" } } }) + "\\n");
+  } else if (message.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "echo", inputSchema: { type: "object" } }] } }) + "\\n");
+  } else if (message.method === "tools/call") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: "boom-not-an-object" }) + "\\n");
+  }
+});
+process.on("SIGTERM", () => process.exit(0));
+`);
+  const client = new NomoClient({
+    ledgerDir: join(dir, "ledger"),
+    workspace: "baderror",
+    policyPath: await fixturePolicy(),
+    connect: { upstreamCommand: [process.execPath, upstreamScript] },
+    requestTimeoutMs: 3_000,
+  });
+  t.after(() => client.close());
+  const outcome = await client.request("tools/call", { name: "echo", arguments: { text: "hi" } }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  assert.ok(outcome instanceof Error, "a malformed error frame left the request pending");
+});

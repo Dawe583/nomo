@@ -219,13 +219,28 @@ export class NomoClient implements McpLikeClient {
     this.#pending.set(id, pending);
     this.#input.push({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) });
     this.#adoptHolds();
+    // One text for every consumer of this request: a timeout means the
+    // client will never report the outcome, and the upstream may still have
+    // executed the call.
+    const timeoutMessage = `request ${method} timed out; the upstream outcome of this call is unknown`;
     return this.#withTimeout(
       pending.promise,
       this.#requestTimeoutMs,
-      `request ${method} timed out`,
+      timeoutMessage,
       () => {
         this.#pending.delete(id);
         this.#input.remove(id);
+        // The wrapper promise rejects through the timer, but nothing ever
+        // settles `pending.promise` itself on this path, and both `awaitHold`
+        // and the waiters chained in `#bindHoldToPending` read that promise
+        // directly. Rejecting it here is what ends those waits; without it
+        // they hang forever.
+        const error = new Error(timeoutMessage);
+        pending.reject(error);
+        if (pending.holdId !== undefined) {
+          this.#holdToRequest.delete(pending.holdId);
+          this.#completeHold(pending, { ok: false, error });
+        }
       },
       running,
     );
@@ -426,7 +441,22 @@ export class NomoClient implements McpLikeClient {
     try {
       message = JSON.parse(line) as JsonRpcMessage;
     } catch (error) {
+      // A peer that frames garbage once cannot be trusted to frame the next
+      // response either, so the client closes: pending requests reject now
+      // and later ones fail fast instead of hanging until their timeouts.
       this.#rejectAll(new Error(`proxy returned malformed JSON: ${errorMessage(error)}`));
+      this.close();
+      return;
+    }
+
+    // A parsed but non-object frame (null, a bare string, a number) would
+    // throw inside the `in` checks below and the exception would escape into
+    // the proxy's output pump, leaving every pending request hanging. The
+    // proxy speaking this protocol is trusted to frame objects; anything
+    // else is the same protocol break as unparseable JSON and fails closed.
+    if (!isObject(message)) {
+      this.#rejectAll(new Error("proxy returned a non-object JSON-RPC frame"));
+      this.close();
       return;
     }
 
@@ -449,6 +479,23 @@ export class NomoClient implements McpLikeClient {
   #completeHold(pending: PendingRequest, completed: CompletedHold): void {
     if (pending.holdId === undefined) return;
     this.#completedHolds.set(pending.holdId, completed);
+    this.#drainHoldWaiters(pending.holdId, completed);
+  }
+
+  /**
+   * Settles waiters that registered with `awaitHold` but were never chained
+   * onto a pending request, either because the binding never matched or the
+   * waiter arrived after the binding. Without this drain they hang until
+   * close even though the hold's outcome is already known.
+   */
+  #drainHoldWaiters(holdId: string, completed: CompletedHold): void {
+    const waiters = this.#holdWaiters.get(holdId);
+    if (waiters === undefined) return;
+    this.#holdWaiters.delete(holdId);
+    for (const waiter of waiters) {
+      if (completed.ok) waiter.resolve(completed.value);
+      else waiter.reject(completed.error);
+    }
   }
 
   #adoptHolds(): void {
@@ -462,8 +509,16 @@ export class NomoClient implements McpLikeClient {
   }
 
   #bindHoldToPending(held: HeldCall): void {
+    // Tool name alone is not enough: two concurrent calls to one tool with
+    // different arguments would otherwise pair the hold (and its approval)
+    // with whichever request happens to be oldest, delivering the outcome of
+    // one invocation to the caller that approved another. Arguments are part
+    // of the match; a hold whose exact call is not in flight stays unbound
+    // rather than attaching to a lookalike.
     const pending = [...this.#pending.values()].find((candidate) =>
-      candidate.holdId === undefined && candidate.method === "tools/call" && toolName(candidate.params) === held.tool,
+      candidate.holdId === undefined && candidate.method === "tools/call" &&
+      toolName(candidate.params) === held.tool &&
+      jsonEqual(callArguments(candidate.params), held.args),
     );
     if (pending === undefined) return;
     pending.holdId = held.id;
@@ -593,16 +648,49 @@ function toolName(params: JsonObject | undefined): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
+function callArguments(params: JsonObject | undefined): unknown {
+  return params?.["arguments"] ?? {};
+}
+
+/**
+ * Structural equality over JSON values. Key order is insignificant, matching
+ * how both ends parse the same frame. Anything not a plain JSON value
+ * compares unequal, which is the conservative answer for a match that
+ * decides which approval an outcome belongs to.
+ */
+function jsonEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right)) return false;
+    if (left.length !== right.length) return false;
+    return left.every((value, index) => jsonEqual(value, right[index]));
+  }
+  if (isObject(left) && isObject(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every((key) =>
+      Object.prototype.hasOwnProperty.call(right, key) && jsonEqual(left[key], right[key]),
+    );
+  }
+  return false;
+}
+
 function isResponse(message: JsonRpcMessage): message is JsonRpcResult | JsonRpcError {
   return "result" in message || "error" in message;
 }
 
 function errorFromJsonRpc(message: JsonRpcError, holdId: string | undefined): Error {
-  const data = message.error.data;
+  // The error member of a frame is not shape checked by the parse, so every
+  // access here is defensive: a misbehaving upstream must produce a rejection
+  // with an error outcome, never a throw escaping the receive path.
+  const errorObject: Readonly<Record<string, unknown>> = isObject(message.error) ? message.error : {};
+  const text = typeof errorObject.message === "string" ? errorObject.message : "upstream returned a malformed error frame";
+  const data = errorObject.data;
   if (isObject(data) && (data.result === "denied" || data.result === "expired")) {
-    return new HoldDeniedError(message.error.message, { holdId, data });
+    return new HoldDeniedError(text, { holdId, data });
   }
-  return new Error(message.error.message);
+  return new Error(text);
 }
 
 function mapStartupError(error: unknown): Error {
