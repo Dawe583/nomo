@@ -16,6 +16,7 @@ import {
   mineRefinementEffects,
   mineRefinementOutcomes,
   repeatsSettledProposal,
+  settledRefinements,
 } from "./refinement-outcomes.ts";
 
 const digest = (letter: string) => letter.repeat(64);
@@ -149,6 +150,27 @@ describe("mineRefinementOutcomes", () => {
       created(6, digest("a")),
     ]);
     assert.deepEqual(outcomes.map((outcome) => outcome.digest), [digest("a")]);
+  });
+});
+
+describe("settledRefinements", () => {
+  test("only rejections and rollbacks are settled refusals", () => {
+    // An activation is standing work and a pending proposal is not an answer,
+    // so neither may close the gate on a later review.
+    const outcomes = mineRefinementOutcomes([
+      created(1, digest("a")),
+      rejected(2, digest("a")),
+      created(3, digest("b")),
+      activated(4, digest("b")),
+      created(5, digest("c")),
+      activated(6, digest("c")),
+      rolledBack(7, digest("c")),
+      created(8, digest("d")),
+    ]);
+    assert.deepEqual(settledRefinements(outcomes), [
+      { settledSeq: 2, status: "rejected" },
+      { settledSeq: 7, status: "rolled-back" },
+    ]);
   });
 });
 

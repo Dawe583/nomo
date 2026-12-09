@@ -20,6 +20,7 @@ import {
   gateReason,
   type GateSurface,
   type RefineGates,
+  type SettledEvidence,
 } from "./refine-gate.ts";
 import type { HarnessEntry } from "./learned-harness.ts";
 import {
@@ -69,6 +70,14 @@ export type HarnessRuntimeDeps = {
    * rolled back proposes it again, once per paid round.
    */
   readonly outcomes?: () => string;
+  /**
+   * Settled refinements and the chain tail, when the caller can read them.
+   * The gate uses it to refuse a round that could only re-propose what an
+   * operator already rejected or rolled back, before `ask` is reached.
+   * Optional so a caller that knows nothing about settlements pays for the
+   * review exactly as before.
+   */
+  readonly settled?: () => SettledEvidence;
   /** The one model call. Never reached unless the gate proceeds. */
   readonly ask: (request: string) => Promise<string>;
   /** Validate-and-apply, which is the only path into the signed chain. */
@@ -137,6 +146,7 @@ function toTriggerDecision(
   surface: GateSurface,
   now: number,
   harnessStateAvailable: boolean,
+  settled: SettledEvidence | undefined,
 ): { proceed: true; instructions: string } | { proceed: false; reason: string; held: boolean } {
   const decision = cheapGate({
     gates,
@@ -149,6 +159,7 @@ function toTriggerDecision(
     candidates: entries,
     harnessStateAvailable,
     surface,
+    settled,
   });
   if (decision.proceed) return { proceed: true, instructions: decision.instructions };
   return { proceed: false, reason: gateReason(decision), held: decision.held };
@@ -286,6 +297,10 @@ export async function serviceHarnessBoundary(
     };
 
   const entries = await deps.entries();
+  // Read once, after the free checks: the screen needs the mined candidates
+  // and the settled outcomes together, and the paid review reads the same
+  // chain. A caller without the dependency leaves it undefined.
+  const settled = deps.settled?.();
 
   const review = async (): Promise<ReviewVerdict> => {
     const settledTurns = state.settledTurnsSinceReview;
@@ -374,6 +389,7 @@ export async function serviceHarnessBoundary(
         deps.surface,
         deps.now(),
         deps.harnessStateAvailable ?? true,
+        settled,
       ),
     review,
     { now: deps.now, run, currentBranchVersion: deps.currentBranchVersion },

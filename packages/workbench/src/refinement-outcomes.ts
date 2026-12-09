@@ -27,6 +27,7 @@
  */
 
 import type { RefinementProposal } from "./refine-pass.ts";
+import type { SettledRefinement } from "./refine-gate.ts";
 import {
   computeReward,
   measureRefinementEffect,
@@ -234,6 +235,26 @@ export function mineRefinementOutcomes(entries: readonly Entry[]): RefinementOut
   return [...tracked.values()]
     .sort((a, b) => a.firstSeq - b.firstSeq || (a.digest < b.digest ? -1 : 1))
     .map(({ firstSeq: _first, ...outcome }) => outcome);
+}
+
+/**
+ * The settled proposals a paid review must not re-ask.
+ *
+ * Exactly the statuses `repeatsSettledProposal` refuses. An activation is
+ * standing work and a pending proposal is not an answer, so neither belongs in
+ * the gate's screen.
+ */
+export function settledRefinements(
+  outcomes: readonly RefinementOutcome[],
+): SettledRefinement[] {
+  const settled: SettledRefinement[] = [];
+  for (const outcome of outcomes) {
+    const seq = outcome.settledSeq;
+    if (seq === null) continue;
+    if (outcome.status === "rejected" || outcome.status === "rolled-back")
+      settled.push({ settledSeq: seq, status: outcome.status });
+  }
+  return settled;
 }
 
 /**

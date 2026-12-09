@@ -284,6 +284,23 @@ function emptyTally(): Tally {
   return { allow: 0, hold: 0, deny: 0, attempts: 0, decided: 0, unmeasured: 0 };
 }
 
+/** Every record that closes a held call.
+ *
+ * `authorizeTool` writes one of these when a hold ends. The first three were
+ * the only resolutions this module counted, and the two newer ones are just as
+ * final: `hold:cancelled` is a stop or abort, and
+ * `hold:refused-after-approval` is the post-approval recheck refusing to
+ * dispatch. Leaving either out read a resolved hold as missing evidence and
+ * inflated `unmeasured` by the number of records the vocabulary had grown.
+ */
+const HOLD_RESOLUTIONS: Readonly<Record<string, true>> = {
+  "hold:approved": true,
+  "hold:expired": true,
+  "hold:denied": true,
+  "hold:cancelled": true,
+  "hold:refused-after-approval": true,
+};
+
 function legacyTally(entries: readonly Entry[]): Tally {
   const out = emptyTally();
   for (const entry of entries) {
@@ -364,9 +381,13 @@ function tally(entries: readonly Entry[]): Tally {
   let resolvedHolds = 0;
   for (const record of records) {
     const decision = str(record, "decision");
-    if (decision === "hold:approved" || decision === "hold:expired" || decision === "hold:denied")
-      resolvedHolds += 1;
-    if (decision === "hold:denied") deniedHolds += 1;
+    if (HOLD_RESOLUTIONS[decision] === true) resolvedHolds += 1;
+    // Dispatch was refused either way: by the operator (`hold:denied`) or by
+    // the policy/state recheck after the operator approved
+    // (`hold:refused-after-approval`). A cancellation and an expiry refused
+    // nobody, so neither counts as a denial.
+    if (decision === "hold:denied" || decision === "hold:refused-after-approval")
+      deniedHolds += 1;
     if (decision === "execute:unknown" || decision === "proxy") out.unmeasured += 1;
     // Final outcome vocabulary is wider than the policy vocabulary
     // (`managed-document`, `web-fetch`, `agent-send`, and friends). Those
@@ -470,7 +491,10 @@ export function measureBoard(
       }
     }
     approvalCases.push(approvals);
-    rollbackCases.push(localDecided > 0 ? [rollbacks.length] : []);
+    // An observed rollback is evidence even when the case carries no decided
+    // anchor. Dropping it reported a rollback-heavy case as unmeasured, which
+    // is the one reading a guardrail must never give.
+    rollbackCases.push(localDecided > 0 || rollbacks.length > 0 ? [rollbacks.length] : []);
     recoveryCases.push(recoveries);
     costCases.push(costs);
     // A case is measured only when at least one record actually carried a

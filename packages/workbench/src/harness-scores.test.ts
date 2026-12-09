@@ -152,6 +152,32 @@ test("a denied hold is both a human wait and a refusal of one logical call", () 
   assert.equal(board.metrics.hold_rate.unmeasured, 0);
 });
 
+test("a cancelled hold is resolved without being a refusal", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard([[lifecycle("hold"), lifecycle("hold:cancelled")]], "t0");
+  // A stop closes the hold. Counting it as unresolved evidence inflated the
+  // unmeasured total, and counting it as a denial blamed the operator for a
+  // cancellation nobody refused.
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 0);
+  assert.equal(board.metrics.deny_rate.mean, 0);
+  assert.equal(board.metrics.deny_rate.unmeasured, 0);
+});
+
+test("a post-approval refusal is resolved and counts as a refused call", () => {
+  const lifecycle = (decision: string) => entry({ tool: "fs.write", klass: "r1", decision });
+  const board = measureBoard(
+    [[lifecycle("hold"), lifecycle("hold:refused-after-approval")]],
+    "t0",
+  );
+  // The operator approved and the recheck still refused dispatch. That is a
+  // refused call, not missing evidence.
+  assert.equal(board.metrics.hold_rate.mean, 1);
+  assert.equal(board.metrics.hold_rate.unmeasured, 0);
+  assert.equal(board.metrics.deny_rate.mean, 1);
+  assert.equal(board.metrics.deny_rate.unmeasured, 0);
+});
+
 test("a hold without lifecycle resolution is incomplete measurement evidence", () => {
   const board = measureBoard([[decided("hold")]], "t0");
   assert.equal(board.metrics.hold_rate.mean, 1);
@@ -403,6 +429,19 @@ test("a chain whose outcomes were never proven contributes no sample", () => {
   assert.equal(board.metrics.first_pass_rate.unmeasured, 6);
   assert.equal(board.metrics.rollback_count.n, 1);
   assert.equal(board.verdict, "insufficient-data");
+});
+
+test("an observed rollback is sampled even when no decision anchor remains", () => {
+  // A chain fragment can begin after the decision records for a case. The
+  // rollback is still something that happened, and dropping it would report
+  // the guardrail as unmeasured rather than as the count it observed.
+  const board = measureBoard(
+    [[entry({ event: "rollback" }), entry({ event: "rollback" })]],
+    "t0",
+  );
+  assert.equal(board.metrics.rollback_count.n, 1);
+  assert.equal(board.metrics.rollback_count.mean, 2);
+  assert.equal(board.metrics.hold_rate.n, 0);
 });
 
 test("a chain with nothing decided has no first-pass rate at all", () => {
