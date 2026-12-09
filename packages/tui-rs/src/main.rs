@@ -185,8 +185,11 @@
 //!
 //! Environment:
 //!   NOMO_TUI_SYMBOLS=ascii   ASCII glyphs (default unicode)
-//!   NO_COLOR                 no foreground color; role emphasis degrades
-//!                            to bold/dim modifiers
+//!   NOMO_TUI_THEME=<name>    color palette (default, paper, dark,
+//!                            high-contrast, solarized-light, solarized-dark)
+//!   NOMO_TUI_COLOR=0         no foreground color, wins over every other flag
+//!   NO_COLOR                 no foreground color unless FORCE_COLOR is set
+//!                            (role emphasis degrades to bold/dim modifiers)
 
 mod clipboard;
 mod markdown;
@@ -209,6 +212,7 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc;
 use std::thread;
@@ -221,7 +225,7 @@ use protocol::{
     transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
-    anchored_scroll, approval_row, body_budget_with_notice, draw_lines, help_rows, history_active,
+    anchored_scroll, body_budget_with_notice, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
@@ -234,6 +238,27 @@ use state::ClientState;
 
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
 const HISTORY_CAP: usize = 100;
+
+/// The catalog one picker frame sees. Session scope restricts the wire
+/// catalog to the provider that created the session (TS
+/// workspace-runner.ts:2591); default scope is the full catalog. Paint and
+/// input both call this, so the rows they act on can never diverge.
+fn picker_catalog<'a>(
+    app: &'a ClientState,
+    panel: &render::ModelPicker,
+) -> Cow<'a, [protocol::WireProviderCatalog]> {
+    let full = app.model_catalog.as_deref().unwrap_or(&[]);
+    if panel.scope == render::ModelPickerScope::Session {
+        let provider_id = app
+            .sessions
+            .iter()
+            .find(|row| row.id == app.session_id)
+            .and_then(|row| row.provider.as_deref());
+        Cow::Owned(render::session_scoped_catalog(full, provider_id))
+    } else {
+        Cow::Borrowed(full)
+    }
+}
 
 enum Input {
     Event(protocol::ServerEvent),
@@ -258,6 +283,25 @@ fn open_ui_output() -> Result<Box<dyn Write + Send>, Box<dyn std::error::Error>>
 #[cfg(not(unix))]
 fn open_ui_output() -> Result<Box<dyn Write + Send>, Box<dyn std::error::Error>> {
     Ok(Box::new(std::io::stderr()))
+}
+
+/// Whether this process has a terminal it can own. On unix the client writes
+/// to `/dev/tty`, so that handle is the authority: a CI runner without a
+/// controlling terminal fails the open and is non-interactive exactly like
+/// the TS `isTTY` gate.
+#[cfg(unix)]
+fn ui_tty_available() -> bool {
+    use std::os::unix::io::AsRawFd;
+    match std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        Ok(tty) => unsafe { libc::isatty(tty.as_raw_fd()) == 1 },
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn ui_tty_available() -> bool {
+    use crossterm::tty::IsTty;
+    std::io::stderr().is_tty()
 }
 
 /// Restores the terminal no matter which exit path unwinds past it.
@@ -535,7 +579,7 @@ fn tail_growth(rows: &[state::TranscriptRow], width: usize, symbols: &render::Sy
                 // what the renderer will paint. Style choice is irrelevant
                 // to counts, so the default label style is honest here.
                 render::assistant_event_rows(
-                    row.seq,
+                    Some(row.seq),
                     &row.kind,
                     &row.text,
                     width,
@@ -618,6 +662,20 @@ pub fn install_sighup_ignore() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Caps first: a non-interactive terminal must be refused before the
+    // client owns anything. TS workspace-runner.ts:1346 refuses the rust
+    // frontend under the same conditions with exit 2; matching that means
+    // no alternate screen, raw mode, mouse capture or color is ever set up
+    // for a dumb terminal, CI, or a non-TTY.
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let caps = theme::detect_caps(&env, ui_tty_available());
+    if !caps.interactive {
+        eprintln!(
+            "The Rust frontend requires an interactive TTY; it owns the terminal itself. (non-interactive: {})",
+            caps.reason
+        );
+        std::process::exit(2);
+    }
     install_panic_hook();
     // The signal disposition installs before the input thread starts - the
     // ordering is the contract the crate test asserts through this comment
@@ -663,7 +721,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut size = crossterm::terminal::size()?;
     let mut app = ClientState::new();
     let mut scroll = 0usize;
+    // True between a minimap press and its release: drags clamp into the
+    // painted band instead of dropping when the pointer leaves it.
+    let mut minimap_dragging = false;
     let mut composer: Option<Composer> = None;
+    // Slash completion menu state: the selected row and whether Esc/Tab
+    // dismissed it for the current draft. Editing the draft reopens it.
+    let mut suggestion_selection = 0usize;
+    let mut suggestions_dismissed = false;
+    // One suggestion scan per draft change, shared by paint and input. The
+    // cache is keyed by the draft it was built from, so a key decision reads
+    // the same list the operator last saw and the paint block never rescans
+    // an unchanged draft.
+    let mut suggestion_cache: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut suggestion_cache_draft = String::new();
     let mut browser: Option<slash::SessionBrowser> = None;
     let mut approvals_panel: Option<ApprovalsPanel> = None;
     let mut help_scroll: Option<usize> = None;
@@ -1637,24 +1708,51 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     notice: notice.as_deref(),
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
+                    editing: editing.is_some(),
                 },
                 &mut markdown_cache,
             );
+            // Slash completion menu: shown while the composer holds a bare
+            // `/command` draft, unless Esc/Tab dismissed it. Painted before
+            // the panels below so a real overlay always wins.
+            if let Some(buffer) = composer.as_ref() {
+                if suggestion_cache_draft != buffer.text {
+                    suggestion_cache_draft = buffer.text.clone();
+                    suggestion_cache = slash::suggestions(&buffer.text);
+                }
+                if render::slash_menu_visible(
+                    size.0 as usize,
+                    size.1 as usize,
+                    notice.is_some(),
+                    editing.is_some(),
+                    search_input.is_some(),
+                    suggestions_dismissed,
+                    suggestion_cache.is_empty(),
+                ) {
+                    render::overlay_slash_menu(
+                        &mut lines,
+                        size.0 as usize,
+                        size.1 as usize,
+                        notice.is_some(),
+                        &suggestion_cache,
+                        suggestion_selection,
+                        &symbols,
+                        ui_theme,
+                    );
+                }
+            }
             if let Some(panel) = approvals_panel.as_mut() {
                 panel.clamp(app.pending_approvals().len());
                 let now = now_millis();
-                let rows: Vec<String> = app
-                    .pending_approvals()
-                    .iter()
-                    .map(|approval| approval_row(approval, &symbols, now))
-                    .collect();
                 overlay_approvals_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     panel,
-                    &rows,
+                    &app.pending_approvals(),
+                    now,
                     &symbols,
+                    ui_theme,
                 );
             }
             if project_panel_open {
@@ -1665,6 +1763,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         size.1 as usize,
                         offer,
                         &symbols,
+                        ui_theme,
                     );
                 }
             }
@@ -1678,10 +1777,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &filtered,
                     app.palette.is_empty(),
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(panel) = model_picker.as_ref() {
-                let rows = render::model_rows(app.model_catalog.as_deref().unwrap_or(&[]));
+                let catalog = picker_catalog(&app, panel);
+                let rows = render::model_rows_for_provider(&catalog, panel.provider);
                 let filtered = panel.filtered(&rows);
                 overlay_model_panel(
                     &mut lines,
@@ -1689,8 +1790,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     panel,
                     &filtered,
-                    app.model_catalog.as_deref(),
+                    Some(&catalog),
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some((title, content, detail_scroll)) = detail_panel.as_ref() {
@@ -1702,6 +1804,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     content,
                     *detail_scroll,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(viewer) = diff_viewer.as_mut() {
@@ -1763,6 +1866,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &rows,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(usage_at) = usage_panel_scroll {
@@ -1774,6 +1878,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     usage_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(todos_at) = todos_panel_scroll {
@@ -1785,6 +1890,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     todos_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(ledger_at) = ledger_panel_scroll {
@@ -1796,6 +1902,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     ledger_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(runs_at) = runs_panel_scroll {
@@ -1838,6 +1945,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     runs_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(health_at) = health_panel_scroll {
@@ -1881,6 +1989,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     tools_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(memory_at) = memory_panel_scroll {
@@ -1892,6 +2001,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     memory_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(context_at) = context_panel_scroll {
@@ -1903,6 +2013,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     context_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(policy_at) = policy_panel_scroll {
@@ -1914,6 +2025,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     policy_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(projects_at) = projects_panel_scroll {
@@ -1925,6 +2037,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     projects_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(documents_at) = documents_panel_scroll {
@@ -1949,6 +2062,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     documents_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(settings_at) = settings_panel_scroll {
@@ -1966,6 +2080,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     settings_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(help_at) = help_scroll {
@@ -1978,6 +2093,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &lines_help,
                     help_at,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(panel) = browser.as_ref() {
@@ -2006,6 +2122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &content,
                     0,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some((row_key, label, numeric, buffer)) = settings_edit.as_ref() {
@@ -2018,6 +2135,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     *numeric,
                     buffer,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(state) = share_state.as_ref() {
@@ -2066,6 +2184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &share_lines,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(state) = compact_overlay.as_ref() {
@@ -2075,6 +2194,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &state.label,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(result) = compact_result_overlay.as_ref() {
@@ -2084,6 +2204,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     result,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(confirmation) = edit_confirmation.as_ref() {
@@ -2095,6 +2216,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &edit_rows,
                     &symbols,
+                    ui_theme,
                 );
             }
             // Recovery and undo confirmations paint last: they are mutation
@@ -2114,6 +2236,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     &recovery_rows,
                     &symbols,
+                    ui_theme,
                 );
             }
             if let Some(overlay) = undo_overlay.as_ref() {
@@ -2123,6 +2246,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     overlay,
                     &symbols,
+                    ui_theme,
                 );
             }
             // The revocation confirmation paints with the undo overlay:
@@ -2134,6 +2258,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.1 as usize,
                     overlay,
                     &symbols,
+                    ui_theme,
                 );
             }
             if retry_overlay.is_some() {
@@ -2142,6 +2267,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     size.0 as usize,
                     size.1 as usize,
                     &symbols,
+                    ui_theme,
                 );
             }
             let strip_row = size.1.saturating_sub(1) as usize;
@@ -2168,30 +2294,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // over the rail but the hit-test is positional, matching the
                 // TS reading; the rail never starts text selection (the
                 // client implements none, so the property is structural).
-                let minimap_hit = {
-                    let columns = size.0 as usize;
-                    let budget = render::body_budget_with_notice(size.1 as usize, notice.is_some());
-                    let in_band = budget > 0
-                        && (mouse.row as usize) >= 2
-                        && (mouse.row as usize) < 2 + budget;
-                    columns >= render::MINIMAP_MIN_WIDTH
-                        && in_band
-                        && mouse.column as usize + 1 == columns
-                };
-                if minimap_hit
-                    && matches!(
+                // The band is the one the renderer paints (BODY_TOP +
+                // notice-aware body budget), never an independently guessed
+                // row range: the activity strip and separator are chrome,
+                // and every painted rail row is reachable.
+                if matches!(mouse.kind, MouseEventKind::Up(_)) {
+                    minimap_dragging = false;
+                }
+                let minimap_row = render::minimap_drag_row(
+                    size.0 as usize,
+                    size.1 as usize,
+                    notice.is_some(),
+                    app.transcript.is_empty(),
+                    mouse.row as usize,
+                    mouse.column as usize,
+                    minimap_dragging,
+                );
+                if let Some(row_index) = minimap_row {
+                    if matches!(
                         mouse.kind,
                         MouseEventKind::Down(_) | MouseEventKind::Drag(_)
-                    )
-                {
-                    let width = render::transcript_width(size.0 as usize);
-                    let total = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
-                    let budget = render::body_budget_with_notice(size.1 as usize, notice.is_some());
-                    let row_index = (mouse.row as usize).saturating_sub(2).min(budget - 1);
-                    scroll = render::minimap_scroll_at_row(row_index, budget, total, budget)
-                        .min(max_scroll);
-                    redraw = true;
-                    continue;
+                    ) {
+                        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                            minimap_dragging = true;
+                        }
+                        let width = render::transcript_width(size.0 as usize);
+                        let total =
+                            transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
+                        let budget =
+                            render::body_budget_with_notice(size.1 as usize, notice.is_some());
+                        scroll =
+                            render::minimap_scroll_at_row(row_index, budget, total, budget)
+                                .min(max_scroll);
+                        redraw = true;
+                        continue;
+                    }
                 }
                 match mouse.kind {
                     // Panels with scrollable content consume the wheel;
@@ -2281,13 +2418,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if browser.is_none() {
                     if let Some(buffer) = composer.as_mut() {
                         buffer.insert_str(&text);
+                        suggestions_dismissed = false;
+                        suggestion_selection = 0;
                         redraw = true;
                     }
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 // The compaction result overlay: read-only, Esc or q closes.
-                matches!(key.code, KeyCode::Enter);
                 if compact_result_overlay.is_some() {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('q') => {
@@ -3005,7 +3143,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if documents_panel_scroll.is_some() && !(editing.is_some() && composer.is_some()) {
-                    matches!(key.code, KeyCode::Enter);
                     // (While the composer IS the editing surface, keys route there -
                     // the TS runner's editingInput takeover exactly.)
                     // j/k move the operation selection cursor (and the scroll
@@ -3628,81 +3765,147 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The model browser captures every key while it is open.
                 if let Some(panel) = model_picker.as_mut() {
-                    // Session scope restricts the catalog to the provider
-                    // that created the session (TS workspace-runner.ts:2591);
-                    // the wire carries the provider id on the session row and
-                    // the projection uses the same namespace (verified live).
-                    // No matching provider is honest emptiness, never a
-                    // fallback to the full catalog.
-                    let scoped_catalog: Vec<crate::protocol::WireProviderCatalog>;
-                    let catalog_source: &[crate::protocol::WireProviderCatalog] =
-                        if panel.scope == render::ModelPickerScope::Session {
-                            let provider_id = app
-                                .sessions
-                                .iter()
-                                .find(|row| row.id == app.session_id)
-                                .and_then(|row| row.provider.as_deref());
-                            scoped_catalog = render::session_scoped_catalog(
-                                app.model_catalog.as_deref().unwrap_or(&[]),
-                                provider_id,
-                            );
-                            &scoped_catalog
-                        } else {
-                            app.model_catalog.as_deref().unwrap_or(&[])
-                        };
-                    let rows = render::model_rows(catalog_source);
-                    // Selection always lands on a selectable row even when
-                    // filtering pushed it onto a provider-only row.
-                    panel.clamp(&panel.filtered(&rows));
+                    // One provider-scoped slice per frame, shared with the
+                    // paint path through `picker_catalog`. Session scope is
+                    // honest emptiness when no provider matches; it never
+                    // falls back to the full catalog.
+                    let (providers, rows) = {
+                        let catalog = picker_catalog(&app, panel);
+                        let providers = render::provider_entries(&catalog);
+                        if panel.provider >= providers.len() {
+                            panel.provider = 0;
+                        }
+                        let rows = render::model_rows_for_provider(&catalog, panel.provider);
+                        (providers, rows)
+                    };
+                    let filtered = panel.filtered(&rows);
+                    // Selection always lands on a selectable row after
+                    // filtering or a provider switch.
+                    panel.clamp(&filtered);
                     match key.code {
-                        KeyCode::Esc => model_picker = None,
-                        KeyCode::Up => {
-                            let filtered = panel.filtered(&rows);
-                            panel.move_up(&filtered);
+                        // Tab and Shift+Tab move focus between the panes,
+                        // exactly like TS cycleModelPickerPane.
+                        KeyCode::Tab | KeyCode::BackTab => panel.toggle_pane(),
+                        KeyCode::Esc => {
+                            // Esc clears a models-side query first, then
+                            // closes, exactly like TS.
+                            if panel.focused == render::PickerPane::Models
+                                && !panel.filter.is_empty()
+                            {
+                                panel.clear_filter();
+                            } else {
+                                model_picker = None;
+                            }
                         }
-                        KeyCode::Down => {
-                            let filtered = panel.filtered(&rows);
-                            panel.move_down(&filtered);
-                        }
-                        KeyCode::Backspace => panel.backspace(),
-                        KeyCode::Enter => {
-                            let filtered = panel.filtered(&rows);
-                            // Enter on a non-selectable row (or empty list) is
-                            // an honest no-op, unattached providers are not
-                            // choices.
-                            if let Some(model) = panel.chosen_model(&filtered) {
-                                let id = model.to_string();
-                                if panel.scope == render::ModelPickerScope::Session {
-                                    // The server owns every refusal: settle
-                                    // state, provider identity, catalog
-                                    // membership. The client correlates the
-                                    // outcome through the in-flight key.
-                                    let key_out = next_idempotency_key();
-                                    let line = protocol::session_model_select_intent(
-                                        &app.session_id,
-                                        &id,
-                                        &key_out,
-                                    );
-                                    if line.is_some() {
-                                        model_select_pending.insert(key_out.clone(), id.clone());
-                                    } else {
-                                        notice = Some(
-                                            "cannot select a model: no active session".to_string(),
-                                        );
-                                    }
-                                    emit(&mut protocol_out, line)?;
-                                } else {
-                                    app.pending_model = Some(id.clone());
-                                    notice = Some(format!("next sessions will use model {id}"));
+                        KeyCode::Up => match panel.focused {
+                            render::PickerPane::Providers => panel.move_provider(-1, &providers),
+                            render::PickerPane::Models => panel.move_up(&filtered),
+                        },
+                        KeyCode::Down => match panel.focused {
+                            render::PickerPane::Providers => panel.move_provider(1, &providers),
+                            render::PickerPane::Models => panel.move_down(&filtered),
+                        },
+                        KeyCode::Home => match panel.focused {
+                            render::PickerPane::Providers => {
+                                panel.select_provider(0, &providers)
+                            }
+                            render::PickerPane::Models => panel.move_home(&filtered),
+                        },
+                        KeyCode::End => match panel.focused {
+                            render::PickerPane::Providers => {
+                                let last = providers.len().saturating_sub(1);
+                                panel.select_provider(last, &providers)
+                            }
+                            render::PickerPane::Models => panel.move_end(&filtered),
+                        },
+                        KeyCode::PageUp => match panel.focused {
+                            render::PickerPane::Providers => {
+                                let page = providers.len().min(8);
+                                if !providers.is_empty() {
+                                    let next =
+                                        panel.provider.saturating_sub(page.max(1));
+                                    panel.select_provider(next, &providers);
                                 }
                             }
-                            model_picker = None;
+                            render::PickerPane::Models => {
+                                panel.move_page(-1, &filtered, 8)
+                            }
+                        },
+                        KeyCode::PageDown => match panel.focused {
+                            render::PickerPane::Providers => {
+                                let page = providers.len().min(8);
+                                if !providers.is_empty() {
+                                    let next = (panel.provider + page.max(1))
+                                        .min(providers.len() - 1);
+                                    panel.select_provider(next, &providers);
+                                }
+                            }
+                            render::PickerPane::Models => {
+                                panel.move_page(1, &filtered, 8)
+                            }
+                        },
+                        // Symmetric pane switching: Left always lands on
+                        // providers, Right always lands on models.
+                        KeyCode::Left => panel.focused = render::PickerPane::Providers,
+                        KeyCode::Right => panel.focused = render::PickerPane::Models,
+                        KeyCode::Backspace
+                            if panel.focused == render::PickerPane::Models =>
+                        {
+                            panel.backspace()
                         }
+                        KeyCode::Enter => match panel.focused {
+                            // Enter on a provider opens its model list; there
+                            // is no asynchronous load in the rust client, the
+                            // snapshot already carries the catalog. A provider
+                            // with no models has nothing to focus.
+                            render::PickerPane::Providers => {
+                                if !rows.is_empty() {
+                                    panel.focused = render::PickerPane::Models;
+                                }
+                            }
+                            render::PickerPane::Models => {
+                                // Enter on a non-selectable row (or an empty
+                                // list) is an honest no-op: the picker stays
+                                // open instead of closing on nothing.
+                                if let Some(model) = panel.chosen_model(&filtered) {
+                                    let id = model.to_string();
+                                    if panel.scope == render::ModelPickerScope::Session {
+                                        // The server owns every refusal:
+                                        // settle state, provider identity,
+                                        // catalog membership. The client
+                                        // correlates the outcome through the
+                                        // in-flight key.
+                                        let key_out = next_idempotency_key();
+                                        let line = protocol::session_model_select_intent(
+                                            &app.session_id,
+                                            &id,
+                                            &key_out,
+                                        );
+                                        if line.is_some() {
+                                            model_select_pending
+                                                .insert(key_out.clone(), id.clone());
+                                        } else {
+                                            notice = Some(
+                                                "cannot select a model: no active session"
+                                                    .to_string(),
+                                            );
+                                        }
+                                        emit(&mut protocol_out, line)?;
+                                    } else {
+                                        app.pending_model = Some(id.clone());
+                                        notice =
+                                            Some(format!("next sessions will use model {id}"));
+                                    }
+                                    model_picker = None;
+                                }
+                            }
+                        },
                         KeyCode::Char(ch)
-                            if matches!(
-                                key.modifiers,
-                                KeyModifiers::NONE | KeyModifiers::SHIFT
-                            ) =>
+                            if panel.focused == render::PickerPane::Models
+                                && matches!(
+                                    key.modifiers,
+                                    KeyModifiers::NONE | KeyModifiers::SHIFT
+                                ) =>
                         {
                             panel.type_char(ch);
                         }
@@ -4057,7 +4260,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 KeyModifiers::NONE | KeyModifiers::SHIFT
                             ) =>
                         {
+                            let before = buffer.text.len();
                             buffer.insert_char(ch);
+                            if buffer.text.len() != before {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         _ => {}
                     }
@@ -4065,9 +4273,42 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(buffer) = composer.as_mut() {
-                    matches!(key.code, KeyCode::Enter);
                     let nav_active = history_active(buffer, &history);
+                    // Slash completion reads the candidate list the last
+                    // painted frame built for this exact draft: one scan per
+                    // draft change, and the same visibility predicate the
+                    // paint path uses, so an invisible menu never consumes
+                    // keys. Editing and search own their keys.
+                    let menu_open = render::slash_menu_visible(
+                        size.0 as usize,
+                        size.1 as usize,
+                        notice.is_some(),
+                        editing.is_some(),
+                        false,
+                        suggestions_dismissed,
+                        suggestion_cache.is_empty() || suggestion_cache_draft != buffer.text,
+                    );
+                    let selected =
+                        suggestion_selection.min(suggestion_cache.len().saturating_sub(1));
                     match key.code {
+                        KeyCode::Esc if menu_open => {
+                            suggestions_dismissed = true;
+                        }
+                        KeyCode::Up if menu_open => {
+                            suggestion_selection = selected.saturating_sub(1);
+                        }
+                        KeyCode::Down if menu_open => {
+                            suggestion_selection =
+                                (selected + 1).min(suggestion_cache.len().saturating_sub(1));
+                        }
+                        KeyCode::Tab if menu_open => {
+                            if let Some((command, _)) = suggestion_cache.get(selected) {
+                                buffer.text = (*command).to_string();
+                                buffer.cursor = buffer.text.len();
+                            }
+                            suggestions_dismissed = true;
+                            suggestion_selection = 0;
+                        }
                         KeyCode::Esc => {
                             if editing.is_some() {
                                 editing = None;
@@ -4075,19 +4316,45 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     Some("edit cancelled - the document is unchanged".to_string());
                             }
                             composer = None;
+                            suggestions_dismissed = false;
+                            suggestion_selection = 0;
                         }
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             composer = None;
+                            suggestions_dismissed = false;
+                            suggestion_selection = 0;
                         }
                         KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                            let before = buffer.text.len();
                             buffer.insert_char('\n');
+                            if buffer.text.len() != before {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         KeyCode::Enter if editing.is_some() => {
                             // While editing a document the composer is the
                             // editor: Enter inserts a newline, never submits.
+                            let before = buffer.text.len();
                             buffer.insert_char('\n');
+                            if buffer.text.len() != before {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         KeyCode::Enter => {
+                            // Enter runs the selected suggestion when the
+                            // menu is open, then submits through the normal
+                            // slash dispatch: one code path, no shadow
+                            // command executor.
+                            if menu_open {
+                                if let Some((command, _)) = suggestion_cache.get(selected) {
+                                    buffer.text = (*command).to_string();
+                                    buffer.cursor = buffer.text.len();
+                                }
+                            }
+                            suggestions_dismissed = false;
+                            suggestion_selection = 0;
                             let prompt = buffer.text.trim().to_string();
                             composer = None;
                             if !prompt.is_empty() {
@@ -4250,8 +4517,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // selection). The session scope has no
                                         // slash path in TS at all, Alt+P is the
                                         // only entry.
-                                        model_picker = Some(render::ModelPicker::new(
+                                        model_picker = Some(render::ModelPicker::for_catalog(
                                             render::ModelPickerScope::Default,
+                                            app.model_catalog.as_deref().unwrap_or(&[]),
+                                            app.pending_model.as_deref().unwrap_or(&app.model),
                                         ));
                                         browser = None;
                                         approvals_panel = None;
@@ -5195,7 +5464,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         } else {
                                             compact_overlay = Some(CompactState {
                                                 session_id: app.session_id.clone(),
-                                                confirmed_tail_seq: app.latest_seq,
+                                                confirmed_tail_seq: app.latest_wire_seq,
                                                 label: app
                                                     .session_label(&app.session_id)
                                                     .to_string(),
@@ -5807,16 +6076,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 buffer.cursor = buffer.text.len();
                                 notice =
                                     Some("Queued prompt restored to the composer.".to_string());
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
                             }
                         }
                         KeyCode::Up if buffer.text.is_empty() || nav_active => {
-                            history_up(buffer, &history);
+                            if !history.is_empty() {
+                                history_up(buffer, &history);
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         KeyCode::Down if nav_active => {
-                            history_down(buffer, &history);
+                            if buffer.history_index.is_some() {
+                                history_down(buffer, &history);
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
-                        KeyCode::Backspace => buffer.backspace(),
-                        KeyCode::Delete => buffer.delete(),
+                        KeyCode::Backspace => {
+                            let edited = buffer.cursor > 0;
+                            buffer.backspace();
+                            if edited {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Delete => {
+                            let edited = buffer.cursor < buffer.text.len();
+                            buffer.delete();
+                            if edited {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
                         KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
                             buffer.word_left()
                         }
@@ -5834,10 +6127,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Home => buffer.cursor = 0,
                         KeyCode::End => buffer.cursor = buffer.text.len(),
                         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let edited = !buffer.text.is_empty();
                             buffer.clear();
+                            if edited {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let edited = buffer.cursor < buffer.text.len();
                             buffer.kill_to_end();
+                            if edited {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         // Ctrl+S saves the edited document: unchanged
                         // content is the honest no-op notice (TS parity),
@@ -5908,6 +6211,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let capped: String = take_utf16_units(&draft, 32000);
                                 queued_prompt = Some(capped);
                                 composer = None;
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
                                 notice = Some(
                                     "Run is active. The prompt is queued and sends when it stops."
                                         .to_string(),
@@ -5920,7 +6225,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 KeyModifiers::NONE | KeyModifiers::SHIFT
                             ) =>
                         {
+                            let before = buffer.text.len();
                             buffer.insert_char(ch);
+                            if buffer.text.len() != before {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         _ => {}
                     }
@@ -5990,6 +6300,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('i') => {
                         composer = Some(Composer::new());
+                        suggestions_dismissed = false;
+                        suggestion_selection = 0;
                         redraw = true;
                     }
                     KeyCode::Char('o') => {
@@ -6016,8 +6328,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Key m is the default-scope entry exactly like TS
                         // Alt+M ("the future default"). The session-scope
                         // entry is Alt+P below, mirroring TS Alt+P.
-                        model_picker = Some(render::ModelPicker::new(
+                        model_picker = Some(render::ModelPicker::for_catalog(
                             render::ModelPickerScope::Default,
+                            app.model_catalog.as_deref().unwrap_or(&[]),
+                            app.pending_model.as_deref().unwrap_or(&app.model),
                         ));
                         browser = None;
                         approvals_panel = None;
@@ -6035,8 +6349,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // the provider that created the session. Without an
                         // active session the refusal is the TS verbatim one.
                         if app.has_active_session() {
-                            model_picker = Some(render::ModelPicker::new(
+                            let provider_id = app
+                                .sessions
+                                .iter()
+                                .find(|row| row.id == app.session_id)
+                                .and_then(|row| row.provider.as_deref());
+                            let scoped = render::session_scoped_catalog(
+                                app.model_catalog.as_deref().unwrap_or(&[]),
+                                provider_id,
+                            );
+                            model_picker = Some(render::ModelPicker::for_catalog(
                                 render::ModelPickerScope::Session,
+                                &scoped,
+                                &app.model,
                             ));
                             browser = None;
                             approvals_panel = None;
@@ -6056,11 +6381,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     // Alt+Shift+P toggles plan mode exactly like the TS
-                    // binding (KEYBINDING_ROWS session group). TS restores
-                    // the previous mode including accept; this client has
-                    // no accept mode at all, so the toggle restores normal,
-                    // and the notice is the TS normal-restore verbatim. The
-                    // arm must precede the bare 'P' project-offer arm
+                    // binding (KEYBINDING_ROWS session group). The toggle
+                    // restores the previous mode, accept included, with the
+                    // same notices as TS. The arm must precede the bare 'P'
+                    // project-offer arm
                     // below: match arms test in order, and an unguarded
                     // char arm would swallow the chord first. SHIFT is not
                     // required in the guard: most terminals fold the shift

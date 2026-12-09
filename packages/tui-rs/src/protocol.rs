@@ -127,7 +127,19 @@ pub struct WireDriftedSkill {
 pub struct WireModelEntry {
     pub id: String,
     pub name: String,
+    /// Additive wire facts. The transport omits them when the provider does
+    /// not report them, and `serde(default)` keeps every older payload
+    /// valid. Absence stays absence: the picker never fabricates a window,
+    /// a price or a capability.
+    #[serde(default)]
     pub context_window: Option<u64>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub input_price: Option<String>,
+    #[serde(default)]
+    pub output_price: Option<String>,
+    #[serde(default)]
     pub capabilities: Option<Vec<String>>,
 }
 

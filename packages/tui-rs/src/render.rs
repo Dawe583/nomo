@@ -148,6 +148,49 @@ pub fn wrap_cells(value: &str, width: usize, symbols: &Symbols) -> Vec<String> {
     rows
 }
 
+/// Word-aware wrap: split on spaces, hard-split only tokens wider than the
+/// row. Overlay prose (warnings, contracts) reads as words, never as
+/// mid-token slices; geometry is still exact cells.
+pub fn wrap_words(value: &str, width: usize, symbols: &Symbols) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0usize;
+    for word in value.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let word_width = visible_len(word);
+        if word_width > width {
+            if !line.is_empty() {
+                rows.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            rows.extend(wrap_cells(word, width, symbols));
+            continue;
+        }
+        let extra = if line.is_empty() {
+            word_width
+        } else {
+            word_width + 1
+        };
+        if used + extra > width && !line.is_empty() {
+            rows.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+            used += 1;
+        }
+        line.push_str(word);
+        used += word_width;
+    }
+    if !line.is_empty() || rows.is_empty() {
+        rows.push(line);
+    }
+    rows
+}
+
 // ---------------------------------------------------------------------------
 // Composer
 // ---------------------------------------------------------------------------
@@ -808,6 +851,91 @@ pub fn transcript_width(columns: usize) -> usize {
     columns.saturating_sub(reserved).max(1)
 }
 
+/// First screen row of the transcript body: 2 header rows + 3 activity
+/// strip rows. Paint and the minimap hit-test both read this constant, so
+/// the band they use cannot drift apart again.
+pub const BODY_TOP: usize = 5;
+
+/// The screen band the transcript body occupies. `rows` is the body budget
+/// for this frame (notice-aware); zero means no body is rendered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BodyBand {
+    pub top: usize,
+    pub rows: usize,
+}
+
+pub fn body_band(rows: usize, notice_present: bool) -> BodyBand {
+    BodyBand {
+        top: BODY_TOP,
+        rows: body_budget_with_notice(rows, notice_present),
+    }
+}
+
+/// Hit-test the minimap rail against the band it actually paints. Returns
+/// the rail row index (0 = oldest, rows-1 = tail), or None when the point
+/// is not the rail: wrong column, outside the body band (activity strip,
+/// separator, footer), below the minimap width threshold, an empty
+/// transcript, or no body rows. Panels may paint over the rail, but the
+/// hit-test is positional exactly like the TS reading.
+pub fn minimap_hit(
+    columns: usize,
+    rows: usize,
+    notice_present: bool,
+    transcript_empty: bool,
+    mouse_row: usize,
+    mouse_column: usize,
+) -> Option<usize> {
+    if columns < MINIMAP_MIN_WIDTH || transcript_empty {
+        return None;
+    }
+    let band = body_band(rows, notice_present);
+    if band.rows == 0 || mouse_column + 1 != columns {
+        return None;
+    }
+    if mouse_row < band.top || mouse_row >= band.top + band.rows {
+        return None;
+    }
+    Some(mouse_row - band.top)
+}
+
+/// Hit-test an active minimap drag. A press inside the rail starts the
+/// drag; every later motion clamps into the painted band, so dragging past
+/// the top or bottom keeps scrolling to the oldest or newest row instead of
+/// dropping the gesture. The column must still be the rail column and a
+/// drag never starts outside it.
+pub fn minimap_drag_row(
+    columns: usize,
+    rows: usize,
+    notice_present: bool,
+    transcript_empty: bool,
+    mouse_row: usize,
+    mouse_column: usize,
+    dragging: bool,
+) -> Option<usize> {
+    if let Some(row) = minimap_hit(
+        columns,
+        rows,
+        notice_present,
+        transcript_empty,
+        mouse_row,
+        mouse_column,
+    ) {
+        return Some(row);
+    }
+    if !dragging || columns < MINIMAP_MIN_WIDTH || transcript_empty {
+        return None;
+    }
+    if mouse_column + 1 != columns {
+        return None;
+    }
+    let band = body_band(rows, notice_present);
+    if band.rows == 0 {
+        return None;
+    }
+    let clamped = mouse_row.clamp(band.top, band.top + band.rows - 1);
+    Some(clamped - band.top)
+}
+
 pub fn body_budget(rows: usize) -> usize {
     // 2 header rows + 3 activity-strip rows + 1 separator + 2 footer rows.
     // The strip rows are a constant cost exactly like the notice band:
@@ -953,7 +1081,8 @@ impl MarkdownCache {
                 // eviction, not per frame
                 self.entries.clear();
             }
-            let rows = assistant_event_rows(seq, kind, text, width, symbols, label_style);
+            let rows =
+                assistant_event_rows(Some(seq), kind, text, width, symbols, label_style);
             self.entries.insert(key, rows);
         }
         self.entries.get(&key).expect("just inserted").clone()
@@ -965,8 +1094,11 @@ impl MarkdownCache {
 /// width wrapper, and lay tables out width-adaptively. THE single source of
 /// truth, the cache and the uncached path both build rows exclusively
 /// through this, so scroll math can never diverge from what is painted.
+/// `source` is the settled wire seq the rows anchor to; the streaming tail
+/// passes None because it is not a wire event and must not join search hits
+/// or the minimap viewport.
 pub(crate) fn assistant_event_rows(
-    seq: u64,
+    source: Option<u64>,
     kind: &str,
     text: &str,
     width: usize,
@@ -988,7 +1120,7 @@ pub(crate) fn assistant_event_rows(
                 }
                 for chunk in crate::markdown::wrap_runs(&full, width, symbols) {
                     let mut row = FrameRow::plain(String::new());
-                    row.source = Some(seq);
+                    row.source = source;
                     let mut offset = 0usize;
                     for (text, style) in &chunk {
                         if text.is_empty() {
@@ -1026,7 +1158,7 @@ pub(crate) fn assistant_event_rows(
                 }
                 for runs in table_rows {
                     let mut row = FrameRow::plain(String::new());
-                    row.source = Some(seq);
+                    row.source = source;
                     let mut offset = 0usize;
                     for (text, style) in &runs {
                         if text.is_empty() {
@@ -1075,6 +1207,14 @@ fn transcript_rich_lines_impl(
     for event in state
         .transcript
         .iter()
+        // r47: a legacy row carrying a skipped wire type never paints. The
+        // state layer already drops them, this is the belt to that braces.
+        .filter(|event| {
+            !(event.wire_type == "message.delta"
+                || event.wire_type == "run.status"
+                || event.kind == "usage"
+                || event.wire_type.starts_with("harness."))
+        })
         // r41: tool and error rows render even when the text is empty,
         // because the compact summary and the detail lines derive from the
         // retained payload, not the text. Every other empty row stays
@@ -1086,6 +1226,19 @@ fn transcript_rich_lines_impl(
         })
     {
         let label_style = role_style(&event.kind, theme);
+        if event.kind == "reasoning" {
+            // One bounded, labeled thinking block ahead of the answer it
+            // produced. No spacer: TS adds none after a reasoning block.
+            rows.extend(reasoning_block_rows(
+                event.seq,
+                &event.text,
+                width,
+                symbols,
+                theme,
+                state.activity_mode == crate::state::ToolActivityMode::Expanded,
+            ));
+            continue;
+        }
         if event.kind == "assistant" {
             if let Some(cache) = cache.as_deref_mut() {
                 rows.extend(cache.rows_for(
@@ -1096,16 +1249,19 @@ fn transcript_rich_lines_impl(
                     symbols,
                     label_style,
                 ));
-                continue;
+            } else {
+                rows.extend(assistant_event_rows(
+                    Some(event.seq),
+                    &event.kind,
+                    &event.text,
+                    width,
+                    symbols,
+                    label_style,
+                ));
             }
-            rows.extend(assistant_event_rows(
-                event.seq,
-                &event.kind,
-                &event.text,
-                width,
-                symbols,
-                label_style,
-            ));
+            // TS comfortable density separates every message row from the
+            // next event with one blank row.
+            rows.push(FrameRow::plain(String::new()));
             continue;
         }
         // Legacy path for non-assistant rows: single logical line, newline
@@ -1155,6 +1311,82 @@ fn transcript_rich_lines_impl(
             }
             rows.push(row);
         }
+        // TS comfortable density: one blank row after every visible event.
+        rows.push(FrameRow::plain(String::new()));
+    }
+    // The answer still streaming is one transient tail row, never a
+    // persistent event: the accumulated `message.delta` fragments paint
+    // after every settled row and the completion clears them.
+    if !state.partial_answer.trim().is_empty() {
+        rows.extend(assistant_event_rows(
+            None,
+            "assistant",
+            &state.partial_answer,
+            width,
+            symbols,
+            role_style("assistant", theme),
+        ));
+        rows.push(FrameRow::plain(String::new()));
+    }
+    rows
+}
+
+/// Lines a thinking block shows before naming the remainder. TS derives a
+/// budget from width and terminal height; the rust renderer has no height
+/// here, so the bound is a fixed count unless the activity mode is expanded.
+const REASONING_LINE_BUDGET: usize = 10;
+
+/// One labeled, bounded thinking block. Mirrors TS addReasoning: content
+/// lines are indented two cells, blank lines are dropped, the remainder is
+/// named rather than silently cut, and expanded lifts the bound.
+fn reasoning_block_rows(
+    seq: u64,
+    text: &str,
+    width: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
+    expanded: bool,
+) -> Vec<FrameRow> {
+    let content_width = width.saturating_sub(2).max(1);
+    let mut content: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        for chunk in wrap_cells(line, content_width, symbols) {
+            content.push(format!("  {chunk}"));
+        }
+    }
+    if content.is_empty() {
+        return Vec::new();
+    }
+    let budget = if expanded {
+        content.len()
+    } else {
+        REASONING_LINE_BUDGET.min(content.len())
+    };
+    let style = role_style("reasoning", theme);
+    let mut rows = Vec::with_capacity(budget + 2);
+    let mut label = FrameRow::plain(if expanded {
+        "~ thinking · expanded".to_string()
+    } else {
+        "~ thinking".to_string()
+    });
+    label.source = Some(seq);
+    label.spans.push((0, label.text.len(), style));
+    rows.push(label);
+    for line in &content[..budget] {
+        let mut row = FrameRow::plain(line.clone());
+        row.source = Some(seq);
+        row.spans.push((0, row.text.len(), style));
+        rows.push(row);
+    }
+    if content.len() > budget {
+        rows.push(FrameRow::plain(format!(
+            "  ... {} more thinking lines",
+            content.len() - budget
+        )));
     }
     rows
 }
@@ -1193,9 +1425,124 @@ pub struct FrameOptions<'a> {
     /// Wire seqs of transcript events matching the active search, rows
     /// carrying one get a gutter marker glyph, never color-only meaning.
     pub search_hits: Option<&'a std::collections::HashSet<u64>>,
+    /// The composer is editing a document, where Enter inserts a newline
+    /// rather than submitting; the hint row must not claim "send".
+    pub editing: bool,
     /// Color resolution happens at build time so role spans are fixed in the
     /// rows; NO_COLOR therefore costs zero work at paint time.
     pub theme: UiTheme,
+}
+
+/// Push a whole-row tone span when the theme actually paints it. A default
+/// style means color is off: the row stays spanless so monochrome output is
+/// byte-identical to the legacy frame.
+fn paint_whole(row: &mut FrameRow, style: Style) {
+    if style != Style::default() && !row.text.is_empty() {
+        row.spans.push((0, row.text.len(), style));
+    }
+}
+
+/// Push a tone span over a byte range, clamped to the padded row so a
+/// truncated row can never carry a span past its text.
+fn paint_range(row: &mut FrameRow, start: usize, end: usize, style: Style) {
+    if style == Style::default() {
+        return;
+    }
+    let end = end.min(row.text.len());
+    let start = start.min(end);
+    if end > start {
+        row.spans.push((start, end, style));
+    }
+}
+
+/// Byte offset of the glyph occupying cell `cell` in a cell-exact row.
+pub fn cell_byte_offset(value: &str, cell: usize) -> Option<usize> {
+    let mut used = 0usize;
+    for (start, ch) in value.char_indices() {
+        let width = char_cells(ch).max(1);
+        if used + width > cell {
+            return Some(start);
+        }
+        used += width;
+    }
+    None
+}
+
+/// Replace the glyph occupying cell `cell` in an exact-width row with
+/// `marker`, keeping the row exactly as wide as before. Multi-byte safe:
+/// byte boundaries are never sliced mid-character. A wide glyph becomes the
+/// marker plus spaces; a marker wider than the glyph drops following cells.
+/// Spans overlapping the replaced glyph are clamped or dropped so no span
+/// boundary can land inside a character.
+pub fn replace_cell(row: &mut FrameRow, cell: usize, marker: char) -> bool {
+    let marker_cells = char_cells(marker).max(1);
+    let mut used = 0usize;
+    let mut target: Option<(usize, usize, usize)> = None;
+    for (start, ch) in row.text.char_indices() {
+        let width = char_cells(ch).max(1);
+        if used + width > cell {
+            target = Some((start, start + ch.len_utf8(), width));
+            break;
+        }
+        used += width;
+    }
+    let Some((old_start, old_end, old_width)) = target else {
+        return false;
+    };
+    let mut replacement = String::new();
+    replacement.push(marker);
+    let mut filled = marker_cells;
+    while filled < old_width {
+        replacement.push(' ');
+        filled += 1;
+    }
+    let mut rest_start = old_end;
+    let mut over = marker_cells.saturating_sub(old_width);
+    while over > 0 && rest_start < row.text.len() {
+        let ch = row.text[rest_start..].chars().next().unwrap();
+        rest_start += ch.len_utf8();
+        over = over.saturating_sub(char_cells(ch).max(1));
+    }
+    let new_start = old_start + replacement.len();
+    let mut text = String::with_capacity(row.text.len() + replacement.len());
+    text.push_str(&row.text[..old_start]);
+    text.push_str(&replacement);
+    text.push_str(&row.text[rest_start..]);
+    let delta = replacement.len() as isize - (old_end - old_start) as isize;
+    let new_len = text.len();
+    row.spans = row
+        .spans
+        .iter()
+        .filter_map(|(start, end, style)| {
+            let (start, end) = (*start, *end);
+            if end <= old_start {
+                return Some((start, end, *style));
+            }
+            if start >= rest_start {
+                let s = (start as isize + delta).max(0) as usize;
+                let e = (end as isize + delta).max(0) as usize;
+                return if e > s && e <= new_len {
+                    Some((s, e, *style))
+                } else {
+                    None
+                };
+            }
+            // The span crosses the replaced glyph: keep the part after it,
+            // clamped to the replacement end so spans stay ordered.
+            let e = if end >= rest_start {
+                (end as isize + delta).max(0) as usize
+            } else {
+                new_start
+            };
+            if e > new_start && e <= new_len {
+                Some((new_start, e, *style))
+            } else {
+                None
+            }
+        })
+        .collect();
+    row.text = text;
+    true
 }
 
 /// Build the exact `rows x columns` frame. Every row is exactly `columns`
@@ -1282,47 +1629,126 @@ fn frame_lines_impl(
     };
     let display_label = if state.has_active_session() {
         format!(
-            "{} {}",
+            "session {} {}",
             state.session_label(&state.session_id),
             session_label
         )
     } else {
-        session_label.clone()
+        "no active session".to_string()
     };
-    let mut out: Vec<FrameRow> = vec![
-        FrameRow::plain(pad(
-            &format!(
-                " NOMO live · {} · session {} · model {}",
-                state.status, display_label, state.model
-            ),
-            columns,
-            symbols,
-        )),
-        FrameRow::plain(pad(&format!(" {}", global_hints()), columns, symbols)),
+    let model_label = if state.model.is_empty() {
+        "no model".to_string()
+    } else {
+        format!("model {}", state.model)
+    };
+    let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
+    // Header: the brand carries the accent tone, the mode a semantic pill,
+    // the facts stay muted. Width-tiered by priority: brand, mode and model
+    // are always present; status, theme and the session position join only
+    // when they fit, so the essential facts never vanish first. In
+    // monochrome mode every style is default and the row is spanless, so
+    // NO_COLOR output is byte-identical to the legacy frame.
+    let brand = " NOMO live";
+    let mode_word = state.mode.word().to_uppercase();
+    let mode_tone = match state.mode {
+        crate::state::Mode::Normal => Tone::Muted,
+        crate::state::Mode::Accept => Tone::Success,
+        crate::state::Mode::Plan => Tone::Warning,
+    };
+    let mode_style = if matches!(state.mode, crate::state::Mode::Normal) {
+        options.theme.style(Tone::Muted)
+    } else {
+        options.theme.styled(mode_tone, Modifier::BOLD)
+    };
+    let mut segments: Vec<(String, Style)> = vec![
+        (brand.to_string(), options.theme.style(Tone::Accent)),
+        (" · ".to_string(), options.theme.style(Tone::Muted)),
+        (mode_word.clone(), mode_style),
     ];
+    let mut used = visible_len(brand) + 3 + visible_len(&mode_word);
+    let separator = " · ";
+    // At very narrow widths the "model" word costs the id its last cells:
+    // drop the label, keep the full id, so the active model never vanishes.
+    let tail = if columns < 48 {
+        format!(
+            "{separator}{}",
+            if state.model.is_empty() {
+                "no model"
+            } else {
+                state.model.as_str()
+            }
+        )
+    } else {
+        format!("{separator}{model_label}")
+    };
+    let tail_width = visible_len(&tail);
+    for (fact, tone) in [
+        (state.status.clone(), Tone::Muted),
+        (display_label.clone(), Tone::Muted),
+        (format!("theme {}", options.theme.name.id()), Tone::Muted),
+    ] {
+        let addition = format!("{separator}{fact}");
+        let addition_width = visible_len(&addition);
+        if used + addition_width + tail_width > columns {
+            continue;
+        }
+        segments.push((addition, options.theme.style(tone)));
+        used += addition_width;
+    }
+    segments.push((tail, options.theme.style(Tone::Muted)));
+    let header = pad_rich(&styled_segments(
+        &segments
+            .iter()
+            .map(|(text, style)| (text.as_str(), *style))
+            .collect::<Vec<_>>(),
+    ), columns, symbols);
+    out.push(header);
+    // Hints: width-tiered and context-sensitive. The essentials survive at
+    // 40 columns; wider terminals earn the rest.
+    let hint_context = HintContext {
+        running: matches!(state.status.as_str(), "running" | "queued"),
+        pending_approvals: state.pending_approvals().len(),
+        composer: composer.is_some(),
+        editing: options.editing,
+        search: options.search.is_some(),
+    };
+    let (hints, hint_spans) =
+        global_hints_styled(columns, hint_context, options.theme);
+    let mut hint_row = FrameRow::plain(pad(&format!(" {hints}"), columns, symbols));
+    for (start, end, style) in hint_spans {
+        paint_range(&mut hint_row, start + 1, end + 1, style);
+    }
+    out.push(hint_row);
 
     // Chat activity strip (r41): strip, summary and legend rows above the
     // transcript exactly like TS renderActivity atop the chat tab. The
     // strip width follows the transcript body width minus the gutter, so
-    // marks line up with the rows they summarize.
-    out.push(FrameRow::plain(pad(
+    // marks line up with the rows they summarize. The strip carries the
+    // rule tone, its sentences stay muted.
+    let mut strip = FrameRow::plain(pad(
         &format!(
             "  {}",
             activity_strip_row(&state.transcript, body_width, symbols.ascii)
         ),
         columns,
         symbols,
-    )));
-    out.push(FrameRow::plain(pad(
+    ));
+    paint_whole(&mut strip, options.theme.style(Tone::Rule));
+    out.push(strip);
+    let mut summary = FrameRow::plain(pad(
         &format!("  {}", activity_summary_row(&state.transcript)),
         columns,
         symbols,
-    )));
-    out.push(FrameRow::plain(pad(
+    ));
+    paint_whole(&mut summary, options.theme.style(Tone::Muted));
+    out.push(summary);
+    let mut legend = FrameRow::plain(pad(
         &format!("  {}", activity_legend_row(symbols.ascii)),
         columns,
         symbols,
-    )));
+    ));
+    paint_whole(&mut legend, options.theme.style(Tone::Muted));
+    out.push(legend);
 
 
     for line in body.drain(..) {
@@ -1347,7 +1773,7 @@ fn frame_lines_impl(
     let minimap_active = columns >= MINIMAP_MIN_WIDTH;
     if let Some((position, thumb)) = scrollbar {
         for body_row in 0..budget {
-            let out_index = 5 + body_row;
+            let out_index = BODY_TOP + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -1356,15 +1782,14 @@ fn frame_lines_impl(
             } else {
                 symbols.scroll_track
             };
-            // Trailing padding is ASCII spaces, so byte-index edits align
-            // with cells exactly.
-            let len = out[out_index].text.len();
-            if len >= 2 {
-                let cell = if minimap_active { len - 2 } else { len - 1 };
-                out[out_index]
-                    .text
-                    .replace_range(cell..cell + 1, &marker.to_string());
-            }
+            // Cell-indexed, never byte-indexed: a multibyte glyph at the
+            // row edge must not be sliced mid-character.
+            let cell = if minimap_active {
+                columns.saturating_sub(2)
+            } else {
+                columns.saturating_sub(1)
+            };
+            replace_cell(&mut out[out_index], cell, marker);
         }
 
     }
@@ -1372,44 +1797,42 @@ fn frame_lines_impl(
     // Conversation minimap: the outermost body column at terminals wide
     // enough, mirroring the TS CHAT_MINIMAP_MIN_WIDTH threshold of 72. It
     // costs exactly one column of transcript width.
-    if minimap_active {
+    if minimap_active && !state.transcript.is_empty() {
         let events = build_minimap_events(&state.transcript);
-        // Viewport membership by seq range of the visible wrapped lines.
+        // Viewport membership by seq range of the visible SETTLED rows. The
+        // streaming tail carries no source, so it can never widen the range
+        // or make the minimap claim a bucket the operator is not reading.
         let visible = &lines[start..end];
-        let viewport_seqs = visible
-            .iter()
-            .filter_map(|row| row.source)
-            .min()
-            .zip(visible.iter().filter_map(|row| row.source).max());
+        let viewport_seqs = viewport_seq_range(visible);
         let rail = render_minimap_rows(&events, budget, viewport_seqs, options.theme, symbols);
         for (body_row, (glyph, style)) in rail.iter().enumerate() {
-            let out_index = 5 + body_row;
+            let out_index = BODY_TOP + body_row;
             if out_index >= out.len() {
                 break;
             }
-            out[out_index].text.pop();
-            out[out_index].text.push(*glyph);
-            // The glyph cell carries its tone through a span covering the
-            // final byte; colors bake at build time like every other row.
+            let cell = columns.saturating_sub(1);
+            replace_cell(&mut out[out_index], cell, *glyph);
+            // The glyph cell carries its tone through a span over its own
+            // bytes; colors bake at build time like every other row.
             if *style != Style::default() {
-                let len = out[out_index].text.len();
-                out[out_index].spans.retain(|(_, e, _)| *e < len);
-                out[out_index]
-                    .spans
-                    .push((len - glyph.len_utf8(), len, *style));
-            } else {
-                let len = out[out_index].text.len();
-                out[out_index].spans.retain(|(_, e, _)| *e < len);
+                if let Some(start) = cell_byte_offset(&out[out_index].text, cell) {
+                    let end = start + glyph.len_utf8();
+                    if end <= out[out_index].text.len() {
+                        out[out_index].spans.push((start, end, *style));
+                    }
+                }
             }
         }
     }
 
-    // Separator.
-    out.push(FrameRow::plain(pad(
+    // Separator: the rule tone, never a background.
+    let mut separator = FrameRow::plain(pad(
         &format!(" {}", "─".repeat(columns.saturating_sub(2))),
         columns,
         symbols,
-    )));
+    ));
+    paint_whole(&mut separator, options.theme.style(Tone::Rule));
+    out.push(separator);
 
     // Footer rows.
     let pending = state.pending_approvals();
@@ -1418,32 +1841,73 @@ fn frame_lines_impl(
     // row anymore - they have their own band below, mirroring the TS chat
     // notice band, so an asynchronous outcome (clipboard copy, undo,
     // recovery) is visible even while the composer is open.
-    let composer_row = match (composer, options.search) {
-        (_, Some(buffer)) => format!("find> {}", buffer.display(symbols)),
-        (Some(buffer), None) => format!("prompt> {}", buffer.display(symbols)),
+    enum ComposerRowTone {
+        /// The prompt/find prompt word carries the accent tone.
+        Prompt(usize),
+        /// A pending approval band: the whole row is a warning.
+        Approval,
+        /// Ambient run facts: the whole row is muted.
+        Facts,
+    }
+    let (composer_row, composer_tone) = match (composer, options.search) {
+        (_, Some(buffer)) => (
+            format!("find> {}", buffer.display(symbols)),
+            ComposerRowTone::Prompt("find>".len()),
+        ),
+        (Some(buffer), None) => (
+            format!("prompt> {}", buffer.display(symbols)),
+            ComposerRowTone::Prompt("prompt>".len()),
+        ),
         (None, None) => {
             if let Some(first) = pending.first() {
-                format!(
-                    "{} approval pending: {} ({}/{}) · a approve · d deny",
-                    symbols.pending,
-                    first.tool,
-                    pending.len(),
-                    state.approvals.len().max(pending.len())
+                (
+                    format!(
+                        "{} approval pending: {} ({}/{}) · a approve · d deny",
+                        symbols.pending,
+                        first.tool,
+                        pending.len(),
+                        state.approvals.len().max(pending.len())
+                    ),
+                    ComposerRowTone::Approval,
                 )
             } else {
-                format!("{} tokens · seq {}", state.run_tokens, state.latest_seq)
+                (
+                    format!("{} tokens · seq {}", state.run_tokens, state.latest_seq),
+                    ComposerRowTone::Facts,
+                )
             }
         }
     };
-    let mut footer_facts = vec![composer_row];
-    footer_facts.push(status_strip(state, symbols));
-    for line in footer_facts {
-        out.push(FrameRow::plain(pad(
-            &format!(" {}", line),
-            columns,
-            symbols,
-        )));
+    let mut composer_cell = FrameRow::plain(pad(
+        &format!(" {composer_row}"),
+        columns,
+        symbols,
+    ));
+    match composer_tone {
+        ComposerRowTone::Prompt(prefix_len) => paint_range(
+            &mut composer_cell,
+            1,
+            1 + prefix_len,
+            options.theme.style(Tone::Accent),
+        ),
+        ComposerRowTone::Approval => {
+            paint_whole(&mut composer_cell, options.theme.style(Tone::Warning))
+        }
+        ComposerRowTone::Facts => {
+            paint_whole(&mut composer_cell, options.theme.style(Tone::Muted))
+        }
     }
+    out.push(composer_cell);
+
+    // The status strip keeps its dim modifier in draw_lines; the theme adds
+    // the muted foreground on top when color is on.
+    let mut status_cell = FrameRow::plain(pad(
+        &format!(" {}", status_strip(state, symbols)),
+        columns,
+        symbols,
+    ));
+    paint_whole(&mut status_cell, options.theme.style(Tone::Muted));
+    out.push(status_cell);
 
     // The notice band: one row, present exactly when a notice exists. The
     // transcript budget already paid for it, so the total row count is
@@ -1452,11 +1916,13 @@ fn frame_lines_impl(
     // the status strip - a placement difference that keeps the two
     // fixed footer rows in their established positions.
     if let Some(notice) = options.notice {
-        out.push(FrameRow::plain(pad(
+        let mut band = FrameRow::plain(pad(
             &format!(" {}", notice),
             columns,
             symbols,
-        )));
+        ));
+        paint_whole(&mut band, options.theme.style(Tone::Info));
+        out.push(band);
     }
 
     while out.len() < rows {
@@ -1479,12 +1945,13 @@ pub fn role_style(kind: &str, theme: UiTheme) -> Style {
         "tool" => Tone::Warning,
         "error" => Tone::Error,
         "usage" => Tone::Info,
+        "reasoning" => Tone::Fg,
         _ => Tone::Fg,
     };
     let mut style = theme.style(tone);
     match kind {
         "assistant" | "user" | "error" => style = style.add_modifier(Modifier::BOLD),
-        "tool" | "usage" => style = style.add_modifier(Modifier::DIM),
+        "tool" | "usage" | "reasoning" => style = style.add_modifier(Modifier::DIM),
         _ => {}
     }
     style
@@ -1637,15 +2104,17 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+P", action: "command palette (inject into composer, confirm with Enter)" },
     KeyHelp { context: "global", keys: "/", action: "search the retained transcript window" },
     KeyHelp { context: "global", keys: "wheel", action: "scroll transcript three rows; scrolls lists inside picker and help panels" },
-    KeyHelp { context: "global", keys: "/command", action: "slash commands in the composer: /new /sessions /approvals /stop /bottom /chat /help /status /cost /exit /diff /diff-next" },
+    KeyHelp { context: "global", keys: "/command", action: "slash commands in the composer; the full grouped list is /discover (for example /new /sessions /approvals /stop /theme /model /plan /help /status /cost /exit)" },
     KeyHelp { context: "global", keys: "Up/Down k/j", action: "scroll one row" },
     KeyHelp { context: "global", keys: "PgUp/PgDn", action: "scroll one page" },
-    KeyHelp { context: "global", keys: "g/Home G/End", action: "oldest / newest transcript" },
+    KeyHelp { context: "global", keys: "g/G (Home/End)", action: "oldest / newest transcript" },
     KeyHelp { context: "global", keys: "mouse wheel", action: "scroll three rows" },
     KeyHelp { context: "search", keys: "Enter", action: "run the query, jump to the oldest match" },
     KeyHelp { context: "search", keys: "n / N", action: "next newer / previous older match" },
     KeyHelp { context: "search", keys: "Esc", action: "clear the search" },
     KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
+    KeyHelp { context: "composer", keys: "Tab", action: "complete the selected slash command suggestion" },
+    KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited" },
     KeyHelp { context: "composer", keys: "Alt+Enter", action: "insert a newline" },
     KeyHelp { context: "composer", keys: "Esc / Ctrl+C", action: "close without submitting" },
     KeyHelp { context: "composer", keys: "Left/Right/Home/End", action: "move the cursor" },
@@ -1675,9 +2144,13 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "palette", keys: "Enter", action: "inject /command into the composer for confirmation" },
     KeyHelp { context: "palette", keys: "Esc", action: "close the palette" },
     KeyHelp { context: "models", keys: "type", action: "filter by substring over id, name, provider" },
-    KeyHelp { context: "models", keys: "Up/Down", action: "move selection, skipping unattached providers" },
-    KeyHelp { context: "models", keys: "Enter", action: "set the default model for new sessions" },
-    KeyHelp { context: "models", keys: "Esc", action: "close the picker" },
+    KeyHelp { context: "models", keys: "Up/Down", action: "move the model selection, skipping unattached providers" },
+    KeyHelp { context: "models", keys: "Home/End", action: "first / last selectable model" },
+    KeyHelp { context: "models", keys: "PgUp/PgDn", action: "move one page through the model list" },
+    KeyHelp { context: "models", keys: "Tab / Shift+Tab", action: "switch between the provider and model panes" },
+    KeyHelp { context: "models", keys: "Left/Right", action: "switch panes symmetrically" },
+    KeyHelp { context: "models", keys: "Enter", action: "select the highlighted model for the picker's scope" },
+    KeyHelp { context: "models", keys: "Esc", action: "clear the filter, then close the picker" },
     KeyHelp { context: "project", keys: "y", action: "confirm project access (exactly once)" },
     KeyHelp { context: "project", keys: "n", action: "refuse project access (exactly once)" },
     KeyHelp { context: "project", keys: "Esc", action: "dismiss without deciding; P reopens" },
@@ -1689,27 +2162,111 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "help", keys: "Esc / ?", action: "close this panel" },
 ];
 
-/// Compact global hints for the header, generated from the catalog.
-pub fn global_hints() -> String {
-    let mut parts = Vec::new();
-    for entry in KEY_CATALOG {
-        if entry.context == "global"
-            && !matches!(
-                entry.keys,
-                "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel"
-            )
-        {
-            let key = entry.keys.split('/').next().unwrap_or(entry.keys).trim();
-            let verb = entry
-                .action
-                .split('(')
-                .next()
-                .unwrap_or(entry.action)
-                .trim();
-            parts.push(format!("{key} {verb}"));
-        }
+/// What the header hint row should describe right now. Derived per frame
+/// from the client state and the open surfaces, never stored.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HintContext {
+    /// A run is active (`running` or `queued`), so `s stop` is real.
+    pub running: bool,
+    /// Pending holds, so `a/d` approve/deny is real.
+    pub pending_approvals: usize,
+    /// The prompt composer owns input.
+    pub composer: bool,
+    /// The composer is editing a document, where Enter inserts a newline.
+    pub editing: bool,
+    /// The transcript search input owns input.
+    pub search: bool,
+}
+
+/// Short, truthful hint chips in priority order. The essentials (`?`,
+/// `Ctrl+P`, `i`, `q`) lead so a narrow terminal still shows them; wider
+/// terminals earn the rest by fit. Every key here is a catalog key, pinned
+/// by `hint_chips_match_the_key_catalog`.
+pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
+    if context.search {
+        return vec![("Enter", "find"), ("n/N", "next"), ("Esc", "close")];
     }
-    parts.join(" · ")
+    if context.composer && context.editing {
+        return vec![("Enter", "newline"), ("Esc", "cancel"), ("Ctrl+S", "save")];
+    }
+    if context.composer {
+        return vec![
+            ("Enter", "send"),
+            ("Esc", "close"),
+            ("Tab", "complete"),
+            ("Ctrl+P", "cmds"),
+            ("Up/Down", "history"),
+            ("/", "cmds"),
+        ];
+    }
+    let mut chips = vec![
+        ("?", "help"),
+        ("Ctrl+P", "cmds"),
+        ("i", "prompt"),
+        ("q", "quit"),
+    ];
+    // Context-only keys: showing "stop" while idle would be a false claim.
+    if context.running {
+        chips.push(("s", "stop"));
+    }
+    chips.push(("m", "models"));
+    chips.push(("A", "approvals"));
+    if context.pending_approvals > 0 {
+        chips.push(("a/d", "approve/deny"));
+    }
+    chips.push(("/", "search"));
+    chips.push(("o", "sessions"));
+    chips.push(("Ctrl+O", "activity"));
+    chips.push(("Up/Down", "scroll"));
+    chips.push(("g/G", "ends"));
+    chips
+}
+
+/// Build the hint row for `width` columns and this context, returning the
+/// text and the accent spans for the key tokens. Chips are added in priority
+/// order until the next one would not fit; the row never truncates a chip.
+pub fn global_hints_styled(
+    width: usize,
+    context: HintContext,
+    theme: UiTheme,
+) -> (String, Vec<(usize, usize, RatatuiStyle)>) {
+    let usable = width.saturating_sub(1);
+    let mut text = String::new();
+    let mut spans: Vec<(usize, usize, RatatuiStyle)> = Vec::new();
+    let key_style = theme.style(Tone::Accent);
+    let verb_style = theme.style(Tone::Muted);
+    for (key, verb) in hint_chips(context) {
+        let chip = format!("{key} {verb}");
+        let chip_len = chip.len();
+        let next = if text.is_empty() {
+            chip
+        } else {
+            format!("{text}  {chip}")
+        };
+        if visible_len(&next) > usable {
+            break;
+        }
+        let chip_start = next.len() - chip_len;
+        if key_style != RatatuiStyle::default() {
+            spans.push((chip_start, chip_start + key.len(), key_style));
+        }
+        if verb_style != RatatuiStyle::default() {
+            spans.push((
+                chip_start + key.len() + 1,
+                chip_start + chip_len,
+                verb_style,
+            ));
+        }
+        text = next;
+    }
+    (text, spans)
+}
+
+/// Compact global hints for the header, width-tiered and context-sensitive.
+/// The frame paints the styled variant; this text-only form serves tests.
+#[cfg(test)]
+pub fn global_hints(width: usize, context: HintContext) -> String {
+    global_hints_styled(width, context, UiTheme::default()).0
 }
 
 // ---------------------------------------------------------------------------
@@ -1755,9 +2312,10 @@ impl ApprovalsPanel {
     }
 }
 
-/// Human-readable expiry age label from the wire `expiresAt` (unix epoch
-/// seconds or milliseconds, the workbench carries ms). Returns None when
-/// the wire carries nothing derivable: the row honestly shows no age.
+/// Human-readable remaining time from the wire `expiresAt` (unix epoch
+/// seconds or milliseconds, the workbench carries ms). The label says
+/// "expires", never a misleading "age"; None means the wire carried nothing
+/// derivable and the row shows a dash instead of an invented time.
 pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> {
     let raw = expires_at?;
     // Heuristic: epoch milliseconds are 13 digits; seconds are 10.
@@ -1772,38 +2330,60 @@ pub fn expiry_label(expires_at: Option<u64>, now_millis: u64) -> Option<String> 
     }
     let seconds = remaining / 1000;
     if seconds >= 3600 {
-        Some(format!("exp {}h{}m", seconds / 3600, (seconds % 3600) / 60))
+        Some(format!(
+            "expires {}h{}m",
+            seconds / 3600,
+            (seconds % 3600) / 60
+        ))
     } else if seconds >= 60 {
-        Some(format!("exp {}m{}s", seconds / 60, seconds % 60))
+        Some(format!("expires {}m{}s", seconds / 60, seconds % 60))
     } else {
-        Some(format!("exp {seconds}s"))
+        Some(format!("expires {seconds}s"))
     }
 }
 
-/// The approval risk badge, mirroring TS approvalRiskBadge exactly
+/// Pick an icon that degrades with the symbol preset.
+pub fn icon(symbols: &Symbols, unicode: &'static str, ascii: &'static str) -> &'static str {
+    if symbols.ascii {
+        ascii
+    } else {
+        unicode
+    }
+}
+
+/// The approval risk badge, mirroring the TS approvalRiskBadge grammar
 /// (workspace.ts:1378): r0 reads as local, r1-r3 read as external, and an
 /// absent or unrecognized class is never presented as low risk. The wire
-/// carries no `unclassified` flag of its own - the summary omits
-/// reversibilityClass exactly when the call was never classified or the
-/// class was not a string, so absence IS the unclassified case on the
-/// wire. The badge is words in both presets, so the ascii preset degrades
-/// to the same words, never a silent drop.
+/// carries no `unclassified` flag of its own: absence IS the unclassified
+/// case. The badge names the class so the tone and the word agree.
 pub fn approval_risk_badge(reversibility_class: Option<&str>) -> &'static str {
-    match reversibility_class {
-        Some(class) if class.trim().eq_ignore_ascii_case("r0") => "[0] local",
-        Some(class)
-            if ["r1", "r2", "r3"]
-                .iter()
-                .any(|known| class.trim().eq_ignore_ascii_case(known)) =>
-        {
-            "[!] external"
-        }
+    match reversibility_class.map(str::trim) {
+        Some(class) if class.eq_ignore_ascii_case("r0") => "[R0] local",
+        Some(class) if class.eq_ignore_ascii_case("r1") => "[R1] external",
+        Some(class) if class.eq_ignore_ascii_case("r2") => "[R2] external",
+        Some(class) if class.eq_ignore_ascii_case("r3") => "[R3] external",
         _ => "[?] unclassified",
     }
 }
 
+/// The palette tone that carries a risk class: r0 success, r1 info, r2
+/// warning, r3 error, unclassified muted. Colour never carries the meaning
+/// alone, the badge word stays visible in every preset.
+pub fn approval_risk_tone(reversibility_class: Option<&str>) -> Tone {
+    match reversibility_class.map(str::trim) {
+        Some(class) if class.eq_ignore_ascii_case("r0") => Tone::R0,
+        Some(class) if class.eq_ignore_ascii_case("r1") => Tone::R1,
+        Some(class) if class.eq_ignore_ascii_case("r2") => Tone::R2,
+        Some(class) if class.eq_ignore_ascii_case("r3") => Tone::R3,
+        _ => Tone::Muted,
+    }
+}
 
-/// One approvals panel row: glyph, risk badge, tool, short session id, age.
+
+/// One approvals panel row: glyph, risk badge, tool, short session id,
+/// honest expiry. Composed by the overlay with tones; this text form is
+/// kept for the row-shape tests.
+#[cfg(test)]
 pub fn approval_row(
     approval: &crate::protocol::WireApproval,
     symbols: &Symbols,
@@ -1828,87 +2408,111 @@ pub fn approval_row(
             }
         })
         .unwrap_or_else(|| "-".to_string());
-    let age = expiry_label(approval.expires_at, now_millis).unwrap_or_else(|| "-".to_string());
+    let expires = expiry_label(approval.expires_at, now_millis).unwrap_or_else(|| "-".to_string());
     let badge = approval_risk_badge(approval.reversibility_class.as_deref());
-    format!("{glyph} {badge} {} {session} {age}", approval.tool)
+    format!("{glyph} {badge} {} {session} {expires}", approval.tool)
 }
 
-/// Overlay the approvals panel. `rows` are pre-composed `approval_row`
-/// strings; the reason line renders inside the panel bottom when open.
+/// Overlay the approvals panel. Rows are composed here so the risk badge
+/// can carry its palette tone; the typed reason wraps over as many rows as
+/// it needs instead of being silently clipped to one line.
 pub fn overlay_approvals_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
     panel: &ApprovalsPanel,
-    approval_rows: &[String],
+    approvals: &[&crate::protocol::WireApproval],
+    now_millis: u64,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
     }
     let inner_width = 56usize.min(columns.saturating_sub(6));
-    let max_visible = rows_count.saturating_sub(9).min(approval_rows.len().max(1));
+    let max_visible = rows_count.saturating_sub(9).min(approvals.len().max(1));
     let half = max_visible / 2;
     let mut start = panel.selected.saturating_sub(half);
-    if start + max_visible > approval_rows.len() {
-        start = approval_rows.len().saturating_sub(max_visible);
+    if start + max_visible > approvals.len() {
+        start = approvals.len().saturating_sub(max_visible);
     }
-    let visible: Vec<&String> = if approval_rows.is_empty() {
-        Vec::new()
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let mut content: Vec<FrameRow> = Vec::new();
+    if approvals.is_empty() {
+        content.push(chrome.plain(" no pending approvals", Tone::Muted));
     } else {
-        approval_rows[start..(start + max_visible).min(approval_rows.len())]
+        for (index, approval) in approvals
             .iter()
-            .collect()
-    };
-
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let reason_rows = if panel.reason.is_some() { 1 } else { 0 };
-    let total_rows = visible.len().max(1) + 2 + reason_rows;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    if approval_rows.is_empty() {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(" no pending approvals", inner_width, symbols)
-        ));
-    } else {
-        for (index, row) in visible.iter().enumerate() {
-            let absolute = start + index;
-            let marker = if absolute == panel.selected {
+            .enumerate()
+            .skip(start)
+            .take(max_visible)
+        {
+            let selected = index == panel.selected;
+            let marker = if selected {
                 symbols.select_marker
             } else {
                 ' '
             };
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!("{} {}", marker, row), inner_width, symbols)
-            ));
+            let glyph = match approval.status.as_str() {
+                "pending" => symbols.pending,
+                _ => symbols.session_other,
+            };
+            let badge = approval_risk_badge(approval.reversibility_class.as_deref());
+            let tone = approval_risk_tone(approval.reversibility_class.as_deref());
+            let session = approval
+                .session_id
+                .as_deref()
+                .map(short_session_id)
+                .unwrap_or_else(|| "-".to_string());
+            let expires =
+                expiry_label(approval.expires_at, now_millis).unwrap_or_else(|| "-".to_string());
+            let marker_style = if selected {
+                theme.styled(Tone::Accent, Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            content.push(chrome.row_styled(&[
+                (" ", Style::default()),
+                (&format!("{marker} {glyph} "), marker_style),
+                (badge, theme.styled(tone, Modifier::BOLD)),
+                (format!(" {}", approval.tool).as_str(), theme.style(Tone::Fg)),
+                (format!(" {session} ").as_str(), theme.style(Tone::Muted)),
+                (&expires, theme.style(Tone::Muted)),
+            ]));
         }
     }
     if let Some(reason) = panel.reason.as_ref() {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(
-                &format!(" reason> {}", reason.display(symbols)),
-                inner_width,
-                symbols
-            )
-        ));
+        let text = reason.display(symbols);
+        let width = inner_width.saturating_sub(2).max(1);
+        let pieces = wrap_cells(&format!("reason> {text}"), width, symbols);
+        for (index, piece) in pieces.iter().enumerate() {
+            let prefix = if index == 0 { " " } else { "         " };
+            content.push(chrome.plain(
+                &format!("{prefix}{piece}"),
+                if index == 0 { Tone::Info } else { Tone::Muted },
+            ));
+        }
     }
-    panel_lines.push(border);
-
-    splice_panel(
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{25c6}", "!"),
+        "approvals",
+        content,
     );
+}
+
+/// Short session id: slice at the start of the 12th character, never inside
+/// a multi-byte character.
+fn short_session_id(id: &str) -> String {
+    if id.chars().count() > 12 {
+        let cut = id.char_indices().nth(11).map_or(id.len(), |(index, _)| index);
+        format!("{}\u{2026}", &id[..cut])
+    } else {
+        id.to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1959,49 +2563,434 @@ pub fn overlay_help_panel(
     help_lines: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
     }
     let inner_width = 60usize.min(columns.saturating_sub(6));
     let visible_rows = rows_count.saturating_sub(8).max(1);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = visible_rows + 2;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
     let max_scroll = help_lines.len().saturating_sub(visible_rows);
     let start = scroll.min(max_scroll);
     let end = (start + visible_rows).min(help_lines.len());
-    let mut window: Vec<String> = help_lines[start..end].to_vec();
-    window.resize(visible_rows, String::new());
-    for line in window {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(&format!(" {}", line), inner_width, symbols)
-        ));
+    let mut content: Vec<FrameRow> = Vec::with_capacity(visible_rows);
+    for line in help_lines[start..end].iter() {
+        // Context headings are upper case by construction: paint them as
+        // accent labels, every other row stays readable body text.
+        let tone = if !line.is_empty()
+            && line
+                .chars()
+                .all(|ch| !ch.is_ascii_lowercase())
+            && line.chars().any(|ch| ch.is_ascii_uppercase())
+        {
+            Tone::Accent
+        } else if line.is_empty() {
+            Tone::Muted
+        } else {
+            Tone::Fg
+        };
+        content.push(chrome.plain(&format!(" {line}"), tone));
     }
-    panel_lines.push(border);
-
-    splice_panel(
+    content.resize(visible_rows, chrome.blank());
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        "?",
+        "help",
+        content,
     );
 }
 
-/// Shared splice: replace the centered region of exact-width frame rows with
-/// the panel lines, preserving surrounding content cell-exactly.
-fn splice_panel(
+// ---------------------------------------------------------------------------
+// Styled panel chrome
+// ---------------------------------------------------------------------------
+//
+// Every overlay is framed by the same rounded box: `╭─ title ─╮` at the top,
+// `├────┬────┤` dividers between panes and `╰────────╯` at the bottom. The
+// ascii symbol preset degrades the whole glyph set to `+`, `-` and `|`, never
+// a half-rounded box. Borders carry the Border tone, titles the Accent tone,
+// body spans keep their own semantic tones. No background is ever painted.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorderGlyphs {
+    pub top_left: char,
+    pub top_right: char,
+    pub bottom_left: char,
+    pub bottom_right: char,
+    pub horizontal: char,
+    pub vertical: char,
+    pub left_tee: char,
+    pub right_tee: char,
+    pub top_tee: char,
+    pub bottom_tee: char,
+    pub cross: char,
+}
+
+pub fn border_glyphs(symbols: &Symbols) -> BorderGlyphs {
+    if symbols.ascii {
+        BorderGlyphs {
+            top_left: '+',
+            top_right: '+',
+            bottom_left: '+',
+            bottom_right: '+',
+            horizontal: '-',
+            vertical: '|',
+            left_tee: '+',
+            right_tee: '+',
+            top_tee: '+',
+            bottom_tee: '+',
+            cross: '+',
+        }
+    } else {
+        BorderGlyphs {
+            top_left: '\u{256d}',
+            top_right: '\u{256e}',
+            bottom_left: '\u{2570}',
+            bottom_right: '\u{256f}',
+            horizontal: '\u{2500}',
+            vertical: '\u{2502}',
+            left_tee: '\u{251c}',
+            right_tee: '\u{2524}',
+            top_tee: '\u{252c}',
+            bottom_tee: '\u{2534}',
+            cross: '\u{253c}',
+        }
+    }
+}
+
+/// Build one frame row from styled segments. Spans are byte ranges into the
+/// assembled text, in ascending order, so `draw_lines` can slice safely.
+pub fn styled_segments(segments: &[(&str, Style)]) -> FrameRow {
+    let mut row = FrameRow::plain(String::new());
+    for (text, style) in segments {
+        let start = row.text.len();
+        row.text.push_str(text);
+        let end = row.text.len();
+        if *style != Style::default() && end > start {
+            row.spans.push((start, end, *style));
+        }
+    }
+    row
+}
+
+/// Panel chrome for one inner width. Rows produced here are exactly
+/// `inner_width + 2` cells wide, vertical rules included.
+pub struct PanelChrome<'a> {
+    pub inner_width: usize,
+    pub symbols: &'a Symbols,
+    pub theme: UiTheme,
+}
+
+impl<'a> PanelChrome<'a> {
+    pub fn new(inner_width: usize, symbols: &'a Symbols, theme: UiTheme) -> Self {
+        Self {
+            inner_width,
+            symbols,
+            theme,
+        }
+    }
+
+    pub fn glyphs(&self) -> BorderGlyphs {
+        border_glyphs(self.symbols)
+    }
+
+    fn border_style(&self) -> Style {
+        self.theme.style(Tone::Border)
+    }
+
+    /// Top border with an icon and title: `╭─ icon title ─────╮`.
+    pub fn top(&self, icon: &str, title: &str) -> FrameRow {
+        let g = self.glyphs();
+        let rule = g.horizontal.to_string();
+        let label = if title.is_empty() {
+            String::new()
+        } else if icon.is_empty() {
+            format!(" {title} ")
+        } else {
+            format!(" {icon} {title} ")
+        };
+        let mut row = FrameRow::plain(String::new());
+        row.text.push(g.top_left);
+        row.text.push(g.horizontal);
+        let label_start = row.text.len();
+        let room = self.inner_width.saturating_sub(1);
+        let fitted = fit(&label, room, self.symbols);
+        row.text.push_str(&fitted);
+        let label_end = row.text.len();
+        let fill = room.saturating_sub(visible_len(&fitted));
+        row.text.push_str(&rule.repeat(fill));
+        row.text.push(g.top_right);
+        let border = self.border_style();
+        if border != Style::default() {
+            row.spans.push((0, label_start, border));
+            if !fitted.trim().is_empty() {
+                row.spans.push((
+                    label_start,
+                    label_end,
+                    self.theme.styled(Tone::Accent, Modifier::BOLD),
+                ));
+            }
+            row.spans.push((label_end, row.text.len(), border));
+        }
+        row
+    }
+
+    /// Bottom border: `╰────╯`.
+    pub fn bottom(&self) -> FrameRow {
+        let g = self.glyphs();
+        let mut row = FrameRow::plain(format!(
+            "{}{}{}",
+            g.bottom_left,
+            g.horizontal.to_string().repeat(self.inner_width),
+            g.bottom_right
+        ));
+        let style = self.border_style();
+        if style != Style::default() {
+            row.spans.push((0, row.text.len(), style));
+        }
+        row
+    }
+
+    /// Full-width divider: `├────┤`.
+    pub fn divider(&self) -> FrameRow {
+        let g = self.glyphs();
+        let mut row = FrameRow::plain(format!(
+            "{}{}{}",
+            g.left_tee,
+            g.horizontal.to_string().repeat(self.inner_width),
+            g.right_tee
+        ));
+        let style = self.border_style();
+        if style != Style::default() {
+            row.spans.push((0, row.text.len(), style));
+        }
+        row
+    }
+
+    /// Divider with a vertical junction at `left_width`: `├──┬──┤` or
+    /// `├──┴──┤` for the pane foot.
+    pub fn split_divider(&self, left_width: usize, top: bool) -> FrameRow {
+        let g = self.glyphs();
+        let left_width = left_width.min(self.inner_width.saturating_sub(1));
+        let right_width = self.inner_width.saturating_sub(left_width + 1);
+        let mut row = FrameRow::plain(format!(
+            "{}{}{}{}{}",
+            g.left_tee,
+            g.horizontal.to_string().repeat(left_width),
+            if top { g.top_tee } else { g.bottom_tee },
+            g.horizontal.to_string().repeat(right_width),
+            g.right_tee
+        ));
+        let style = self.border_style();
+        if style != Style::default() {
+            row.spans.push((0, row.text.len(), style));
+        }
+        row
+    }
+
+    /// Wrap already-styled inner content in vertical rules and fit it to the
+    /// inner width. Content shorter than the width pads with spaces.
+    pub fn wrap_inner(&self, inner: FrameRow) -> FrameRow {
+        let g = self.glyphs();
+        let fitted = pad_rich(&inner, self.inner_width, self.symbols);
+        let mut row = FrameRow::plain(String::new());
+        row.text.push(g.vertical);
+        let base = row.text.len();
+        row.text.push_str(&fitted.text);
+        for (start, end, style) in fitted.spans {
+            row.spans.push((start + base, end + base, style));
+        }
+        let tail_start = row.text.len();
+        row.text.push(g.vertical);
+        let border = self.border_style();
+        if border != Style::default() {
+            row.spans
+                .insert(0, (0, g.vertical.len_utf8(), border));
+            row.spans.push((
+                tail_start,
+                tail_start + g.vertical.len_utf8(),
+                border,
+            ));
+        }
+        row
+    }
+
+    /// One body row from pre-resolved styles.
+    pub fn row_styled(&self, segments: &[(&str, Style)]) -> FrameRow {
+        self.wrap_inner(styled_segments(segments))
+    }
+
+    /// One body row of plain text in one tone.
+    pub fn plain(&self, text: &str, tone: Tone) -> FrameRow {
+        self.row_styled(&[(text, self.theme.style(tone))])
+    }
+
+    /// An empty body row.
+    pub fn blank(&self) -> FrameRow {
+        self.row_styled(&[("", Style::default())])
+    }
+
+    /// Two panes joined by a vertical rule. Each pane is fitted to its own
+    /// width so both sides stay cell-aligned across rows.
+    pub fn two_pane_row(
+        &self,
+        left: &[(&str, Style)],
+        left_width: usize,
+        right: &[(&str, Style)],
+    ) -> FrameRow {
+        self.two_pane_frames(
+            &styled_segments(left),
+            left_width,
+            &styled_segments(right),
+        )
+    }
+
+    /// Two already-styled panes joined by a vertical rule. The left pane is
+    /// fitted to `left_width`, the right to the remaining inner width.
+    pub fn two_pane_frames(
+        &self,
+        left: &FrameRow,
+        left_width: usize,
+        right: &FrameRow,
+    ) -> FrameRow {
+        let g = self.glyphs();
+        let left_width = left_width.min(self.inner_width.saturating_sub(1));
+        let right_width = self.inner_width.saturating_sub(left_width + 1);
+        let left = pad_rich(left, left_width, self.symbols);
+        let right = pad_rich(right, right_width, self.symbols);
+        let mut row = FrameRow::plain(String::new());
+        row.text.push(g.vertical);
+        let left_base = row.text.len();
+        row.text.push_str(&left.text);
+        for (start, end, style) in left.spans {
+            row.spans.push((start + left_base, end + left_base, style));
+        }
+        let middle = row.text.len();
+        row.text.push(g.vertical);
+        let right_base = row.text.len();
+        row.text.push_str(&right.text);
+        for (start, end, style) in right.spans {
+            row.spans.push((start + right_base, end + right_base, style));
+        }
+        let tail = row.text.len();
+        row.text.push(g.vertical);
+        let border = self.border_style();
+        if border != Style::default() {
+            row.spans
+                .insert(0, (0, g.vertical.len_utf8(), border));
+            row.spans
+                .push((middle, middle + g.vertical.len_utf8(), border));
+            row.spans
+                .push((tail, tail + g.vertical.len_utf8(), border));
+        }
+        row
+    }
+}
+
+/// Center a framed panel on the frame. `content` rows come from
+/// `PanelChrome` and are already `inner_width + 2` cells wide.
+pub fn render_panel(
     frame: &mut [FrameRow],
     columns: usize,
-    panel_lines: Vec<String>,
+    rows_count: usize,
+    chrome: &PanelChrome,
+    icon: &str,
+    title: &str,
+    content: Vec<FrameRow>,
+) {
+    let panel_width = chrome.inner_width + 2;
+    if panel_width > columns {
+        return;
+    }
+    let left_pad = (columns - panel_width) / 2;
+    // Never let content push the bottom border off the frame: keep the
+    // chrome and truncate honestly with a visible continuation row.
+    let max_content = rows_count.saturating_sub(2).max(1);
+    let mut content = content;
+    if content.len() > max_content {
+        content.truncate(max_content.saturating_sub(1));
+        content.push(chrome.plain(" ... more rows", Tone::Muted));
+    }
+    let mut lines: Vec<FrameRow> = Vec::with_capacity(content.len() + 2);
+    lines.push(chrome.top(icon, title));
+    lines.extend(content);
+    lines.push(chrome.bottom());
+    let total = lines.len();
+    let top = rows_count.saturating_sub(total) / 2;
+    splice_panel_styled(
+        frame,
+        columns,
+        lines,
+        panel_width,
+        left_pad,
+        top,
+        chrome.symbols,
+    );
+}
+
+/// A framed panel over pre-composed text rows. Headings (upper case) paint
+/// Accent, warning sentences Warning, footers Muted, body text Fg. Long rows
+/// wrap inside the panel instead of being clipped. This is the shared chrome
+/// for the confirmation and result surfaces, so their borders and tones
+/// cannot drift apart.
+pub fn render_wrapped_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    inner_width: usize,
+    icon: &str,
+    title: &str,
+    lines: &[String],
+    symbols: &Symbols,
+    theme: UiTheme,
+) {
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let content_width = inner_width.saturating_sub(1).max(1);
+    let mut content: Vec<FrameRow> = Vec::new();
+    for row in lines {
+        if row.is_empty() {
+            content.push(chrome.blank());
+            continue;
+        }
+        let heading = row
+            .chars()
+            .any(|ch| ch.is_ascii_uppercase())
+            && row.chars().all(|ch| !ch.is_ascii_lowercase());
+        let footer = row.starts_with("y ")
+            || row.contains("Esc cancel")
+            || row.contains("Esc close")
+            || row.contains("any other key cancels");
+        let tone = if heading {
+            Tone::Accent
+        } else if footer {
+            Tone::Muted
+        } else if row.starts_with("WARNING")
+            || row.contains("cannot apply")
+            || row.contains("cannot be")
+            || row.contains("unavailable")
+        {
+            Tone::Warning
+        } else {
+            Tone::Fg
+        };
+        for piece in wrap_words(row, content_width, symbols) {
+            content.push(chrome.plain(&format!(" {piece}"), tone));
+        }
+    }
+    render_panel(frame, columns, rows_count, &chrome, icon, title, content);
+}
+
+/// Styled splice: replace the centered region of exact-width frame rows with
+/// the panel rows, preserving surrounding content cell-exactly and shifting
+/// panel spans by the left pad byte offset. Spans from the covered region
+/// are dropped honestly, exactly like the plain splice.
+pub fn splice_panel_styled(
+    frame: &mut [FrameRow],
+    columns: usize,
+    panel_lines: Vec<FrameRow>,
     panel_width: usize,
     left_pad: usize,
     top: usize,
@@ -2021,22 +3010,155 @@ fn splice_panel(
         } else {
             String::new()
         };
-        let left_padded = format!(
-            "{}{}",
-            left,
-            " ".repeat(left_pad.saturating_sub(visible_len(&left)))
+        let left_padded = pad(&left, left_pad, symbols);
+        let base = left_padded.len();
+        let panel = pad_rich(panel_line, panel_width, symbols);
+        let mut row = FrameRow::plain(String::new());
+        row.text.push_str(&left_padded);
+        row.text.push_str(&panel.text);
+        for (start, end, style) in panel.spans {
+            row.spans.push((start + base, end + base, style));
+        }
+        row.text.push_str(&right);
+        frame[frame_row] = pad_rich(&row, columns, symbols);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slash command suggestion menu
+// ---------------------------------------------------------------------------
+
+/// Most menu rows shown at once, mirroring the TS suggestion budget cap.
+pub const SLASH_MENU_ROWS: usize = 5;
+
+/// Rows the slash menu may paint for this frame. Zero means the menu is not
+/// visible, and the input state machine must not consume menu keys then.
+/// The menu overlays the transcript, so it always leaves at least one body
+/// row visible: on a 12-row terminal the body is 4 rows and the menu gets 3.
+/// A notice band already shrank the body, so it is accounted for here, and
+/// the empty body (the honest placeholder row) is preserved the same way.
+pub fn slash_menu_budget(columns: usize, rows: usize, notice_present: bool) -> usize {
+    if columns < 24 || rows < 12 {
+        return 0;
+    }
+    let body = body_budget_with_notice(rows, notice_present);
+    SLASH_MENU_ROWS.min(body.saturating_sub(1))
+}
+
+/// Whether the slash menu is visible and may consume keys. Paint and input
+/// call this one predicate, so an invisible menu can never hijack a key.
+/// Document editing and the transcript search input own their keys and are
+/// excluded explicitly; dismissal and an empty candidate list hide it too.
+pub fn slash_menu_visible(
+    columns: usize,
+    rows: usize,
+    notice_present: bool,
+    editing: bool,
+    search: bool,
+    dismissed: bool,
+    candidates_empty: bool,
+) -> bool {
+    !editing
+        && !search
+        && !dismissed
+        && !candidates_empty
+        && slash_menu_budget(columns, rows, notice_present) > 0
+}
+
+/// The visible slice of candidates: keeps the selection inside the window
+/// with up to three rows of lookback above it, exactly like the TS
+/// `menuStart` arithmetic.
+pub fn slash_menu_window(total: usize, selection: usize, budget: usize) -> (usize, usize) {
+    if total == 0 || budget == 0 {
+        return (0, 0);
+    }
+    let selection = selection.min(total - 1);
+    let start = selection
+        .saturating_sub(3)
+        .min(total.saturating_sub(budget))
+        .max((selection + 1).saturating_sub(budget));
+    (start, (start + budget).min(total))
+}
+
+/// Paint the slash completion menu over the bottom transcript rows, directly
+/// above the separator. Overlaying rather than reserving rows keeps the
+/// viewport math and frame geometry untouched: the transcript under the menu
+/// is temporarily obscured, exactly like an overlay, never resized. The
+/// separator is located from frame geometry (header 2 + activity 3 + body),
+/// never by scanning row text: a transcript row that happens to be all rule
+/// characters cannot be mistaken for it, and the ascii symbol preset does
+/// not change the separator glyph anyway.
+pub fn overlay_slash_menu(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    notice_present: bool,
+    candidates: &[(&str, &str)],
+    selection: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
+) {
+    let budget = slash_menu_budget(columns, rows_count, notice_present);
+    if candidates.is_empty() || budget == 0 {
+        return;
+    }
+    let separator = BODY_TOP + body_budget_with_notice(rows_count, notice_present);
+    if separator >= frame.len() {
+        return;
+    }
+    let selection = selection.min(candidates.len() - 1);
+    let (start, end) = slash_menu_window(candidates.len(), selection, budget);
+    let first = separator - (end - start);
+    let marker_style = theme.styled(Tone::Accent, Modifier::BOLD);
+    let description_style = theme.style(Tone::Muted);
+    for (offset, (command, description)) in candidates[start..end].iter().enumerate() {
+        let selected = start + offset == selection;
+        let marker = if selected {
+            symbols.select_marker
+        } else {
+            ' '
+        };
+        let category = crate::slash::command_group(command);
+        let icon = crate::slash::command_icon(command);
+        let command_style = theme.style(slash_command_tone(category));
+        let mut row = FrameRow::plain(pad(
+            &format!("{marker} {icon} {command}  {description}"),
+            columns,
+            symbols,
+        ));
+        paint_range(&mut row, 0, marker.len_utf8(), marker_style);
+        let icon_start = marker.len_utf8() + 1;
+        paint_range(&mut row, icon_start, icon_start + icon.len(), theme.style(Tone::Info));
+        let command_start = icon_start + icon.len() + 1;
+        paint_range(
+            &mut row,
+            command_start,
+            command_start + command.len(),
+            command_style,
         );
-        let composed = format!(
-            "{}{}{}",
-            left_padded,
-            pad(panel_line, panel_width, symbols),
-            right
+        let description_start = command_start + command.len() + 2;
+        let row_len = row.text.len();
+        paint_range(
+            &mut row,
+            description_start,
+            row_len,
+            description_style,
         );
-        // Style spans are byte-range keyed against the ORIGINAL text; the
-        // spliced row is a different string, so spans would point at wrong
-        // bytes. They are honestly dropped for panel-covered rows only:
-        // geometry is unchanged, and uncovered rows keep their styling.
-        frame[frame_row] = FrameRow::plain(pad(&composed, columns, symbols));
+        frame[first + offset] = row;
+    }
+}
+
+/// Semantic tone per command category: the icon and the word both carry
+/// the meaning, color only reinforces it.
+fn slash_command_tone(group: &str) -> Tone {
+    match group {
+        "starting" => Tone::Success,
+        "reading" => Tone::Info,
+        "writing" => Tone::Warning,
+        "running" => Tone::Accent,
+        "watching" => Tone::Info,
+        "sharing" => Tone::User,
+        _ => Tone::Muted,
     }
 }
 
@@ -2107,6 +3229,7 @@ pub fn overlay_palette_panel(
     filtered: &[&crate::protocol::WirePaletteCommand],
     wire_empty: bool,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
@@ -2118,28 +3241,19 @@ pub fn overlay_palette_panel(
     if start + max_visible > filtered.len() {
         start = filtered.len().saturating_sub(max_visible);
     }
-
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = max_visible + 3; // border + filter + rows + border
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    panel_lines.push(format!(
-        "|{}|",
-        pad(&format!(" /{}", panel.filter), inner_width, symbols)
-    ));
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let mut content: Vec<FrameRow> = Vec::new();
+    content.push(chrome.row_styled(&[
+        (" ", Style::default()),
+        (icon(symbols, "\u{2315} ", "/ "), theme.style(Tone::Accent)),
+        ("/", theme.style(Tone::Muted)),
+        (&panel.filter, theme.style(Tone::Fg)),
+        (symbols.cursor.to_string().as_str(), theme.style(Tone::Accent)),
+    ]));
     if wire_empty {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(" no palette commands on the wire", inner_width, symbols)
-        ));
+        content.push(chrome.plain(" no palette commands on the wire", Tone::Muted));
     } else if filtered.is_empty() {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(" no commands match the filter", inner_width, symbols)
-        ));
+        content.push(chrome.plain(" no commands match the filter", Tone::Muted));
     } else {
         for (index, command) in filtered
             .iter()
@@ -2148,27 +3262,37 @@ pub fn overlay_palette_panel(
             .skip(start)
         {
             let command = *command;
-            let marker = if index == panel.selected {
+            let selected = index == panel.selected;
+            let marker = if selected {
                 symbols.select_marker
             } else {
                 ' '
             };
-            let label = format!("/{}, {}", command.command, command.description);
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!("{} {}", marker, label), inner_width, symbols)
-            ));
+            let marker_style = if selected {
+                theme.styled(Tone::Accent, Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            content.push(chrome.row_styled(&[
+                (" ", Style::default()),
+                (&format!("{marker} "), marker_style),
+                (
+                    &format!("/{}", command.command),
+                    theme.styled(Tone::Accent, Modifier::BOLD),
+                ),
+                (", ", theme.style(Tone::Muted)),
+                (&command.description, theme.style(Tone::Fg)),
+            ]));
         }
     }
-    panel_lines.push(border);
-    splice_panel(
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{2318}", ">"),
+        "commands",
+        content,
     );
 }
 
@@ -2190,6 +3314,7 @@ pub fn overlay_detail_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
@@ -2200,33 +3325,32 @@ pub fn overlay_detail_panel(
     // blank: at the very end the last budget rows stay visible.
     let max_start = content.len().saturating_sub(budget);
     let start = scroll.min(max_start);
-    let visible: Vec<&String> = content.iter().skip(start).take(budget).collect();
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = visible.len().max(1) + 2;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    panel_lines.push(format!(
-        "|{}|",
-        pad(&format!(" {}", title), inner_width, symbols)
-    ));
-    for line in &visible {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(&format!(" {}", line), inner_width, symbols)
-        ));
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let mut rows: Vec<FrameRow> = content
+        .iter()
+        .skip(start)
+        .take(budget)
+        .map(|line| chrome.plain(&format!(" {line}"), Tone::Fg))
+        .collect();
+    if rows.is_empty() {
+        rows.push(chrome.plain(" no content on the wire", Tone::Muted));
     }
-    panel_lines.push(border);
-    splice_panel(
+    let position = if content.len() > budget {
+        format!(" {}/{}", (start + budget).min(content.len()), content.len())
+    } else {
+        String::new()
+    };
+    if !position.is_empty() {
+        rows.push(chrome.plain(&position, Tone::Muted));
+    }
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{25b8}", ">"),
+        title,
+        rows,
     );
 }
 
@@ -2304,45 +3428,39 @@ pub fn overlay_project_panel(
     rows_count: usize,
     offer: &WireProjectOffer,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
     let content_width = inner_width.saturating_sub(1).max(1);
-    let mut panel_lines: Vec<String> = Vec::new();
-    let border = format!("+{}+", "-".repeat(inner_width));
-    panel_lines.push(border.clone());
-    panel_lines.push(format!(
-        "|{}|",
-        pad(
-            " ALLOW THIS PROJECT TO REACH THE SELECTED MODEL?",
-            inner_width,
-            symbols
-        )
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let mut content: Vec<FrameRow> = Vec::new();
+    content.push(chrome.plain(
+        " ALLOW THIS PROJECT TO REACH THE SELECTED MODEL?",
+        Tone::Warning,
     ));
     for row in project_offer_lines(offer) {
-        for piece in wrap_cells(&row, content_width, symbols) {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!(" {}", piece), inner_width, symbols)
-            ));
+        let tone = if row.starts_with("WARNING:") {
+            Tone::Warning
+        } else if row.starts_with("y confirm") {
+            Tone::Muted
+        } else {
+            Tone::Fg
+        };
+        for piece in wrap_words(&row, content_width, symbols) {
+            content.push(chrome.plain(&format!(" {piece}"), tone));
         }
     }
-    panel_lines.push(border);
-
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{25c8}", "P"),
+        "project access",
+        content,
     );
 }
 
@@ -2387,38 +3505,42 @@ pub fn overlay_settings_edit(
     numeric: bool,
     buffer: &Composer,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    // arity note: the overlay genuinely needs every one of these - chrome
-    // geometry, the row copy, edit behavior and render symbols; collapsing
-    // them into a struct would only rename the tuple.
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 56usize.min(columns.saturating_sub(6));
     let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in settings_edit_lines(label, key, numeric, buffer, symbols) {
-        for piece in wrap_cells(&row, content_width, symbols) {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!(" {}", piece), inner_width, symbols)
-            ));
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let mut content: Vec<FrameRow> = Vec::new();
+    for (index, row) in settings_edit_lines(label, key, numeric, buffer, symbols)
+        .iter()
+        .enumerate()
+    {
+        let tone = match index {
+            0 => Tone::Accent,
+            1 => Tone::Muted,
+            4 => Tone::Info,
+            6 => Tone::Muted,
+            _ => Tone::Fg,
+        };
+        if row.is_empty() {
+            content.push(chrome.blank());
+            continue;
+        }
+        for piece in wrap_words(row, content_width, symbols) {
+            content.push(chrome.plain(&format!(" {piece}"), tone));
         }
     }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{2699}", "*"),
+        "edit setting",
+        content,
     );
 }
 
@@ -2479,39 +3601,22 @@ pub fn overlay_share_panel(
     rows_count: usize,
     lines: &[String],
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in lines {
-        if row.is_empty() {
-            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
-        } else {
-            for piece in wrap_cells(row, content_width, symbols) {
-                panel_lines.push(format!(
-                    "|{}|",
-                    pad(&format!(" {}", piece), inner_width, symbols)
-                ));
-            }
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{21ea}", "S"),
+        "export preview",
+        lines,
         symbols,
+        theme,
     );
 }
 
@@ -2536,39 +3641,22 @@ pub fn overlay_compact_panel(
     rows_count: usize,
     label: &str,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in compact_confirm_lines(label) {
-        if row.is_empty() {
-            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
-        } else {
-            for piece in wrap_cells(&row, content_width, symbols) {
-                panel_lines.push(format!(
-                    "|{}|",
-                    pad(&format!(" {}", piece), inner_width, symbols)
-                ));
-            }
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{25a4}", "C"),
+        "compact context",
+        &compact_confirm_lines(label),
         symbols,
+        theme,
     );
 }
 
@@ -2594,39 +3682,22 @@ pub fn overlay_retry_panel(
     columns: usize,
     rows_count: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in retry_confirm_lines() {
-        if row.is_empty() {
-            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
-        } else {
-            for piece in wrap_cells(&row, content_width, symbols) {
-                panel_lines.push(format!(
-                    "|{}|",
-                    pad(&format!(" {}", piece), inner_width, symbols)
-                ));
-            }
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{21bb}", "R"),
+        "retry",
+        &retry_confirm_lines(),
         symbols,
+        theme,
     );
 }
 
@@ -2676,39 +3747,22 @@ pub fn overlay_compact_result(
     rows_count: usize,
     result: &crate::protocol::WireCompactResult,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in compact_result_lines(result) {
-        if row.is_empty() {
-            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
-        } else {
-            for piece in wrap_cells(&row, content_width, symbols) {
-                panel_lines.push(format!(
-                    "|{}|",
-                    pad(&format!(" {}", piece), inner_width, symbols)
-                ));
-            }
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{2713}", "*"),
+        "compaction result",
+        &compact_result_lines(result),
         symbols,
+        theme,
     );
 }
 
@@ -2800,38 +3854,22 @@ pub fn overlay_undo_panel(
     rows_count: usize,
     confirmation: &UndoConfirmation,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in undo_overlay_lines(confirmation) {
-        // Diff rows keep their leading +/- glyph but are not re-wrapped
-        // mid-token beyond the panel width: wrapping is the renderer's
-        // honest answer to long rows, same as the project panel.
-        for piece in wrap_cells(&row, content_width, symbols) {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!(" {}", piece), inner_width, symbols)
-            ));
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{21b6}", "U"),
+        "undo",
+        &undo_overlay_lines(confirmation),
         symbols,
+        theme,
     );
 }
 
@@ -2933,35 +3971,22 @@ pub fn overlay_revoke_panel(
     rows_count: usize,
     confirmation: &RevokeConfirmation,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    for row in revoke_overlay_lines(confirmation) {
-        for piece in wrap_cells(&row, content_width, symbols) {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!(" {}", piece), inner_width, symbols)
-            ));
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_wrapped_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        inner_width,
+        icon(symbols, "\u{26a0}", "!"),
+        "agent revoke",
+        &revoke_overlay_lines(confirmation),
         symbols,
+        theme,
     );
 }
 
@@ -2984,7 +4009,9 @@ pub struct ModelRow {
 /// Humanize a context window: 128k for 131072 (k = 1024, matching the
 /// TypeScript display), exact below 1024.
 pub fn humanize_context(window: u64) -> String {
-    if window >= 1024 {
+    if window >= 1024 * 1024 && window % (1024 * 1024) == 0 {
+        format!("{}M", window / (1024 * 1024))
+    } else if window >= 1024 {
         format!("{}k", window / 1024)
     } else {
         window.to_string()
@@ -2993,6 +4020,9 @@ pub fn humanize_context(window: u64) -> String {
 
 /// Flatten the wire catalog into picker rows: attached providers first with
 /// their models grouped underneath, unattached providers as single rows.
+/// Production pickers are provider-scoped (`model_rows_for_provider`); this
+/// flattened view survives for the catalog-level unit tests only.
+#[cfg(test)]
 pub fn model_rows(catalog: &[WireProviderCatalog]) -> Vec<ModelRow> {
     let mut rows = Vec::new();
     let mut attached: Vec<&WireProviderCatalog> = catalog.iter().filter(|p| p.attached).collect();
@@ -3062,10 +4092,34 @@ pub enum ModelPickerScope {
 
 pub struct ModelPicker {
     pub filter: String,
-    /// Index into the FILTERED row list, counting only rows as displayed ,
-    /// navigation skips non-selectable rows (see move helpers).
+    /// Index into the FILTERED row list of the selected provider.
     pub selected: usize,
     pub scope: ModelPickerScope,
+    /// Which pane owns navigation keys. Tab and Shift+Tab toggle it.
+    pub focused: PickerPane,
+    /// Index into the provider list derived from the wire catalog.
+    pub provider: usize,
+    /// `provider/id` of the active session model, marked with the success
+    /// check in the model pane. None when the catalog was opened without a
+    /// current model, never a fabricated mark.
+    pub current_model: Option<String>,
+}
+
+/// Which half of the model picker owns the keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PickerPane {
+    Providers,
+    #[default]
+    Models,
+}
+
+/// One provider row: the honest catalog facts the picker can show without
+/// loading anything asynchronously.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderEntry {
+    pub name: String,
+    pub attached: bool,
+    pub model_count: usize,
 }
 
 impl ModelPicker {
@@ -3074,7 +4128,90 @@ impl ModelPicker {
             filter: String::new(),
             selected: 0,
             scope,
+            focused: PickerPane::Models,
+            provider: 0,
+            current_model: None,
         }
+    }
+
+    /// Open the picker at the provider that owns `current_model`, focusing
+    /// the models pane only when that provider has models. Mirrors TS
+    /// `openModelPicker` focus derivation.
+    pub fn for_catalog(
+        scope: ModelPickerScope,
+        catalog: &[WireProviderCatalog],
+        current_model: &str,
+    ) -> Self {
+        let mut picker = Self::new(scope);
+        if !current_model.is_empty() {
+            picker.current_model = Some(current_model.to_string());
+        }
+        if let Some(index) = catalog.iter().position(|provider| {
+            provider
+                .models
+                .iter()
+                .any(|model| model.id == current_model)
+        }) {
+            picker.provider = index;
+        } else if let Some(index) = catalog.iter().position(|provider| !provider.models.is_empty()) {
+            picker.provider = index;
+        }
+        picker.focused = if catalog
+            .get(picker.provider)
+            .map(|provider| !provider.models.is_empty())
+            .unwrap_or(false)
+        {
+            PickerPane::Models
+        } else {
+            PickerPane::Providers
+        };
+        // Preselect the current (or pending) model inside its provider so
+        // the first Enter is the operator's actual choice, not row zero.
+        let rows = model_rows_for_provider(catalog, picker.provider);
+        if let Some(index) = rows
+            .iter()
+            .position(|row| row.model_id.as_deref() == Some(current_model))
+        {
+            picker.selected = index;
+        }
+        picker
+    }
+
+    pub fn toggle_pane(&mut self) {
+        self.focused = match self.focused {
+            PickerPane::Providers => PickerPane::Models,
+            PickerPane::Models => PickerPane::Providers,
+        };
+    }
+
+    pub fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.selected = 0;
+    }
+
+    /// Select a provider row and reset the models-side query, exactly like
+    /// TS `selectModelPickerProvider`.
+    pub fn select_provider(&mut self, index: usize, providers: &[ProviderEntry]) {
+        self.provider = if providers.is_empty() {
+            0
+        } else {
+            index % providers.len()
+        };
+        self.clear_filter();
+    }
+
+    /// Move the provider selection with wrap-around.
+    pub fn move_provider(&mut self, delta: isize, providers: &[ProviderEntry]) {
+        if providers.is_empty() {
+            return;
+        }
+        let count = providers.len() as isize;
+        let next = ((self.provider as isize + delta) % count + count) % count;
+        self.select_provider(next as usize, providers);
+    }
+
+    pub fn provider_name<'a>(&self, providers: &'a [ProviderEntry]) -> Option<&'a str> {
+        providers.get(self.provider).map(|entry| entry.name.as_str())
     }
 
     /// Case-insensitive substring over the row display text, provider name,
@@ -3116,30 +4253,45 @@ impl ModelPicker {
         }
     }
 
+    /// Move to the previous selectable row, wrapping from the first back to
+    /// the last exactly like a cycle: Up at the top never dead-ends.
     pub fn move_up(&mut self, filtered: &[&ModelRow]) {
-        let mut index = self.selected;
-        while index > 0 {
-            index -= 1;
-            if filtered
-                .get(index)
-                .map(|row| row.model_id.is_some())
-                .unwrap_or(false)
-            {
-                self.selected = index;
-                return;
-            }
-        }
+        let selectable: Vec<usize> = filtered
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.model_id.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        let Some(&last) = selectable.last() else {
+            return;
+        };
+        let next = selectable
+            .iter()
+            .rev()
+            .find(|&&index| index < self.selected)
+            .copied()
+            .unwrap_or(last);
+        self.selected = next;
     }
 
+    /// Move to the next selectable row, wrapping from the last back to the
+    /// first.
     pub fn move_down(&mut self, filtered: &[&ModelRow]) {
-        let mut index = self.selected;
-        while index + 1 < filtered.len() {
-            index += 1;
-            if filtered[index].model_id.is_some() {
-                self.selected = index;
-                return;
-            }
-        }
+        let selectable: Vec<usize> = filtered
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.model_id.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        let Some(&first) = selectable.first() else {
+            return;
+        };
+        let next = selectable
+            .iter()
+            .find(|&&index| index > self.selected)
+            .copied()
+            .unwrap_or(first);
+        self.selected = next;
     }
 
     pub fn type_char(&mut self, ch: char) {
@@ -3152,6 +4304,48 @@ impl ModelPicker {
         self.selected = 0;
     }
 
+    /// Selectable row indices in the filtered list.
+    fn selectable_indices(filtered: &[&ModelRow]) -> Vec<usize> {
+        filtered
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.model_id.is_some())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Move `page` selectable rows without wrapping, clamped at both ends.
+    /// PageUp/PageDown keep the cursor on a real model even when the list is
+    /// shorter than one page.
+    pub fn move_page(&mut self, delta: isize, filtered: &[&ModelRow], page: usize) {
+        let selectable = Self::selectable_indices(filtered);
+        if selectable.is_empty() {
+            return;
+        }
+        let position = selectable
+            .iter()
+            .position(|&index| index >= self.selected)
+            .unwrap_or(selectable.len() - 1);
+        let page = page.max(1) as isize;
+        let next = (position as isize + delta.signum() * page)
+            .clamp(0, selectable.len() as isize - 1) as usize;
+        self.selected = selectable[next];
+    }
+
+    /// Home: first selectable row.
+    pub fn move_home(&mut self, filtered: &[&ModelRow]) {
+        if let Some(&first) = Self::selectable_indices(filtered).first() {
+            self.selected = first;
+        }
+    }
+
+    /// End: last selectable row.
+    pub fn move_end(&mut self, filtered: &[&ModelRow]) {
+        if let Some(&last) = Self::selectable_indices(filtered).last() {
+            self.selected = last;
+        }
+    }
+
     /// The model id the selection currently points at, if selectable.
     pub fn chosen_model<'a>(&self, filtered: &[&'a ModelRow]) -> Option<&'a str> {
         filtered
@@ -3160,8 +4354,233 @@ impl ModelPicker {
     }
 }
 
-/// Overlay the model picker: filter line, provider-grouped rows, honest
-/// empty states for absent and empty catalogs.
+/// One entry per provider in wire order. Attached providers may carry
+/// models; idle providers are listed honestly and never become a source.
+pub fn provider_entries(catalog: &[WireProviderCatalog]) -> Vec<ProviderEntry> {
+    catalog
+        .iter()
+        .map(|provider| ProviderEntry {
+            name: provider.name.clone(),
+            attached: provider.attached,
+            model_count: provider.models.len(),
+        })
+        .collect()
+}
+
+fn model_display(model: &crate::protocol::WireModelEntry) -> String {
+    let mut display = if model.name != model.id {
+        format!("{} ({})", model.name, model.id)
+    } else {
+        model.id.clone()
+    };
+    if let Some(window) = model.context_window {
+        display.push_str(&format!("  {}", humanize_context(window)));
+    }
+    if let Some(max) = model.max_output_tokens {
+        display.push_str(&format!("  {} out", humanize_context(max)));
+    }
+    if let Some(input) = model.input_price.as_deref() {
+        display.push_str(&format!("  {input}"));
+    }
+    if let Some(capabilities) = &model.capabilities {
+        if !capabilities.is_empty() {
+            display.push_str(&format!("  [{}]", capabilities.join(",")));
+        }
+    }
+    display
+}
+
+/// Rows of exactly one provider: the models pane's source.
+pub fn model_rows_for_provider(
+    catalog: &[WireProviderCatalog],
+    index: usize,
+) -> Vec<ModelRow> {
+    let Some(provider) = catalog.get(index) else {
+        return Vec::new();
+    };
+    provider
+        .models
+        .iter()
+        .map(|model| ModelRow {
+            provider_name: provider.name.clone(),
+            model_id: Some(model.id.clone()),
+            display: model_display(model),
+        })
+        .collect()
+}
+
+/// Known capability words mapped to crisp badges. The mapping is additive:
+/// an unrecognized capability renders verbatim in the muted tone instead of
+/// being dropped or turned into a claim the wire never made. ASCII degrades
+/// to `[R]`, `[V]`, `[T]`.
+pub fn model_capability_badges(
+    model: &crate::protocol::WireModelEntry,
+    symbols: &Symbols,
+) -> Vec<(String, Tone)> {
+    let mut out: Vec<(String, Tone)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for capability in model.capabilities.iter().flatten() {
+        let key = capability.to_lowercase();
+        let badge = if key.contains("reason") || key.contains("think") {
+            Some(icon(symbols, "\u{26a1}", "[R]"))
+        } else if key.contains("vision") || key.contains("image") {
+            Some(icon(symbols, "\u{25c9}", "[V]"))
+        } else if key.contains("tool") {
+            Some(icon(symbols, "\u{2692}", "[T]"))
+        } else {
+            None
+        };
+        match badge {
+            Some(badge) => {
+                let dedupe = badge.to_string();
+                if seen.contains(&dedupe) {
+                    continue;
+                }
+                seen.push(dedupe);
+                out.push((badge.to_string(), Tone::Info));
+            }
+            None => {
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                out.push((capability.clone(), Tone::Muted));
+            }
+        }
+    }
+    out
+}
+
+/// Resolve the wire entry behind a picker row. Provider name disambiguates
+/// identical ids across providers; the fallback scans ids only.
+fn model_entry_for_row<'a>(
+    catalog: &'a [WireProviderCatalog],
+    row: &ModelRow,
+) -> Option<&'a crate::protocol::WireModelEntry> {
+    let id = row.model_id.as_deref()?;
+    let provider = catalog
+        .iter()
+        .find(|provider| provider.name == row.provider_name)
+        .or_else(|| {
+            catalog
+                .iter()
+                .find(|provider| provider.models.iter().any(|model| model.id == id))
+        })?;
+    provider.models.iter().find(|model| model.id == id)
+}
+
+/// Fit a typed query into `width` cells keeping its TAIL visible: the
+/// newest typed characters are what the operator is checking, so a narrow
+/// search bar elides the head with a single ellipsis instead of hiding the
+/// needle.
+fn tail_fit(value: &str, width: usize, symbols: &Symbols) -> String {
+    let total = visible_len(value);
+    if total <= width {
+        return value.to_string();
+    }
+    if width <= 1 {
+        return cells_window(value, total.saturating_sub(width), width, symbols);
+    }
+    let marker = if symbols.ascii { ".." } else { "\u{2026}" };
+    let marker_width = visible_len(marker);
+    let rest = cells_window(
+        value,
+        total.saturating_sub(width.saturating_sub(marker_width)),
+        width.saturating_sub(marker_width),
+        symbols,
+    );
+    format!("{marker}{rest}")
+}
+
+/// The selected model's detail strip: full id, provider, context window,
+/// output bound, provider-reported prices and capabilities. Missing fields
+/// are omitted, never rendered as zero or "unknown".
+fn model_detail_rows(
+    row: Option<&ModelRow>,
+    catalog: &[WireProviderCatalog],
+    theme: UiTheme,
+) -> (FrameRow, FrameRow) {
+    let Some(row) = row else {
+        return (
+            styled_segments(&[(" no model selected", theme.style(Tone::Muted))]),
+            styled_segments(&[("", Style::default())]),
+        );
+    };
+    let entry = model_entry_for_row(catalog, row);
+    let id = row
+        .model_id
+        .clone()
+        .unwrap_or_else(|| row.display.clone());
+    let mut facts: Vec<(String, Style)> = Vec::new();
+    if let Some(entry) = entry {
+        if let Some(window) = entry.context_window {
+            facts.push((format!("{} ctx", humanize_context(window)), theme.style(Tone::Muted)));
+        }
+        if let Some(max) = entry.max_output_tokens {
+            facts.push((format!("{} out", humanize_context(max)), theme.style(Tone::Muted)));
+        }
+        match (entry.input_price.as_deref(), entry.output_price.as_deref()) {
+            (Some(input), Some(output)) => facts.push((
+                format!("{input} in / {output} out"),
+                theme.style(Tone::Info),
+            )),
+            (Some(input), None) => {
+                facts.push((format!("{input} in"), theme.style(Tone::Info)))
+            }
+            (None, Some(output)) => {
+                facts.push((format!("{output} out"), theme.style(Tone::Info)))
+            }
+            (None, None) => {}
+        }
+        if let Some(capabilities) = entry.capabilities.as_ref() {
+            if !capabilities.is_empty() {
+                facts.push((capabilities.join(" "), theme.style(Tone::Fg)));
+            }
+        }
+    }
+    let line1: Vec<(String, Style)> = vec![
+        (" ".to_string(), Style::default()),
+        (id, theme.styled(Tone::Fg, Modifier::BOLD)),
+        (format!(" \u{00b7} {}", row.provider_name), theme.style(Tone::Muted)),
+    ];
+    let line2: Vec<(String, Style)> = if facts.is_empty() {
+        vec![(" no wire metadata".to_string(), theme.style(Tone::Muted))]
+    } else {
+        let mut parts: Vec<(String, Style)> = vec![(" ".to_string(), Style::default())];
+        for (index, (fact, style)) in facts.into_iter().enumerate() {
+            if index > 0 {
+                parts.push((" \u{00b7} ".to_string(), theme.style(Tone::Muted)));
+            }
+            parts.push((fact, style));
+        }
+        parts
+    };
+    let mut line1_row = FrameRow::plain(String::new());
+    for (text, style) in line1 {
+        let start = line1_row.text.len();
+        line1_row.text.push_str(&text);
+        let end = line1_row.text.len();
+        if style != Style::default() && end > start {
+            line1_row.spans.push((start, end, style));
+        }
+    }
+    let mut line2_row = FrameRow::plain(String::new());
+    for (text, style) in line2 {
+        let start = line2_row.text.len();
+        line2_row.text.push_str(&text);
+        let end = line2_row.text.len();
+        if style != Style::default() && end > start {
+            line2_row.spans.push((start, end, style));
+        }
+    }
+    (line1_row, line2_row)
+}
+
+/// Overlay the model picker: a styled header, a dedicated search bar, the
+/// provider and model panes joined at wide terminals (the focused pane alone
+/// when narrow), a selected-model detail strip and a width-tiered key
+/// legend. Honest empty states for absent and empty catalogs; no background
+/// is ever painted.
 pub fn overlay_model_panel(
     frame: &mut [FrameRow],
     columns: usize,
@@ -3170,111 +4589,335 @@ pub fn overlay_model_panel(
     filtered: &[&ModelRow],
     catalog: Option<&[WireProviderCatalog]>,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
         return;
     }
-    let inner_width = 62usize.min(columns.saturating_sub(6));
-    let max_visible = rows_count.saturating_sub(10).min(filtered.len().max(1));
-    let half = max_visible / 2;
-    let mut start = picker.selected.saturating_sub(half);
-    if start + max_visible > filtered.len() {
-        start = filtered.len().saturating_sub(max_visible);
+    let wide = columns >= 88;
+    let inner_width = if wide {
+        92usize.min(columns.saturating_sub(6))
+    } else {
+        62usize.min(columns.saturating_sub(6))
+    };
+    if inner_width < 16 {
+        return;
     }
-
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    // The scope is named honestly in the header: the two entries apply to
-    // different targets and the operator must never guess which one is open.
+    let providers = provider_entries(catalog.unwrap_or(&[]));
+    let catalog_rows = catalog.unwrap_or(&[]);
     let scope_label = match picker.scope {
         ModelPickerScope::Default => "model (new sessions)",
         ModelPickerScope::Session => "model (this conversation)",
     };
-    panel_lines.push(format!(
-        "|{}|",
-        pad(&format!(" {} /{}", scope_label, picker.filter), inner_width, symbols)
-    ));
-    match catalog {
-        // Absent and empty collapse to one honest row: either way there is
-        // no catalog to render and the wire never pretends otherwise.
-        None | Some([]) => {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(" no model catalog on the wire", inner_width, symbols)
-            ));
+    let provider_label = picker
+        .provider_name(&providers)
+        .unwrap_or("no provider");
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
+    let compact = rows_count < 16;
+    let fixed = if compact { 7 } else { 10 };
+    let body_rows = rows_count
+        .saturating_sub(fixed)
+        .max(1)
+        .min(if compact { 4 } else { 12 });
+
+    // Pane contents, windowed around each selection. Provider rows are the
+    // honest catalog entries; model rows are the filtered slice the caller
+    // already derived.
+    let mut provider_body: Vec<FrameRow> = Vec::new();
+    if providers.is_empty() {
+        provider_body.push(styled_segments(&[(
+            " no providers on the wire",
+            theme.style(Tone::Muted),
+        )]));
+    } else {
+        let mut start = picker.provider.saturating_sub(body_rows / 2);
+        if start + body_rows > providers.len() {
+            start = providers.len().saturating_sub(body_rows);
         }
+        for (index, provider) in providers.iter().enumerate().skip(start).take(body_rows) {
+            let selected = index == picker.provider;
+            let marker = if selected {
+                symbols.select_marker
+            } else {
+                ' '
+            };
+            let glyph = if provider.attached {
+                symbols.session_running
+            } else {
+                symbols.session_idle
+            };
+            let marker_style = if selected {
+                theme.styled(Tone::Accent, Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            provider_body.push(styled_segments(&[
+                (" ", Style::default()),
+                (format!("{marker} ").as_str(), marker_style),
+                (
+                    glyph.to_string().as_str(),
+                    theme.style(if provider.attached {
+                        Tone::Success
+                    } else {
+                        Tone::Muted
+                    }),
+                ),
+                (
+                    format!(" {}", provider.name).as_str(),
+                    if selected {
+                        theme.styled(Tone::Accent, Modifier::BOLD)
+                    } else {
+                        theme.style(Tone::Fg)
+                    },
+                ),
+                (
+                    format!(" ({})", provider.model_count).as_str(),
+                    theme.style(Tone::Muted),
+                ),
+            ]));
+        }
+    }
+
+    let mut model_body: Vec<FrameRow> = Vec::new();
+    match catalog {
+        None | Some([]) => model_body.push(styled_segments(&[(
+            " no model catalog on the wire",
+            theme.style(Tone::Muted),
+        )])),
         Some(_) if filtered.is_empty() => {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(" no models match the filter", inner_width, symbols)
-            ));
+            let message = if picker.filter.is_empty() {
+                " no models under this provider"
+            } else {
+                " No models match the current filter."
+            };
+            model_body.push(styled_segments(&[(message, theme.style(Tone::Muted))]));
         }
         Some(_) => {
-            let mut last_provider: Option<&str> = None;
+            let half = body_rows / 2;
+            let mut start = picker.selected.saturating_sub(half);
+            if start + body_rows > filtered.len() {
+                start = filtered.len().saturating_sub(body_rows);
+            }
             for (index, row) in filtered
                 .iter()
                 .enumerate()
-                .take((start + max_visible).min(filtered.len()))
                 .skip(start)
+                .take(body_rows)
             {
-                let row = *row;
-                if row.model_id.is_none() {
-                    // Unattached providers are single honest rows, no group
-                    // header, no selectable marker, never pretend attach.
-                    panel_lines.push(format!(
-                        "|{}|",
-                        pad(
-                            &format!(
-                                " {} {}, {}",
-                                symbols.session_idle, row.provider_name, row.display
-                            ),
-                            inner_width,
-                            symbols
-                        )
-                    ));
-                    continue;
-                }
-                // Group headers only above attached-provider model rows.
-                if last_provider != Some(row.provider_name.as_str()) {
-                    last_provider = Some(row.provider_name.as_str());
-                    panel_lines.push(format!(
-                        "|{}|",
-                        pad(
-                            &format!(" {} {}", symbols.session_running, row.provider_name),
-                            inner_width,
-                            symbols
-                        )
-                    ));
-                }
                 let selected = index == picker.selected;
-                let marker = if selected { symbols.select_marker } else { ' ' };
-                panel_lines.push(format!(
-                    "|{}|",
-                    pad(
-                        &format!("  {} {}", marker, row.display),
-                        inner_width,
-                        symbols
-                    )
+                let marker = if selected {
+                    symbols.select_marker
+                } else {
+                    ' '
+                };
+                let marker_style = if selected {
+                    theme.styled(Tone::Accent, Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                let current = row.model_id.is_some()
+                    && picker.current_model.as_deref() == row.model_id.as_deref();
+                let mut segments: Vec<(String, Style)> = Vec::new();
+                segments.push((" ".to_string(), Style::default()));
+                segments.push((format!("{marker} "), marker_style));
+                if current {
+                    segments.push((
+                        format!("{} ", icon(symbols, "\u{2713}", "*")),
+                        theme.styled(Tone::Success, Modifier::BOLD),
+                    ));
+                } else {
+                    segments.push(("  ".to_string(), Style::default()));
+                }
+                let id = row
+                    .model_id
+                    .clone()
+                    .unwrap_or_else(|| row.display.clone());
+                segments.push((
+                    id,
+                    if selected {
+                        theme.styled(Tone::Accent, Modifier::BOLD)
+                    } else {
+                        theme.style(Tone::Fg)
+                    },
                 ));
+                match model_entry_for_row(catalog_rows, row) {
+                    Some(entry) => {
+                        if let Some(window) = entry.context_window {
+                            segments.push((
+                                format!("  {}", humanize_context(window)),
+                                theme.style(Tone::Muted),
+                            ));
+                        }
+                        for (badge, tone) in model_capability_badges(entry, symbols) {
+                            segments.push((format!(" {badge}"), theme.style(tone)));
+                        }
+                        if let Some(input) = entry.input_price.as_deref() {
+                            segments.push((format!("  {input}"), theme.style(Tone::Info)));
+                        }
+                    }
+                    None => segments.push((
+                        format!("  {}", row.display),
+                        theme.style(Tone::Muted),
+                    )),
+                }
+                model_body.push(styled_segments(&segments.iter().map(|(text, style)| (text.as_str(), *style)).collect::<Vec<_>>()));
             }
         }
     }
-    panel_lines.push(border);
-    // Center against the REAL row count, group headers add rows beyond
-    // the visible-row budget estimate.
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+
+    // Header status row: provider pill, attached count, catalog size.
+    let attached = providers.iter().filter(|provider| provider.attached).count();
+    let model_word = if filtered.len() == 1 { "model" } else { "models" };
+    let status = format!(
+        " provider [{provider_label}] \u{00b7} {attached}/{} attached \u{00b7} {} {model_word}",
+        providers.len(),
+        filtered.len()
+    );
+    let mut content: Vec<FrameRow> = Vec::new();
+    content.push(chrome.row_styled(&[(
+        &status,
+        theme.style(if providers.is_empty() { Tone::Muted } else { Tone::Info }),
+    )]));
+
+    // Dedicated search bar: the typed needle stays visible at every width,
+    // with a live match badge right-aligned.
+    let total_models = catalog_rows
+        .get(picker.provider)
+        .map(|provider| provider.models.len())
+        .unwrap_or(filtered.len())
+        .max(filtered.len());
+    let badge = format!("{}/{}", filtered.len(), total_models);
+    let search_icon = icon(symbols, "\u{2315}", "/");
+    let cursor = symbols.cursor.to_string();
+    let placeholder = picker.filter.is_empty();
+    let query_room = inner_width
+        .saturating_sub(visible_len(search_icon) + 4 + visible_len(&badge) + 1)
+        .max(4);
+    let query = if placeholder {
+        "type to filter".to_string()
+    } else {
+        tail_fit(&picker.filter, query_room, symbols)
+    };
+    let left_used = visible_len(search_icon) + 4 + visible_len(&query);
+    let gap = inner_width.saturating_sub(left_used + visible_len(&badge) + 1);
+    content.push(chrome.row_styled(&[
+        (" ", Style::default()),
+        (search_icon, theme.style(Tone::Accent)),
+        (" /", theme.style(Tone::Muted)),
+        (
+            &query,
+            if placeholder {
+                theme.style(Tone::Muted)
+            } else {
+                theme.style(Tone::Fg)
+            },
+        ),
+        (&cursor, theme.style(Tone::Accent)),
+        (&" ".repeat(gap), Style::default()),
+        (&badge, theme.style(Tone::Info)),
+    ]));
+    content.push(chrome.divider());
+
+    // Pane headers: the focused pane is accent bold, the other muted.
+    let providers_header = format!(" providers ({})", providers.len());
+    let models_header = format!(" models ({})", filtered.len());
+    if wide {
+        let left_width = 24usize.min(inner_width.saturating_sub(12)).max(16);
+        let focus_providers = picker.focused == PickerPane::Providers;
+        content.push(chrome.two_pane_row(
+            &[(
+                &providers_header,
+                if focus_providers {
+                    theme.styled(Tone::Accent, Modifier::BOLD)
+                } else {
+                    theme.style(Tone::Muted)
+                },
+            )],
+            left_width,
+            &[(
+                &models_header,
+                if focus_providers {
+                    theme.style(Tone::Muted)
+                } else {
+                    theme.styled(Tone::Accent, Modifier::BOLD)
+                },
+            )],
+        ));
+        let count = provider_body.len().max(model_body.len()).max(1);
+        for index in 0..count {
+            let left = provider_body
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| FrameRow::plain(String::new()));
+            let right = model_body
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| FrameRow::plain(String::new()));
+            content.push(chrome.two_pane_frames(&left, left_width, &right));
+        }
+        content.push(chrome.split_divider(left_width, false));
+    } else {
+        let focus_providers = picker.focused == PickerPane::Providers;
+        let header = if focus_providers {
+            format!("{providers_header} \u{00b7} Tab: models")
+        } else {
+            format!("{models_header} \u{00b7} Tab: providers")
+        };
+        content.push(chrome.row_styled(&[(
+            &header,
+            theme.styled(Tone::Accent, Modifier::BOLD),
+        )]));
+        let source = if focus_providers {
+            &provider_body
+        } else {
+            &model_body
+        };
+        for index in 0..body_rows {
+            let row = source
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| FrameRow::plain(String::new()));
+            content.push(chrome.wrap_inner(row));
+        }
+        content.push(chrome.divider());
+    }
+
+    if !compact {
+        let selected = filtered.get(picker.selected).copied();
+        let (line1, line2) = model_detail_rows(selected, catalog_rows, theme);
+        content.push(chrome.wrap_inner(line1));
+        content.push(chrome.wrap_inner(line2));
+    }
+
+    let hints = if symbols.ascii {
+        [
+            "Tab | Up/Down | type | Enter | Esc",
+            "Tab pane | Up/Down move | type filter | Enter select | Esc close",
+            "Tab pane | Up/Down move | PgUp/PgDn page | Home/End ends | type filter | Enter select | Esc close",
+        ]
+    } else {
+        [
+            "Tab \u{00b7} \u{2191}\u{2193} \u{00b7} type \u{00b7} Enter \u{00b7} Esc",
+            "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
+            "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} PgUp/PgDn page \u{00b7} Home/End ends \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
+        ]
+    };
+    let hints = hints
+        .iter()
+        .rev()
+        .find(|hint| visible_len(hint) + 1 <= inner_width)
+        .copied()
+        .unwrap_or(hints[0]);
+    content.push(chrome.plain(&format!(" {hints}"), Tone::Muted));
+
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{25c8}", "*"),
+        scope_label,
+        content,
     );
 }
 
@@ -3372,6 +5015,20 @@ fn minimap_tone(kind: MinimapKind) -> Tone {
         MinimapKind::Usage => Tone::Info,
         MinimapKind::Gap | MinimapKind::Unknown => Tone::Muted,
     }
+}
+
+/// Inclusive seq range of the settled rows in a viewport slice, or None
+/// when no settled row is visible (for example a long streamed answer that
+/// fills the window). Transient rows carry no source and are excluded.
+pub fn viewport_seq_range(rows: &[FrameRow]) -> Option<(u64, u64)> {
+    let mut range: Option<(u64, u64)> = None;
+    for seq in rows.iter().filter_map(|row| row.source) {
+        range = Some(match range {
+            Some((lo, hi)) => (lo.min(seq), hi.max(seq)),
+            None => (seq, seq),
+        });
+    }
+    range
 }
 
 /// Render exactly `height` one-cell minimap rows as (glyph, color) pairs.
@@ -3474,8 +5131,19 @@ pub fn overlay_settings_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "settings",
+        icon(symbols, "\u{2699}", "*"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Documents panel overlay: identical chrome to the usage overlay, the
@@ -3487,8 +5155,19 @@ pub fn overlay_documents_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "documents",
+        icon(symbols, "\u{25a4}", "D"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Todos panel overlay (r41): identical chrome to the usage overlay, the
@@ -3500,8 +5179,19 @@ pub fn overlay_todos_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "todos",
+        icon(symbols, "\u{2713}", "T"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Ledger panel overlay: identical chrome to the usage overlay because both
@@ -3513,8 +5203,19 @@ pub fn overlay_ledger_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "ledger",
+        icon(symbols, "\u{26d3}", "L"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Runs panel overlay: identical chrome to the usage overlay, the runs
@@ -3526,8 +5227,19 @@ pub fn overlay_runs_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "runs",
+        icon(symbols, "\u{21bb}", "R"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Tools panel overlay: identical chrome to the usage overlay because the
@@ -3540,8 +5252,19 @@ pub fn overlay_tools_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "tools",
+        icon(symbols, "\u{2692}", "T"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Memory panel overlay: identical chrome to the usage overlay because
@@ -3554,8 +5277,19 @@ pub fn overlay_memory_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "memory",
+        icon(symbols, "\u{25c8}", "M"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Context panel overlay: identical chrome to the usage overlay, the
@@ -3567,8 +5301,19 @@ pub fn overlay_context_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "context",
+        icon(symbols, "\u{25c9}", "C"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Policy panel overlay: identical chrome to the usage overlay, the
@@ -3580,8 +5325,19 @@ pub fn overlay_policy_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "policy",
+        icon(symbols, "\u{2696}", "Y"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Projects panel overlay: identical chrome to the usage overlay, the
@@ -3593,8 +5349,19 @@ pub fn overlay_projects_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "projects",
+        icon(symbols, "\u{21ea}", "J"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }
 
 /// Health panel overlay: same chrome as the usage overlay, but check rows
@@ -3616,46 +5383,29 @@ pub fn overlay_health_panel(
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
     let visible_rows = rows_count.saturating_sub(8).max(1);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = visible_rows + 2;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
     let health_style = |lane: &str| -> Style {
         match lane {
-            "ok" if theme.color => theme.style(Tone::Success),
-            "warn" if theme.color => theme.style(Tone::Warning),
-            "fail" if theme.color => theme.style(Tone::Error),
+            "ok" => theme.style(Tone::Success),
+            "warn" => theme.style(Tone::Warning),
+            "fail" => theme.style(Tone::Error),
             // unmeasured, unknown and skipped are dim in every mode:
             // absent evidence must never read as a pass.
             _ => Style::default().add_modifier(Modifier::DIM),
         }
     };
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    // Panel lines carry their own spans: byte ranges inside the final
-    // `|{content}|` line, so the splice can shift them into the frame row
-    // exactly once.
-    let mut panel_lines: Vec<(String, Vec<(usize, usize, Style)>)> =
-        vec![(border.clone(), Vec::new())];
     let max_scroll = rows.len().saturating_sub(visible_rows);
     let start = scroll.min(max_scroll);
-    let end = (start + visible_rows).min(rows.len());
-    let mut window_texts: Vec<(String, Vec<(usize, usize, Style)>)> = Vec::new();
+    let mut content: Vec<FrameRow> = Vec::with_capacity(visible_rows);
     for index in 0..visible_rows {
         let global = start + index;
-        if global >= end {
-            window_texts.push((String::new(), Vec::new()));
+        let Some(row) = rows.get(global) else {
+            content.push(chrome.blank());
             continue;
-        }
-        let row = &rows[global];
-        let style = row.state.as_deref().map(health_style);
+        };
+        let lane = row.state.as_deref().map(health_style);
         let mut spans: Vec<(usize, usize, Style)> = Vec::new();
-        if let Some(lane_style) = style {
-            // Blank-safety: unmeasured/unknown/skipped lanes dim the whole
-            // row so absence never borrows pass emphasis; ok/warn/fail
-            // color only the glyph and the state word, the detail stays
-            // plain.
+        if let Some(lane_style) = lane {
             match row.state.as_deref() {
                 Some("unmeasured") | Some("unknown") | Some("skipped") => {
                     spans.push((0, row.text.len(), lane_style));
@@ -3671,66 +5421,25 @@ pub fn overlay_health_panel(
             }
         }
         let fitted = fit_rich(&row.text, &spans, inner_width, symbols);
-        let padded = pad_rich(&fitted, inner_width, symbols);
-        // Shift the spans by the leading border character exactly once.
-        let shifted: Vec<(usize, usize, Style)> = padded
-            .spans
-            .iter()
-            .map(|(span_start, span_end, span_style)| (span_start + 1, span_end + 1, *span_style))
-            .collect();
-        window_texts.push((format!("|{}|", padded.text), shifted));
+        content.push(chrome.wrap_inner(fitted));
     }
-    panel_lines.extend(window_texts);
     let position = if rows.len() > visible_rows {
         format!("{}/{}", (start + visible_rows).min(rows.len()), rows.len())
     } else {
         String::new()
     };
-    let foot_inner = format!(
-        "{}{}",
-        "-".repeat(inner_width.saturating_sub(position.len())),
-        position
-    );
-    panel_lines.push((format!("+{}+", foot_inner), Vec::new()));
-
-    // Splice preserving panel-internal spans: the composed row is plain
-    // left, styled middle, plain right. Underlying transcript styling is
-    // honestly dropped for panel-covered rows, exactly like every other
-    // overlay; the panel spans survive because they are recomputed here
-    // against the composed bytes.
-    for (offset, (panel_line, spans)) in panel_lines.iter().enumerate() {
-        let frame_row = top + offset;
-        if frame_row >= frame.len() {
-            break;
-        }
-        let original = frame[frame_row].text.clone();
-        let left = fit(&original, left_pad, symbols);
-        let right_start = left_pad + panel_width;
-        let right_width = columns.saturating_sub(right_start);
-        let right = if right_width > 0 {
-            cells_window(&original, right_start, right_width, symbols)
-        } else {
-            String::new()
-        };
-        let left_padded = format!(
-            "{}{}",
-            left,
-            " ".repeat(left_pad.saturating_sub(visible_len(&left)))
-        );
-        let middle = pad(panel_line, panel_width, symbols);
-        let composed = format!("{}{}{}", left_padded, middle, right);
-        let shift = left_padded.len();
-        let shifted: Vec<(usize, usize, Style)> = spans
-            .iter()
-            .filter(|(span_start, span_end, _)| span_end > span_start)
-            .map(|(span_start, span_end, span_style)| {
-                (span_start + shift, span_end + shift, *span_style)
-            })
-            .collect();
-        let mut row = FrameRow::plain(pad(&composed, columns, symbols));
-        row.spans = shifted;
-        frame[frame_row] = row;
+    if !position.is_empty() {
+        content.push(chrome.plain(&position, Tone::Muted));
     }
+    render_panel(
+        frame,
+        columns,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{25c9}", "h"),
+        "health",
+        content,
+    );
 }
 
 /// Usage panel overlay: same chrome discipline as the help overlay, wider
@@ -3742,31 +5451,61 @@ pub fn overlay_usage_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
+) {
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "panel",
+        icon(symbols, "\u{25a4}", "#"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    );
+}
+
+/// A framed, windowed reading surface: used by the usage, ledger, documents,
+/// settings and sessions panels. The footer border carries the honest
+/// position indicator; content never paints over the frame.
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_paged_panel(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    title: &str,
+    icon: &str,
+    content: &[String],
+    scroll: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 8 {
         return;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
     let visible_rows = rows_count.saturating_sub(8).max(1);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = visible_rows + 2;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
     let max_scroll = content.len().saturating_sub(visible_rows);
     let start = scroll.min(max_scroll);
     let end = (start + visible_rows).min(content.len());
-    let mut window: Vec<String> = content[start..end].to_vec();
-    window.resize(visible_rows, String::new());
-    for line in window {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(&fit(&line, inner_width, symbols), inner_width, symbols)
-        ));
-    }
-    // footer border carries the position indicator honestly
+    let mut rows: Vec<FrameRow> = content[start..end]
+        .iter()
+        .map(|line| {
+            // Selected rows (the projection's own marker) and section
+            // headings carry the accent; body rows stay readable text.
+            let heading = line.chars().any(|ch| ch.is_ascii_uppercase())
+                && line.chars().all(|ch| !ch.is_ascii_lowercase());
+            let tone = if line.starts_with('\u{25b8}') || line.starts_with('>') || heading {
+                Tone::Accent
+            } else {
+                Tone::Fg
+            };
+            chrome.plain(&format!(" {line}"), tone)
+        })
+        .collect();
+    rows.resize(visible_rows, chrome.blank());
     let position = if content.len() > visible_rows {
         format!(
             "{}/{}",
@@ -3776,21 +5515,13 @@ pub fn overlay_usage_panel(
     } else {
         String::new()
     };
-    let foot_inner = format!(
-        "{}{}",
-        "-".repeat(inner_width.saturating_sub(position.len())),
-        position
-    );
-    panel_lines.push(format!("+{}+", foot_inner));
-    splice_panel(
-        frame,
-        columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
-    );
+    if !position.is_empty() {
+        rows.push(chrome.row_styled(&[(
+            &position,
+            theme.style(Tone::Muted),
+        )]));
+    }
+    render_panel(frame, columns, rows_count, &chrome, icon, title, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -3947,6 +5678,7 @@ pub fn overlay_recovery_panel(
     rows_count: usize,
     lines: &[String],
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 10 {
         return;
@@ -3956,49 +5688,36 @@ pub fn overlay_recovery_panel(
     // mutation contract.
     let inner_width = 110usize.min(columns.saturating_sub(6));
     let content_width = inner_width.saturating_sub(1).max(1);
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
+    let chrome = PanelChrome::new(inner_width, symbols, theme);
     // The overlay caps its height: long plans scroll off honestly rather
     // than swallowing the screen, the digest is what the confirmation binds.
     let max_rows = rows_count.saturating_sub(4).max(6);
-    let mut content: Vec<String> = Vec::new();
+    let mut content: Vec<FrameRow> = Vec::new();
     for row in lines {
         if row.is_empty() {
-            content.push(String::new());
+            content.push(chrome.blank());
         } else {
-            for piece in wrap_cells(row, content_width, symbols) {
-                content.push(piece);
+            for piece in wrap_words(row, content_width, symbols) {
+                content.push(chrome.plain(&format!(" {piece}"), Tone::Fg));
             }
         }
     }
     if content.len() > max_rows {
         let kept = max_rows.saturating_sub(1);
         content.truncate(kept);
-        content.push(format!("... {} more rows stay server-side", lines.len()));
+        content.push(chrome.plain(
+            &format!(" ... {} more rows stay server-side", lines.len()),
+            Tone::Muted,
+        ));
     }
-    for piece in content {
-        if piece.is_empty() {
-            panel_lines.push(format!("|{}|", " ".repeat(inner_width)));
-        } else {
-            panel_lines.push(format!(
-                "|{}|",
-                pad(&format!(" {}", piece), inner_width, symbols)
-            ));
-        }
-    }
-    panel_lines.push(border);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width) / 2;
-    let total_rows = panel_lines.len();
-    let top = rows_count.saturating_sub(total_rows) / 2;
-    splice_panel(
+    render_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
-        symbols,
+        rows_count,
+        &chrome,
+        icon(symbols, "\u{21ba}", "R"),
+        "recovery",
+        content,
     );
 }
 
@@ -4090,36 +5809,21 @@ pub fn overlay_diff_panel(
     rows_count: usize,
     content: &[String],
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
     if columns < 30 || rows_count < 8 {
         return;
     }
-    let inner_width = columns.saturating_sub(6).max(24);
-    let visible_rows = rows_count.saturating_sub(8).max(1);
-    let panel_width = inner_width + 2;
-    let left_pad = (columns - panel_width.min(columns)) / 2;
-    let total_rows = visible_rows + 2;
-    let top = rows_count.saturating_sub(total_rows) / 2;
-
-    let border = format!("+{}+", "-".repeat(inner_width));
-    let mut panel_lines: Vec<String> = vec![border.clone()];
-    let mut window: Vec<String> = content.iter().take(visible_rows).cloned().collect();
-    window.resize(visible_rows, String::new());
-    for line in window {
-        panel_lines.push(format!(
-            "|{}|",
-            pad(&fit(&line, inner_width, symbols), inner_width, symbols)
-        ));
-    }
-    panel_lines.push(border);
-    splice_panel(
+    overlay_paged_panel(
         frame,
         columns,
-        panel_lines,
-        panel_width,
-        left_pad,
-        top,
+        rows_count,
+        "diff",
+        icon(symbols, "\u{00b1}", "+-"),
+        content,
+        0,
         symbols,
+        theme,
     );
 }
 
@@ -5047,6 +6751,17 @@ pub fn overlay_browser_panel(
     content: &[String],
     scroll: usize,
     symbols: &Symbols,
+    theme: UiTheme,
 ) {
-    overlay_usage_panel(frame, columns, rows_count, content, scroll, symbols)
+    overlay_paged_panel(
+        frame,
+        columns,
+        rows_count,
+        "sessions",
+        icon(symbols, "\u{25a4}", "o"),
+        content,
+        scroll,
+        symbols,
+        theme,
+    )
 }

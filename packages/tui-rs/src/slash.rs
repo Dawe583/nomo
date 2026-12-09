@@ -602,6 +602,13 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             let verb = text.split_whitespace().nth(1).unwrap_or("");
             if verb == "scores" {
                 SlashAction::OpenHarnessScores
+            } else if verb.is_empty() {
+                // Bare /harness names the one supported verb instead of
+                // pretending the command does not exist at all.
+                SlashAction::Notice(
+                    "/harness scores opens the learned wire; /harness is not available in the Rust frontend yet, use nomo tui (TypeScript) for it"
+                        .to_string(),
+                )
             } else {
                 SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}"))
             }
@@ -4186,6 +4193,8 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/cancel", "Cancel the queued prompt"),
     ("/documents", "Documents and operations"),
     ("/context", "Session context surface"),
+    ("/learned", "Learned rules mined from this workspace"),
+    ("/harness scores", "Harness scoring detail over the learned wire"),
     ("/ledger", "Signed workspace evidence chains"),
     ("/approvals", "Pending decisions"),
     ("/models", "Available models"),
@@ -4239,6 +4248,36 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/providers", "Refused: provider administration is TS-only"),
 ];
 
+/// The slash completion candidates for a composer draft, mirroring TS
+/// `commandSuggestions` (workspace.ts:12781): only a bare command name
+/// qualifies, matching is a case-insensitive subsequence over the command
+/// word, and prefix matches sort ahead of the rest. An argument hint after
+/// the space is a different surface and stays silent here.
+pub fn suggestions(input: &str) -> Vec<(&'static str, &'static str)> {
+    if !input.starts_with('/') || input.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    let query: Vec<char> = input[1..].to_lowercase().chars().collect();
+    let matches = |id: &str| {
+        let name = id.trim_start_matches('/').split(' ').next().unwrap_or("");
+        let mut cursor = 0usize;
+        for point in name.to_lowercase().chars() {
+            if cursor < query.len() && point == query[cursor] {
+                cursor += 1;
+            }
+        }
+        cursor == query.len()
+    };
+    let mut rows: Vec<(&'static str, &'static str)> = COMMAND_ROWS
+        .iter()
+        .copied()
+        .filter(|(id, _)| matches(id))
+        .collect();
+    let typed = input.to_lowercase();
+    rows.sort_by_key(|(id, _)| !id.to_lowercase().starts_with(&typed));
+    rows
+}
+
 /// Which task a command belongs to, mirroring the TS discoveryGroupFor
 /// derivation (workspace.ts:16529): an explicit override map first, then a
 /// prefix scan of the member table, never a hand-assigned column.
@@ -4256,7 +4295,7 @@ fn discovery_group_for(id: &str) -> &'static str {
     }
     let members: &[(&str, &[&str])] = &[
         ("starting", &["new", "resume", "sessions", "chat", "bottom", "clear"]),
-        ("reading", &["documents", "context", "ledger", "history", "runs", "find", "todos", "memory", "cost", "usage", "keybindings", "help", "diff"]),
+        ("reading", &["documents", "context", "learned", "harness", "ledger", "history", "runs", "find", "todos", "memory", "cost", "usage", "keybindings", "help", "diff"]),
         ("writing", &["edit", "undo", "approve", "deny", "compact", "expand", "export", "filter", "archive"]),
         ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify", "revoke-agent"]),
         ("watching", &["status", "health", "policy", "permissions", "tools", "models", "settings", "discover"]),
@@ -4295,6 +4334,17 @@ fn discovery_blurb(group: &str) -> &'static str {
     }
 }
 
+/// The discovery group a command belongs to, exposed so the completion menu
+/// can paint the same category icon the /discover panel uses.
+pub fn command_group(id: &str) -> &'static str {
+    discovery_group_for(id)
+}
+
+/// The category icon for a command id, shared with /discover.
+pub fn command_icon(id: &str) -> &'static str {
+    discovery_icon(discovery_group_for(id))
+}
+
 fn discovery_icon(group: &str) -> &'static str {
     match group {
         "starting" => "▷",
@@ -4310,13 +4360,14 @@ fn discovery_icon(group: &str) -> &'static str {
 
 /// The rust client's deliberate absences, adjusted from the TS absent list
 /// rather than copied: every sentence names something THIS client does not
-/// have. The TS list lives in discover.ts; the rust render genuinely lacks
-/// mouse capture (deliberately, native selection survives), session tabs,
-/// the pet surface and the editor-integration keys beyond /edit.
+/// have. The TS list lives in discover.ts; the rust render captures the
+/// mouse for wheel scrolling (so native selection is not guaranteed), and
+/// genuinely lacks session tabs, the pet surface and the editor-integration
+/// keys beyond /edit.
 pub fn rust_absent_capabilities() -> Vec<String> {
     vec![
         "Background tasks have no equivalent here -- keep the session open while a run works instead of parking it in the background.".to_string(),
-        "Mouse input has no capture here -- terminal-native text selection stays available instead.".to_string(),
+        "Mouse capture is limited to wheel scrolling; with capture enabled, terminal-native text selection may need the terminal's own override key.".to_string(),
         "Clipboard paste has no shortcut beyond the operating system's normal terminal paste; clipboard image attachments are unsupported.".to_string(),
         "Live voice and speech input have no NOMO TUI backend here.".to_string(),
         "Vim editing has no equivalent here -- /edit opens the managed document editor, or type directly at the prompt.".to_string(),
@@ -4455,7 +4506,7 @@ pub fn theme_command(
         rows.extend(theme_list_rows(current_color, current_symbols));
         rows.push(String::new());
         rows.push(
-            "No terminal background is painted. The nerd preset is not available in the rust client.".to_string(),
+            "No terminal background is painted. The classic and nerd symbol presets are not available in the rust client.".to_string(),
         );
         return ThemeOutcome::Detail(rows);
     };
@@ -4479,6 +4530,13 @@ pub fn theme_command(
             color = Some(theme.id());
         } else if let Some(found) = SYMBOL_PRESETS.iter().find(|candidate| **candidate == word) {
             preset = Some(found);
+        } else if matches!(word.as_str(), "classic" | "nerd") {
+            // TS ships these symbol presets; the rust render has exactly two
+            // compile-time glyph sets. Name the absence instead of calling a
+            // known preset unknown.
+            return ThemeOutcome::Notice(format!(
+                "Symbol preset '{word}' is not available in the rust client. Run /theme list for unicode and ascii."
+            ));
         } else {
             return ThemeOutcome::Notice(format!(
                 "Unknown theme or symbol preset: {word}. Run /theme list."

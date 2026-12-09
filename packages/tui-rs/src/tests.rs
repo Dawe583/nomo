@@ -102,6 +102,7 @@ fn frame_rows_of(
             notice: None,
             search: None,
             search_hits: None,
+            editing: false,
         },
     )
 }
@@ -304,6 +305,126 @@ fn transcript_appended_ignores_other_sessions() {
     assert!(state.transcript.is_empty());
 }
 
+fn append_typed(state: &mut ClientState, seq: u64, kind: &str, text: &str, wire_type: &str) {
+    let type_field = if wire_type.is_empty() {
+        String::new()
+    } else {
+        format!(r#","type":"{wire_type}""#)
+    };
+    let line = format!(
+        r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"{kind}","text":"{text}","at":"2026-01-01T00:00:00.000Z"{type_field}}}}}}}"#
+    );
+    apply_line(state, &line);
+}
+
+#[test]
+fn delta_fragments_never_become_persistent_rows() {
+    let mut state = fixture_state();
+    append_typed(&mut state, 1, "user", "count the rows", "");
+    append_typed(&mut state, 2, "assistant", "Streamed ", "message.delta");
+    append_typed(&mut state, 3, "assistant", "answer ", "message.delta");
+    assert_eq!(state.transcript.len(), 1, "only the user row persists");
+    assert_eq!(state.partial_answer, "Streamed answer ");
+    let rows = crate::render::transcript_rich_lines(
+        &state,
+        80,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
+    let text = rows_text(&rows);
+    assert_eq!(
+        text.matches("Streamed answer").count(),
+        1,
+        "one transient tail row while streaming: {text}"
+    );
+    append_typed(
+        &mut state,
+        4,
+        "assistant",
+        "Streamed answer arrived.",
+        "message.completed",
+    );
+    assert!(state.partial_answer.is_empty(), "completion clears the partial");
+    assert_eq!(state.transcript.len(), 2, "user + one completion row");
+    let rows = crate::render::transcript_rich_lines(
+        &state,
+        80,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
+    let text = rows_text(&rows);
+    assert_eq!(text.matches("Streamed answer arrived.").count(), 1);
+}
+
+#[test]
+fn reasoning_deltas_form_one_labeled_block_ahead_of_the_answer() {
+    let mut state = fixture_state();
+    append_typed(&mut state, 1, "user", "think", "");
+    append_typed(
+        &mut state,
+        2,
+        "assistant",
+        "deciding how to pin ",
+        "reasoning.delta",
+    );
+    append_typed(&mut state, 3, "assistant", "the stream", "reasoning.delta");
+    append_typed(&mut state, 4, "assistant", "partial answer", "message.delta");
+    assert_eq!(state.transcript.len(), 2, "user + one flushed thinking block");
+    assert_eq!(state.transcript[1].kind, "reasoning");
+    assert_eq!(state.transcript[1].seq, 2, "keyed by the opening delta");
+    assert_eq!(
+        state.transcript[1].text,
+        "deciding how to pin the stream",
+        "consecutive deltas form one block"
+    );
+    append_typed(&mut state, 5, "assistant", "Reasoned answer.", "message.completed");
+    let rows = crate::render::transcript_rich_lines(
+        &state,
+        80,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
+    let text = rows_text(&rows);
+    assert_eq!(text.matches("~ thinking").count(), 1, "one label: {text}");
+    assert_eq!(text.matches("deciding how to pin the stream").count(), 1);
+    assert_eq!(text.matches("Reasoned answer.").count(), 1);
+    assert!(
+        text.find("~ thinking") < text.find("Reasoned answer."),
+        "the block stays ahead of the answer: {text}"
+    );
+}
+
+#[test]
+fn skipped_wire_events_leave_no_rows_and_never_split_reasoning() {
+    let mut state = fixture_state();
+    append_typed(&mut state, 1, "usage", "tokens", "");
+    append_typed(&mut state, 2, "assistant", "phase", "run.status");
+    append_typed(&mut state, 3, "tool", "harness noise", "harness.started");
+    assert!(state.transcript.is_empty(), "bookkeeping is never chat");
+    append_typed(&mut state, 4, "assistant", "first thought ", "reasoning.delta");
+    append_typed(&mut state, 5, "assistant", "phase", "run.status");
+    append_typed(&mut state, 6, "assistant", "second thought", "reasoning.delta");
+    append_typed(&mut state, 7, "assistant", "Answer.", "message.completed");
+    assert_eq!(state.transcript.len(), 2, "one block + one completion");
+    assert_eq!(state.transcript[0].kind, "reasoning");
+    assert_eq!(
+        state.transcript[0].text,
+        "first thought second thought",
+        "a skipped status does not split the block"
+    );
+}
+
+#[test]
+fn snapshot_transcript_drops_deltas_and_rebuilds_reasoning() {
+    let line = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0},"sessions":[],"transcript":{"sessionId":"sess-1","events":[{"seq":1,"kind":"user","text":"go","at":"t"},{"seq":2,"kind":"assistant","text":"thinking hard","at":"t","type":"reasoning.delta"},{"seq":3,"kind":"assistant","text":"partial","at":"t","type":"message.delta"},{"seq":4,"kind":"assistant","text":"final answer","at":"t","type":"message.completed"}],"latestSeq":4,"oldestSeq":1,"hasMore":false},"approvals":[],"provider":{"status":"ready"},"palette":[],"diagnostics":[]}}}"#;
+    let mut state = ClientState::new();
+    apply_line(&mut state, line);
+    assert_eq!(state.transcript.len(), 3, "user + reasoning + completion");
+    assert_eq!(state.transcript[1].kind, "reasoning");
+    assert_eq!(state.transcript[1].text, "thinking hard");
+    assert!(state.partial_answer.is_empty(), "the completion cleared it");
+}
+
 #[test]
 fn transcript_is_capped_at_two_thousand_newest() {
     let mut state = fixture_state();
@@ -431,6 +552,7 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 notice: None,
                 search: None,
                 search_hits: None,
+                editing: false,
             },
         );
         for row in &frame {
@@ -481,6 +603,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             notice: None,
             search: None,
             search_hits: None,
+            editing: false,
         },
     );
     assert!(frame.iter().any(|row| row.text.contains("prompt> ▏")));
@@ -843,8 +966,8 @@ fn status_glyphs_distinguish_states() {
 // ---------------------------------------------------------------------------
 
 use crate::render::{
-    approval_row, expiry_label, global_hints, help_rows, overlay_approvals_panel,
-    overlay_help_panel, status_strip, ApprovalsPanel,
+    approval_row, expiry_label, global_hints, help_rows, hint_chips, overlay_approvals_panel,
+    overlay_help_panel, status_strip, ApprovalsPanel, HintContext,
 };
 
 fn approval_line(hold_id: &str, tool: &str, session: &str) -> String {
@@ -937,20 +1060,20 @@ fn expiry_label_is_honest_and_human() {
     // milliseconds epoch
     assert_eq!(
         expiry_label(Some(now + 90_000), now).as_deref(),
-        Some("exp 1m30s")
+        Some("expires 1m30s")
     );
     assert_eq!(
         expiry_label(Some(now + 30_000), now).as_deref(),
-        Some("exp 30s")
+        Some("expires 30s")
     );
     assert_eq!(
         expiry_label(Some(now + 7_200_000), now).as_deref(),
-        Some("exp 2h0m")
+        Some("expires 2h0m")
     );
     // seconds epoch (10 digits) is scaled up
     assert_eq!(
         expiry_label(Some(now / 1000 + 90), now).as_deref(),
-        Some("exp 1m30s")
+        Some("expires 1m30s")
     );
     assert_eq!(expiry_label(Some(now - 1), now).as_deref(), Some("expired"));
 }
@@ -982,17 +1105,22 @@ fn approvals_panel_overlay_exact_width_and_states() {
     let state = state_with_holds(&["bash", "write"]);
     let frame = frame_of(&state, 80, 24, 0);
     let panel = ApprovalsPanel::new();
-    let rows: Vec<String> = state
-        .pending_approvals()
-        .iter()
-        .map(|approval| approval_row(approval, &UNICODE_SYMBOLS, 1_700_000_000_000))
-        .collect();
+    let approvals = state.pending_approvals();
     let mut rich: Vec<crate::render::FrameRow> = frame
         .iter()
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_approvals_panel(&mut rich, 80, 24, &panel, &rows, &UNICODE_SYMBOLS);
+    overlay_approvals_panel(
+        &mut rich,
+        80,
+        24,
+        &panel,
+        &approvals,
+        1_700_000_000_000,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
     for row in &frame {
         assert_eq!(visible_len(row), 80);
@@ -1008,7 +1136,16 @@ fn approvals_panel_overlay_exact_width_and_states() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_approvals_panel(&mut rich, 80, 24, &panel, &[], &UNICODE_SYMBOLS);
+    overlay_approvals_panel(
+        &mut rich,
+        80,
+        24,
+        &panel,
+        &[],
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     assert!(rich
         .iter()
         .map(|row| row.text.clone())
@@ -1024,7 +1161,16 @@ fn approvals_panel_overlay_exact_width_and_states() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_approvals_panel(&mut rich, 80, 24, &panel, &rows, &UNICODE_SYMBOLS);
+    overlay_approvals_panel(
+        &mut rich,
+        80,
+        24,
+        &panel,
+        &approvals,
+        1_700_000_000_000,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     assert!(rich
         .iter()
         .map(|row| row.text.clone())
@@ -1152,32 +1298,112 @@ fn key_catalog_is_complete_and_generated() {
 }
 
 #[test]
-fn header_hints_are_generated_from_the_catalog() {
-    let hints = global_hints();
-    // the hints row cannot drift: it is derived from catalog entries
-    for entry in KEY_CATALOG.iter().filter(|entry| entry.context == "global") {
-        if matches!(
-            entry.keys,
-            "Up/Down k/j" | "PgUp/PgDn" | "g/Home G/End" | "mouse wheel"
-        ) {
-            continue;
-        }
-        let verb = entry
-            .action
-            .split('(')
-            .next()
-            .unwrap_or(entry.action)
-            .trim();
-        assert!(hints.contains(verb), "hints carry {verb}");
+fn header_hints_are_width_tiered_and_context_sensitive() {
+    let idle = HintContext::default();
+    // 40 columns: the four essentials fit whole, never truncated mid-chip.
+    let narrow = global_hints(40, idle);
+    assert_eq!(narrow, "? help  Ctrl+P cmds  i prompt  q quit");
+    assert!(visible_len(&narrow) < 40, "hint row overflows 40: {narrow:?}");
+
+    // 80 columns earns the context keys: stop while a run is active,
+    // models, approvals and transcript search.
+    let running = HintContext {
+        running: true,
+        ..idle
+    };
+    let wide = global_hints(80, running);
+    for needle in ["s stop", "m models", "A approvals", "/ search"] {
+        assert!(wide.contains(needle), "{needle:?} missing from {wide:?}");
     }
-    // the rendered header contains the generated hints
+    assert!(!wide.contains("sessions"), "80 columns keeps sessions out");
+
+    // 120 columns earns the panel switcher and activity cycle.
+    let wider = global_hints(120, idle);
+    assert!(wider.contains("o sessions"), "{wider:?}");
+    assert!(wider.contains("Ctrl+O activity"), "{wider:?}");
+
+    // 200 columns earns the scroll keys too.
+    let widest = global_hints(200, idle);
+    assert!(widest.contains("Up/Down scroll"), "{widest:?}");
+    assert!(widest.contains("g/G ends"), "{widest:?}");
+
+    for width in [40, 80, 120, 200] {
+        assert!(
+            visible_len(&global_hints(width, idle)) < width,
+            "tier {width} overflows"
+        );
+    }
+
+    // Context changes the row: pending holds add approve/deny, an open
+    // composer swaps to composer keys, search swaps to search keys.
+    let pending = HintContext {
+        pending_approvals: 2,
+        ..idle
+    };
+    assert!(global_hints(200, pending).contains("a/d approve/deny"));
+    let composing = HintContext {
+        composer: true,
+        ..idle
+    };
+    let menu = global_hints(40, composing);
+    for needle in ["Enter send", "Esc close", "Tab complete"] {
+        assert!(menu.contains(needle), "{needle:?} missing from {menu:?}");
+    }
+    let search = HintContext {
+        search: true,
+        ..idle
+    };
+    assert!(global_hints(40, search).contains("Enter find"));
+
+    // The rendered header carries the tiered row, not the old one-string
+    // catalog dump.
     let state = fixture_state();
     let frame = frame_of(&state, 120, 24, 0);
-    assert!(
-        frame[1].contains("quit"),
-        "header row carries catalog hints"
-    );
-    assert!(frame[1].contains("prompt"), "composer hint present");
+    assert!(frame[1].contains("q quit"), "{:?}", frame[1]);
+    assert!(frame[1].contains("Ctrl+P cmds"), "{:?}", frame[1]);
+    assert!(!frame[1].contains("reopen a pending project-access"));
+}
+
+#[test]
+fn hint_chips_match_the_key_catalog() {
+    // Every hint key is a catalog key: the row cannot invent a binding.
+    let contexts = [
+        HintContext::default(),
+        HintContext {
+            running: true,
+            ..Default::default()
+        },
+        HintContext {
+            pending_approvals: 1,
+            ..Default::default()
+        },
+        HintContext {
+            composer: true,
+            ..Default::default()
+        },
+        HintContext {
+            composer: true,
+            editing: true,
+            ..Default::default()
+        },
+        HintContext {
+            search: true,
+            ..Default::default()
+        },
+    ];
+    let catalog: Vec<String> = KEY_CATALOG
+        .iter()
+        .map(|entry| entry.keys.replace(' ', ""))
+        .collect();
+    for context in contexts {
+        for (key, _) in hint_chips(context) {
+            let needle = key.replace(' ', "");
+            assert!(
+                catalog.iter().any(|keys| keys.contains(&needle)),
+                "hint key {key:?} has no catalog entry"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1197,7 +1423,7 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 80, 24, &lines, 0, &UNICODE_SYMBOLS);
+    overlay_help_panel(&mut rich, 80, 24, &lines, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
     for row in &frame {
         assert_eq!(visible_len(row), 80);
@@ -1214,7 +1440,7 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 80, 24, &lines, lines.len(), &UNICODE_SYMBOLS);
+    overlay_help_panel(&mut rich, 80, 24, &lines, lines.len(), &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
     let bottom_text = frame.join("\n");
     assert!(
@@ -1231,7 +1457,7 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 60, 14, &lines, 0, &UNICODE_SYMBOLS);
+    overlay_help_panel(&mut rich, 60, 14, &lines, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     for row in rich.iter() {
         assert_eq!(visible_len(&row.text), 60);
     }
@@ -1277,7 +1503,8 @@ fn row_spans_covering<'a>(
 fn markdown_bold_italic_code_spans() {
     let state = assistant_state("plain **bold** and *it* and _under_ and `code` end");
     let rows = md_render(&state, 200);
-    assert_eq!(rows.len(), 1);
+    // one content row plus the TS comfortable-density spacer after it.
+    assert_eq!(rows.len(), 2);
     let row = &rows[0];
     // markers are consumed, never rendered
     assert!(
@@ -1949,6 +2176,7 @@ fn palette_overlay_exact_width_and_empty_honesty() {
         &filtered,
         false,
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = rich
         .iter()
@@ -1966,7 +2194,7 @@ fn palette_overlay_exact_width_and_empty_honesty() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_palette_panel(&mut rich, 80, 24, &panel, &[], true, &UNICODE_SYMBOLS);
+    overlay_palette_panel(&mut rich, 80, 24, &panel, &[], true, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -1992,6 +2220,7 @@ fn palette_overlay_exact_width_and_empty_honesty() {
         &filtered,
         false,
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = rich
         .iter()
@@ -2030,7 +2259,7 @@ fn detail_overlay_renders_status_content_exact_width() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_detail_panel(&mut rich, 80, 24, "status", &content, 0, &UNICODE_SYMBOLS);
+    overlay_detail_panel(&mut rich, 80, 24, "status", &content, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -2062,6 +2291,7 @@ fn notice_band_renders_above_the_footer() {
             ),
             search: None,
             search_hits: None,
+            editing: false,
         },
     );
     let text: String = frame
@@ -2099,6 +2329,7 @@ fn notice_band_coexists_with_the_open_composer() {
             notice: Some("Prompt copied to clipboard."),
             search: None,
             search_hits: None,
+            editing: false,
         },
     );
     let text: String = frame
@@ -2275,6 +2506,7 @@ fn search_hit_rows_get_gutter_marker() {
             notice: None,
             search: None,
             search_hits: Some(&hits),
+            editing: false,
         },
     );
     let hit_row = frame
@@ -2305,6 +2537,7 @@ fn search_hit_rows_get_gutter_marker() {
             notice: None,
             search: None,
             search_hits: Some(&hits),
+            editing: false,
         },
     );
     let hit_row = ascii_frame
@@ -2343,6 +2576,7 @@ fn search_input_renders_find_prompt() {
             notice: None,
             search: Some(&input),
             search_hits: None,
+            editing: false,
         },
     );
     let text: String = frame
@@ -2458,7 +2692,7 @@ fn project_panel_overlay_exact_width_and_content() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_project_panel(&mut rich, 80, 24, &offer, &UNICODE_SYMBOLS);
+    overlay_project_panel(&mut rich, 80, 24, &offer, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -2493,7 +2727,7 @@ fn probe_project_overlay_at_100x30() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_project_panel(&mut rich, 100, 30, &offer, &UNICODE_SYMBOLS);
+    overlay_project_panel(&mut rich, 100, 30, &offer, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -2603,11 +2837,11 @@ fn picker_navigation_skips_unselectable_rows() {
     picker.move_down(&filtered);
     assert_eq!(picker.selected, 1);
     picker.move_down(&filtered);
-    assert_eq!(picker.selected, 1, "cannot move onto the unattached row");
+    assert_eq!(picker.selected, 0, "down wraps to the first selectable");
+    picker.move_up(&filtered);
+    assert_eq!(picker.selected, 1, "up wraps to the last selectable");
     picker.move_up(&filtered);
     assert_eq!(picker.selected, 0);
-    picker.move_up(&filtered);
-    assert_eq!(picker.selected, 0, "clamped at first selectable");
     // forced onto a bad row, clamp rescues to the first selectable
     picker.selected = 2;
     picker.clamp(&filtered);
@@ -2723,6 +2957,7 @@ fn model_panel_overlay_honest_states_and_exact_width() {
         &filtered,
         state.model_catalog.as_deref(),
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = rich
         .iter()
@@ -2747,7 +2982,7 @@ fn model_panel_overlay_honest_states_and_exact_width() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_model_panel(&mut rich, 90, 26, &picker, &[], None, &UNICODE_SYMBOLS);
+    overlay_model_panel(&mut rich, 90, 26, &picker, &[], None, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -2755,6 +2990,69 @@ fn model_panel_overlay_honest_states_and_exact_width() {
         .join("\n");
     assert!(text.contains("no model catalog on the wire"));
     assert!(!text.contains("yi-large"), "nothing fabricated");
+}
+
+#[test]
+fn picker_filter_empty_and_provider_empty_are_distinct_states() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let paint = |picker: &ModelPicker, filtered: &[&crate::render::ModelRow]| {
+        let mut frame: Vec<crate::render::FrameRow> = (0..30)
+            .map(|_| crate::render::FrameRow::plain(" ".repeat(90)))
+            .collect();
+        overlay_model_panel(&mut frame, 90, 30, picker, filtered, Some(catalog), &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+        frame
+            .iter()
+            .map(|row| row.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // A needle matching nothing under a provider that has models.
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
+    for ch in "zzzz-no-such-model".chars() {
+        picker.type_char(ch);
+    }
+    let rows = crate::render::model_rows_for_provider(catalog, 0);
+    let filtered = picker.filtered(&rows);
+    let text = paint(&picker, &filtered);
+    assert!(
+        text.contains("No models match the current filter."),
+        "filter-empty names the filter: {text}"
+    );
+    assert!(!text.contains("no models under this provider"));
+    // A provider that carries no models at all, no filter typed.
+    let mut picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
+    picker.provider = 1;
+    let rows = crate::render::model_rows_for_provider(catalog, 1);
+    let filtered = picker.filtered(&rows);
+    let text = paint(&picker, &filtered);
+    assert!(
+        text.contains("no models under this provider"),
+        "provider-empty names the provider: {text}"
+    );
+    assert!(!text.contains("No models match the current filter."));
+}
+
+#[test]
+fn picker_preselects_the_current_model() {
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let picker = ModelPicker::for_catalog(
+        crate::render::ModelPickerScope::Default,
+        catalog,
+        "nvidia/llama-3",
+    );
+    assert_eq!(picker.provider, 0);
+    assert_eq!(picker.selected, 1, "second model of the provider");
+    let fallback = ModelPicker::for_catalog(
+        crate::render::ModelPickerScope::Default,
+        catalog,
+        "not-in-the-catalog",
+    );
+    assert_eq!(fallback.provider, 0);
+    assert_eq!(fallback.selected, 0, "unknown current model starts at the top");
 }
 
 #[test]
@@ -3007,7 +3305,7 @@ fn markdown_table_and_quote_scroll_math_consistency() {
     let state = table_state(text);
     let painted = md_render(&state, 40).len();
     let counted = crate::render::assistant_event_rows(
-        1,
+        Some(1),
         "assistant",
         text,
         40,
@@ -3016,8 +3314,9 @@ fn markdown_table_and_quote_scroll_math_consistency() {
     )
     .len();
     assert_eq!(
-        painted, counted,
-        "scroll math uses identical row construction"
+        painted,
+        counted + 1,
+        "painted rows = scroll-math assistant rows + one TS spacer"
     );
     // table rows exist in both
     assert!(painted >= 5, "header + separator + body + quote + end rows");
@@ -3683,7 +3982,7 @@ fn usage_panel_scroll_clamps_inside_overlay() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_usage_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    crate::render::overlay_usage_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rows
         .iter()
         .map(|row| row.text.clone())
@@ -3988,7 +4287,7 @@ fn ledger_panel_scroll_clamps_inside_overlay() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_ledger_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS);
+    crate::render::overlay_ledger_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let text: String = rows
         .iter()
         .map(|row| row.text.clone())
@@ -4271,6 +4570,7 @@ fn documents_panel_scroll_clamps_inside_overlay() {
         &content,
         usize::MAX,
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = rows
         .iter()
@@ -4483,6 +4783,7 @@ fn settings_panel_scroll_clamps_inside_overlay() {
         &content,
         usize::MAX,
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = rows
         .iter()
@@ -4831,7 +5132,7 @@ fn documents_footer_guides_the_undo_flow() {
 
 use crate::protocol::settings_patch_intent;
 use crate::render::settings_edit_lines;
-use crate::slash::{settings_panel_render, settings_row_infos, SettingsRowInfo};
+use crate::slash::{settings_panel_render, settings_row_infos};
 
 fn settings_state_full() -> ClientState {
     let mut state = fixture_state();
@@ -5169,7 +5470,7 @@ fn model_picker_scope_names_the_target_in_the_header() {
         let mut frame: Vec<crate::render::FrameRow> = (0..30)
             .map(|_| crate::render::FrameRow::plain(" ".repeat(90)))
             .collect();
-        overlay_model_panel(&mut frame, 90, 30, &picker, &filtered, Some(&catalog), &ASCII_SYMBOLS);
+        overlay_model_panel(&mut frame, 90, 30, &picker, &filtered, Some(&catalog), &ASCII_SYMBOLS, crate::theme::UiTheme::default());
         let painted: String = frame
             .iter()
             .map(|row| row.text.clone())
@@ -5360,7 +5661,7 @@ fn retry_overlay_panel_paints_the_ts_copy() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    crate::render::overlay_retry_panel(&mut rich, 100, 30, &UNICODE_SYMBOLS);
+    crate::render::overlay_retry_panel(&mut rich, 100, 30, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
     let painted: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -6731,6 +7032,7 @@ fn runs_panel_scroll_clamps_inside_overlay() {
         &content,
         usize::MAX,
         &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let text: String = frame_rows
         .iter()
@@ -8218,7 +8520,7 @@ fn share_overlay_panel_paints_within_bounds() {
     let tail = vec![("user".to_string(), "hello share review".to_string())];
     let lines = crate::render::share_preview_lines("Export probe", 3, "dest", &tail, true);
     let symbols = crate::render::symbols_from_env();
-    crate::render::overlay_share_panel(&mut frame, width, height, &lines, &symbols);
+    crate::render::overlay_share_panel(&mut frame, width, height, &lines, &symbols, crate::theme::UiTheme::default());
     let text: String = frame
         .iter()
         .map(|row| row.text.clone())
@@ -8322,12 +8624,12 @@ fn status_queue_row_threads_queued_state() {
 #[test]
 fn approval_risk_badge_maps_wire_classes() {
     use crate::render::approval_risk_badge;
-    assert_eq!(approval_risk_badge(Some("r0")), "[0] local");
-    assert_eq!(approval_risk_badge(Some("r1")), "[!] external");
-    assert_eq!(approval_risk_badge(Some("r2")), "[!] external");
-    assert_eq!(approval_risk_badge(Some("r3")), "[!] external");
-    assert_eq!(approval_risk_badge(Some("R0")), "[0] local");
-    assert_eq!(approval_risk_badge(Some(" r1 ")), "[!] external");
+    assert_eq!(approval_risk_badge(Some("r0")), "[R0] local");
+    assert_eq!(approval_risk_badge(Some("r1")), "[R1] external");
+    assert_eq!(approval_risk_badge(Some("r2")), "[R2] external");
+    assert_eq!(approval_risk_badge(Some("r3")), "[R3] external");
+    assert_eq!(approval_risk_badge(Some("R0")), "[R0] local");
+    assert_eq!(approval_risk_badge(Some(" r1 ")), "[R1] external");
     assert_eq!(approval_risk_badge(None), "[?] unclassified");
     assert_eq!(approval_risk_badge(Some("")), "[?] unclassified");
     assert_eq!(approval_risk_badge(Some("unknown")), "[?] unclassified");
@@ -8350,7 +8652,7 @@ fn approval_row_carries_risk_badge() {
         expires_at: None,
     };
     let row = approval_row(&classified, &UNICODE_SYMBOLS, 0);
-    assert!(row.contains("[0] local"), "r0 reads as local: {row}");
+    assert!(row.contains("[R0] local"), "r0 reads as local: {row}");
 }
 
 // ---------------------------------------------------------------------------
@@ -9948,12 +10250,16 @@ fn theme_command_shapes() {
         }
         _ => panic!("unknown names refuse honestly"),
     }
-    // The nerd preset TS ships has no rust equivalent.
-    match theme_command(Some("nerd"), "unicode", "default") {
-        ThemeOutcome::Notice(note) => {
-            assert!(note.contains("Unknown theme or symbol preset"), "{note}")
+    // The classic and nerd presets TS ships have no rust equivalent: the
+    // refusal names the absence instead of calling a known preset unknown.
+    for preset in ["classic", "nerd"] {
+        match theme_command(Some(preset), "unicode", "default") {
+            ThemeOutcome::Notice(note) => {
+                assert!(note.contains("is not available in the rust client"), "{note}");
+                assert!(!note.contains("Unknown theme"), "absence named: {note}");
+            }
+            _ => panic!("{preset} refuses honestly"),
         }
-        _ => panic!("nerd refuses honestly"),
     }
 }
 
@@ -10248,4 +10554,940 @@ fn discover_catalog_carries_revoke_agent() {
         COMMAND_ROWS.iter().any(|(id, _)| *id == "/revoke-agent"),
         "the /revoke-agent row rides the discover catalog"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Visual refinement: theme reach, caps, slash completion menu
+// ---------------------------------------------------------------------------
+
+#[test]
+fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
+    let state = fixture_state();
+    let mut composer = Composer::new();
+    composer.insert_str("draft");
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::SolarizedDark, true);
+    let options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS,
+        scroll: 0,
+        composer: Some(&composer),
+        theme,
+        notice: Some("a visible notice"),
+        search: None,
+        search_hits: None,
+        editing: false,
+    };
+    let rows = frame_lines(120, 24, &state, &options);
+    assert_eq!(rows.len(), 24);
+    for row in &rows {
+        assert_eq!(visible_len(&row.text), 120, "exact width: {:?}", row.text);
+    }
+    // Header, activity strip, summary, legend, separator, composer, status
+    // and the notice band all carry tone spans now.
+    for index in [0usize, 2, 3, 4] {
+        assert!(
+            !rows[index].spans.is_empty(),
+            "chrome row {index} is unpainted: {:?}",
+            rows[index].text
+        );
+    }
+    let separator = rows
+        .iter()
+        .position(|row| {
+            let trimmed = row.text.trim_end();
+            trimmed.len() >= 3 && trimmed.trim_start().chars().all(|ch| ch == '─')
+        })
+        .expect("separator row");
+    assert!(!rows[separator].spans.is_empty(), "separator unpainted");
+    let composer_row = rows
+        .iter()
+        .find(|row| row.text.contains("prompt> draft"))
+        .expect("composer row");
+    assert!(!composer_row.spans.is_empty(), "composer row unpainted");
+    let notice_row = rows
+        .iter()
+        .find(|row| row.text.contains("a visible notice"))
+        .expect("notice band");
+    assert!(!notice_row.spans.is_empty(), "notice band unpainted");
+    // The solarized-dark accent is genuinely painted, not the default one.
+    let accent = Color::Rgb(0xd6, 0x71, 0x47);
+    assert!(
+        rows[0]
+            .spans
+            .iter()
+            .any(|(_, _, style)| style.fg == Some(accent)),
+        "header does not carry the active palette accent"
+    );
+    assert!(
+        composer_row
+            .spans
+            .iter()
+            .any(|(_, _, style)| style.fg == Some(accent)),
+        "composer prompt word does not carry the accent"
+    );
+
+    // Monochrome: chrome rows stay spanless, so NO_COLOR output is the
+    // legacy frame byte for byte.
+    let mono = FrameOptions {
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::SolarizedDark, false),
+        ..options
+    };
+    let rows = frame_lines(120, 24, &state, &mono);
+    for index in [0usize, 1, 2, 3, 4, separator] {
+        assert!(
+            rows[index].spans.is_empty(),
+            "monochrome chrome row {index} carries spans"
+        );
+    }
+    let composer_row = rows
+        .iter()
+        .find(|row| row.text.contains("prompt> draft"))
+        .expect("composer row");
+    assert!(composer_row.spans.is_empty());
+    let notice_row = rows
+        .iter()
+        .find(|row| row.text.contains("a visible notice"))
+        .expect("notice band");
+    assert!(notice_row.spans.is_empty());
+}
+
+#[test]
+fn caps_match_the_ts_interactive_rules() {
+    let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    };
+    let caps = crate::theme::detect_caps(&env(&[("TERM", "xterm-256color")]), true);
+    assert!(caps.interactive);
+    assert!(caps.color);
+    assert_eq!(caps.reason, "interactive");
+
+    assert_eq!(
+        crate::theme::detect_caps(&env(&[("TERM", "dumb")]), true),
+        crate::theme::Caps {
+            interactive: false,
+            color: false,
+            reason: "dumb",
+        }
+    );
+    assert_eq!(
+        crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("CI", "1")]), true).reason,
+        "ci"
+    );
+    assert_eq!(
+        crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("CI", "true")]), true).reason,
+        "ci"
+    );
+    // CI=0 is not CI, exactly the TS positive() rule.
+    assert!(
+        crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("CI", "0")]), true).interactive
+    );
+    assert_eq!(
+        crate::theme::detect_caps(&env(&[("TERM", "xterm")]), false).reason,
+        "not-tty"
+    );
+    assert!(!crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("NO_COLOR", "1")]), true).color);
+    assert!(
+        crate::theme::detect_caps(
+            &env(&[("TERM", "xterm"), ("NO_COLOR", "1"), ("FORCE_COLOR", "1")]),
+            true
+        )
+        .color
+    );
+}
+
+#[test]
+fn slash_suggestions_filter_and_rank() {
+    use crate::slash::suggestions;
+    let rows = suggestions("/th");
+    assert_eq!(rows.first().map(|(id, _)| *id), Some("/theme"), "{rows:?}");
+    assert!(!rows.iter().any(|(id, _)| *id == "/chat"));
+    // Subsequence matching finds non-prefix commands too.
+    assert!(suggestions("/thm").iter().any(|(id, _)| *id == "/theme"));
+    assert!(suggestions("/zzzzz").is_empty());
+    // A typed argument ends the command-name menu.
+    assert!(suggestions("/theme now").is_empty());
+    assert!(suggestions("hello").is_empty());
+}
+
+#[test]
+fn slash_menu_overlays_above_the_separator_keeping_selection_visible() {
+    use crate::render::{overlay_slash_menu, slash_menu_window};
+    let state = fixture_state();
+    let candidates = crate::slash::suggestions("/th");
+    let mut rows = frame_rows_of(&state, 80, 24, 0);
+    overlay_slash_menu(
+        &mut rows,
+        80,
+        24,
+        false,
+        &candidates,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.text.contains("/theme") && row.text.contains("Theme")),
+        "menu row missing"
+    );
+    for row in &rows {
+        assert_eq!(visible_len(&row.text), 80, "menu broke frame width");
+    }
+    // The menu sits directly above the separator, never over the header.
+    let separator = rows
+        .iter()
+        .position(|row| {
+            let trimmed = row.text.trim_end();
+            trimmed.len() >= 3 && trimmed.trim_start().chars().all(|ch| ch == '─')
+        })
+        .expect("separator");
+    let menu_row = rows
+        .iter()
+        .position(|row| row.text.contains("/theme"))
+        .expect("menu row");
+    assert!(
+        menu_row < separator && separator - menu_row <= crate::render::SLASH_MENU_ROWS,
+        "menu row {menu_row} is not inside the window above separator {separator}"
+    );
+
+    // Window arithmetic mirrors the TS menuStart: three rows of lookback,
+    // clamped to both ends, selection always inside.
+    assert_eq!(slash_menu_window(10, 0, 5), (0, 5));
+    assert_eq!(slash_menu_window(10, 4, 5), (1, 6));
+    assert_eq!(slash_menu_window(10, 9, 5), (5, 10));
+    assert_eq!(slash_menu_window(3, 2, 5), (0, 3));
+    assert_eq!(slash_menu_window(0, 0, 5), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// TUI completeness: menu layout budget, streaming anchors, wire tail
+// ---------------------------------------------------------------------------
+
+#[test]
+fn slash_menu_budget_leaves_a_transcript_row_at_small_heights() {
+    use crate::render::{slash_menu_budget, SLASH_MENU_ROWS};
+    // Below the honest minimum the menu is not visible at all.
+    assert_eq!(slash_menu_budget(80, 10, false), 0);
+    assert_eq!(slash_menu_budget(80, 11, false), 0);
+    assert_eq!(slash_menu_budget(20, 24, false), 0);
+    // 12 rows = 4 body rows: the menu takes 3 and leaves one transcript row.
+    assert_eq!(slash_menu_budget(80, 12, false), 3);
+    assert_eq!(slash_menu_budget(80, 13, false), 4);
+    assert_eq!(slash_menu_budget(80, 14, false), 5);
+    // A notice band costs a body row, so the menu shrinks with it.
+    assert_eq!(slash_menu_budget(80, 12, true), 2);
+    // Wide/tall terminals cap at the TS row budget.
+    assert_eq!(slash_menu_budget(80, 24, false), SLASH_MENU_ROWS);
+    assert_eq!(slash_menu_budget(80, 24, true), SLASH_MENU_ROWS);
+}
+
+#[test]
+fn slash_menu_visibility_excludes_editing_search_and_invisible_budget() {
+    use crate::render::slash_menu_visible;
+    assert!(slash_menu_visible(80, 24, false, false, false, false, false));
+    // Invisible below the minimum: the input machine must not consume keys.
+    assert!(!slash_menu_visible(80, 10, false, false, false, false, false));
+    assert!(!slash_menu_visible(40, 11, false, false, false, false, false));
+    assert!(!slash_menu_visible(20, 24, false, false, false, false, false));
+    // Document editing and the search input own their keys.
+    assert!(!slash_menu_visible(80, 24, false, true, false, false, false));
+    assert!(!slash_menu_visible(80, 24, false, false, true, false, false));
+    // Dismissed or no candidates: hidden.
+    assert!(!slash_menu_visible(80, 24, false, false, false, true, false));
+    assert!(!slash_menu_visible(80, 24, false, false, false, false, true));
+}
+
+#[test]
+fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
+    use crate::render::overlay_slash_menu;
+    let state = state_with_rows(5);
+    let candidates = crate::slash::suggestions("/");
+    let mut rows = frame_rows_of(&state, 80, 12, 0);
+    overlay_slash_menu(
+        &mut rows,
+        80,
+        12,
+        false,
+        &candidates,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    // Body is rows 5..8; the menu takes 6..8 and row 5 keeps the transcript.
+    assert!(
+        !rows[5].text.contains("/new"),
+        "first body row was covered by the menu: {:?}",
+        rows[5].text
+    );
+    assert!(rows[6].text.contains("/new"), "{:?}", rows[6].text);
+    // Separator stays at 5 + body budget (4) = row 9.
+    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
+    for row in &rows {
+        assert_eq!(visible_len(&row.text), 80);
+    }
+
+    // A notice band shrinks the body to 3 rows: one row is still preserved.
+    let mut composer = Composer::new();
+    composer.insert_str("/th");
+    let options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS,
+        scroll: 0,
+        composer: Some(&composer),
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+        notice: Some("notice"),
+        search: None,
+        search_hits: None,
+        editing: false,
+    };
+    let mut rows = frame_lines(80, 12, &state, &options);
+    overlay_slash_menu(
+        &mut rows,
+        80,
+        12,
+        true,
+        &candidates,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    assert!(
+        !rows[5].text.contains("/new"),
+        "notice shrank the body into the menu: {:?}",
+        rows[5].text
+    );
+    assert!(rows[6].text.contains("/new"));
+    // Separator at 5 + body budget (3) = row 8.
+    assert!(rows[8].text.trim().chars().all(|ch| ch == '─'));
+}
+
+#[test]
+fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
+    use crate::render::overlay_slash_menu;
+    let state = state_with_rows(5);
+    let candidates = crate::slash::suggestions("/");
+    let before: Vec<String> = frame_rows_of(&state, 80, 10, 0)
+        .into_iter()
+        .map(|row| row.text)
+        .collect();
+    let mut rows = frame_rows_of(&state, 80, 10, 0);
+    overlay_slash_menu(
+        &mut rows,
+        80,
+        10,
+        false,
+        &candidates,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    let after: Vec<String> = rows.into_iter().map(|row| row.text).collect();
+    assert_eq!(before, after, "an invisible menu must not paint");
+
+    // A stale selection past the end still marks the last visible candidate.
+    let mut rows = frame_rows_of(&state, 80, 24, 0);
+    let two = [("/alpha", "A"), ("/beta", "B")];
+    overlay_slash_menu(
+        &mut rows,
+        80,
+        24,
+        false,
+        &two,
+        99,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    let beta = rows
+        .iter()
+        .find(|row| row.text.contains("/beta"))
+        .expect("last candidate row");
+    assert!(
+        beta.text.starts_with(UNICODE_SYMBOLS.select_marker),
+        "out-of-range selection drew no marker: {:?}",
+        beta.text
+    );
+}
+
+#[test]
+fn streaming_tail_rows_carry_no_settled_source() {
+    use crate::render::{line_index_of_seq, transcript_rich_lines, viewport_seq_range};
+    let mut state = state_with_rows(3);
+    state.partial_answer = "streaming tail words".to_string();
+    let lines = transcript_rich_lines(
+        &state,
+        60,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
+    let tail: Vec<_> = lines
+        .iter()
+        .filter(|row| row.text.contains("streaming tail"))
+        .collect();
+    assert!(!tail.is_empty(), "transient answer row missing");
+    assert!(
+        tail.iter().all(|row| row.source.is_none()),
+        "transient rows still carry a settled anchor"
+    );
+    assert!(
+        lines.iter().any(|row| row.source == Some(3)),
+        "settled rows lost their source"
+    );
+    // The transient row can never be a search/anchor target.
+    assert_eq!(line_index_of_seq(&lines, u64::MAX), None);
+    // The viewport range is the settled range, never unbounded above.
+    assert_eq!(viewport_seq_range(&lines), Some((1, 3)));
+}
+
+#[test]
+fn viewport_seq_range_ignores_transient_rows() {
+    use crate::render::{viewport_seq_range, FrameRow};
+    let mut first = FrameRow::plain("a".to_string());
+    first.source = Some(2);
+    let mut second = FrameRow::plain("b".to_string());
+    second.source = Some(5);
+    let rows = vec![first, FrameRow::plain("tail".to_string()), second];
+    assert_eq!(viewport_seq_range(&rows), Some((2, 5)));
+    assert_eq!(
+        viewport_seq_range(&[FrameRow::plain("tail".to_string())]),
+        None
+    );
+}
+
+#[test]
+fn latest_wire_seq_excludes_display_rows_and_tracks_switches_and_pages() {
+    let snapshot = |session: &str, latest: u64| {
+        format!(
+            r#"{{"version":1,"event":{{"type":"snapshot","snapshot":{{"version":1,"session":{{"id":"{session}","workspace":"ws","model":"m","status":"running","continuationCount":0,"runTokenCount":0}},"sessions":[],"transcript":{{"sessionId":"{session}","events":[{{"seq":{latest},"kind":"assistant","text":"settled","at":"t","type":"message.completed"}}],"latestSeq":{latest},"oldestSeq":{latest},"hasMore":false}},"approvals":[],"provider":{{"status":"ready"}},"palette":[],"diagnostics":[]}}}}}}"#
+        )
+    };
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot("sess-1", 4));
+    assert_eq!(state.latest_seq, 4);
+    assert_eq!(state.latest_wire_seq, 4);
+
+    // A transient delta is a real wire event: it advances the wire tail
+    // even though it never becomes a row.
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":5,"kind":"assistant","text":"thinking","at":"t","type":"reasoning.delta"}}}"#,
+    );
+    assert_eq!(state.latest_wire_seq, 5);
+    assert_eq!(state.latest_seq, 4, "no row was appended");
+
+    // A visible row advances both.
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":6,"kind":"assistant","text":"done","at":"t","type":"message.completed"}}}"#,
+    );
+    assert_eq!(state.latest_wire_seq, 6);
+    assert_eq!(state.latest_seq, 6);
+
+    // A session switch resets the anchor to that session's page tail.
+    apply_line(&mut state, &snapshot("sess-2", 3));
+    assert_eq!(state.latest_seq, 3);
+    assert_eq!(state.latest_wire_seq, 3);
+
+    // A page for another session never touches the selected session.
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.paged","page":{"sessionId":"sess-1","events":[],"latestSeq":99,"oldestSeq":1,"hasMore":false}}}"#,
+    );
+    assert_eq!(state.latest_wire_seq, 3);
+
+    // A page for the selected session reports its real wire tail.
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.paged","page":{"sessionId":"sess-2","events":[],"latestSeq":7,"oldestSeq":1,"hasMore":false}}}"#,
+    );
+    assert_eq!(state.latest_wire_seq, 7);
+    assert_eq!(state.latest_seq, 3, "display seq is not a page anchor");
+}
+
+#[test]
+fn minimap_hit_band_matches_the_painted_band() {
+    use crate::render::{
+        body_band, minimap_hit, minimap_scroll_at_row, BODY_TOP, MINIMAP_MIN_WIDTH,
+    };
+    let columns = 120;
+    let rows = 40;
+    let band = body_band(rows, false);
+    assert_eq!(band.top, BODY_TOP);
+    assert_eq!(band.rows, 32);
+    // The top painted rail row maps to rail row 0 (oldest content), not to
+    // a row three rows into the transcript.
+    assert_eq!(
+        minimap_hit(columns, rows, false, false, BODY_TOP, columns - 1),
+        Some(0)
+    );
+    // The bottom painted rail row is live and maps to the tail row.
+    assert_eq!(
+        minimap_hit(
+            columns,
+            rows,
+            false,
+            false,
+            BODY_TOP + band.rows - 1,
+            columns - 1
+        ),
+        Some(band.rows - 1)
+    );
+    // The separator row and the activity strip are not the rail.
+    assert_eq!(
+        minimap_hit(
+            columns,
+            rows,
+            false,
+            false,
+            BODY_TOP + band.rows,
+            columns - 1
+        ),
+        None
+    );
+    assert_eq!(
+        minimap_hit(columns, rows, false, false, BODY_TOP - 1, columns - 1),
+        None
+    );
+    assert_eq!(
+        minimap_hit(columns, rows, false, false, 2, columns - 1),
+        None
+    );
+    // The column left of the rail is transcript, not chrome.
+    assert_eq!(
+        minimap_hit(columns, rows, false, false, BODY_TOP, columns - 2),
+        None
+    );
+    // Below the minimap width threshold, an empty transcript, or no body
+    // rows: no band at all.
+    assert_eq!(
+        minimap_hit(
+            MINIMAP_MIN_WIDTH - 1,
+            rows,
+            false,
+            false,
+            BODY_TOP,
+            MINIMAP_MIN_WIDTH - 2
+        ),
+        None
+    );
+    assert_eq!(
+        minimap_hit(columns, rows, false, true, BODY_TOP, columns - 1),
+        None
+    );
+    assert_eq!(
+        minimap_hit(columns, 8, false, false, BODY_TOP, columns - 1),
+        None
+    );
+    // A notice band shrinks the painted band by one row and the hit band
+    // follows it exactly.
+    let noticed = body_band(rows, true);
+    assert_eq!(noticed.rows, band.rows - 1);
+    assert_eq!(
+        minimap_hit(
+            columns,
+            rows,
+            true,
+            false,
+            BODY_TOP + noticed.rows,
+            columns - 1
+        ),
+        None
+    );
+    assert_eq!(
+        minimap_hit(
+            columns,
+            rows,
+            true,
+            false,
+            BODY_TOP + noticed.rows - 1,
+            columns - 1
+        ),
+        Some(noticed.rows - 1)
+    );
+    // Clamped drag/follow: the top reaches maximal scrollback, the bottom
+    // returns to the tail.
+    let total = 100;
+    let budget = band.rows;
+    assert_eq!(
+        minimap_scroll_at_row(0, budget, total, budget),
+        total - budget
+    );
+    assert_eq!(minimap_scroll_at_row(budget - 1, budget, total, budget), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Visual refinement: OMP model selector parity, rounded chrome, minimap drag,
+// UTF-8-safe rail painting, slash catalog completeness
+// ---------------------------------------------------------------------------
+
+fn visual_catalog_json() -> String {
+    r#""modelCatalog":[{"id":"provider-p","name":"Provider P","attached":true,"catalogStatus":"ready","models":[
+      {"id":"alpha/one","name":"Alpha One","contextWindow":131072,"maxOutputTokens":32768,"inputPrice":"$3/M","outputPrice":"$15/M","capabilities":["reasoning","vision","tools"]}
+    ]}]"#
+        .to_string()
+}
+
+fn paint_model_panel(
+    catalog: &[crate::protocol::WireProviderCatalog],
+    picker: &crate::render::ModelPicker,
+    symbols: &crate::render::Symbols,
+    theme: crate::theme::UiTheme,
+) -> Vec<crate::render::FrameRow> {
+    use crate::render::{model_rows_for_provider, overlay_model_panel, FrameRow};
+    let rows = model_rows_for_provider(catalog, picker.provider);
+    let filtered = picker.filtered(&rows);
+    let mut frame: Vec<FrameRow> = (0..30)
+        .map(|_| FrameRow::plain(" ".repeat(90)))
+        .collect();
+    overlay_model_panel(
+        &mut frame,
+        90,
+        30,
+        picker,
+        &filtered,
+        Some(catalog),
+        symbols,
+        theme,
+    );
+    frame
+}
+
+#[test]
+fn model_panel_matches_the_omp_selector_visual_contract() {
+    use crate::render::{ModelPicker, ModelPickerScope};
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&visual_catalog_json()));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let picker = ModelPicker::for_catalog(ModelPickerScope::Default, catalog, "alpha/one");
+    let frame = paint_model_panel(
+        catalog,
+        &picker,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
+    let text = frame
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Rounded box chrome, scope header, search bar with live count.
+    for glyph in ["╭", "╮", "╰", "╯", "│"] {
+        assert!(text.contains(glyph), "rounded border {glyph}: {text}");
+    }
+    assert!(text.contains("model (new sessions)"), "{text}");
+    assert!(text.contains("⌕"), "search icon: {text}");
+    assert!(text.contains("type to filter"), "search placeholder: {text}");
+    assert!(text.contains("1/1"), "live match badge: {text}");
+    // Active-model check and rich metadata.
+    assert!(text.contains("✓"), "current model check: {text}");
+    assert!(text.contains("128k"), "context window: {text}");
+    assert!(text.contains("⚡"), "reasoning badge: {text}");
+    assert!(text.contains("◉"), "vision badge: {text}");
+    assert!(text.contains("⚒"), "tools badge: {text}");
+    assert!(text.contains("32k out"), "output bound in detail: {text}");
+    assert!(
+        text.contains("$3/M in / $15/M out"),
+        "provider prices in detail: {text}"
+    );
+    assert!(text.contains("Tab pane"), "key legend: {text}");
+    for row in &frame {
+        assert_eq!(visible_len(&row.text), 90, "exact width: {:?}", row.text);
+        for (_, _, style) in &row.spans {
+            assert!(style.bg.is_none(), "no background is ever painted");
+        }
+    }
+    // ASCII degrades the glyph set and the capability badges together.
+    let ascii = paint_model_panel(
+        catalog,
+        &picker,
+        &ASCII_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
+    let ascii_text = ascii
+        .iter()
+        .map(|row| row.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(ascii_text.contains("+---"), "ascii border: {ascii_text}");
+    assert!(ascii_text.contains("| "), "ascii rule: {ascii_text}");
+    assert!(ascii_text.contains("[R]"), "{ascii_text}");
+    assert!(ascii_text.contains("[V]"), "{ascii_text}");
+    assert!(ascii_text.contains("[T]"), "{ascii_text}");
+    assert!(!ascii_text.contains("╭"), "no rounded glyph in ascii");
+    assert!(!ascii_text.contains("⚡"), "no unicode badge in ascii");
+}
+
+#[test]
+fn border_glyphs_are_rounded_and_ascii_degrades_cleanly() {
+    use crate::render::border_glyphs;
+    let unicode = border_glyphs(&UNICODE_SYMBOLS);
+    assert_eq!(unicode.top_left, '╭');
+    assert_eq!(unicode.top_right, '╮');
+    assert_eq!(unicode.bottom_left, '╰');
+    assert_eq!(unicode.bottom_right, '╯');
+    assert_eq!(unicode.horizontal, '─');
+    assert_eq!(unicode.vertical, '│');
+    assert_eq!(unicode.left_tee, '├');
+    assert_eq!(unicode.right_tee, '┤');
+    assert_eq!(unicode.top_tee, '┬');
+    assert_eq!(unicode.bottom_tee, '┴');
+    let ascii = border_glyphs(&ASCII_SYMBOLS);
+    assert_eq!(ascii.top_left, '+');
+    assert_eq!(ascii.horizontal, '-');
+    assert_eq!(ascii.vertical, '|');
+    assert_eq!(ascii.cross, '+');
+}
+
+#[test]
+fn overlays_carry_semantic_tones_and_stay_spanless_in_monochrome() {
+    use crate::render::{overlay_palette_panel, PalettePanel};
+    use crate::theme::{ColorTheme, UiTheme};
+    let commands = vec![palette_command("new", "start a fresh session")];
+    let panel = PalettePanel::new();
+    let filtered = panel.filtered(&commands);
+    let paint = |theme: UiTheme| {
+        let mut frame: Vec<crate::render::FrameRow> = (0..24)
+            .map(|_| crate::render::FrameRow::plain(" ".repeat(80)))
+            .collect();
+        overlay_palette_panel(
+            &mut frame,
+            80,
+            24,
+            &panel,
+            &filtered,
+            false,
+            &UNICODE_SYMBOLS,
+            theme,
+        );
+        frame
+    };
+    let colored = paint(UiTheme::new(ColorTheme::SolarizedDark, true));
+    let accent = Color::Rgb(0xd6, 0x71, 0x47);
+    let border = Color::Rgb(0x07, 0x36, 0x42);
+    assert!(
+        colored
+            .iter()
+            .any(|row| row.spans.iter().any(|(_, _, style)| style.fg == Some(accent))),
+        "panel carries the palette accent"
+    );
+    assert!(
+        colored
+            .iter()
+            .any(|row| row.spans.iter().any(|(_, _, style)| style.fg == Some(border))),
+        "borders carry the border tone"
+    );
+    for row in &colored {
+        for (start, end, style) in &row.spans {
+            assert!(style.bg.is_none(), "no background");
+            assert!(row.text.is_char_boundary(*start));
+            assert!(row.text.is_char_boundary(*end));
+        }
+    }
+    let mono = paint(UiTheme::new(ColorTheme::SolarizedDark, false));
+    for row in &mono {
+        for (_, _, style) in &row.spans {
+            assert!(style.fg.is_none(), "monochrome carries no color");
+            assert!(style.bg.is_none(), "no background in monochrome");
+        }
+    }
+}
+
+#[test]
+fn minimap_drag_clamps_into_the_painted_band() {
+    use crate::render::{body_band, minimap_drag_row, MINIMAP_MIN_WIDTH};
+    let columns = MINIMAP_MIN_WIDTH;
+    let rows = 40;
+    let band = body_band(rows, false);
+    assert!(band.rows > 0);
+    // A press inside the rail starts a drag at the pressed row.
+    assert_eq!(
+        minimap_drag_row(columns, rows, false, false, band.top + 3, columns - 1, false),
+        Some(3)
+    );
+    // Not dragging: points outside the band are not the rail.
+    assert_eq!(
+        minimap_drag_row(columns, rows, false, false, band.top - 1, columns - 1, false),
+        None
+    );
+    // Dragging above or below the band clamps to the ends.
+    assert_eq!(
+        minimap_drag_row(columns, rows, false, false, 0, columns - 1, true),
+        Some(0)
+    );
+    assert_eq!(
+        minimap_drag_row(
+            columns,
+            rows,
+            false,
+            false,
+            rows + 20,
+            columns - 1,
+            true
+        ),
+        Some(band.rows - 1)
+    );
+    // Wrong column or empty transcript never drags.
+    assert_eq!(
+        minimap_drag_row(columns, rows, false, false, 0, columns - 2, true),
+        None
+    );
+    assert_eq!(
+        minimap_drag_row(columns, rows, false, true, 0, columns - 1, true),
+        None
+    );
+}
+
+#[test]
+fn replace_cell_is_multibyte_safe_and_keeps_geometry() {
+    use crate::render::{replace_cell, visible_len, FrameRow};
+    use ratatui::style::{Color, Style};
+    let mut row = FrameRow::plain("漢字".to_string());
+    row.spans.push((0, row.text.len(), Style::default().fg(Color::Rgb(1, 2, 3))));
+    assert!(replace_cell(&mut row, 3, 'X'));
+    assert_eq!(visible_len(&row.text), 4, "width unchanged: {:?}", row.text);
+    assert!(row.text.is_char_boundary(0));
+    for (start, end, _) in &row.spans {
+        assert!(row.text.is_char_boundary(*start), "span start boundary");
+        assert!(row.text.is_char_boundary(*end), "span end boundary");
+    }
+    // A trailing multibyte glyph at the very last cell never panics.
+    let mut trailing = FrameRow::plain("abc漢".to_string());
+    assert!(replace_cell(&mut trailing, 4, '#'));
+    assert_eq!(visible_len(&trailing.text), 5);
+    assert!(trailing.text.contains('#'));
+    // Cell past the row is an honest no-op, not a panic.
+    assert!(!replace_cell(&mut trailing, 99, '#'));
+}
+
+#[test]
+fn slash_catalog_includes_learned_and_harness_scores() {
+    use crate::slash::{command_icon, suggestions, COMMAND_ROWS};
+    assert!(
+        COMMAND_ROWS.iter().any(|(id, _)| *id == "/learned"),
+        "learned is dispatched, so it belongs in the catalog"
+    );
+    assert!(
+        COMMAND_ROWS.iter().any(|(id, _)| *id == "/harness scores"),
+        "harness scores is dispatched, so it belongs in the catalog"
+    );
+    let learned = suggestions("/lea");
+    assert!(
+        learned.iter().any(|(id, _)| *id == "/learned"),
+        "completion discovers /learned"
+    );
+    let harness = suggestions("/har");
+    assert!(
+        harness.iter().any(|(id, _)| *id == "/harness scores"),
+        "completion discovers /harness scores"
+    );
+    assert_eq!(command_icon("/learned"), "≡");
+    assert_eq!(command_icon("/harness scores"), "≡");
+}
+
+#[test]
+fn picker_paging_home_and_end_stay_on_selectable_rows() {
+    use crate::render::{model_rows_for_provider, ModelPicker, ModelPickerScope};
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let rows = model_rows_for_provider(catalog, 0);
+    let filtered: Vec<&crate::render::ModelRow> = rows.iter().collect();
+    assert_eq!(filtered.len(), 2);
+    let mut picker = ModelPicker::new(ModelPickerScope::Default);
+    picker.move_end(&filtered);
+    assert_eq!(picker.selected, 1, "End lands on the last model");
+    picker.move_home(&filtered);
+    assert_eq!(picker.selected, 0, "Home lands on the first model");
+    picker.move_page(1, &filtered, 8);
+    assert_eq!(picker.selected, 1, "PgDn clamps at the last model");
+    picker.move_page(-1, &filtered, 8);
+    assert_eq!(picker.selected, 0, "PgUp clamps at the first model");
+}
+
+#[test]
+fn wire_model_entry_decodes_additive_fields_and_keeps_absence() {
+    use crate::protocol::WireModelEntry;
+    let full: WireModelEntry = serde_json::from_str(
+        r#"{"id":"m","name":"M","contextWindow":131072,"maxOutputTokens":32768,"inputPrice":"$3/M","outputPrice":"$15/M","capabilities":["reasoning"]}"#,
+    )
+    .unwrap();
+    assert_eq!(full.context_window, Some(131072));
+    assert_eq!(full.max_output_tokens, Some(32768));
+    assert_eq!(full.input_price.as_deref(), Some("$3/M"));
+    assert_eq!(full.output_price.as_deref(), Some("$15/M"));
+    assert_eq!(
+        full.capabilities.as_deref(),
+        Some(&["reasoning".to_string()][..])
+    );
+    // Older payloads omit every additive field: absence stays absence.
+    let bare: WireModelEntry = serde_json::from_str(r#"{"id":"m","name":"m"}"#).unwrap();
+    assert!(bare.context_window.is_none());
+    assert!(bare.max_output_tokens.is_none());
+    assert!(bare.input_price.is_none());
+    assert!(bare.output_price.is_none());
+    assert!(bare.capabilities.is_none());
+}
+
+#[test]
+fn header_carries_the_active_mode_pill() {
+    let mut state = fixture_state();
+    let normal = frame_of(&state, 80, 24, 0);
+    assert!(normal[0].contains("NORMAL"), "mode pill: {}", normal[0]);
+    assert!(normal[0].contains("fixture-model"));
+    state.mode = crate::state::Mode::Accept;
+    let accept = frame_of(&state, 80, 24, 0);
+    assert!(accept[0].contains("ACCEPT"), "accept pill: {}", accept[0]);
+    state.mode = crate::state::Mode::Plan;
+    let plan = frame_of(&state, 80, 24, 0);
+    assert!(plan[0].contains("PLAN"), "plan pill: {}", plan[0]);
+}
+
+
+
+
+#[test]
+fn model_panel_search_bar_keeps_the_typed_needle_visible() {
+    use crate::render::{overlay_model_panel, ModelPicker, ModelPickerScope, FrameRow};
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let mut picker = ModelPicker::for_catalog(ModelPickerScope::Default, catalog, "nvidia/llama-3");
+    for ch in "zzzz-no-such-model".chars() {
+        picker.type_char(ch);
+    }
+    let rows = crate::render::model_rows_for_provider(catalog, 0);
+    let filtered = picker.filtered(&rows);
+    let paint = |columns: usize| {
+        let mut frame: Vec<FrameRow> = (0..20)
+            .map(|_| FrameRow::plain(" ".repeat(columns)))
+            .collect();
+        overlay_model_panel(
+            &mut frame,
+            columns,
+            20,
+            &picker,
+            &filtered,
+            Some(catalog),
+            &UNICODE_SYMBOLS,
+            crate::theme::UiTheme::default(),
+        );
+        frame
+            .iter()
+            .map(|row| row.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let wide = paint(90);
+    assert!(wide.contains("zzzz-no-such-model"), "wide search bar: {wide}");
+    assert!(
+        wide.contains("No models match the current filter."),
+        "honest empty state: {wide}"
+    );
+    // Narrow: the head may elide, the typed tail never disappears.
+    let narrow = paint(40);
+    assert!(
+        narrow.contains("no-such-model"),
+        "narrow search bar keeps the needle tail: {narrow}"
+    );
+    assert!(narrow.contains("model (new sessions)"), "{narrow}");
 }

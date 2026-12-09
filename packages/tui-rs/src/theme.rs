@@ -245,7 +245,59 @@ pub fn color_enabled_from_env(env: &[(String, String)]) -> bool {
     if get("NOMO_TUI_COLOR") == Some("0") {
         return false;
     }
+    // Match the TS caps gates: a dumb terminal or CI never gets ANSI.
+    if get("TERM") == Some("dumb") || positive(get("CI")) {
+        return false;
+    }
     !(positive(get("NO_COLOR")) && !positive(get("FORCE_COLOR")))
+}
+
+/// Terminal capability verdict, the part of the TS `caps.ts` shape this
+/// client consumes. `interactive` false means the client must not own the
+/// terminal: no raw mode, no alternate screen, no mouse capture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Caps {
+    pub interactive: bool,
+    pub color: bool,
+    pub reason: &'static str,
+}
+
+/// Capability detection with the TS `caps.ts` precedence: a non-TTY, a dumb
+/// terminal or CI is non-interactive and colorless; otherwise color follows
+/// the same env rule the renderer already used.
+pub fn detect_caps(env: &[(String, String)], tty: bool) -> Caps {
+    let get = |name: &str| {
+        env.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    if !tty {
+        return Caps {
+            interactive: false,
+            color: false,
+            reason: "not-tty",
+        };
+    }
+    if get("TERM") == Some("dumb") {
+        return Caps {
+            interactive: false,
+            color: false,
+            reason: "dumb",
+        };
+    }
+    if positive(get("CI")) {
+        return Caps {
+            interactive: false,
+            color: false,
+            reason: "ci",
+        };
+    }
+    let color = color_enabled_from_env(env);
+    Caps {
+        interactive: true,
+        color,
+        reason: if color { "interactive" } else { "no-color" },
+    }
 }
 
 /// Immutable per-session theme: palette, active symbol preset name and the

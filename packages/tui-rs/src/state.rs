@@ -87,6 +87,115 @@ impl ToolActivityMode {
 /// The per-row serialized payload retention cap (r41, 16 KiB).
 pub const PAYLOAD_RETENTION_CAP: usize = 16 * 1024;
 
+/// Cap on the text retained for one thinking block. The wire streams
+/// reasoning unbounded; the renderer bounds the DISPLAYED lines, and this
+/// cap keeps the retained buffer itself finite.
+pub const REASONING_RETENTION_CAP: usize = 16 * 1024;
+
+/// Append `text` to `buffer` without exceeding `cap` bytes, cutting on a
+/// char boundary and naming the cut with an ellipsis. Bounded retention,
+/// never a torn value.
+fn append_bounded(buffer: &mut String, text: &str, cap: usize) {
+    if buffer.len() >= cap {
+        return;
+    }
+    let remaining = cap - buffer.len();
+    if text.len() <= remaining {
+        buffer.push_str(text);
+        return;
+    }
+    let mut end = remaining;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    buffer.push_str(&text[..end]);
+    buffer.push('…');
+}
+
+/// Wire bookkeeping the transcript never keeps as a row, mirroring the TS
+/// renderer's skip predicate (workspace.ts:12283-12289): run status, usage
+/// and harness events carry no chat content.
+fn is_skipped_event(kind: &str, wire_type: &str) -> bool {
+    wire_type == "run.status" || kind == "usage" || wire_type.starts_with("harness.")
+}
+
+/// Build a persistent row from one wire event. Payload retention is the
+/// targeted r41 rule; everything else is carried verbatim.
+fn row_from_event(event: &crate::protocol::WireTranscriptEvent) -> TranscriptRow {
+    let (payload, payload_capped) = retain_payload(&event.kind, &event.payload);
+    TranscriptRow {
+        seq: event.seq,
+        kind: event.kind.clone(),
+        text: event.text.clone(),
+        wire_type: event.event_type.clone().unwrap_or_default(),
+        at: event.at.clone(),
+        run_id: event.run_id.clone(),
+        payload,
+        payload_capped,
+    }
+}
+
+/// Push the open thinking block as one row, keyed by the seq of the first
+/// delta that opened it so it sorts ahead of the answer it precedes.
+fn flush_reasoning_block(rows: &mut Vec<TranscriptRow>, text: &mut String, seq: u64) {
+    if text.trim().is_empty() {
+        text.clear();
+        return;
+    }
+    rows.push(TranscriptRow {
+        seq,
+        kind: "reasoning".to_string(),
+        text: std::mem::take(text),
+        wire_type: "reasoning.delta".to_string(),
+        at: String::new(),
+        run_id: None,
+        payload: None,
+        payload_capped: false,
+    });
+}
+
+/// Derive the persistent rows (and the still-streaming answer text) from a
+/// batch of wire events exactly like the TS chat renderer
+/// (workspace.ts:12266-12305): `message.delta` fragments never become rows,
+/// consecutive `reasoning.delta` events form one bounded thinking block
+/// flushed ahead of the next visible event, skipped status/usage/harness
+/// events leave no trace, and a completion clears the accumulated answer.
+pub fn transcript_rows_from_events(
+    events: &[crate::protocol::WireTranscriptEvent],
+) -> (Vec<TranscriptRow>, String) {
+    let mut rows: Vec<TranscriptRow> = Vec::new();
+    let mut reasoning = String::new();
+    let mut reasoning_seq = 0u64;
+    let mut partial = String::new();
+    for event in events {
+        let wire_type = event.event_type.as_deref().unwrap_or("");
+        if wire_type == "reasoning.delta" {
+            if reasoning.trim().is_empty() {
+                reasoning_seq = event.seq;
+            }
+            append_bounded(&mut reasoning, &event.text, REASONING_RETENTION_CAP);
+            continue;
+        }
+        if wire_type == "message.delta" {
+            // The answer follows the reasoning it was produced after, so the
+            // block closes before the streamed answer accumulates.
+            flush_reasoning_block(&mut rows, &mut reasoning, reasoning_seq);
+            append_bounded(&mut partial, &event.text, REASONING_RETENTION_CAP);
+            continue;
+        }
+        if event.kind == "assistant" {
+            partial.clear();
+        }
+        if is_skipped_event(&event.kind, wire_type) {
+            continue;
+        }
+        flush_reasoning_block(&mut rows, &mut reasoning, reasoning_seq);
+        rows.push(row_from_event(event));
+    }
+    flush_reasoning_block(&mut rows, &mut reasoning, reasoning_seq);
+    (rows, partial)
+}
+
 /// Retain a wire payload for a tool-kind row under the cap exactly. The
 /// size is measured on the serialized form because that is what memory
 /// tracks closest; a payload over the cap is dropped whole, never torn.
@@ -150,7 +259,23 @@ pub struct ClientState {
     /// object at all, the footer strip stays honestly blank then.
     pub usage_tokens: Option<u64>,
     pub latest_seq: u64,
+    /// Newest seq that arrived on the wire for the selected session. Never
+    /// a synthesized display seq (the reasoning flush can mint one past the
+    /// wire maximum); /compact uses this as its drift anchor.
+    pub latest_wire_seq: u64,
     pub transcript: Vec<TranscriptRow>,
+    /// Streamed answer fragments for the completion still in flight. Never
+    /// a persistent row: the renderer paints it as one transient tail row
+    /// and `message.completed` clears it exactly like TS `partial`.
+    pub partial_answer: String,
+    /// Text accumulated from consecutive `reasoning.delta` events for the
+    /// open thinking block; flushed into one `reasoning` row.
+    reasoning_text: String,
+    /// True while a reasoning block is open (a delta arrived and no visible
+    /// event has flushed it yet).
+    reasoning_open: bool,
+    /// Seq of the first delta that opened the current reasoning block.
+    reasoning_seq: u64,
     pub sessions: Vec<WireSession>,
     pub approvals: Vec<WireApproval>,
     pub provider_status: String,
@@ -394,25 +519,36 @@ impl ClientState {
                 {
                     return false;
                 }
-                let (payload, payload_capped) = retain_payload(&event.kind, &event.payload);
-                let row = TranscriptRow {
-                    seq: event.seq,
-                    kind: event.kind,
-                    text: event.text,
-                    wire_type: event.event_type.unwrap_or_default(),
-                    at: event.at,
-                    run_id: event.run_id,
-                    payload,
-                    payload_capped,
-                };
-
-                self.transcript.push(row.clone());
-                self.transcript.sort_by_key(|existing| existing.seq);
-                self.cap_transcript();
-                self.tail_appended.push(row);
-                if let Some(last) = self.transcript.last() {
-                    self.latest_seq = self.latest_seq.max(last.seq);
+                // Every real wire event advances the wire tail, including
+                // the transient deltas: the operator saw them even though
+                // they never became rows. Synthesized rows never come
+                // through here.
+                self.latest_wire_seq = self.latest_wire_seq.max(event.seq);
+                let wire_type = event.event_type.clone().unwrap_or_default();
+                if wire_type == "reasoning.delta" {
+                    if self.reasoning_text.trim().is_empty() {
+                        self.reasoning_seq = event.seq;
+                    }
+                    append_bounded(&mut self.reasoning_text, &event.text, REASONING_RETENTION_CAP);
+                    self.reasoning_open = true;
+                    return false;
                 }
+                if wire_type == "message.delta" {
+                    // The answer follows the reasoning it was produced
+                    // after, so the block closes before the streamed answer
+                    // accumulates. The fragment itself is transient.
+                    self.flush_reasoning();
+                    append_bounded(&mut self.partial_answer, &event.text, REASONING_RETENTION_CAP);
+                    return false;
+                }
+                if event.kind == "assistant" {
+                    self.partial_answer.clear();
+                }
+                if is_skipped_event(&event.kind, &wire_type) {
+                    return false;
+                }
+                self.flush_reasoning();
+                self.push_row(row_from_event(&event));
             }
             ServerEvent::TranscriptPaged(page) => {
                 // Whatever the in-flight request was, it is now answered.
@@ -425,27 +561,12 @@ impl ClientState {
                 if page.session_id != self.session_id {
                     return self.session_id != previous_session;
                 }
+                // A page for the selected session reports that session's
+                // real wire tail; older pages never lower it.
+                self.latest_wire_seq = self.latest_wire_seq.max(page.latest_seq);
                 let existing: HashSet<u64> = self.transcript.iter().map(|row| row.seq).collect();
-                let mut fresh: Vec<TranscriptRow> = page
-                    .events
-                    .iter()
-                    .filter(|event| !existing.contains(&event.seq))
-                    .map(|event| {
-                        let (payload, payload_capped) =
-                            retain_payload(&event.kind, &event.payload);
-                        TranscriptRow {
-                            seq: event.seq,
-                            kind: event.kind.clone(),
-                            text: event.text.clone(),
-                            wire_type: event.event_type.clone().unwrap_or_default(),
-                            at: event.at.clone(),
-                            run_id: event.run_id.clone(),
-                            payload,
-                            payload_capped,
-                        }
-                    })
-
-                    .collect();
+                let (mut fresh, _) = transcript_rows_from_events(&page.events);
+                fresh.retain(|row| !existing.contains(&row.seq));
                 if !fresh.is_empty() {
                     fresh.extend(self.transcript.iter().cloned());
                     fresh.sort_by_key(|row| row.seq);
@@ -549,6 +670,55 @@ impl ClientState {
         }
     }
 
+    /// Append one persistent row and keep every derived view in step:
+    /// sorted order, retention cap, tail anchoring and latest seq.
+    fn push_row(&mut self, row: TranscriptRow) {
+        self.transcript.push(row.clone());
+        self.transcript.sort_by_key(|existing| existing.seq);
+        self.cap_transcript();
+        self.tail_appended.push(row);
+        if let Some(last) = self.transcript.last() {
+            self.latest_seq = self.latest_seq.max(last.seq);
+        }
+    }
+
+    /// Close the open thinking block into one persistent `reasoning` row.
+    /// A skipped event never calls this, so status/usage noise does not
+    /// split a block exactly like TS.
+    fn flush_reasoning(&mut self) {
+        if !self.reasoning_open {
+            return;
+        }
+        self.reasoning_open = false;
+        if self.reasoning_text.trim().is_empty() {
+            self.reasoning_text.clear();
+            return;
+        }
+        let mut seq = self.reasoning_seq;
+        // A snapshot can already carry a row at this seq; never duplicate a
+        // seq because every downstream dedupe keys on it.
+        if self.transcript.iter().any(|row| row.seq == seq) {
+            seq = self
+                .transcript
+                .iter()
+                .map(|row| row.seq)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+        }
+        let text = std::mem::take(&mut self.reasoning_text);
+        self.push_row(TranscriptRow {
+            seq,
+            kind: "reasoning".to_string(),
+            text,
+            wire_type: "reasoning.delta".to_string(),
+            at: String::new(),
+            run_id: None,
+            payload: None,
+            payload_capped: false,
+        });
+    }
+
     fn apply_snapshot(&mut self, snapshot: &WireSnapshot) {
         self.connected = true;
         self.sessions = snapshot.sessions.clone();
@@ -620,6 +790,7 @@ impl ClientState {
         self.pages_requested = HashSet::new();
         if let Some(page) = snapshot.transcript.as_ref() {
             self.latest_seq = page.latest_seq;
+            self.latest_wire_seq = page.latest_seq;
             self.has_more = page.has_more;
             self.next_before_seq = page.next_before_seq;
             for event in &page.events {
@@ -627,31 +798,27 @@ impl ClientState {
                     self.note_user_row(&page.session_id, event.seq, &event.text);
                 }
             }
-            let mut rows: Vec<TranscriptRow> = page
-                .events
-                .iter()
-                .map(|event| {
-                    let (payload, payload_capped) = retain_payload(&event.kind, &event.payload);
-                    TranscriptRow {
-                        seq: event.seq,
-                        kind: event.kind.clone(),
-                        text: event.text.clone(),
-                        wire_type: event.event_type.clone().unwrap_or_default(),
-                        at: event.at.clone(),
-                        run_id: event.run_id.clone(),
-                        payload,
-                        payload_capped,
-                    }
-                })
-                .collect();
+            let (mut rows, partial) = transcript_rows_from_events(&page.events);
             rows.sort_by_key(|row| row.seq);
             self.transcript = rows;
             self.cap_transcript();
+            // A snapshot is authoritative for what has streamed so far: the
+            // trailing delta fragments rebuild the transient answer row, and
+            // no live reasoning block survives the replacement.
+            self.partial_answer = partial;
+            self.reasoning_text.clear();
+            self.reasoning_open = false;
+            self.reasoning_seq = 0;
         } else {
             self.latest_seq = 0;
+            self.latest_wire_seq = 0;
             self.transcript = Vec::new();
             self.has_more = false;
             self.next_before_seq = None;
+            self.partial_answer.clear();
+            self.reasoning_text.clear();
+            self.reasoning_open = false;
+            self.reasoning_seq = 0;
         }
     }
 
