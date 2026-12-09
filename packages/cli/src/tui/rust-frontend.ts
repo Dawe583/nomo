@@ -15,15 +15,17 @@
  * exit on its own.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Workbench } from "../../../workbench/src/index.ts";
 import { createTuiTransportServer } from "../../../workbench/src/tui-transport-server.ts";
 
-/** Debug builds first: an operator iterating on the crate expects `cargo
- * build` output to be picked up without a release build. The release path is
- * the fallback for a machine that only built once. */
+/** The crate root the binary search is relative to. Both profiles are probed
+ * by `resolveRustBinary`, which picks the newer artifact rather than a fixed
+ * profile order: an operator iterating on the crate expects a fresh
+ * `cargo build` to win, and an installer's `--release` build must not be
+ * shadowed by a stale debug binary left over from an earlier session. */
 const crateRoot = join(
   dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -57,10 +59,11 @@ const RUST_PALETTE = [
   ["runs", "Run states and reconciliation"],
   ["documents", "Workspace documents and operations"],
   ["learned", "Rules mined from the verified chain"],
-  ["harness", "Harness review and score detail"],
+  ["harness scores", "Verified harness score detail"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
- ["model", "Choose the model for new sessions"],
+  ["models", "Open the model catalog picker"],
+  ["model", "Set the default model for new sessions"],
   ["memory", "Retained local history"],
   ["context", "Session context composition"],
   ["policy", "Connector consent and tool policy"],
@@ -90,27 +93,43 @@ const RUST_PALETTE = [
   ["edit", "Edit the selected document"],
   ["filter", "Filter list rows (bare clears)"],
   ["verify", "Open the ledger verification surface"],
-  ["document", "Inspect a document"],
   ["find", "Search the transcript"],
   ["approve", "Approve a pending hold"],
   ["deny", "Deny a pending hold"],
   ["history", "Document operation history"],
   ["keybindings", "Keybinding reference"],
-  ["theme", "Render symbol presets"],
+  ["theme", "Inspect and switch color and symbol themes"],
   ["pet", "Terminal companion state"],
   ["discover", "Command catalog browser"],
   ["plan", "Plan-only prompting mode"],
   ["revoke-agent", "Revoke a local agent identity"],
 ] as const;
 
-function resolveRustBinary(env: NodeJS.ProcessEnv): string | undefined {
+/**
+ * Locate the Rust client binary. `NOMO_TUI_RS_BIN` wins whenever it names an
+ * existing file, including a file outside the crate tree. Otherwise both
+ * cargo profiles are considered and the newer `mtimeMs` wins, because a
+ * fixed debug-first order silently ran a stale debug build after a release
+ * build, and a fixed release-first order silently ignored an operator's
+ * fresh `cargo build`. An mtime tie goes to release: the optimized artifact
+ * is the one an operator wants to run when both were produced together.
+ *
+ * `root` defaults to the checkout's crate root and exists for tests, which
+ * need to point the search at a fixture tree.
+ */
+export function resolveRustBinary(
+  env: NodeJS.ProcessEnv,
+  root: string = crateRoot,
+): string | undefined {
   const override = env.NOMO_TUI_RS_BIN;
   if (override) return existsSync(override) ? override : undefined;
-  for (const profile of ["debug", "release"]) {
-    const candidate = join(crateRoot, "target", profile, "nomo-tui");
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
+  const debug = join(root, "target", "debug", "nomo-tui");
+  const release = join(root, "target", "release", "nomo-tui");
+  const hasDebug = existsSync(debug);
+  const hasRelease = existsSync(release);
+  if (!hasDebug) return hasRelease ? release : undefined;
+  if (!hasRelease) return debug;
+  return statSync(release).mtimeMs >= statSync(debug).mtimeMs ? release : debug;
 }
 
 export type RustFrontendResult = {

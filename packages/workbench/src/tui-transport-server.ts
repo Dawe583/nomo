@@ -91,6 +91,14 @@ export type TuiProviderModelsProjection = {
       id: string;
       name: string;
       contextWindow?: number;
+      /** Provider-reported output cap. Named `maxTokens` on the workbench
+       * `Model`; the wire calls it `maxOutputTokens` to match the harness
+       * setting of the same name. */
+      maxTokens?: number;
+      /** Provider-reported price strings, passed through verbatim. Never
+       * parsed, normalized or defaulted here. */
+      inputPrice?: string;
+      outputPrice?: string;
       capabilities?: readonly string[];
     }[];
   }[];
@@ -639,6 +647,20 @@ export function createTuiTransportServer(
           ...(model.contextWindow === undefined
             ? {}
             : { contextWindow: model.contextWindow }),
+          // Additive R0 fields. Each rides only when the provider actually
+          // reported it: a model without a published price or output cap
+          // stays absent rather than carrying a zero or a guess, because
+          // the picker renders "unknown" from absence and a fabricated
+          // value would be indistinguishable from a measured one.
+          ...(model.maxTokens === undefined
+            ? {}
+            : { maxOutputTokens: model.maxTokens }),
+          ...(model.inputPrice === undefined
+            ? {}
+            : { inputPrice: model.inputPrice }),
+          ...(model.outputPrice === undefined
+            ? {}
+            : { outputPrice: model.outputPrice }),
           ...(model.capabilities === undefined
             ? {}
             : { capabilities: model.capabilities }),

@@ -221,6 +221,88 @@ test("the initial snapshot is one validated versioned envelope with static metad
   assert.ok(snapshot.provider.status, "provider status is present");
 });
 
+test("modelCatalog passes verified model metadata and omits fields the provider never reported", async (t) => {
+  // Structural workbench: the projection is the only surface this test
+  // exercises, and the model rows carry exactly what a real provider catalog
+  // reports (the workbench Model shape), nothing invented here.
+  const app = {
+    start: async () => {
+      throw new Error("not used");
+    },
+    send: () => {},
+    stopRun: () => {},
+    decide: () => false,
+    allViews: () => [],
+    approvals: () => [],
+    subscribe: () => () => {},
+    confirmProjectAccess: async () => ({ rootDigest: "", restoredSessions: 0 }),
+    providerModelsProjection: () => ({
+      activeProviderId: "fixture",
+      providers: [
+        {
+          id: "fixture",
+          name: "Fixture",
+          attached: true,
+          catalogStatus: "ready" as const,
+          models: [
+            {
+              id: "measured",
+              name: "Measured",
+              contextWindow: 200_000,
+              maxTokens: 8192,
+              inputPrice: "3.00",
+              outputPrice: "15.00",
+              capabilities: ["text", "reasoning", "tools"],
+            },
+            { id: "bare", name: "Bare" },
+          ],
+        },
+        {
+          id: "idle-provider",
+          name: "Idle",
+          attached: false,
+          catalogStatus: "idle" as const,
+        },
+      ],
+    }),
+  } satisfies TuiTransportWorkbench;
+  const peer = connect(app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const first = peer.envelopes[0]!;
+  if (first.event.type !== "snapshot") return;
+  // Exact shape, so an absent field staying absent is part of the contract:
+  // the bare model carries no contextWindow, maxOutputTokens or prices, and
+  // no default (zero, null, "unknown") is fabricated for it.
+  assert.deepEqual(first.event.snapshot.modelCatalog, [
+    {
+      id: "fixture",
+      name: "Fixture",
+      attached: true,
+      catalogStatus: "ready",
+      models: [
+        {
+          id: "measured",
+          name: "Measured",
+          contextWindow: 200_000,
+          maxOutputTokens: 8192,
+          inputPrice: "3.00",
+          outputPrice: "15.00",
+          capabilities: ["text", "reasoning", "tools"],
+        },
+        { id: "bare", name: "Bare" },
+      ],
+    },
+    {
+      id: "idle-provider",
+      name: "Idle",
+      attached: false,
+      catalogStatus: "idle",
+      models: [],
+    },
+  ]);
+});
+
 test("transcript rows stream incrementally as transcript.appended after one snapshot on projection switch", async (t) => {
   const chunks = ["delta-zero ", "delta-one ", "delta-two ", "delta-three"];
   const fixture = await isolatedWorkbench(t, streamingFetcher(chunks));
