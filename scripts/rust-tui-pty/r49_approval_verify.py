@@ -364,8 +364,15 @@ try:
     check("the first hold renders in the TUI", held, tui.dump()[-1200:])
     check("the hold names the canonical mapped tool",
           "aws.ses.email.send" in tui.text(), tui.dump()[-800:])
+    # The fixture state file is a 150 ms sample: the TUI snapshot can paint
+    # the hold before the writer records it. Wait for the record rather than
+    # reading a sample that may predate the render.
+    holds_recorded = wait_for(
+        tui, lambda: tui.state().get("holds") == 1, 10,
+        "the fixture state to record the first hold",
+    )
     check("the hold is pending before any decision",
-          tui.state().get("holds") == 1, json.dumps(tui.state()))
+          holds_recorded, json.dumps(tui.state()))
 
     tui.pump(1.0)
     check("the held call dispatched nothing",
@@ -397,8 +404,12 @@ try:
         25, "the second hold to render",
     )
     check("the second hold renders in the TUI", held_again, tui.dump()[-1200:])
+    holds_again_recorded = wait_for(
+        tui, lambda: tui.state().get("holds") == 1, 10,
+        "the fixture state to record the second hold",
+    )
     check("the second hold is pending before approval",
-          tui.state().get("holds") == 1, json.dumps(tui.state()))
+          holds_again_recorded, json.dumps(tui.state()))
     check("the second held call dispatched nothing yet",
           tui.state().get("dispatched") == 0, json.dumps(tui.state()))
 

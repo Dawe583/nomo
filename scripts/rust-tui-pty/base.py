@@ -350,6 +350,19 @@ globalThis.fetch = async (url, options) => {
       delta('\\n```\\n- [ ] inside the fence, never counts\\n```\\n'),
       finish('stop'),
     ], 30, signal);
+  // r47: a reasoning-channel stream for the duplication/thinking pin. The
+  // reasoning rides the provider-native `reasoning` delta key exactly like
+  // the documented provider channels; the workbench records it as its own
+  // reasoning.delta events and the correct renderer labels it "~ thinking",
+  // never answer text. The answer itself is a single short completion so
+  // the count-duplication pin reads one row in the correct render.
+  if (prompt.includes('THINKSTREAM'))
+    return sse([
+      { choices: [{ index: 0, delta: { reasoning: 'deciding how to pin the stream ' } }] },
+      { choices: [{ index: 0, delta: { reasoning: 'for the duplication driver' } }] },
+      delta('Reasoned answer complete.'),
+      finish('stop'),
+    ], 150, signal);
   return sse([delta('Streamed '), delta('answer '), delta('arrived.'), finish('stop')], 700, signal);
 };
 
