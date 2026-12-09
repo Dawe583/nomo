@@ -62,6 +62,7 @@ class ForkTui:
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
+        env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()
@@ -144,7 +145,17 @@ try:
     booted = False
     while time.monotonic() < deadline:
         tui.pump(0.2)
-        if "waiting for snapshot" not in tui.text() and tui.text().strip():
+        # The first frame is written in several terminal chunks: the header
+        # can arrive before the activity strip rows, so an "any text"
+        # predicate races the legend check below (captured boot screen was
+        # only " NOMO live · co" plus blank rows). Wait for the frame the
+        # check actually reads: the strip legend is painted in every frame,
+        # including the empty-transcript boot frame.
+        if (
+            "waiting for snapshot" not in tui.text()
+            and "user" in tui.text()
+            and "gap 5m+" in tui.text()
+        ):
             booted = True
             break
     check("client booted and painted", booted, tui.dump()[-800:])

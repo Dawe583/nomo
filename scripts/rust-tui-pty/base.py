@@ -36,26 +36,13 @@ import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 
+from rust_binary import require_rust_binary
+
 # Preflight honesty: every driver in this directory fails with a meaningless
 # EIO after the first keystroke when the rust binary is missing, because the
 # client prints its launcher error and exits before the operator types. That
 # failure mode cost a bisect cycle on 2026-12-02 (a fresh verification
 # worktree has no target/ directory). Name the real cause at startup instead.
-def require_rust_binary():
-    import os
-    override = os.environ.get("NOMO_TUI_RS_BIN")
-    candidates = [override] if override else [
-        str(ROOT / "packages/tui-rs/target/debug/nomo-tui"),
-        str(ROOT / "packages/tui-rs/target/release/nomo-tui"),
-    ]
-    if any(c and Path(c).exists() for c in candidates):
-        return
-    raise SystemExit(
-        "PTY driver preflight: no rust client binary. Build it with "
-        "`cd packages/tui-rs && cargo build --offline` in this checkout "
-        "(a fresh worktree never has one), or point NOMO_TUI_RS_BIN at one."
-    )
-
 require_rust_binary()
 SIZES = ((40, 12), (80, 24), (120, 40), (160, 45), (200, 48))
 WORKSPACE_MODULE = (ROOT / "packages/cli/src/tui/workspace.ts").as_uri()
@@ -760,6 +747,7 @@ class Tui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_RS_BIN": require_rust_binary(),
             "NOMO_FIXTURE_MODE": mode,
             "NOMO_FIXTURE_STATE": str(self.state_path),
         }
@@ -1401,6 +1389,7 @@ process.stdout.write = (...args) => {
         "TERM": "xterm-256color",
         "NO_COLOR": "1",
         "NOMO_TUI_MOTION": "0",
+        "NOMO_TUI_RS_BIN": require_rust_binary(),
         "NOMO_TEST_EXIT": "1" if termination == "exit" else "",
     }
     command = ["node"]
