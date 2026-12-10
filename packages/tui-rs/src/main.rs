@@ -973,6 +973,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut history: Vec<String> = Vec::new();
     let mut markdown_cache = render::MarkdownCache::new();
     let mut redraw = true;
+    // Motion frame counter and run-clock origin: the tick loop advances the
+    // frame only while a run is active, so idle sessions never repaint and
+    // the braille spinner/dots freeze exactly where the run stopped.
+    let mut motion_frame: u64 = 0;
+    let mut run_started: Option<std::time::Instant> = None;
     let mut exit_error: Option<String> = None;
     let mut server_gone = false;
     // Symbols are mutable because /theme unicode|ascii switches the preset
@@ -1484,6 +1489,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         _ => {}
                     }
+                    if std::env::var_os("NOMO_TUI_WIRE_LOG").is_some() {
+                        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var_os("NOMO_TUI_WIRE_LOG").unwrap()) {
+                            use std::io::Write as _;
+                            let name = match &event {
+                                crate::protocol::ServerEvent::Snapshot(_) => "Snapshot",
+                                crate::protocol::ServerEvent::TranscriptAppended{..} => "TranscriptAppended",
+                                crate::protocol::ServerEvent::SessionUpdated(_) => "SessionUpdated",
+                                crate::protocol::ServerEvent::IntentAccepted(_) => "IntentAccepted",
+                                _ => "other",
+                            };
+                            let detail = if let crate::protocol::ServerEvent::Snapshot(snap) = &event {
+                                format!(" status={} sessions={} seqs={}",
+                                    snap.session.as_ref().map(|x| x.status.as_str()).unwrap_or("none"),
+                                    snap.sessions.iter().map(|x| x.status.as_str()).collect::<Vec<_>>().join(","),
+                                    snap.transcript.as_ref().map(|x| x.latest_seq).unwrap_or(0))
+                            } else { String::new() };
+                            let _ = writeln!(log, "{name}{detail}");
+                        }
+                    }
                     if app.apply(event) {
                         session_changed = true;
                     }
@@ -1719,6 +1743,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
                     editing: editing.is_some(),
+                    motion_frame,
+                    run_elapsed_secs: run_started.map(|start| start.elapsed().as_secs()),
                 },
                 &mut markdown_cache,
             );
@@ -2291,7 +2317,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        // Run-clock bookkeeping: the clock starts at the first frame the
+        // session reports active and stops when it settles, so the elapsed
+        // readout is honest even if the wire reconnects mid-run.
+        if matches!(app.status.as_str(), "running" | "queued") {
+            if run_started.is_none() {
+                run_started = Some(std::time::Instant::now());
+            }
+        } else {
+            run_started = None;
+        }
+
         if !event::poll(Duration::from_millis(100))? {
+            // Motion tick: repaint at the TypeScript 10fps cadence only while
+            // a run is active. An idle session costs zero wakeups beyond the
+            // poll itself and the frame stays frozen.
+            if matches!(app.status.as_str(), "running" | "queued") {
+                motion_frame = motion_frame.wrapping_add(1);
+                redraw = true;
+            }
             continue;
         }
         match event::read()? {

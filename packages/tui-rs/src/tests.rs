@@ -103,6 +103,8 @@ fn frame_rows_of(
             search: None,
             search_hits: None,
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     )
 }
@@ -553,6 +555,8 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 search: None,
                 search_hits: None,
                 editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
             },
         );
         for row in &frame {
@@ -609,12 +613,14 @@ fn composer_row_and_pending_indicator_are_visible() {
             search: None,
             search_hits: None,
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     assert!(
         frame
             .iter()
-            .any(|row| row.text.contains("Draft Enter send")),
+            .any(|row| row.text.contains("Draft") && row.text.contains("Enter send")),
         "composer rail names the draft mode"
     );
     assert!(frame.iter().any(|row| row.text.contains("\u{258f}")));
@@ -1205,8 +1211,14 @@ fn status_strip_exact_width_at_matrix_sizes() {
         }
         // exactly one strip row: the last row of the frame
         let strip = &frame[rows - 1];
-        assert!(strip.contains("running"), "status in strip: {strip}");
-        if columns >= 80 {
+        // The active strip leads with the spinner, the live phase and the
+        // stop affordance, exactly the TypeScript running row; the bare word
+        // "running" is intentionally gone.
+        assert!(strip.contains("Esc stop"), "active affordance in strip: {strip}");
+        // The rich active row (spinner + phase + stop affordance) costs
+        // roughly thirty cells before the model name, so usage facts only
+        // fit from 120 columns up; below that the tail falls off honestly.
+        if columns >= 120 {
             assert!(
                 strip.contains("tokens"),
                 "tokens present when wire carries usage: {strip}"
@@ -1218,8 +1230,8 @@ fn status_strip_exact_width_at_matrix_sizes() {
 #[test]
 fn status_strip_content_is_honest() {
     let mut state = fixture_state();
-    let strip = status_strip(&state, &UNICODE_SYMBOLS);
-    assert!(strip.contains("running"));
+    let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
+    assert!(strip.contains("Esc stop"), "active affordance: {strip}");
     assert!(strip.contains("fixture-model"));
     assert!(
         strip.contains("120 tokens"),
@@ -1228,21 +1240,21 @@ fn status_strip_content_is_honest() {
     assert!(!strip.contains("skipped"));
     assert!(!strip.contains("approval"));
     state.malformed_lines = 2;
-    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(strip.contains("skipped 2"));
     // no usage object on the wire -> honestly blank token segment
     state.usage_tokens = None;
-    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(
         !strip.contains("tokens"),
         "blank when wire carries no usage: {strip}"
     );
     // pending count
     let state = state_with_holds(&["bash", "write"]);
-    let strip = status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(strip.contains("2 approvals"), "pending count: {strip}");
     // ascii preset separator
-    let strip = status_strip(&state, &ASCII_SYMBOLS);
+    let strip = status_strip(&state, &ASCII_SYMBOLS, 0, None);
     assert!(strip.contains(" - "), "ascii separator: {strip}");
 }
 
@@ -1253,12 +1265,12 @@ fn status_strip_context_percentage_is_honest_about_absence() {
     // size and the model catalog carries a context window - never fabricated.
     let mut state = fixture_state();
     assert!(
-        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None).contains("% of"),
         "no catalog, no percentage"
     );
     state.prompt_tokens = Some(64_000);
     assert!(
-        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None).contains("% of"),
         "prompt without a catalog window stays silent"
     );
     let catalog = snapshot_with_catalog(&catalog_json());
@@ -1266,13 +1278,13 @@ fn status_strip_context_percentage_is_honest_about_absence() {
     state.model = "nvidia/llama-3".to_string();
     state.prompt_tokens = None;
     assert!(
-        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None).contains("% of"),
         "window without a prompt stays silent"
     );
     // nvidia/llama-3 carries a 8192-cell window in catalog_json; half of it
     // is exactly 50 percent.
     state.prompt_tokens = Some(4096);
-    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(
         strip.contains("50% of 8k"),
         "honest percentage in strip: {strip}"
@@ -2335,6 +2347,8 @@ fn notice_band_renders_above_the_footer() {
             search: None,
             search_hits: None,
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     let text: String = frame
@@ -2373,6 +2387,8 @@ fn notice_band_coexists_with_the_open_composer() {
             search: None,
             search_hits: None,
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     let text: String = frame
@@ -2550,6 +2566,8 @@ fn search_hit_rows_get_gutter_marker() {
             search: None,
             search_hits: Some(&hits),
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     let hit_row = frame
@@ -2581,6 +2599,8 @@ fn search_hit_rows_get_gutter_marker() {
             search: None,
             search_hits: Some(&hits),
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     let hit_row = ascii_frame
@@ -2620,6 +2640,8 @@ fn search_input_renders_find_prompt() {
             search: Some(&input),
             search_hits: None,
             editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
         },
     );
     let text: String = frame
@@ -3105,14 +3127,14 @@ fn picker_preselects_the_current_model() {
 fn status_strip_shows_next_model_only_when_different() {
     let mut state = fixture_state();
     state.pending_model = Some("01-ai/yi-large".to_string());
-    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(
         strip.contains("next: 01-ai/yi-large"),
         "pending selection visible: {strip}"
     );
     // same as the active model, noise suppressed
     state.pending_model = Some(state.model.clone());
-    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(
         !strip.contains("next:"),
         "identical selection hidden: {strip}"
@@ -10631,6 +10653,8 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         search: None,
         search_hits: None,
         editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
     };
     let rows = frame_lines(120, 24, &state, &options);
     assert_eq!(rows.len(), 24);
@@ -10898,6 +10922,8 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         search: None,
         search_hits: None,
         editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
     };
     let mut rows = frame_lines(80, 13, &state, &options);
     overlay_slash_menu(

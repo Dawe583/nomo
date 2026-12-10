@@ -1176,12 +1176,112 @@ pub fn anchored_scroll(
 // facts the wire actually delivers: blank segments never fabricate values.
 // ---------------------------------------------------------------------------
 
-pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
+/// Braille spinner rotation, exactly the TypeScript motion.ts frames.
+/// ASCII mode falls back to the classic four-glyph wheel.
+pub fn spinner_glyph(frame: u64, ascii: bool) -> char {
+    if ascii {
+        const WHEEL: [char; 4] = ['-', '\\', '|', '/'];
+        WHEEL[(frame as usize) % WHEEL.len()]
+    } else {
+        const BRAILLE: [char; 10] = ['\u{28cb}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}', '\u{2827}', '\u{2807}', '\u{280f}'];
+        BRAILLE[(frame as usize) % BRAILLE.len()]
+    }
+}
+
+/// Trailing motion dots: one to three, advancing every three frames,
+/// exactly the TypeScript `1 + floor(frame/3) % 3` cadence.
+pub fn motion_dots(frame: u64) -> &'static str {
+    match (frame / 3) % 3 {
+        0 => ".",
+        1 => "..",
+        _ => "...",
+    }
+}
+
+/// True while the session reports an active run.
+pub fn run_active(state: &ClientState) -> bool {
+    matches!(state.status.as_str(), "running" | "queued")
+}
+
+/// The live run phase label, derived from the newest transcript event exactly
+/// like the TypeScript phase ladder: a tool in flight names itself, a message
+/// delta is writing, a completed message with pending calls is dispatching,
+/// and anything else is the provider wait. None when no run is active.
+pub fn run_phase(state: &ClientState) -> Option<String> {
+    if !run_active(state) {
+        return None;
+    }
+    let last = state.transcript.iter().rev().find(|event| {
+        !matches!(event.wire_type.as_str(), "run.status" | "usage")
+            && !event.wire_type.starts_with("harness.")
+    });
+    let Some(event) = last else {
+        return Some("Waiting for provider".to_string());
+    };
+    match event.wire_type.as_str() {
+        "tool.started" => {
+            let name = event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("tool").and_then(|v| v.as_str()))
+                .unwrap_or("tool");
+            Some(format!("\u{25c6} {name}"))
+        }
+        "message.delta" => Some("Writing response".to_string()),
+        "tool.result" => {
+            let failed = event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("isError").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            Some(format!(
+                "Tool · {}",
+                if failed { "failed" } else { "result received" }
+            ))
+        }
+        "message.completed" => {
+            let dispatching = event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("toolCallsPresent").and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            if dispatching {
+                Some("Dispatching requested tools".to_string())
+            } else {
+                Some("Waiting for provider".to_string())
+            }
+        }
+        _ => Some("Waiting for provider".to_string()),
+    }
+}
+
+pub fn status_strip(
+    state: &ClientState,
+    symbols: &Symbols,
+    motion_frame: u64,
+    run_elapsed_secs: Option<u64>,
+) -> String {
     let sep = match symbols.newline {
         '^' => " - ",
         _ => " · ",
     };
-    let mut parts: Vec<String> = vec![format!("{} {}", state.status, state.model)];
+    // Active runs lead with the braille spinner and the live phase, exactly
+    // the TypeScript status row: `⠋ ● phase... 12s / Esc stop`. The phase
+    // text needs no animation to be useful; the spinner and dots move.
+    let lead = if run_active(state) {
+        let spinner = spinner_glyph(motion_frame, symbols.ascii);
+        let phase = run_phase(state).unwrap_or_else(|| state.status.clone());
+        let elapsed = run_elapsed_secs
+            .map(|secs| format!(" {secs}s"))
+            .unwrap_or_default();
+        format!(
+            "{spinner} \u{25cf} {phase}{dots}{elapsed} / Esc stop",
+            dots = motion_dots(motion_frame),
+        )
+    } else {
+        state.status.clone()
+    };
+    let mut parts: Vec<String> = vec![format!("{lead} {}", state.model)];
     // The active mode prints in the strip exactly like the TS mode word: an
     // invisible prefixing mode would surprise the operator at send time, and
     // accept mode must be visible even though it never bypasses approvals.
@@ -1666,7 +1766,12 @@ pub struct FrameOptions<'a> {
     pub editing: bool,
     /// Color resolution happens at build time so role spans are fixed in the
     /// rows; NO_COLOR therefore costs zero work at paint time.
-    pub theme: UiTheme,
+    pub theme: UiTheme,    /// Motion tick counter, advanced by the event loop only while a run is
+    /// active. Zero in tests and idle sessions, so frames stay deterministic.
+    pub motion_frame: u64,
+    /// Seconds since the active run started, when the loop tracks one.
+    pub run_elapsed_secs: Option<u64>,
+
 }
 
 /// Push a whole-row tone span when the theme actually paints it. A default
@@ -2373,6 +2478,15 @@ fn frame_lines_impl(
                 }
             }
         };
+    // While a run is active the rail names the live phase, exactly the
+    // TypeScript `Draft phase...` label; motion dots advance on the tick.
+    let label_owned: String = if composer.is_some() && run_active(state) {
+        let phase = run_phase(state).unwrap_or_else(|| state.status.clone());
+        format!("{label} {phase}{}", motion_dots(options.motion_frame))
+    } else {
+        label.to_string()
+    };
+    let label = label_owned.as_str();
     let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
     // Multi-row draft: the buffer wraps at the interior width exactly like
     // the TypeScript composer; the caret line rides the middle of the
@@ -2447,7 +2561,7 @@ fn frame_lines_impl(
     // The status strip keeps its dim modifier in draw_lines; the theme adds
     // the muted foreground on top when color is on.
     let mut status_cell = FrameRow::plain(pad(
-        &format!(" {}", status_strip(state, symbols)),
+        &format!(" {}", status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs)),
         columns,
         symbols,
     ));
