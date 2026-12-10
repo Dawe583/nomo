@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""visual_matrix.py — PTY visual-capture driver for the rust TUI polish waves.
+"""visual_matrix.py - PTY visual-capture driver for the rust TUI polish waves.
 
 Captures reconstructed text screens (the same VT-emulator reconstruction the
 r*.py drivers assert on) for the scenario x width x theme matrix and writes
@@ -19,7 +19,7 @@ capture ends in a settle phase that pumps until the screen stops changing.
 
 Usage: python3 scripts/rust-tui-pty/visual_matrix.py [label]
 
-The label defaults to "before" — the pre-polish baseline. Run with a different
+The label defaults to "before" - the pre-polish baseline. Run with a different
 label (e.g. "after") after polish work lands and diff the evidence directories.
 """
 import fcntl
@@ -65,7 +65,7 @@ try:
 except ValueError:
     raise SystemExit(
         "visual_matrix: could not extract the FIXTURE js from "
-        "r50_models_visual_verify.py — the extraction markers changed."
+        "r50_models_visual_verify.py - the extraction markers changed."
     )
 FIXTURE_JS = _r50_source[_start:_end].replace(
     "__WORKBENCH__", (ROOT / "packages/workbench/src/index.ts").as_uri()
@@ -318,7 +318,7 @@ def capture(job, label):
         tui.quit()
         tui.close()
     header = [
-        "# nomo-tui visual capture — %s" % name,
+        "# nomo-tui visual capture - %s" % name,
         "# scenario: %s   size: %dx%d   theme: %s   label: %s"
         % (scenario, width, height, theme or "default", label),
         "# binary: %s" % BINARY,

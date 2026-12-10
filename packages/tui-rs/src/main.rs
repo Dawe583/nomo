@@ -193,6 +193,7 @@
 
 mod clipboard;
 mod markdown;
+mod pet;
 mod protocol;
 mod render;
 mod search;

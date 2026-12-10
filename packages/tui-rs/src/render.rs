@@ -478,6 +478,40 @@ pub fn fit_rich(
 }
 
 /// Pad a rich row with trailing unstyled spaces to exactly `width` cells.
+/// Put the pet at the right edge of a header row exactly the TypeScript
+/// attachPetRow: the row keeps its left edge and is padded to the remaining
+/// columns, so the pet can never truncate the brand, the tab or the key
+/// hints beside it. The pet glyphs carry the accent tone; the caption row
+/// underneath stays muted, matching the TypeScript paint.
+pub fn attach_pet_row(
+    row: &mut FrameRow,
+    pet: &str,
+    columns: usize,
+    symbols: &Symbols,
+    accent: RatatuiStyle,
+) {
+    let pet_width = UnicodeWidthStr::width(pet);
+    if pet_width == 0 || columns < pet_width + 2 {
+        return;
+    }
+    let left_width = columns.saturating_sub(pet_width + 1);
+    let current_width = UnicodeWidthStr::width(row.text.as_str());
+    if current_width > left_width {
+        let fitted = fit_rich(&row.text.clone(), &row.spans, left_width, symbols);
+        row.text = fitted.text;
+        row.spans = fitted.spans;
+    }
+    let padded_width = UnicodeWidthStr::width(row.text.as_str());
+    if padded_width < left_width {
+        row.text.push_str(&" ".repeat(left_width - padded_width));
+    }
+    let base = row.text.len();
+    row.text.push(' ');
+    row.text.push_str(pet);
+    let glyph_start = base + 1;
+    row.spans.push((glyph_start, row.text.len(), accent));
+}
+
 pub fn pad_rich(row: &FrameRow, width: usize, symbols: &Symbols) -> FrameRow {
     let fitted = fit_rich(&row.text, &row.spans, width, symbols);
     let missing = width.saturating_sub(visible_len(&fitted.text));
@@ -1208,6 +1242,68 @@ pub fn run_active(state: &ClientState) -> bool {
 /// the next thing that happens will be a decision, not output.
 pub fn waiting_on_approval(state: &ClientState) -> bool {
     run_active(state) && !state.pending_approvals().is_empty()
+}
+
+/// The run signals the pet is allowed to read, exactly the TypeScript
+/// PetSignal: every field already exists in the chat state, nothing is
+/// fabricated, and an absent signal means the pet cannot claim the activity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PetSignal {
+    /// A pending approval hold belongs to this session.
+    pub approval: bool,
+    /// `type` of the last visible session event (the wire `type` field).
+    pub last_event_type: Option<&'static str>,
+    /// `kind` of the last visible session event.
+    pub last_event_kind_user: bool,
+    /// True when a completed message asked for tool calls.
+    pub tool_calls_present: bool,
+    /// True when the last event reported a run error.
+    pub error: bool,
+}
+
+/// Derive the pet signal from the client state exactly the way the
+/// TypeScript workspace reads its chat model: the newest visible transcript
+/// event carries the type/kind, the holds carry the approval, and the status
+/// string stays out of the struct because the pet module reads it directly.
+pub fn pet_signal(state: &ClientState) -> PetSignal {
+    let last = state.transcript.iter().rev().find(|event| {
+        !matches!(event.wire_type.as_str(), "run.status" | "usage")
+            && !event.wire_type.starts_with("harness.")
+    });
+    let last_event_type: Option<&'static str> = last.and_then(|event| {
+        match event.wire_type.as_str() {
+            "tool.started" => Some("tool.started"),
+            "tool.result" => Some("tool.result"),
+            "message.delta" => Some("message.delta"),
+            "message.completed" => Some("message.completed"),
+            "run.error" => Some("run.error"),
+            _ => None,
+        }
+    });
+    let tool_calls_present = last.is_some_and(|event| {
+        event.wire_type == "message.completed"
+            && event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("toolCalls").or_else(|| payload.get("tool_calls")))
+                .and_then(|calls| calls.as_array().map(|items| !items.is_empty()))
+                .unwrap_or(false)
+    });
+    let error = last.is_some_and(|event| {
+        event.wire_type == "run.error"
+            || event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("error"))
+                .is_some_and(|value| !value.is_null())
+    }) || state.status == "failed";
+    PetSignal {
+        approval: run_active(state) && !state.pending_approvals().is_empty(),
+        last_event_type,
+        last_event_kind_user: last.is_some_and(|event| event.kind == "user"),
+        tool_calls_present,
+        error,
+    }
 }
 
 /// The caution spinner frames exactly the TypeScript HEAVY_SPINNER: heavier
@@ -3332,6 +3428,51 @@ fn frame_lines_impl(
         out.push(FrameRow::plain(" ".repeat(columns)));
     }
     out.truncate(content_rows);
+
+    // The pet perches at the right edge of the header rows exactly the
+    // TypeScript petLayout: the full silhouette where the terminal has the
+    // room (22 rows and 64 columns, narrowed by the header occupancy), the
+    // one-line mini where only that fits, hidden everywhere else. The state
+    // derivation reads only signals the wire actually carries.
+    if state.pet_enabled {
+        // The header rows are padded to the full width by the time they sit
+        // in `out`, so the occupancy measure reads the content, not the
+        // padding - exactly the TypeScript measure of the unpadded header
+        // strings. Trailing whitespace is never content here.
+        let header_occupancy = out
+            .iter()
+            .take(6)
+            .map(|row| UnicodeWidthStr::width(row.text.trim_end()))
+            .max()
+            .unwrap_or(0);
+        let room = columns.saturating_sub(header_occupancy).saturating_sub(1);
+        let signal = pet_signal(state);
+        let pet_state = crate::pet::pet_state_from(
+            &signal,
+            state.status.as_str(),
+        );
+        let accent = options.theme.style(Tone::Accent);
+        if rows >= 22 && columns >= 64 && room >= crate::pet::PET_WIDTH {
+            let width = room
+                .min(crate::pet::PET_WIDTH.max(
+                    crate::pet::pet_caption_width(pet_state, room),
+                ))
+                .max(crate::pet::PET_WIDTH);
+            let pet_rows =
+                crate::pet::render_pet_rows(pet_state, width, options.motion_frame, symbols.ascii);
+            for (index, pet_line) in pet_rows.iter().enumerate() {
+                if let Some(row) = out.get_mut(index) {
+                    attach_pet_row(row, pet_line, columns, symbols, accent);
+                }
+            }
+        } else if room >= crate::pet::PET_MINI_WIDTH {
+            let mini = crate::pet::render_pet_mini(pet_state, options.motion_frame, symbols.ascii);
+            if let Some(row) = out.get_mut(0) {
+                attach_pet_row(row, &mini, columns, symbols, accent);
+            }
+        }
+    }
+
     let mut frame: Vec<FrameRow> = (0..margin_y)
         .map(|_| FrameRow::plain(" ".repeat(terminal_columns)))
         .collect();

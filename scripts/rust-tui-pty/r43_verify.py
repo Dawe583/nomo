@@ -245,11 +245,15 @@ try:
     tui.slash("/theme unicode")
     tui.pump(0.3)
 
-    # 8. /pet is honest about the missing render surface.
+    # 8. /pet toggles the animated mascot exactly like the TypeScript Alt+N:
+    # the notice names the state, never a fake. The perch itself is the r51
+    # driver's business; here the toggle evidence is the notice pair.
     tui.slash("/pet")
-    check("/pet names the unimplemented surface, never fakes a toggle",
-          "unimplemented" in tui.text() and "pet" in tui.text(),
-          tui.text()[-300:])
+    check("/pet toggles the pet off and names the state honestly",
+          "pet off" in tui.text(), tui.text()[-300:])
+    tui.slash("/pet")
+    check("/pet toggles the pet back on",
+          "pet on" in tui.text(), tui.text()[-300:])
 
     # 9. /discover renders the grouped catalog plus the absent tail.
     tui.slash("/discover")

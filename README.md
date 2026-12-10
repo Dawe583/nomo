@@ -292,7 +292,7 @@ See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence
 ## Security Model & Honest Limits
 
 > [!CAUTION]
-> **The ledger is tamper evident, not tamper proof.**
+> The ledger is tamper **evident**, not tamper proof.
 >
 > A database superuser bypasses every grant and every trigger, which is exactly why entries are signed. An entry signed by a compromised host key verifies, so past entries are only as trustworthy as the key that signed them, and that is why a published checkpoint matters.
 >
@@ -305,7 +305,7 @@ See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence
 - **A local revoke is not a fleet revoke.** It covers only the Workbench process that applies it plus the signed workspace evidence that process can write. Fleet-wide revoke requires a durable registry record, an inventory of active enforcement nodes, acknowledgements from every required node, and reconciliation.
 - **Token, prompt and secret values stay out of logs, events, ledger payloads, screenshots and durable workspace state.** An upstream receives a separate least-privilege credential, never the NOMO proxy token.
 
-## Licensing, Boundaries & Contributing
+## Licence, boundaries and contributing
 
 The interception spine is **Apache 2.0**, and that is the part you should be able to read before putting it in a write path: the registry, the ledger, the proxy, the policy engine, the CLI, the connectors, and the standalone verifier. Full text is in [`LICENSE`](LICENSE); the registry's own caveat travels in [`NOTICE`](NOTICE) and with the data wherever the data goes.
 
