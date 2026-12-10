@@ -114,6 +114,46 @@ fn frame_rows_of(
 // ---------------------------------------------------------------------------
 
 #[test]
+fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
+    // TypeScript composerBottomRail: step = floor(frame / 8), the lit cell
+    // swaps the glyph itself. Within a step the cell does not move.
+    let probe = |frame: u64| -> String {
+        frame_lines(
+            60,
+            20,
+            &fixture_state(),
+            &FrameOptions {
+                symbols: &UNICODE_SYMBOLS,
+                scroll: 0,
+                composer: None,
+                theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+                notice: None,
+                search: None,
+                search_hits: None,
+                editing: false,
+                motion_frame: frame,
+                run_elapsed_secs: None,
+            },
+        )
+        .into_iter()
+        .map(|row| row.text)
+        .map(|text| text.trim_start().to_string())
+        .find(|text| text.starts_with('\u{2570}') || text.starts_with('+'))
+        .unwrap_or_default()
+    };
+    for (frame, expect_index) in [(0u64, 1usize), (7, 1), (8, 2), (16, 3)] {
+        let bottom = probe(frame);
+        assert!(!bottom.is_empty(), "frame {frame}: composer bottom rail renders");
+        let lit = bottom.chars().position(|ch| ch == '\u{2501}' || ch == '=');
+        assert_eq!(
+            lit,
+            Some(expect_index),
+            "frame {frame}: lit cell steps once per 8 ticks, rail: {bottom}"
+        );
+    }
+}
+
+#[test]
 fn snapshot_round_trip_rebuilds_state() {
     let state = fixture_state();
     assert!(state.connected);
@@ -11715,4 +11755,5 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
         .collect();
     assert_eq!(bars, vec![0, 25, 93], "three borders, none duplicated");
 }
+
 

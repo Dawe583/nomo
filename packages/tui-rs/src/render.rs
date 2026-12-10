@@ -2811,12 +2811,33 @@ fn composer_box_rows(
     paint_whole(&mut bottom, rail_style);
     if streaming {
         // One lit cell travels the bottom rail while the answer streams,
-        // exactly the TypeScript composerBottomRail: position derives from
-        // the motion tick, the glyph itself never changes shape.
+        // exactly the TypeScript composerBottomRail: the cell steps once per
+        // COMPOSER_STREAM_FRAMES (8) motion ticks, and the lit position swaps
+        // the glyph itself (`=` in ascii, heavy horizontal otherwise) so the
+        // rail reads as live even without color. Reduced motion holds the
+        // cell at the first position, matching the TS reduced-motion rule,
+        // because the harness freezes the frame counter at zero anyway.
         let span = columns.saturating_sub(2);
         if span > 0 {
-            let pos = 1 + (motion_frame as usize % span);
-            bottom.spans.push((pos, pos + 1, accent_style));
+            let horizontal = h.to_string();
+            let lit = if symbols.ascii { "=".to_string() } else { "\u{2501}".to_string() };
+            let step = motion_frame as usize / 8;
+            let lit_index = step % span;
+            let mut cells: Vec<String> = vec![horizontal.clone(); span];
+            cells[lit_index] = lit.clone();
+            bottom.text = format!(
+                "{}{}{}",
+                glyphs.bottom_left,
+                cells.concat(),
+                glyphs.bottom_right
+            );
+            // The horizontal glyphs are all the same byte width within one
+            // preset, so the lit cell's byte range is a direct multiple.
+            let glyph_bytes = horizontal.len();
+            let start_byte = glyphs.bottom_left.len_utf8() + lit_index * glyph_bytes;
+            bottom.spans.clear();
+            bottom.spans.push((0, bottom.text.len(), rail_style));
+            bottom.spans.push((start_byte, start_byte + lit.len(), accent_style));
         }
     }
 
