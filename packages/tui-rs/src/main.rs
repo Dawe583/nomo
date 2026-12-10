@@ -730,6 +730,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut size = crossterm::terminal::size()?;
     let mut app = ClientState::new();
+    // The footer location resolves once at startup, exactly the TypeScript
+    // cached git status trade: branch changes mid-session are rare enough
+    // that a subprocess per repaint would buy nothing.
+    app.location = render::resolve_location();
     let mut scroll = 0usize;
     // True between a minimap press and its release: drags clamp into the
     // painted band instead of dropping when the pointer leaves it.

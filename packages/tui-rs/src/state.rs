@@ -366,6 +366,10 @@ pub struct ClientState {
     /// toggle exactly. Session-local like the activity mode itself: the
     /// wire carries no such preference and inventing one would diverge.
     pub hide_tool_activity: bool,
+    /// The operator-facing location (`~/src/proj branch*`) resolved once at
+    /// startup by the client, exactly the TypeScript footer location. Never
+    /// on the wire: it names the machine the TUI runs on, not the session.
+    pub location: Option<String>,
     /// Client-local TUI mode (r43): plan mode prefixes prompts at send time,
     /// accept mode is presentation only. The wire never sees an unprefixed
     /// plan prompt, and the prefix never becomes part of the composer draft.

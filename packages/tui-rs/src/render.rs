@@ -1255,6 +1255,62 @@ pub fn run_phase(state: &ClientState) -> Option<String> {
     }
 }
 
+/// Git branch plus dirty star for a directory, or None outside a work
+/// tree. One shot, no caching here: the caller decides when re-resolving
+/// is worth a subprocess, exactly the TypeScript cachedGitStatus split of
+/// concerns.
+pub fn git_status(cwd: &std::path::Path) -> Option<(String, bool)> {
+    let branch = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(cwd)
+        .args(["branch", "--show-current"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())?;
+    let dirty = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(cwd)
+        .args(["status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .is_some_and(|text| !text.trim().is_empty());
+    Some((branch, dirty))
+}
+
+/// The TypeScript shortenHomePath exactly: the home directory folds to `~`,
+/// every other path stays verbatim.
+pub fn shorten_home(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().to_string();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = home.to_string_lossy().to_string();
+        if text == home {
+            return "~".to_string();
+        }
+        if let Some(rest) = text.strip_prefix(&format!("{home}/")) {
+            return format!("~/{rest}");
+        }
+    }
+    text
+}
+
+/// Compose the operator-facing location exactly the TypeScript
+/// locationLabel: `~/dir branch*`, the star marking a dirty tree, the
+/// branch dropped when git cannot answer.
+pub fn resolve_location() -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    let directory = shorten_home(&cwd);
+    let label = match git_status(&cwd) {
+        Some((branch, dirty)) => format!("{directory} {branch}{}", if dirty { "*" } else { "" }),
+        None => directory,
+    };
+    Some(label)
+}
+
 pub fn status_strip(
     state: &ClientState,
     symbols: &Symbols,
@@ -1333,6 +1389,12 @@ pub fn status_strip(
     }
     if state.malformed_lines > 0 {
         parts.push(format!("skipped {}", state.malformed_lines));
+    }
+        if let Some(location) = &state.location {
+        // Last on purpose: the row truncates from the right, so the
+        // location is the first segment a narrow terminal drops, exactly
+        // the TypeScript tiered footer degradation.
+        parts.push(location.clone());
     }
     parts.join(sep)
 }
