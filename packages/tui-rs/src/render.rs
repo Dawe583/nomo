@@ -3096,8 +3096,11 @@ pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
             keys,
             " ".repeat(label_width.saturating_sub(visible_len(&keys)))
         );
+        // Word-preferred wrapping: key help is prose, so a hard cell wrap
+        // that splits "confirmation" into "confirmat"/"ion" reads as a bug.
+        // wrap_words still falls back to cells for a single over-wide word.
         for (index, chunk) in
-            wrap_cells(entry.action, width.saturating_sub(label_width + 1), symbols)
+            wrap_words(entry.action, width.saturating_sub(label_width + 1), symbols)
                 .iter()
                 .enumerate()
         {
