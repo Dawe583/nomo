@@ -1110,7 +1110,12 @@ pub(crate) fn assistant_event_rows(
     symbols: &Symbols,
     label_style: Style,
 ) -> Vec<FrameRow> {
-    let label = format!("{} ", kind);
+    // TS parity: assistant rows carry no role label at all - the bare
+    // markdown content is the assistant voice, while user/tool/error rows
+    // are glyph-headed. The label machinery stays for the table reserve
+    // math but inserts an empty string, which the row assembly skips.
+    let label = String::new();
+    let _ = kind;
     let mut rows = Vec::new();
     let mut labeled = false;
     for line in crate::markdown::parse_markdown(text) {
@@ -1276,27 +1281,54 @@ fn transcript_rich_lines_impl(
         // wrapped lines in every mode; compact renders one summary line
         // per tool row, details/expanded append the recorded payload
         // detail under the label row, expanded lifting the bounds.
+        // TS parity (chatRows, workspace.ts:12095): user, tool and error
+        // rows are glyph-headed - the role word never prints. The glyphs are
+        // the activity strip's own catalog, so the transcript and the strip
+        // speak one visual language. User rows indent continuation chunks
+        // under the text, never under the marker.
+        let glyph = match event.kind.as_str() {
+            kind @ ("user" | "tool" | "error") => {
+                Some(activity_mark(kind, true, symbols.ascii))
+            }
+            _ => None,
+        };
+        let head = glyph.map_or_else(
+            || format!("{} ", event.kind),
+            |mark| format!("{mark} "),
+        );
         let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
         let mut logical_lines: Vec<String> = Vec::new();
         if event.kind == "tool" {
             match state.activity_mode {
                 crate::state::ToolActivityMode::Compact => {
-                    logical_lines.push(format!("tool {}", compact_tool_text(event)));
+                    logical_lines.push(compact_tool_text(event));
                 }
                 _ => {
-                    logical_lines.push(format!("{} {}", event.kind, event.text));
+                    logical_lines.push(event.text.clone());
                     for line in tool_detail_lines(event, expanded) {
                         logical_lines.push(format!("  {line}"));
                     }
                 }
             }
         } else {
-            logical_lines.push(format!("{} {}", event.kind, event.text));
+            logical_lines.push(event.text.clone());
         }
+        // The first wrapped chunk carries the glyph head; continuations
+        // indent by the head's cell width so wrapped text aligns under the
+        // content, exactly like the TS user-row inset.
+        let head_cells = visible_len(&head);
+        let inset = " ".repeat(head_cells);
+        let content_width = width.saturating_sub(head_cells).max(1);
         let mut wrapped: Vec<String> = Vec::new();
-        for line in &logical_lines {
-            let chunks = wrap_cells(line, width, symbols);
-            wrapped.extend(chunks.iter().cloned());
+        for (line_index, line) in logical_lines.iter().enumerate() {
+            let chunks = wrap_cells(line, content_width, symbols);
+            for (chunk_index, chunk) in chunks.iter().enumerate() {
+                if line_index == 0 && chunk_index == 0 {
+                    wrapped.push(format!("{head}{chunk}"));
+                } else {
+                    wrapped.push(format!("{inset}{chunk}"));
+                }
+            }
         }
         let cap = if event.kind == "error" { Some(6) } else { None };
         let total = wrapped.len();
@@ -1306,12 +1338,12 @@ fn transcript_rich_lines_impl(
                 wrapped.push(format!("… {} more lines", total - limit));
             }
         }
-        let label_len = event.kind.len();
+        let head_len = head.len();
         for (index, chunk) in wrapped.iter().enumerate() {
             let mut row = FrameRow::plain(chunk.clone());
             row.source = Some(event.seq);
             if index == 0 {
-                let end = label_len.min(chunk.len());
+                let end = head_len.min(chunk.len());
                 row.spans.push((0, end, label_style));
             }
             rows.push(row);
@@ -3244,6 +3276,11 @@ pub fn overlay_slash_menu(
     let selection = selection.min(candidates.len() - 1);
     let (start, end) = slash_menu_window(candidates.len(), selection, budget);
     let first = separator - (end - start);
+    let command_width = candidates[start..end]
+        .iter()
+        .map(|(command, _)| command.len())
+        .max()
+        .unwrap_or(0);
     let marker_style = theme.styled(Tone::Accent, Modifier::BOLD);
     let description_style = theme.style(Tone::Muted);
     for (offset, (command, description)) in candidates[start..end].iter().enumerate() {
@@ -3257,7 +3294,7 @@ pub fn overlay_slash_menu(
         let icon = crate::slash::command_icon(command);
         let command_style = theme.style(slash_command_tone(category));
         let mut row = FrameRow::plain(pad(
-            &format!("{marker} {icon} {command}  {description}"),
+            &format!("{marker} {icon} {command:command_width$}  {description}"),
             columns,
             symbols,
         ));
@@ -3271,7 +3308,7 @@ pub fn overlay_slash_menu(
             command_start + command.len(),
             command_style,
         );
-        let description_start = command_start + command.len() + 2;
+        let description_start = command_start + command_width + 2;
         let row_len = row.text.len();
         paint_range(
             &mut row,
