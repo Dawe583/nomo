@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-07",
+ "updatedAt": "2026-12-10",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -10018,6 +10018,57 @@
     "Local fixture and local binary evidence only; not a first-live or production approval claim."
    ],
    "stopCondition": "Stop if approval PTY evidence is claimed from an untracked throwaway or if dispatch occurs before approval; neither occurred."
+  },
+  {
+   "id": "rust-tui-visual-masterpiece-polish-2026-12-10",
+   "title": "TUI visual masterpiece polish: picker geometry, composer chrome, activity strip, slash menu, themes",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-10",
+   "dependsOn": [
+    "rust-approval-pty-local-2026-12-09"
+   ],
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/theme.rs",
+    "scripts/rust-tui-pty/visual_matrix.py",
+    "scripts/rust-tui-pty/evidence/**",
+    "scripts/scaledown.mjs",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-web/**",
+    "apps/control-plane/**",
+    "packages/workbench/**",
+    "docs/**"
+   ],
+   "acceptance": [
+    "/models picker: model rows never touch inner borders, models column expands into available width, column joins align, outer margins symmetric at 40/80/120/200.",
+    "Composer paints as a rounded titled box consistent with the picker chrome; viewport math never overflows terminal height; r48 assertions stay green.",
+    "Boot screen shows no duplicated activity fallback; slash menu has correct distinct descriptions and box chrome.",
+    "cargo test green after integration; r48/r49/r50 PTY drivers green; visual_matrix evidence captures before/after.",
+    "scripts/scaledown.mjs smoke passes live: compress + classify with SCALEDOWN_API_KEY."
+   ],
+   "verifier": [
+    "cargo test --manifest-path packages/tui-rs/Cargo.toml",
+    "python3 scripts/rust-tui-pty/r48_visual_verify.py",
+    "python3 scripts/rust-tui-pty/r50_models_visual_verify.py",
+    "python3 scripts/rust-tui-pty/visual_matrix.py",
+    "node scripts/scaledown.mjs smoke"
+   ],
+   "evidence": [
+    "Baseline defects captured by orchestrator PTY audit 2026-12-10: picker column crash at inner borders, duplicated activity fallback rows, flat composer without chrome, duplicated /new vs /clear description, redundant header session state.",
+    "North-star reference captured from the original TS frontend: ASCII logo header, titled rounded Draft composer box, per-run transcript metadata rail, rich footer clusters.",
+    "Baselines green before the wave: r48 27/27 in 42.18s, r49 approval PASS in 8.97s.",
+    "cargo test 406/406 after every wave step; r48_visual_verify 59/59 PASS, r49 approval PASS, r50 models PASS on the production chain.",
+    "visual_matrix after-captures 21/21 written under scripts/rust-tui-pty/evidence/ with 40-48 changed lines per scenario vs the pre-polish baseline; boot/models/prompted-transcript verified at 40/80/120/200 widths and solarized themes.",
+    "Commits on main: 20429c47 picker span ordering, 58e47e6f composer rounded box + dedup, 64700256 transcript glyph parity, e6f37665 brand lattice + minimap intersection, ff6e2083 height-tiered composer chrome.",
+    "Release binary rebuilt 2026-12-10 19:43 and smoke-verified through the production resolution chain: lattice and rounded box render; operator nomo picks it as newest artifact.",
+    "node scripts/scaledown.mjs smoke PASS live 2026-12-10: compress score 0.836, ledgerTriage classify label unverified-claim score 0.962, latencies under 4.2s."
+   ],
+   "stopCondition": "Stop if a fix requires reverting pi/RustChatFix work, if the viewport math cannot hold terminal height, or if pinned contracts conflict with the visual target - report instead of forcing."
   }
  ]
 }
