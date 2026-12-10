@@ -80,6 +80,18 @@ describe("HoldQueue, the pending map and its timers", () => {
     queue.close();
   });
 
+  test("a hold carries the policy digest the host bound, and omits it when unknown", async () => {
+    const queue = new HoldQueue();
+    const digest = "c".repeat(64);
+    const bound = queue.hold({ ...baseCall, policyDigest: digest }, 120);
+    const unbound = queue.hold({ ...baseCall, tool: "aws.s3.bucket.delete" }, 120);
+    queue.resolve("h0001", { kind: "approved" });
+    queue.resolve("h0002", { kind: "approved" });
+    assert.equal((await bound).call.policyDigest, digest);
+    assert.equal("policyDigest" in (await unbound).call, false);
+    queue.close();
+  });
+
   test("an expired hold answers the moment the timer fires", async () => {
     let fired = 0;
     const queue = new HoldQueue(() => {

@@ -63,6 +63,21 @@ export type LedgerEntryInput = {
   readonly approvalMs?: number;
 };
 
+export type HoldContext = {
+  /**
+   * The digest of the policy content that produced this hold. A host that
+   * parks the call on a durable queue carries it onto the held call so the
+   * approval record binds the policy a human approved under.
+   */
+  readonly policyDigest?: string;
+  /**
+   * The canonical digest of the exact call arguments. It is computed once at
+   * intercept time and carried onto the held call, so the approval record
+   * binds the operation a human approved, not just the tool name.
+   */
+  readonly argsDigest: string;
+};
+
 export type InterceptDeps = {
   /**
    * The caller owns declared facts. When it merges this probe map, declared
@@ -75,6 +90,7 @@ export type InterceptDeps = {
   readonly hold: (
     seconds: number,
     signal?: AbortSignal,
+    context?: HoldContext,
   ) => Promise<HoldResolution>;
   /**
    * Aborts the hold when the caller cancels before dispatch. A hold that
@@ -85,8 +101,14 @@ export type InterceptDeps = {
   /**
    * The digest of the policy content this call was decided under. A dep that
    * omits it records no attribution rather than an empty one, so a record
-   * never claims a policy nobody can name. It is read per call because the
-   * policy is reloaded per request.
+   * never claims a policy nobody can name.
+   *
+   * The shipped proxy loads its policy once at startup and pins it for the
+   * process lifetime, so this digest cannot change while a hold is pending and
+   * the recheck's digest comparison cannot observe an external edit. A restart
+   * drops the hold queue, which is what keeps the pinned policy honest. Hosts
+   * whose policy source is live (the Workbench file profiles) supply a fresh
+   * digest at recheck time.
    */
   readonly policyDigest?: () => string;
   readonly probe?: ProbeProvider;
@@ -202,11 +224,37 @@ export async function interceptCall(
     }
 
     const heldCall = toHeldCall(call, policyCall, decision);
-    const promise = deps.hold(decision.seconds, deps.signal).then(async (resolution) => {
+    const holdContext: HoldContext = {
+      argsDigest: digest,
+      ...(attribution?.policyDigest === undefined
+        ? {}
+        : { policyDigest: attribution.policyDigest }),
+    };
+    const promise = deps.hold(decision.seconds, deps.signal, holdContext).then(async (resolution) => {
       if (
         resolution.outcome.kind === "released" &&
         resolution.outcome.release.kind === "approved"
       ) {
+        const refusal = await refuseDispatchAfterApproval(
+          deps,
+          now,
+          call,
+          policyCall,
+          resolution.call,
+          attribution,
+        );
+        if (refusal !== undefined) {
+          await writeLedger(
+            deps,
+            now,
+            call.tool,
+            policyCall.klass,
+            refusal.decision,
+            digest,
+            attribution,
+          );
+          return refusal.error;
+        }
         const captured = await runCaptureGate(
           deps,
           now,
@@ -371,6 +419,119 @@ async function runCaptureGate(
 function captureFailureRationale(error: unknown): string {
   if (error instanceof LegacyCaptureRefusalError) return error.rationale;
   return "snapshot capture failed";
+}
+
+type DispatchRefusal = {
+  readonly decision: string;
+  readonly error: JsonRpcError;
+};
+
+/**
+ * The contract's second half: after an approved hold resolves, and before the
+ * capture gate or any upstream dispatch, the current policy decides the same
+ * PolicyCall again. A decision kind that changed, a policy digest that changed,
+ * a signal aborted after approval (revocation or stop) and an expired hold all
+ * refuse dispatch. The refusal is a ledger decision of its own, so the record
+ * says why an approved call did not happen instead of looking like a denial.
+ */
+async function refuseDispatchAfterApproval(
+  deps: InterceptDeps,
+  now: () => Date,
+  call: InterceptedCall,
+  policyCall: PolicyCall,
+  held: HeldCall,
+  attribution: LedgerAttribution | undefined,
+): Promise<DispatchRefusal | undefined> {
+  const refuse = (decision: string, code: string, reason: string): DispatchRefusal => ({
+    decision,
+    error: dispatchRefusalError(call, policyCall, code, reason),
+  });
+  if (deps.signal?.aborted === true)
+    return refuse("hold:revoked", "revoked", "the approval was revoked before dispatch");
+  if (now().getTime() > held.expiresAt)
+    return refuse(
+      "hold:expired-before-dispatch",
+      "expired",
+      "the approved hold expired before dispatch",
+    );
+  // The operation digest the approval bound. A legacy record carries none and
+  // is read as unknown rather than compared against a fabricated value.
+  if (held.argsDigest !== undefined) {
+    let currentArgs: string;
+    try {
+      currentArgs = await legacyArgsDigest(call.args);
+    } catch {
+      return refuse(
+        "hold:args-unreadable",
+        "args-unreadable",
+        "the call arguments could not be re-read before dispatch",
+      );
+    }
+    if (currentArgs !== held.argsDigest)
+      return refuse(
+        "hold:args-changed",
+        "args-changed",
+        `the call arguments changed after approval (${held.argsDigest} -> ${currentArgs})`,
+      );
+  }
+  // The digest the approval bound. A legacy record carries none and is read
+  // as unknown rather than compared against a fabricated value.
+  const bound = held.policyDigest ?? attribution?.policyDigest;
+  const current = deps.policyDigest?.();
+  if (bound !== undefined && current === undefined)
+    return refuse(
+      "hold:policy-unavailable",
+      "policy-unavailable",
+      "the policy digest could not be re-read before dispatch",
+    );
+  if (bound !== undefined && current !== undefined && bound !== current)
+    return refuse(
+      "hold:policy-changed",
+      "policy-changed",
+      `the policy changed after approval (${bound} -> ${current})`,
+    );
+  let rechecked: PolicyDecision;
+  try {
+    rechecked = deps.policy(policyCall);
+  } catch {
+    return refuse(
+      "hold:policy-unavailable",
+      "policy-unavailable",
+      "the policy could not be re-evaluated before dispatch",
+    );
+  }
+  if (rechecked.kind !== "hold")
+    return refuse(
+      "hold:policy-changed",
+      "policy-changed",
+      `the policy decision changed from hold to ${rechecked.kind} after approval`,
+    );
+  return undefined;
+}
+
+function dispatchRefusalError(
+  call: InterceptedCall,
+  policyCall: PolicyCall,
+  code: string,
+  reason: string,
+): JsonRpcError {
+  return {
+    jsonrpc: "2.0",
+    error: {
+      code: ERROR_CODE,
+      message:
+        `The call to ${call.tool} (${policyCall.klass}, blast radius ${policyCall.blastRadius ?? "unknown"}) was denied after approval. ` +
+        `${reason}. Do not retry the same call; NOMO rejected it.`,
+      data: {
+        tool: call.tool,
+        class: policyCall.klass,
+        blastRadius: policyCall.blastRadius,
+        result: "denied",
+        recheck: code,
+        retry: "do-not-retry",
+      },
+    },
+  };
 }
 
 async function writeLedger(

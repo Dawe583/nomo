@@ -75,7 +75,7 @@ function matchesOne(rule: Rule, call: PolicyCall): boolean {
     // workspace from widening a rule the operator wrote narrowly.
     switch (key) {
       case "class":
-        if (!valueMatches(rawValue, call.klass)) return false;
+        if (!classMatches(rule, rawValue, call)) return false;
         break;
       case "tool":
         if (!valueMatches(rawValue, call.tool)) return false;
@@ -136,6 +136,28 @@ function valueMatches(expected: unknown, actual: string): boolean {
   if (Array.isArray(expected)) return expected.includes(actual);
   if (typeof expected === "number") return String(expected) === actual;
   return expected === actual;
+}
+
+/**
+ * Class comparison for one rule. Allow keeps its strict measured-class path:
+ * unclassified calls are handled only by the explicit unknown opt-in branch in
+ * `decide`. Deny and hold are fail-closed for the two canonical unknown
+ * spellings: the proxy carries `klass: "r3"` plus the unclassified flag,
+ * while recovery observations can carry the literal class "unknown" without
+ * the flag. Those spellings match both the worst measured class and the
+ * explicit unknown class. Arbitrary garbage does not get this normalization:
+ * it must fall to the catch-all rather than borrow a measured class rule.
+ */
+function classMatches(rule: Rule, rawValue: unknown, call: PolicyCall): boolean {
+  if (
+    rule.decision !== "allow" &&
+    (call.unclassified === true || call.klass === UNKNOWN_CLASS)
+  )
+    return (
+      valueMatches(rawValue, "r3") ||
+      valueMatches(rawValue, UNKNOWN_CLASS)
+    );
+  return valueMatches(rawValue, call.klass);
 }
 
 /**

@@ -996,7 +996,7 @@ async function handleToolCall(
             capturedEvidence = evidence;
             return evidence;
           },
-    hold: (seconds) => {
+    hold: (seconds, _signal, context) => {
       const decision = lastDecision;
       const policyCall = lastPolicyCall;
       if (decision === null || decision.kind !== "hold" || policyCall === null)
@@ -1010,6 +1010,12 @@ async function handleToolCall(
           rationale: decision.rationale,
           args: call.args,
           notify: decision.notify,
+          ...(context?.argsDigest === undefined
+            ? {}
+            : { argsDigest: context.argsDigest }),
+          ...(context?.policyDigest === undefined
+            ? {}
+            : { policyDigest: context.policyDigest }),
         },
         seconds,
         signal,

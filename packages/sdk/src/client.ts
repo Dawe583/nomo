@@ -502,7 +502,7 @@ export class NomoClient implements McpLikeClient {
     if (this.#queue === undefined) return;
     for (const held of this.#queue.list()) {
       if (this.#registeredHolds.has(held.id)) continue;
-      this.approvals.register(this.#queue, callFromHeld(held, this.#workspace));
+      this.approvals.register(this.#queue, callFromHeld(held, this.#workspace), held.policyDigest, held.argsDigest);
       this.#registeredHolds.add(held.id);
       this.#bindHoldToPending(held);
     }

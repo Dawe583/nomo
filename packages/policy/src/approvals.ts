@@ -55,6 +55,27 @@ export type ApprovalRecord = {
   readonly createdAt?: number;
   readonly status: ApprovalStatus;
   readonly notify: readonly NotifyChannel[];
+  /**
+   * The digest of the policy content this hold was registered under. It is
+   * the same digest the ledger attribution binds, so the approval and the
+   * decision evidence name one policy.
+   *
+   * A host whose policy source is live (the Workbench file profiles) can
+   * detect a change between the hold and the dispatch; a host that pins its
+   * policy for the process lifetime (the shipped proxy) cannot, and its
+   * recheck compares the pinned digest rather than claiming a live reload.
+   *
+   * Optional because records written before this field existed are still on
+   * disk. Absent means the policy is unknown, never a fabricated digest.
+   */
+  readonly policyDigest?: string;
+  /**
+   * The canonical digest of the call arguments the hold was registered for.
+   * The same value the ledger entry carries, so an approval binds the exact
+   * operation a human saw. Optional for the same reason as `policyDigest`:
+   * records written before the field existed stay unknown, never fabricated.
+   */
+  readonly argsDigest?: string;
   readonly by?: string;
   readonly reason?: string;
   /** When the operator answered, and how long they took. Both are absent on a
@@ -227,7 +248,18 @@ export class ApprovalBroker {
     }
   }
 
-  register(queue: HoldQueue, call: PolicyCall): ApprovalRecord {
+  register(
+    queue: HoldQueue,
+    call: PolicyCall,
+    policyDigest?: string,
+    argsDigest?: string,
+  ): ApprovalRecord {
+    for (const [field, value] of [["policyDigest", policyDigest], ["argsDigest", argsDigest]] as const) {
+      if (value !== undefined && !isHexDigest(value))
+        throw new Error(
+          `invalid approval record: ${field} must be 64 lowercase hex characters, got ${JSON.stringify(value)}`,
+        );
+    }
     const held = this.findUnregisteredHold(queue, call);
     const record: ApprovalRecord = {
       holdId: held.id,
@@ -237,6 +269,8 @@ export class ApprovalBroker {
       createdAt: this.now(),
       status: "pending",
       notify: notifyChannels(held.notify),
+      ...(policyDigest === undefined ? {} : { policyDigest }),
+      ...(argsDigest === undefined ? {} : { argsDigest }),
     };
     this.approvals.set(record.holdId, record);
     this.queues.set(record.holdId, queue);
@@ -256,6 +290,12 @@ export class ApprovalBroker {
     const current = this.approvals.get(holdId);
     const queue = this.queues.get(holdId);
     if (current === undefined || queue === undefined || current.status !== "pending") return false;
+    // A record can only carry the digest this broker wrote, or the digest a
+    // previous process wrote and loadPending validated. Re-checking here keeps
+    // a corrupted in-memory record from releasing a call under an unnamed
+    // policy; absent stays unknown for legacy records.
+    if (current.policyDigest !== undefined && !isHexDigest(current.policyDigest)) return false;
+    if (current.argsDigest !== undefined && !isHexDigest(current.argsDigest)) return false;
     const release: Release = decision.kind === "approved"
       ? { kind: "approved" }
       : { kind: "denied", by: decision.by };
@@ -408,6 +448,15 @@ function sameCall(held: HeldCall, call: PolicyCall): boolean {
   return held.tool === call.tool && held.klass === call.klass && held.blastRadius === call.blastRadius;
 }
 
+// The shape `policyDigest()` and `legacyArgsDigest()` produce, and the ledger
+// attribution validator accepts: 64 lowercase hex characters, no `sha256:`
+// prefix.
+const HEX_DIGEST = /^[0-9a-f]{64}$/;
+
+function isHexDigest(value: unknown): value is string {
+  return typeof value === "string" && HEX_DIGEST.test(value);
+}
+
 /**
  * Local owner-only files avoid a new network listener. One proxy owns a state
  * directory, enforced by an exclusive lock. After a crash an operator must
@@ -442,6 +491,12 @@ export function loadPending(dir: string, fs: ApprovalFs = nodeFs, acknowledge?: 
     if (typeof item.call.tool !== "string") throw new Error(`${where} call.tool must be a string`);
     if (typeof item.call.klass !== "string") throw new Error(`${where} call.klass must be a string`);
     if (!Array.isArray(item.notify)) throw new Error(`${where} notify must be an array`);
+    // Absent is a record written before the field existed, and stays unknown.
+    // Present but malformed is corruption, which must not be read as unknown.
+    if (item.policyDigest !== undefined && !isHexDigest(item.policyDigest))
+      throw new Error(`${where} policyDigest must be 64 lowercase hex characters when present`);
+    if (item.argsDigest !== undefined && !isHexDigest(item.argsDigest))
+      throw new Error(`${where} argsDigest must be 64 lowercase hex characters when present`);
   });
   return value as PendingApprovalRecord[];
 }

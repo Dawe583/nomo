@@ -12,6 +12,9 @@ const call: InterceptedCall = {
   args: { rows: 12, sql: "delete from secret_table" },
 };
 
+const POLICY_DIGEST = "a".repeat(64);
+const OTHER_DIGEST = "b".repeat(64);
+
 function classified(klass: RegistryTone = "r1") {
   return { outcome: "classified", entryId: call.tool, caseIndex: 0, tone: klass, reason: "matched" } as const;
 }
@@ -81,11 +84,24 @@ describe("interceptCall", () => {
     const verdict = await interceptCall(call, {
       classify: () => classified("r2"),
       policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
-      hold: async (seconds) => ({
-        id: "h1",
-        outcome: { kind: "released", release: { kind: "approved" } },
-        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: 1, expiresAt: 1 + seconds * 1000, notify: ["cli"] },
-      }),
+      policyDigest: () => POLICY_DIGEST,
+      hold: async (seconds, _signal, context) => {
+        // The exact operation digest is computed by interceptCall from the
+        // call it decided, not by the host that parks it.
+        assert.equal(context?.argsDigest, await legacyArgsDigest(call.args));
+        const argsDigest = context?.argsDigest;
+        return {
+          id: "h1",
+          outcome: { kind: "released", release: { kind: "approved" } },
+          call: {
+            id: "h1", tool: call.tool, klass: "r2", blastRadius: 12,
+            ruleIndex: 2, rationale: "needs a human", args: call.args,
+            heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000,
+            notify: ["cli"],
+            ...(argsDigest === undefined ? {} : { argsDigest }),
+          },
+        };
+      },
       ledger: (entry) => { ledger.push(entry); },
     });
 
@@ -106,6 +122,168 @@ describe("interceptCall", () => {
     );
   });
 
+  test("a changed operation digest after approval refuses dispatch", async () => {
+    const ledger: unknown[] = [];
+    let captures = 0;
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
+      hold: async (seconds) => ({
+        id: "h1",
+        outcome: { kind: "released", release: { kind: "approved" } },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000, notify: ["cli"], argsDigest: "f".repeat(64) },
+      }),
+      ledger: (entry) => { ledger.push(entry); },
+      capture: async () => { captures += 1; return {}; },
+    });
+
+    const error = await (verdict as { promise: Promise<JsonRpcError> }).promise;
+    assert.match(error.error.message, /arguments changed after approval/);
+    assert.match(error.error.message, /Do not retry/);
+    const data = error.error.data as Record<string, unknown>;
+    assert.equal(data.recheck, "args-changed");
+    assert.equal(captures, 0, "a refused dispatch must not reach the capture gate");
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:args-changed"],
+    );
+  });
+
+  test("a legacy approval without an operation digest is tolerated, not fabricated", async () => {
+    const ledger: unknown[] = [];
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
+      hold: async (seconds) => ({
+        id: "h1",
+        outcome: { kind: "released", release: { kind: "approved" } },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000, notify: ["cli"] },
+      }),
+      ledger: (entry) => { ledger.push(entry); },
+    });
+
+    const result = await (verdict as { promise: Promise<unknown> }).promise;
+    assert.deepEqual(result, { jsonrpc: "2.0", id: 0, result: { approved: true } });
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:approved"],
+    );
+  });
+
+  test("a policy change after approval refuses dispatch before capture", async () => {
+    const ledger: unknown[] = [];
+    let decisions = 0;
+    let captures = 0;
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => {
+        decisions += 1;
+        return decisions === 1
+          ? { kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }
+          : { kind: "deny", ruleIndex: 3, rationale: "policy tightened" };
+      },
+      hold: async (seconds) => ({
+        id: "h1",
+        outcome: { kind: "released", release: { kind: "approved" } },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000, notify: ["cli"] },
+      }),
+      ledger: (entry) => { ledger.push(entry); },
+      capture: async () => { captures += 1; return {}; },
+    });
+
+    const error = await (verdict as { promise: Promise<JsonRpcError> }).promise;
+    assert.equal(error.error.code, -32003);
+    assert.match(error.error.message, /denied after approval/);
+    assert.match(error.error.message, /changed from hold to deny/);
+    assert.match(error.error.message, /Do not retry/);
+    const data = error.error.data as Record<string, unknown>;
+    assert.equal(data.recheck, "policy-changed");
+    assert.equal(captures, 0, "a refused dispatch must not reach the capture gate");
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:policy-changed"],
+    );
+  });
+
+  test("a policy digest change after approval refuses dispatch", async () => {
+    const ledger: unknown[] = [];
+    let reads = 0;
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
+      policyDigest: () => {
+        reads += 1;
+        return reads === 1 ? POLICY_DIGEST : OTHER_DIGEST;
+      },
+      hold: async (seconds) => ({
+        id: "h1",
+        outcome: { kind: "released", release: { kind: "approved" } },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000, notify: ["cli"] },
+      }),
+      ledger: (entry) => { ledger.push(entry); },
+    });
+
+    const error = await (verdict as { promise: Promise<JsonRpcError> }).promise;
+    assert.match(error.error.message, /policy changed after approval/);
+    const data = error.error.data as Record<string, unknown>;
+    assert.equal(data.recheck, "policy-changed");
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:policy-changed"],
+    );
+  });
+
+  test("a revoked or aborted approval refuses dispatch", async () => {
+    const ledger: unknown[] = [];
+    const controller = new AbortController();
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
+      signal: controller.signal,
+      hold: async (seconds) => {
+        controller.abort();
+        return {
+          id: "h1",
+          outcome: { kind: "released", release: { kind: "approved" } },
+          call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + seconds * 1000, notify: ["cli"] },
+        };
+      },
+      ledger: (entry) => { ledger.push(entry); },
+    });
+
+    const error = await (verdict as { promise: Promise<JsonRpcError> }).promise;
+    assert.match(error.error.message, /revoked before dispatch/);
+    const data = error.error.data as Record<string, unknown>;
+    assert.equal(data.recheck, "revoked");
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:revoked"],
+    );
+  });
+
+  test("an expired approval refuses dispatch even though the operator answered", async () => {
+    const ledger: unknown[] = [];
+    const verdict = await interceptCall(call, {
+      classify: () => classified("r2"),
+      policy: () => ({ kind: "hold", ruleIndex: 2, seconds: 30, notify: ["cli"], rationale: "needs a human" }),
+      hold: async () => ({
+        id: "h1",
+        outcome: { kind: "released", release: { kind: "approved" } },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now() - 31_000, expiresAt: Date.now() - 1_000, notify: ["cli"] },
+      }),
+      ledger: (entry) => { ledger.push(entry); },
+    });
+
+    const error = await (verdict as { promise: Promise<JsonRpcError> }).promise;
+    assert.match(error.error.message, /expired before dispatch/);
+    const data = error.error.data as Record<string, unknown>;
+    assert.equal(data.recheck, "expired");
+    assert.deepEqual(
+      ledger.map((entry) => (entry as { decision: string }).decision),
+      ["hold", "hold:expired-before-dispatch"],
+    );
+  });
+
   test("maps denied and expired holds to readable errors", async () => {
     for (const outcome of [
       { kind: "released", release: { kind: "denied", by: "alice" } },
@@ -118,7 +296,7 @@ describe("interceptCall", () => {
         hold: async () => ({
           id: "h1",
           outcome,
-          call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: 1, expiresAt: 2, notify: ["cli"] },
+          call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + 30_000, notify: ["cli"] },
         }),
         ledger: (entry) => { ledger.push(entry); },
       });
@@ -152,7 +330,7 @@ describe("interceptCall", () => {
       hold: async () => ({
         id: "h1",
         outcome: { kind: "cancelled" } as never,
-        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: 1, expiresAt: 2, notify: ["cli"] },
+        call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + 30_000, notify: ["cli"] },
       }),
       ledger: (entry) => { ledger.push(entry); },
     });
@@ -367,7 +545,7 @@ test("capture failure after hold approval denies instead of forwarding", async (
     hold: async () => ({
       id: "h1",
       outcome: { kind: "released", release: { kind: "approved" } },
-      call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: 1, expiresAt: 2, notify: ["cli"] },
+      call: { id: "h1", tool: call.tool, klass: "r2", blastRadius: 12, ruleIndex: 2, rationale: "needs a human", args: call.args, heldAt: Date.now(), expiresAt: Date.now() + 30_000, notify: ["cli"] },
     }),
     ledger: (entry) => { ledger.push(entry); },
     capture: async () => { throw new Error("snapshot unavailable"); },

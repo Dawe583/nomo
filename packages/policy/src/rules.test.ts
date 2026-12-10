@@ -418,6 +418,31 @@ rules:
     if (!gated.ok) throw new Error("fixture must load");
     assert.equal(decide(gated, unclassified).kind, "hold");
   });
+
+  test("explicit unknown deny and hold rules match proxy-unclassified calls", () => {
+    const denied = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: deny
+  - match: {}
+    decision: allow
+`);
+    if (!denied.ok) throw new Error("fixture must load");
+    assert.equal(decide(denied, unclassified).kind, "deny");
+
+    const held = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: hold
+    seconds: 60
+  - match: {}
+    decision: deny
+`);
+    if (!held.ok) throw new Error("fixture must load");
+    assert.equal(decide(held, unclassified).kind, "hold");
+  });
 });
 
 describe("an unmeasured class is unclassified whatever the caller claims", () => {
@@ -472,6 +497,47 @@ rules:
       decide(unknownAllow, call({ klass: "unknown" })).kind,
       "allow",
     );
+  });
+
+  test("deny and hold treat the recovery literal unknown as both unknown and worst class", () => {
+    const unflagged = call({ tool: "nomo_execute", klass: "unknown" });
+    const unknownDeny = loadPolicy(`
+version: 1
+rules:
+  - match: { class: unknown }
+    decision: deny
+  - match: {}
+    decision: allow
+`);
+    if (!unknownDeny.ok) throw new Error("fixture must load");
+    assert.equal(decide(unknownDeny, unflagged).kind, "deny");
+
+    const r3Hold = loadPolicy(`
+version: 1
+rules:
+  - match: { class: r3 }
+    decision: hold
+    seconds: 60
+  - match: {}
+    decision: deny
+`);
+    if (!r3Hold.ok) throw new Error("fixture must load");
+    assert.equal(decide(r3Hold, unflagged).kind, "hold");
+  });
+
+  test("a garbage klass does not borrow the worst-class rule", () => {
+    const r3Deny = loadPolicy(`
+version: 1
+rules:
+  - match: { class: r3 }
+    decision: deny
+  - match: {}
+    decision: deny
+`);
+    if (!r3Deny.ok) throw new Error("fixture must load");
+    const decision = decide(r3Deny, call({ klass: "critical" }));
+    assert.equal(decision.kind, "deny");
+    if (decision.kind === "deny") assert.equal(decision.ruleIndex, 1);
   });
 
   test("measured classes are unaffected by the widened unclassified test", () => {
