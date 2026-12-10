@@ -1516,8 +1516,11 @@ fn transcript_rich_lines_impl(
         let inset = " ".repeat(head_cells);
         let content_width = width.saturating_sub(head_cells).max(1);
         let mut wrapped: Vec<String> = Vec::new();
+        // Transcript prose wraps at word boundaries exactly like the
+        // TypeScript wrap(); wrap_words still hard-breaks an over-wide
+        // single word, so long URLs and hashes never overflow.
         for (line_index, line) in logical_lines.iter().enumerate() {
-            let chunks = wrap_cells(line, content_width, symbols);
+            let chunks = wrap_words(line, content_width, symbols);
             for (chunk_index, chunk) in chunks.iter().enumerate() {
                 if line_index == 0 && chunk_index == 0 {
                     wrapped.push(format!("{head}{chunk}"));
@@ -1587,7 +1590,7 @@ fn reasoning_block_rows(
         if line.trim().is_empty() {
             continue;
         }
-        for chunk in wrap_cells(line, content_width, symbols) {
+        for chunk in wrap_words(line, content_width, symbols) {
             content.push(format!("  {chunk}"));
         }
     }

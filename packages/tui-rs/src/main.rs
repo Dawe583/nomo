@@ -588,7 +588,7 @@ fn tail_growth(rows: &[state::TranscriptRow], width: usize, symbols: &render::Sy
                 )
                 .len()
             } else {
-                wrap_cells(&format!("{} {}", row.kind, row.text), width, symbols).len()
+                render::wrap_words(&format!("{} {}", row.kind, row.text), width, symbols).len()
             }
         })
         .sum()
