@@ -1826,18 +1826,35 @@ fn markdown_fenced_code_block_and_unclosed_tail() {
     let state = assistant_state("before\n```rust\nlet x = **not bold**;\n```\nafter");
     let rows = md_render(&state, 200);
     let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
+    // The fence delimiters never print as literal backticks: the block is a
+    // guttered region with cap rows naming the language instead.
     assert!(
-        texts.iter().any(|row| row.contains("```rust")),
-        "opening fence verbatim"
+        !texts.iter().any(|row| row.contains("```")),
+        "backtick fences never print: {}",
+        texts.join(" | ")
+    );
+    let cap = rows
+        .iter()
+        .find(|row| row.text.contains("rust"))
+        .expect("language cap row");
+    assert!(
+        cap.text.contains('\u{256d}'),
+        "cap opens the block box: {}",
+        cap.text
     );
     let code_row = rows
         .iter()
         .find(|row| row.text.contains("let x"))
         .expect("code row");
-    // code content is verbatim: markers literal, no bold styling applied
+    // code content is verbatim behind the gutter: markers literal, no bold
     assert!(
         code_row.text.contains("**not bold**"),
         "code content unparsed: {}",
+        code_row.text
+    );
+    assert!(
+        code_row.text.contains('\u{2502}'),
+        "content rows carry the gutter bar: {}",
         code_row.text
     );
     let bold_inside = row_spans_covering(code_row, "not bold");
@@ -1847,21 +1864,15 @@ fn markdown_fenced_code_block_and_unclosed_tail() {
             .all(|(_, _, style)| !style.add_modifier.contains(Modifier::BOLD)),
         "no bold inside code"
     );
-    // delimiter rows are dim
-    let fence_row = rows
-        .iter()
-        .find(|row| row.text.contains("```rust"))
-        .expect("fence");
-    let fence_span = row_spans_covering(fence_row, "```rust");
+    // the close cap seals the block after the content
     assert!(
-        fence_span
-            .iter()
-            .any(|(_, _, style)| style.add_modifier.contains(Modifier::DIM)),
-        "fence dim"
+        texts.iter().any(|row| row.contains('\u{2570}')),
+        "close cap present"
     );
     // unclosed fence at the streaming tail stays an open block, never closed
     let state = assistant_state("start\n```python\nstill streaming **x**");
     let rows = md_render(&state, 200);
+    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
     let tail = rows
         .iter()
         .find(|row| row.text.contains("still streaming"))
@@ -1870,6 +1881,10 @@ fn markdown_fenced_code_block_and_unclosed_tail() {
         tail.text.contains("**x**"),
         "open block content stays verbatim: {}",
         tail.text
+    );
+    assert!(
+        !texts.iter().any(|row| row.contains('\u{2570}')),
+        "unclosed block never draws the close cap"
     );
 }
 
@@ -2009,6 +2024,7 @@ fn markdown_eviction_refill_stays_bounded() {
             crate::markdown::MdLine::Table(table) => {
                 crate::markdown::render_table(&table, 76, &UNICODE_SYMBOLS);
             }
+            crate::markdown::MdLine::Code { .. } => {}
         }
     }
     let t0 = std::time::Instant::now();
@@ -2023,6 +2039,7 @@ fn markdown_eviction_refill_stays_bounded() {
                 crate::markdown::MdLine::Table(table) => {
                     crate::markdown::render_table(table, 76, &UNICODE_SYMBOLS).len()
                 }
+                crate::markdown::MdLine::Code { .. } => 1,
             };
         }
     }

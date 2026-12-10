@@ -54,6 +54,16 @@ pub enum MdLine {
     /// A table block, laid out at WRAP time because the grid is
     /// width-adaptive: padding drops, then widest columns truncate.
     Table(Table),
+    /// One physical line inside a fenced code block. The fence delimiters
+    /// never print as literal backticks: `lang` rides the block's first
+    /// row so the renderer can cap it, `close` marks the row after which
+    /// the block ends. Content stays verbatim, never inline-parsed; an
+    /// unclosed fence at the streaming tail simply never sets `close`.
+    Code {
+        line: String,
+        lang: Option<String>,
+        close: bool,
+    },
 }
 
 pub fn dim_style() -> Style {
@@ -340,12 +350,34 @@ pub fn parse_markdown(text: &str) -> Vec<MdLine> {
 
         if trimmed.starts_with("```") {
             in_code = !in_code;
-            out.push(MdLine::Runs(vec![(line.to_string(), code_style())]));
+            if in_code {
+                // The opening fence carries its language tag (possibly
+                // empty) as a synthetic zero-width marker row; the content
+                // rows follow as their own Code lines.
+                let lang = trimmed.trim_start_matches('`').trim().to_string();
+                out.push(MdLine::Code {
+                    line: String::new(),
+                    lang: Some(lang),
+                    close: false,
+                });
+            } else {
+                // The closing fence is a marker row too: it prints no
+                // content, it only caps the block the rows before it drew.
+                out.push(MdLine::Code {
+                    line: String::new(),
+                    lang: None,
+                    close: true,
+                });
+            }
             index += 1;
             continue;
         }
         if in_code {
-            out.push(MdLine::Runs(vec![(line.to_string(), Style::default())]));
+            out.push(MdLine::Code {
+                line: line.to_string(),
+                lang: None,
+                close: false,
+            });
             index += 1;
             continue;
         }

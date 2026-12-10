@@ -1685,6 +1685,54 @@ pub(crate) fn assistant_event_rows(
                     rows.push(row);
                 }
             }
+            crate::markdown::MdLine::Code { line, lang, close } => {
+                // Fenced code renders as a guttered block, never as literal
+                // backticks: the opening fence becomes a cap row naming the
+                // language, content rows carry a left gutter bar, and the
+                // closing fence caps the block. Wrapped continuations keep
+                // the gutter, so a long line reads as one continuous block
+                // rather than prose spilling out of it.
+                let (corner_l, corner_bl, dash, bar) = if symbols.ascii {
+                    ("+", "+", '-', "| ")
+                } else {
+                    ("\u{256d}", "\u{2570}", '\u{2500}', "\u{2502} ")
+                };
+                let gutter_style = crate::markdown::dim_style();
+                if let Some(lang) = lang {
+                    let tag = if lang.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {lang} ")
+                    };
+                    let mut cap = format!("{corner_l}{dash}{tag}");
+                    let fill = inner_width.saturating_sub(visible_len(&cap));
+                    cap.push_str(&dash.to_string().repeat(fill));
+                    let mut row = FrameRow::plain(fit(&cap, inner_width, symbols));
+                    row.source = source;
+                    paint_whole(&mut row, gutter_style);
+                    rows.push(row);
+                    continue;
+                }
+                if close {
+                    let cap = format!("{corner_bl}{}", dash.to_string().repeat(inner_width.saturating_sub(1)));
+                    let mut row = FrameRow::plain(fit(&cap, inner_width, symbols));
+                    row.source = source;
+                    paint_whole(&mut row, gutter_style);
+                    rows.push(row);
+                    continue;
+                }
+                let content_width = inner_width.saturating_sub(2).max(1);
+                let chunks = wrap_cells(&line, content_width, symbols);
+                for chunk in chunks {
+                    let mut row = FrameRow::plain(format!("{bar}{chunk}"));
+                    row.source = source;
+                    // The gutter bar paints muted; the code content keeps
+                    // the default body tone exactly like the prose around
+                    // it, so emphasis never depends on colour alone.
+                    paint_range(&mut row, 0, bar.len(), gutter_style);
+                    rows.push(row);
+                }
+            }
             crate::markdown::MdLine::Table(table) => {
                 let (table_rows, _grid_width) =
                     crate::markdown::render_table_reserved(&table, inner_width, 0, symbols);
@@ -2380,16 +2428,21 @@ fn transcript_rich_lines_impl(
             rows.push(FrameRow::plain(String::new()));
             continue;
         }
-        let glyph = match event.kind.as_str() {
-            kind @ ("user" | "tool" | "error") => {
-                Some(activity_mark(kind, true, symbols.ascii))
+        // Tool rows lead with the tool family's own thematic icon even in
+        // compact mode: the generic diamond survives in the strip legend as
+        // the category mark, but in the transcript itself a bash call and a
+        // file edit should never wear the same shape. User and error rows
+        // keep the shared catalog marks exactly like the strip.
+        let head = if event.kind == "tool" {
+            format!("{} ", crate::icons::tool_icon(&tool_name_of(event), symbols))
+        } else {
+            match event.kind.as_str() {
+                kind @ ("user" | "error") => {
+                    format!("{} ", activity_mark(kind, true, symbols.ascii))
+                }
+                _ => format!("{} ", event.kind),
             }
-            _ => None,
         };
-        let head = glyph.map_or_else(
-            || format!("{} ", event.kind),
-            |mark| format!("{mark} "),
-        );
         let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
         let mut logical_lines: Vec<String> = Vec::new();
         if event.kind == "tool" {
@@ -3014,11 +3067,6 @@ fn frame_lines_impl(
     } else {
         "no active session".to_string()
     };
-    let model_label = if state.model.is_empty() {
-        "no model".to_string()
-    } else {
-        format!("model {}", state.model)
-    };
 
     let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
     // The tall brand tile grid opens the frame exactly like the TS workspace:
@@ -3074,18 +3122,17 @@ fn frame_lines_impl(
     // At very narrow widths the "model" word costs the id its last cells:
     // drop the label, keep the full id, so the active model never vanishes.
     let model_glyph = crate::icons::panel_icon("models", symbols);
-    let tail = if columns < 48 {
-        format!(
-            "{separator}{model_glyph} {}",
-            if state.model.is_empty() {
-                "no model"
-            } else {
-                state.model.as_str()
-            }
-        )
-    } else {
-        format!("{separator}{model_glyph} {model_label}")
-    };
+    // The glyph carries the meaning now, so the word 'model' never prints:
+    // the tail is the icon plus the bare id at every width, the same
+    // density the narrow tier always had.
+    let tail = format!(
+        "{separator}{model_glyph} {}",
+        if state.model.is_empty() {
+            "no model"
+        } else {
+            state.model.as_str()
+        }
+    );
     let tail_width = visible_len(&tail);
     // Facts join by priority, but never repeat each other: with no active
     // session the status word is the `no-session` fallback, which the
