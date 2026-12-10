@@ -20,6 +20,62 @@ test("stream fragments render once and reconcile with authoritative completion",
     [],
   );
 });
+
+test("reasoning deltas aggregate as reasoning, never as answer text", () => {
+  const final = {
+    seq: 4,
+    type: "message.completed",
+    kind: "assistant",
+    text: "Answer.",
+    at: "d",
+  };
+  const events = transcriptEvents([
+    { seq: 1, type: "reasoning.delta", payload: { text: "Think " }, at: "a" },
+    { seq: 2, type: "reasoning.delta", payload: { text: "first." }, at: "b" },
+    { seq: 3, type: "message.delta", payload: { text: "Answer." }, at: "c" },
+    final,
+  ]);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].type, "reasoning.delta");
+  assert.equal(events[0].text, "Think first.");
+  assert.equal(events[0].payload.reasoning, true);
+  assert.deepEqual(events[1], final);
+  assert.equal(events.some((event) => event.text === "Think first.Answer."), false);
+});
+
+test("interleaved reasoning and answer fragments keep their stream order", () => {
+  const interleaved = [
+    { seq: 1, type: "reasoning.delta", payload: { text: "Think one " }, at: "a" },
+    { seq: 2, type: "message.delta", payload: { text: "Answer one " }, at: "b" },
+    { seq: 3, type: "reasoning.delta", payload: { text: "Think two " }, at: "c" },
+    { seq: 4, type: "message.delta", payload: { text: "Answer two" }, at: "d" },
+  ];
+  assert.deepEqual(
+    transcriptEvents(interleaved).map((event) => `${event.type ?? "answer"}:${event.text}`),
+    [
+      "reasoning.delta:Think one ",
+      "answer:Answer one ",
+      "reasoning.delta:Think two ",
+      "answer:Answer two",
+    ],
+  );
+  const final = {
+    seq: 5,
+    type: "message.completed",
+    kind: "assistant",
+    text: "Answer one Answer two",
+    at: "e",
+  };
+  const completed = transcriptEvents([...interleaved, final]);
+  assert.deepEqual(
+    completed.map((event) => `${event.type ?? "answer"}:${event.text}`),
+    [
+      "reasoning.delta:Think one ",
+      "reasoning.delta:Think two ",
+      "message.completed:Answer one Answer two",
+    ],
+  );
+});
 test("tool start and result share one card without losing arguments", () => {
   const events = transcriptEvents([
     {

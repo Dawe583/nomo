@@ -364,6 +364,11 @@ app.get("/api/capabilities", async (req, res) =>
   res.json(await licence.capabilities(req.owner)),
 );
 app.post("/api/sessions/:id/compact", async (req, res) => {
+  if (req.body && typeof req.body === "object" && "reasoning" in req.body)
+    return res.status(400).json({
+      error: "reasoning_unsupported",
+      message: "Reasoning control is not available on NOMO Cloud.",
+    });
   const result = await transaction(req.owner, req.params.id, async c => {
     const session = await read(req.owner, `session:${req.params.id}`, c);
     if (!session) throw Object.assign(new Error("Session not found."), { status: 404 });
@@ -380,6 +385,11 @@ app.post("/api/sessions/:id/compact", async (req, res) => {
   res.json(result);
 });
 app.patch("/api/sessions/:id", async (req, res) => {
+  if (req.body && typeof req.body === "object" && "reasoning" in req.body)
+    return res.status(400).json({
+      error: "reasoning_unsupported",
+      message: "Reasoning control is not available on NOMO Cloud.",
+    });
   const value = await transaction(req.owner, req.params.id, async (c) => {
     const current = await read(req.owner, `session:${req.params.id}`, c);
     if (!current) throw Object.assign(new Error("Session not found."), { status: 404 });
@@ -1040,6 +1050,11 @@ app.post("/api/sessions/:id/integrations", async (req, res) => {
 });
 app.post("/api/sessions", async (req, res) => {
   const { prompt } = req.body ?? {};
+  if (req.body && typeof req.body === "object" && "reasoning" in req.body)
+    return res.status(400).json({
+      error: "reasoning_unsupported",
+      message: "Reasoning control is not available on NOMO Cloud.",
+    });
   const prefs = await preferences(req);
   const model = req.body?.model ?? prefs.defaultModel;
   const agent = req.body?.agent ?? prefs.defaultAgent ?? "cloud";
@@ -1165,6 +1180,11 @@ app.get("/api/sessions/:id", async (req, res) => {
     : res.status(404).json({ message: "Session not found." });
 });
 app.post("/api/sessions/:id", async (req, res) => {
+  if (req.body && typeof req.body === "object" && "reasoning" in req.body)
+    return res.status(400).json({
+      error: "reasoning_unsupported",
+      message: "Reasoning control is not available on NOMO Cloud.",
+    });
   const prompt = req.body?.prompt;
   if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32000)
     return res

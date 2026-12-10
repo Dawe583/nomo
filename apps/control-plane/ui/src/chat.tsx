@@ -35,6 +35,7 @@ import remarkGfm from "remark-gfm";
 import { api, download, json, type Row } from "./api";
 import { statusLabel } from "./status-label.ts";
 import { formatDuration, streamPhase, toolDuration, toolTimings, type ToolTiming } from "./chat-stream";
+import { reasoningControlAvailable, reasoningModes, reasoningRequestControl } from "./reasoning-control.ts";
 import {
   ATTACHMENT_BYTE_LIMIT,
   BUDGET_VISIBLE_AT,
@@ -244,6 +245,7 @@ export function Chat({
     () => search.get("project")?.slice(0, 160) ?? "",
   );
   const [background, setBackground] = useState(false);
+  const [reasoning, setReasoning] = useState("provider-default");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const composerWrap = useRef<HTMLDivElement>(null);
@@ -712,6 +714,24 @@ export function Chat({
       textarea.current?.focus();
     }
   }
+  async function changeReasoning(mode: string) {
+    if (!id) {
+      setReasoning(mode);
+      return;
+    }
+    if (busy || running || (session?.reasoning?.mode ?? "provider-default") === mode) return;
+    setBusy(true);
+    try {
+      await api("/api/sessions/" + encodeURIComponent(id), "PATCH", {
+        reasoning: { mode },
+      });
+      await client.invalidateQueries();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function send() {
     if (commandOpen) {
       if (commandItems[activeCommand])
@@ -762,6 +782,10 @@ export function Chat({
                 project: capabilities.data?.projects === true ? project.trim() || undefined : undefined,
                 agent: selectedAgent,
                 background,
+                reasoning: reasoningRequestControl(
+                  capabilities.data?.reasoningControl,
+                  reasoning,
+                ),
               }),
           idempotencyKey,
         },
@@ -932,6 +956,8 @@ export function Chat({
             const kind = event.kind ?? event.type ?? "event";
             const text = event.text ?? event.payload?.text ?? "";
             const isTool = kind.includes("tool") || kind === "decision";
+            const isReasoning =
+              event.type === "reasoning.delta" || event.payload?.reasoning === true;
             // Provisional text needs both an open delta run and a run that
             // still accepts input. Without the second half a stop, a failure
             // or a truncated history would leave the last answer badged
@@ -951,6 +977,7 @@ export function Chat({
                 className={
                   "message " +
                   (kind === "user" ? "user" : isTool ? "tool" : "assistant") +
+                  (isReasoning ? " reasoning" : "") +
                   (arriving ? " arriving" : "")
                 }
               >
@@ -958,9 +985,11 @@ export function Chat({
                   <span>
                     {kind === "user"
                       ? t("Vy", "You")
-                      : kind === "assistant"
-                        ? "NOMO"
-                        : kind}
+                      : isReasoning
+                        ? t("Uvažování", "Reasoning")
+                        : kind === "assistant"
+                          ? "NOMO"
+                          : kind}
                   </span>
                   {arriving && (
                     // A live region of its own, because the run status below
@@ -1001,7 +1030,7 @@ export function Chat({
                     <button onClick={() => navigator.clipboard.writeText(text)}>
                       {t("Kopírovat", "Copy")}
                     </button>
-                    {(kind === "user" || kind === "assistant") && (
+                    {(kind === "user" || (kind === "assistant" && !isReasoning)) && (
                       <button
                         disabled={running}
                         onClick={() => {
@@ -1014,7 +1043,7 @@ export function Chat({
                           : t("Vytvořit větev", "Branch here")}
                       </button>
                     )}
-                    {kind === "assistant" && (
+                    {kind === "assistant" && !isReasoning && (
                       <button
                         disabled={running || retryWait > 0}
                         onClick={() => {
@@ -1461,6 +1490,30 @@ export function Chat({
                     )}
             </span>
           </div>
+        {reasoningControlAvailable(capabilities.data?.reasoningControl) && <div className="composer-mode-row">
+          <label>{t("Uvažování modelu", "Model reasoning")}
+            <select
+              value={id ? session?.reasoning?.mode ?? "provider-default" : reasoning}
+              onChange={event => void changeReasoning(event.target.value)}
+              disabled={busy || (id ? running : false)}
+            >
+              {reasoningModes(capabilities.data?.reasoningControl).map((mode: string) =>
+                <option key={mode} value={mode}>{
+                  mode === "provider-default"
+                    ? t("Výchozí podle providera", "Provider default")
+                    : mode === "enabled"
+                      ? t("Zapnuté", "Enabled")
+                      : t("Vypnuté", "Disabled")
+                }</option>)}
+            </select>
+          </label>
+          <span className="muted perm-source">
+            {t(
+              "Zapnuté používá adaptive control providera a žádá souhrn uvažování; u modelů s trvale zapnutým uvažováním mění zobrazení, ne výchozí generování. Server ověří podporu a během běhu je změna zamčená.",
+              "Enabled uses the provider's adaptive control and requests summarized reasoning; on always-adaptive models it changes display, not default generation. The server validates support, and changes lock while a run is active.",
+            )}
+          </span>
+        </div>}
         {!id && <div className="new-session-options">
           <h3>{t("Projekt a agent", "Project and agent")}</h3>
           <ErrorBox error={projects.error ?? agents.error} />

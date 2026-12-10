@@ -114,7 +114,11 @@ async function restore(store: SnapshotStore, client: S3Client, input: ApplyResto
       }],
     };
   }
-  if (current !== undefined && input.capturedEtag === undefined) {
+  // An equal or missing etag is not content equality: some S3-compatible
+  // endpoints do not make the etag a byte digest. Once the mismatch branch
+  // above has run, every remaining current object still has to pass the
+  // measured byte comparison before a restore may overwrite it.
+  if (current !== undefined) {
     if (current.body === undefined) {
       return {
         applied: [],

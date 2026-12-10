@@ -90,13 +90,41 @@ export async function advance(owner, id, generation) {
       const h = await read(owner, `hold:${s.pending.id}`, c);
       if (h.status === "pending" && h.expiresAt > Date.now())
         return { kind: "wait" };
-      const approved = h.status === "approved" && h.decidedAt <= h.expiresAt;
+      // The approval binds expiry and the policy digest. Both are checked
+      // again here, immediately before dispatch, so an approval granted under
+      // one policy cannot release a call the current policy would refuse.
+      let refusal = undefined;
+      let approved = h.status === "approved" && h.decidedAt <= h.expiresAt && h.expiresAt > Date.now();
+      if (approved) {
+        const config = s.pending.connectorId && s.connected?.[s.pending.connectorId]
+          ? decrypt(s.connected[s.pending.connectorId].config)
+          : s.upstream
+            ? decrypt(s.upstream)
+            : {};
+        const current = loadPolicy(config.policy ?? CLOUD_POLICY);
+        const rechecked = current.ok
+          ? cloudToolDecision(current, { outcome: "classified", tone: h.call.klass }, h.call)
+          : undefined;
+        if (!current.ok || !rechecked || rechecked.kind !== "hold") {
+          approved = false;
+          refusal = "hold:policy-changed";
+        } else if (h.policyDigest !== undefined && policyDigest(current.policy) !== h.policyDigest) {
+          approved = false;
+          refusal = "hold:policy-changed";
+        } else if (h.argsDigest !== undefined) {
+          const currentArgs = `sha256:${await sha256Hex(new TextEncoder().encode(canonicalJson(s.pending.args)))}`;
+          if (currentArgs !== h.argsDigest) {
+            approved = false;
+            refusal = "hold:args-changed";
+          }
+        }
+      }
       await append(
         owner,
         {
           ...s.pending.body,
           at: new Date().toISOString(),
-          decision: approved ? "hold:approved" : "hold:denied",
+          decision: approved ? "hold:approved" : (refusal ?? "hold:denied"),
         },
         c,
       );
@@ -104,7 +132,9 @@ export async function advance(owner, id, generation) {
         s.messages.push({
           role: "tool",
           tool_call_id: s.pending.call.id,
-          content: "NOMO denied the request. Do not retry.",
+          content: refusal === undefined
+            ? "NOMO denied the request. Do not retry."
+            : "NOMO refused the approved request because the policy, the approved operation or the hold expiry changed before dispatch. Do not retry.",
         });
         s.queue.shift();
         event(s, "tool", `${s.pending.name}: denied`);
@@ -210,6 +240,11 @@ export async function advance(owner, id, generation) {
             decisionToken: mintHoldToken(),
             status: "pending",
             notify: [],
+            // The approval binds the policy content it was granted under, the
+            // same digest the ledger attribution carries, and the canonical
+            // operation digest. `advance` compares both at dispatch.
+            policyDigest: policyDigest(policy.policy),
+            argsDigest: body.argsDigest,
           },
           c,
         );

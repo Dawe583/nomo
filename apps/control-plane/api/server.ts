@@ -3,9 +3,11 @@ import {
   filterRows,
   capabilities,
   activity,
+  PermissionModeBlockedError,
   serverPermissionMode,
   DEFAULT_HTTP_PERMISSION_MODE,
 } from "../../../packages/workbench/src/gui.ts";
+import { LOCAL_OPERATOR_IDENTITY } from "./local-approvals.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -48,7 +50,10 @@ import {
 } from "../../../packages/ledger/src/feed.ts";
 import type { PublicKeyLookup } from "../../../packages/ledger/src/verify.ts";
 import type { AgentRunner } from "../../../packages/workbench/src/agent-runners/agent-runner.ts";
-import { Workbench } from "../../../packages/workbench/src/index.ts";
+import {
+  ProjectWorkspaceEvidenceError,
+  Workbench,
+} from "../../../packages/workbench/src/index.ts";
 import {
   isAllowedProjectWorkspacePath,
   ProjectWorkspaceConflictError,
@@ -68,6 +73,11 @@ import type {
   ProviderAdapterConfig,
   ProviderAuthProfile,
 } from "../../../packages/workbench/src/provider-adapters/types.ts";
+import {
+  parseReasoningControl,
+  ReasoningControlError,
+  type ReasoningControl,
+} from "../../../packages/workbench/src/provider-adapters/reasoning-control.ts";
 import {
   isStandardVertexOptions,
   standardVertexBaseUrl,
@@ -712,9 +722,17 @@ async function route(
       return sendJson(response, 200, {
         ...capabilities(
           "local",
-          serverPermissionMode(envValue(options.env, "NOMO_PERMISSION_MODE") ?? DEFAULT_HTTP_PERMISSION_MODE),
+          // The Workbench is the authority, including an injected one whose
+          // mode was chosen by its constructor rather than this env var.
+          wb.permissionModeState(),
           wb.harnessSettings(),
+          wb.agents().hooksSupported,
         ),
+        // Additive and request-scoped: the project workspace routes accept
+        // only a loopback request, so this flag is the same predicate they
+        // apply. Cloud does not publish it at all. `projects` above stays the
+        // descriptive metadata capability it always was.
+        projectWorkspace: isLocalRequest(request),
         desktopSetup: desktop,
       });
     if (parsed.pathname === "/api/projects") {
@@ -982,7 +1000,27 @@ async function route(
       request.method === "GET" &&
       query.get("history") === "true"
     ) {
-      const result = page(filterRows(wb.approvals(), query), query);
+      // `wb.approvals()` is the workbench's own record. A file-broker hold (the
+      // proxy's pending queue) never enters it, so a history read that served
+      // only the workbench list left the GUI inbox blind to a hold the
+      // terminal could already decide. Merge both, first record wins per
+      // `holdId`, then page and filter the union so the cursor and totals
+      // describe the list the operator actually sees.
+      const seen = new Set<string>();
+      const merged: Record<string, unknown>[] = [];
+      for (const record of [
+        ...wb.approvals(),
+        ...(await readPendingApprovals(options.approvals)).map(toApiApproval),
+      ]) {
+        const row = record as Record<string, unknown>;
+        const holdId = typeof row.holdId === "string" ? row.holdId : undefined;
+        if (holdId !== undefined) {
+          if (seen.has(holdId)) continue;
+          seen.add(holdId);
+        }
+        merged.push(row);
+      }
+      const result = page(filterRows(merged, query), query);
       return sendJson(response, 200, { ...result, approvals: result.items });
     }
     const recovery =
@@ -1555,10 +1593,20 @@ async function route(
         idempotencyKey?: string;
         images?: unknown;
         harnessEval?: unknown;
+        reasoning?: unknown;
       } | null;
       const images = parseSessionImages(body?.images);
       if (images === null)
         return sendJson(response, 400, { error: "invalid_session_images" });
+      let reasoning: ReasoningControl | undefined;
+      try {
+        reasoning = parseReasoningControl(body?.reasoning);
+      } catch (error) {
+        return sendJson(response, 400, {
+          error: "invalid_reasoning",
+          message: error instanceof Error ? error.message : "Invalid reasoning.",
+        });
+      }
       if (
         typeof body?.prompt !== "string" ||
         (body.model !== undefined && typeof body.model !== "string") ||
@@ -1585,6 +1633,8 @@ async function route(
           body.background,
           images,
           harnessEval,
+          undefined,
+          reasoning,
         );
         options.fleetEvents.record({
           kind: "run_started",
@@ -1594,6 +1644,13 @@ async function route(
         });
         return sendJson(response, 201, { session });
       } catch (error) {
+        if (error instanceof ReasoningControlError) {
+          return sendJson(response, 409, {
+            error: "reasoning_unsupported",
+            message: error.message,
+            support: error.support,
+          });
+        }
         return sendJson(response, 409, {
           error: "session_not_started",
           message:
@@ -1709,6 +1766,13 @@ async function route(
           ),
         });
       } catch (error) {
+        if (error instanceof ReasoningControlError) {
+          return sendJson(response, error.code === "invalid_reasoning" ? 400 : 409, {
+            error: error.code,
+            message: error.message,
+            support: error.support,
+          });
+        }
         return sendRequestError(response, error, 400, {
           message: error instanceof Error ? error.message : "Invalid update.",
         });
@@ -1733,7 +1797,16 @@ async function route(
         prompt?: string;
         idempotencyKey?: string;
         images?: unknown;
+        reasoning?: unknown;
       } | null;
+      // Reasoning is session-scoped and immutable while a run is active. A
+      // continuation body cannot change it; accepting the field here would
+      // silently run under the old mode while the caller believed it had changed.
+      if (body && "reasoning" in body)
+        return sendJson(response, 400, {
+          error: "reasoning_unsupported",
+          message: "Reasoning control is fixed for a session. Patch the session after the active run settles instead of sending reasoning with a continuation.",
+        });
       const images = parseSessionImages(body?.images);
       if (images === null)
         return sendJson(response, 400, { error: "invalid_session_images" });
@@ -2181,22 +2254,30 @@ async function handleApprovalDecision(
   const decision = parseDecision(body);
   if (decision === null)
     return sendJson(response, 400, { error: "invalid_decision" });
+  // A loopback decision is attributed to the one local operator the server can
+  // actually derive; a remote-token caller keeps its own label, which is not a
+  // verified local identity and is never presented as one.
+  const recorded = isLocalRequest(request)
+    ? { ...decision, by: LOCAL_OPERATOR_IDENTITY }
+    : decision;
   // A decision against a hold that is expired, already decided or unknown is
   // a conflict with the recorded state, not a server fault: holds time out in
   // seconds, so this race is routine and must not read as an internal error.
   // No branch answers success, because the decision was not recorded.
   let result: unknown;
   try {
-    result = await approvals.decide(holdId, decision);
+    result = await approvals.decide(holdId, recorded);
   } catch {
     return sendJson(response, 409, { error: "decision_refused" });
   }
+  if (result === false)
+    return sendJson(response, 409, { error: "decision_refused" });
   fleetEvents.record({
     kind: "approval",
     agentId: holdId,
     sessionId: undefined,
     label: "approval decided",
-    verdict: decision.kind,
+    verdict: recorded.kind,
   });
   response.setHeader("cache-control", "no-store");
   sendJson(response, 200, { ok: true, result });
@@ -2402,8 +2483,16 @@ async function handleProjectWorkspaceRoute(
         !/^[a-f0-9]{64}$/.test(body.digest)
       )
         throw new InvalidProjectWorkspaceRequest();
-      await workbench.applyProjectWorkspaceChange(body.path, body.digest);
-      return sendJson(response, 200, { applied: true, path: body.path, digest: body.digest });
+      const applied = await workbench.applyProjectWorkspaceChange(
+        body.path,
+        body.digest,
+      );
+      return sendJson(response, 200, {
+        applied: true,
+        alreadyApplied: applied.alreadyApplied,
+        path: applied.path,
+        digest: body.digest,
+      });
     }
     if (pathname === "/api/project-workspace/workspace") {
       if (request.method !== "DELETE")
@@ -2421,6 +2510,14 @@ async function handleProjectWorkspaceRoute(
     }
     return sendJson(response, 404, { error: "not_found" });
   } catch (error) {
+    if (error instanceof PermissionModeBlockedError)
+      return sendJson(response, 403, { error: "permission_mode_blocks_mutation" });
+    if (error instanceof ProjectWorkspaceEvidenceError)
+      return sendJson(response, 500, {
+        error: "project_workspace_evidence_failed",
+        sourceWritten: error.sourceWritten,
+        outcome: error.outcome,
+      });
     if (error instanceof RequestBodyTooLarge || error instanceof ProjectWorkspaceLimitError)
       return sendJson(response, 413, { error: "project_workspace_limit_exceeded" });
     if (error instanceof ProjectWorkspaceConflictError)
@@ -2504,8 +2601,21 @@ function parseDecision(value: unknown): ApprovalDecision | null {
   const body = value as Record<string, unknown>;
 
   if (body.kind !== "approved" && body.kind !== "denied") return null;
-  if (typeof body.by !== "string" || body.by === "") return null;
-  if (body.reason !== undefined && typeof body.reason !== "string") return null;
+  // The decision is durable evidence, so the identity and reason it carries
+  // are bounded text: no unbounded length, and no control characters a
+  // terminal or log view would interpret rather than display.
+  if (
+    typeof body.by !== "string" || body.by.trim() === "" || body.by.length > 160 ||
+    hasControlText(body.by, false)
+  )
+    return null;
+  if (
+    body.reason !== undefined &&
+    (typeof body.reason !== "string" ||
+      body.reason.length > 2000 ||
+      hasControlText(body.reason, true))
+  )
+    return null;
   return body.reason === undefined
     ? { kind: body.kind, by: body.by }
     : { kind: body.kind, by: body.by, reason: body.reason };

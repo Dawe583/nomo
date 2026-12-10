@@ -89,6 +89,11 @@ const Connections = lazy(() =>
 const Settings = lazy(() =>
   import("./settings").then((module) => ({ default: module.Settings })),
 );
+const ProjectWorkspace = lazy(() =>
+  import("./project-workspace").then((module) => ({
+    default: module.ProjectWorkspace,
+  })),
+);
 const pageMap: Record<string, ComponentType<PageProps>> = {
   overview: Overview,
   sessions: Sessions,
@@ -99,6 +104,7 @@ const pageMap: Record<string, ComponentType<PageProps>> = {
   connections: Connections,
   models: Models,
   settings: Settings,
+  "project-workspace": ProjectWorkspace,
 };
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 1000, refetchOnWindowFocus: true } },
@@ -113,6 +119,7 @@ const routes = [
   ["ledger", "▦", "Ledger", "Ledger"],
   ["connections", "⌘", "Nástroje a konektory", "Tools and connections"],
   ["models", "◎", "Modely a spotřeba", "Models and usage"],
+  ["project-workspace", "▧", "Projektový pracovní prostor", "Project workspace"],
   ["settings", "⚙", "Nastavení", "Settings"],
 ];
 class AppBoundary extends Component<
@@ -309,6 +316,14 @@ function App({
   // Topbar queue pill and the running-session banner read the live server
   // overview; unknown stays unknown.
   const overview = useApi("/api/overview", privateQueries);
+  // The project workspace is a loopback-only surface. Its nav entry is hidden
+  // until the server says this host has it; a direct URL still resolves the
+  // route and the page itself explains the unavailable state.
+  const capabilities = useApi("/api/capabilities", privateQueries);
+  const navRoutes =
+    capabilities.data?.projectWorkspace === true
+      ? routes
+      : routes.filter(([slug]) => slug !== "project-workspace");
   const history = useApi(
     "/api/sessions?q=" + encodeURIComponent(query) + "&limit=50",
     search && privateQueries,
@@ -656,7 +671,7 @@ function App({
               <kbd>⌘ K</kbd>
             </button>
             <nav>
-              {routes.slice(1, -1).map(([slug, , cs, en]) => (
+              {navRoutes.slice(1, -1).map(([slug, , cs, en]) => (
                 <a
                   key={slug}
                   href={"/" + slug}
@@ -1084,7 +1099,7 @@ function App({
                       text: `new ${t("Nová konverzace", "New conversation")} chat`,
                       run: () => navigate("/chat/new"),
                     },
-                    ...routes.slice(1, -1).map(([slug, , cs, en]) => ({
+                    ...navRoutes.slice(1, -1).map(([slug, , cs, en]) => ({
                       id: slug,
                       label: t(cs, en),
                       text: `${slug} ${t(cs, en)}`,

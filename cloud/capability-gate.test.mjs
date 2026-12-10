@@ -604,7 +604,7 @@ async function server(t, { polar = false } = {}) {
   });
   assert.equal(signedIn.status, 200, "the account signed in");
   const cookie = signedIn.headers.get("set-cookie").split(";")[0];
-  return { call, cookie, operator: process.env.NOMO_CONTROL_TOKEN };
+  return { call, cookie, operator: process.env.NOMO_CONTROL_TOKEN, base };
 }
 
 test("over HTTP: a free account is told the paid capability is off and cannot reach it", async (t) => {
@@ -632,6 +632,42 @@ test("over HTTP: a free account is told the paid capability is off and cannot re
   }
 });
 
+test("over HTTP: cloud advertises no reasoning control and refuses it explicitly", async (t) => {
+  const s = await server(t);
+  const capabilities = await s.call("/api/capabilities", s.cookie);
+  assert.equal(capabilities.status, 200);
+  assert.deepEqual(capabilities.body.reasoningControl, {
+    api: false,
+    modes: [],
+    effort: false,
+    budgetTokens: false,
+    modelDependent: true,
+  });
+  for (const path of ["/api/sessions", "/api/sessions/session-one"]) {
+    const refused = await s.call(path, s.cookie, {
+      prompt: "Use the cloud normally.",
+      reasoning: { mode: "enabled" },
+    });
+    assert.equal(refused.status, 400, path);
+    assert.equal(refused.body.error, "reasoning_unsupported");
+    assert.match(refused.body.message, /not available on NOMO Cloud/);
+  }
+  const patched = await fetch(`${s.base}/api/sessions/session-one`, {
+    method: "PATCH",
+    headers: { cookie: s.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ reasoning: { mode: "enabled" } }),
+  });
+  assert.equal(patched.status, 400);
+  assert.equal((await patched.json()).error, "reasoning_unsupported");
+  const compacted = await fetch(`${s.base}/api/sessions/session-one/compact`, {
+    method: "POST",
+    headers: { cookie: s.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ reasoning: { mode: "enabled" } }),
+  });
+  assert.equal(compacted.status, 400);
+  assert.equal((await compacted.json()).error, "reasoning_unsupported");
+
+});
 test("over HTTP: the hosted recovery apply is refused while the proof stays open", async (t) => {
   // The wiring in `cloud/server.mjs` under test, not just the module: the gate
   // is handed to `mountRecoveryRoutes`, and the free account is told the

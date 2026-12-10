@@ -27,22 +27,25 @@ test("PATCH /api/harness-settings applies a limit and GET reports it with its co
   assert.equal(before.rows.length,Object.keys(before.settings).length);
   assert.deepEqual(before.rows.filter(row=>!row.changed).length,before.rows.length);
 
-  const applied=await patch({maxQueuedRuns:4});
+  const applied=await patch({maxQueuedRuns:4,maxConcurrentRuns:3});
   assert.equal(applied.status,200);
-  const appliedBody=await applied.json() as {settings:{maxQueuedRuns:number};rows:{key:string;value:number;changed:boolean}[]};
+  const appliedBody=await applied.json() as {settings:{maxQueuedRuns:number;maxConcurrentRuns:number};rows:{key:string;value:number;changed:boolean}[]};
   assert.equal(appliedBody.settings.maxQueuedRuns,4);
+  assert.equal(appliedBody.settings.maxConcurrentRuns,3);
   assert.equal(appliedBody.rows.find(row=>row.key==="maxQueuedRuns")!.changed,true);
   // A row that did not change must not be marked changed by a neighbour's patch.
   assert.equal(appliedBody.rows.find(row=>row.key==="maxTurns")!.changed,false);
 
-  const after=await(await fetch(origin+"/api/harness-settings")).json() as {settings:Record<string,number>&{maxQueuedRuns:number};rows:unknown[]};
+  const after=await(await fetch(origin+"/api/harness-settings")).json() as {settings:Record<string,number>&{maxQueuedRuns:number;maxConcurrentRuns:number};rows:unknown[]};
   assert.equal(after.settings.maxQueuedRuns,4);
+  assert.equal(after.settings.maxConcurrentRuns,3);
   assert.equal(after.rows.length,Object.keys(after.settings).length);
 
   // The advertised capability is the configured one. A client that sized
   // itself against the shipped constant here would be wrong about the only
   // thing this endpoint is for.
-  const capabilities=await(await fetch(origin+"/api/capabilities")).json() as {maxQueuedRuns:number;maxRequestBytes:number};
+  const capabilities=await(await fetch(origin+"/api/capabilities")).json() as {maxActiveRuns:number;maxQueuedRuns:number;maxRequestBytes:number};
+  assert.equal(capabilities.maxActiveRuns,3);
   assert.equal(capabilities.maxQueuedRuns,4);
   assert.equal(capabilities.maxRequestBytes,65536);
 });

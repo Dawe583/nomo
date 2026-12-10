@@ -184,6 +184,7 @@ function viewFor(events: readonly SessionEvent[]): SessionView {
     id: SESSION_ID,
     workspace: `ws-${SESSION_ID}`,
     model: "fixture-model",
+    reasoning: { mode: "provider-default" },
     title: "Performance fixture",
     createdAt: isoAt(1),
     updatedAt: isoAt(events.length),

@@ -33,7 +33,7 @@ export type StreamPhase = {
 export function streamPhase(source: readonly Row[]): StreamPhase {
   let open: { seq: string; at: string } | null = null;
   for (const event of source) {
-    if (event.type === "message.delta") {
+    if (event.type === "message.delta" || event.type === "reasoning.delta") {
       open = { seq: String(event.seq ?? ""), at: String(event.at ?? "") };
       continue;
     }

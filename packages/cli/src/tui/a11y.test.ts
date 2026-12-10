@@ -88,6 +88,7 @@ function sessionFixture(
   return {
     workspace: `ws-${overrides.id}`,
     model: "gpt-5",
+    reasoning: { mode: "provider-default" },
     title: overrides.id,
     createdAt: "2026-01-02T03:00:00.000Z",
     updatedAt: "2026-01-02T03:02:00.000Z",

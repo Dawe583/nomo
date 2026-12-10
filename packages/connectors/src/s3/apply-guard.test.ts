@@ -105,7 +105,7 @@ test("a restore over an existing object is guarded by the etag that was read", a
     getObject: async () => {
       reads += 1;
       return reads === 1
-        ? { body: new Uint8Array(), etag: "current-etag" }
+        ? { body: bytes, etag: "current-etag" }
         : { body: bytes, etag: "written-etag" };
     },
     putObject: async (input) => {
@@ -163,6 +163,62 @@ test("an ETag-less capture refuses changed current bytes before writing", async 
   }]);
   assert.equal(report.receipts, undefined);
 });
+
+test("a matching ETag does not hide changed current bytes", async () => {
+  // S3-compatible endpoints do not guarantee that ETag is a content digest.
+  // The restore therefore still compares bytes when the etag matches.
+  const before = await recorder();
+  const currentBytes = new TextEncoder().encode("same-etag-different-bytes");
+  let writes = 0;
+  const client: S3Client = {
+    getObject: async () => ({ body: currentBytes, etag: "current-etag" }),
+    putObject: async () => {
+      writes += 1;
+      return {};
+    },
+    deleteObject: async () => ({}),
+    getBucketVersioning: async () => ({}),
+  };
+
+  const report = await applyRestore(before.store, client, {
+    stepId: "restore",
+    call,
+    reference,
+    capturedEtag: "current-etag",
+  });
+
+  assert.equal(writes, 0, "replay trusted ETag equality instead of bytes");
+  assert.deepEqual(report.applied, []);
+  assert.equal(report.refused[0]?.reason, "drift");
+  assert.equal(report.refused[0]?.changed[0]?.field, "body");
+  assert.equal(report.refused[0]?.changed[0]?.currentDigest, sha256(currentBytes));
+  assert.equal(report.receipts, undefined);
+});
+
+test("a matching ETag without readable current bytes is verification_unavailable", async () => {
+  let writes = 0;
+  const client: S3Client = {
+    getObject: async () => ({ etag: "current-etag" }),
+    putObject: async () => {
+      writes += 1;
+      return {};
+    },
+    deleteObject: async () => ({}),
+    getBucketVersioning: async () => ({}),
+  };
+
+  const report = await applyRestore(recorder().store, client, {
+    stepId: "restore",
+    call,
+    reference,
+    capturedEtag: "current-etag",
+  });
+
+  assert.equal(writes, 0, "replay wrote with no content equality evidence");
+  assert.deepEqual(report.applied, []);
+  assert.equal(report.refused[0]?.reason, "verification_unavailable");
+  assert.equal(report.receipts, undefined);
+});
 test("an ETag-less capture refuses an unreadable current object before writing", async () => {
   let writes = 0;
   const client: S3Client = {
@@ -198,7 +254,7 @@ test("no refusal path emits a receipt", async () => {
   const refuse = async (reason: string) => {
     const before = recorder();
     const client: S3Client = {
-      getObject: async () => ({ body: new Uint8Array(), etag: "current-etag" }),
+      getObject: async () => ({ body: bytes, etag: "current-etag" }),
       // Refusing at the PUT, which is the last point before the read-back.
       putObject: async () => {
         throw reason === "permission_denied"
