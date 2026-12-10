@@ -606,7 +606,13 @@ fn composer_row_and_pending_indicator_are_visible() {
             editing: false,
         },
     );
-    assert!(frame.iter().any(|row| row.text.contains("prompt> ▏")));
+    assert!(
+        frame
+            .iter()
+            .any(|row| row.text.contains("Draft Enter send")),
+        "composer rail names the draft mode"
+    );
+    assert!(frame.iter().any(|row| row.text.contains("\u{258f}")));
 
     let pending = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"bash","status":"pending"}}}"#;
     apply_line(&mut state, pending);
@@ -2584,8 +2590,11 @@ fn search_input_renders_find_prompt() {
         .map(|row| row.text.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("find> hello"), "find prompt distinct: {text}");
-    assert!(!text.contains("prompt>"), "not confused with the composer");
+    assert!(
+        text.contains("Find Enter search"),
+        "search rail names the find mode: {text}"
+    );
+    assert!(text.contains("hello"), "query rides the box content: {text}");
 }
 
 // ---------------------------------------------------------------------------
@@ -10600,7 +10609,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     assert!(!rows[separator].spans.is_empty(), "separator unpainted");
     let composer_row = rows
         .iter()
-        .find(|row| row.text.contains("prompt> draft"))
+        .find(|row| row.text.contains("draft\u{258f}"))
         .expect("composer row");
     assert!(!composer_row.spans.is_empty(), "composer row unpainted");
     let notice_row = rows
@@ -10640,7 +10649,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     }
     let composer_row = rows
         .iter()
-        .find(|row| row.text.contains("prompt> draft"))
+        .find(|row| row.text.contains("draft\u{258f}"))
         .expect("composer row");
     assert!(composer_row.spans.is_empty());
     let notice_row = rows
@@ -10772,12 +10781,13 @@ fn slash_menu_budget_leaves_a_transcript_row_at_small_heights() {
     assert_eq!(slash_menu_budget(80, 10, false), 0);
     assert_eq!(slash_menu_budget(80, 11, false), 0);
     assert_eq!(slash_menu_budget(20, 24, false), 0);
-    // 12 rows = 4 body rows: the menu takes 3 and leaves one transcript row.
-    assert_eq!(slash_menu_budget(80, 12, false), 3);
-    assert_eq!(slash_menu_budget(80, 13, false), 4);
-    assert_eq!(slash_menu_budget(80, 14, false), 5);
-    // A notice band costs a body row, so the menu shrinks with it.
-    assert_eq!(slash_menu_budget(80, 12, true), 2);
+    // 12 rows = 2 body rows: the menu takes 1 and leaves one transcript row.
+    assert_eq!(slash_menu_budget(80, 12, false), 1);
+    assert_eq!(slash_menu_budget(80, 13, false), 2);
+    assert_eq!(slash_menu_budget(80, 14, false), 3);
+    // A notice band costs the last spare body row, so the menu hides.
+    assert_eq!(slash_menu_budget(80, 12, true), 0);
+    assert_eq!(slash_menu_budget(80, 13, true), 1);
     // Wide/tall terminals cap at the TS row budget.
     assert_eq!(slash_menu_budget(80, 24, false), SLASH_MENU_ROWS);
     assert_eq!(slash_menu_budget(80, 24, true), SLASH_MENU_ROWS);
@@ -10815,20 +10825,20 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
     );
-    // Body is rows 5..8; the menu takes 6..8 and row 5 keeps the transcript.
+    // Body is rows 5..6; the menu takes row 6 and row 5 keeps the transcript.
     assert!(
         !rows[5].text.contains("/new"),
         "first body row was covered by the menu: {:?}",
         rows[5].text
     );
     assert!(rows[6].text.contains("/new"), "{:?}", rows[6].text);
-    // Separator stays at 5 + body budget (4) = row 9.
-    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
+    // Separator stays at 5 + body budget (2) = row 7.
+    assert!(rows[7].text.trim().chars().all(|ch| ch == '─'));
     for row in &rows {
         assert_eq!(visible_len(&row.text), 80);
     }
 
-    // A notice band shrinks the body to 3 rows: one row is still preserved.
+    // A notice band at thirteen rows costs one body row: the same geometry.
     let mut composer = Composer::new();
     composer.insert_str("/th");
     let options = FrameOptions {
@@ -10841,11 +10851,11 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         search_hits: None,
         editing: false,
     };
-    let mut rows = frame_lines(80, 12, &state, &options);
+    let mut rows = frame_lines(80, 13, &state, &options);
     overlay_slash_menu(
         &mut rows,
         80,
-        12,
+        13,
         true,
         &candidates,
         0,
@@ -10858,8 +10868,8 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         rows[5].text
     );
     assert!(rows[6].text.contains("/new"));
-    // Separator at 5 + body budget (3) = row 8.
-    assert!(rows[8].text.trim().chars().all(|ch| ch == '─'));
+    // Separator at 5 + body budget (2) = row 7.
+    assert!(rows[7].text.trim().chars().all(|ch| ch == '─'));
 }
 
 #[test]
@@ -11013,7 +11023,7 @@ fn minimap_hit_band_matches_the_painted_band() {
     let rows = 40;
     let band = body_band(rows, false);
     assert_eq!(band.top, BODY_TOP);
-    assert_eq!(band.rows, 32);
+    assert_eq!(band.rows, 30);
     // The top painted rail row maps to rail row 0 (oldest content), not to
     // a row three rows into the transcript.
     assert_eq!(

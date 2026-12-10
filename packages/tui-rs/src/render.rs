@@ -672,7 +672,10 @@ pub fn activity_strip_row(
         return String::new();
     }
     if transcript.is_empty() {
-        return pad("no activity yet", cells, &if ascii { ASCII_SYMBOLS } else { UNICODE_SYMBOLS });
+        // The marks row stays blank when there is nothing to mark: the
+        // summary sentence underneath already names the empty state, and a
+        // second `no activity yet` here read as a rendering bug, not copy.
+        return pad("", cells, &if ascii { ASCII_SYMBOLS } else { UNICODE_SYMBOLS });
     }
     // Build the event list: canonical kind, parsed timestamp, gap to the
     // previous stamped event.
@@ -937,11 +940,13 @@ pub fn minimap_drag_row(
 }
 
 pub fn body_budget(rows: usize) -> usize {
-    // 2 header rows + 3 activity-strip rows + 1 separator + 2 footer rows.
-    // The strip rows are a constant cost exactly like the notice band:
-    // they render in every frame (the empty state is itself an honest
-    // sentence), so scroll math and painting share one budget.
-    rows.saturating_sub(8)
+    // 2 header rows + 3 activity-strip rows + 1 separator + 4 footer rows:
+    // the composer is a three-row rounded box (top rail, content, bottom
+    // rail) over the status strip, mirroring the TS draft chrome. The strip
+    // rows are a constant cost exactly like the notice band: they render in
+    // every frame (the empty state is itself an honest sentence), so scroll
+    // math and painting share one budget.
+    rows.saturating_sub(10)
 }
 
 /// The transcript budget once the notice band is visible. The band mirrors
@@ -1545,6 +1550,118 @@ pub fn replace_cell(row: &mut FrameRow, cell: usize, marker: char) -> bool {
     true
 }
 
+/// The composer chrome: a three-row rounded box (top rail, one content row,
+/// bottom rail) mirroring the TypeScript draft frame. The rail reads
+/// `+- label hint ---+` exactly like `composerTopRail` in the TS workspace:
+/// label first, hint second, both joined by a single space, then fill up to
+/// the closing corner. Hints collapse to their first clause and then drop
+/// whole when width runs out, never mid-word. The content row is
+/// `| content |` with the interior exactly `columns - 4` cells wide.
+fn composer_box_rows(
+    columns: usize,
+    label: &str,
+    hint: &str,
+    rail_style: Style,
+    content: &[(&str, Style)],
+    symbols: &Symbols,
+) -> Vec<FrameRow> {
+    let glyphs = border_glyphs(symbols);
+    let v = glyphs.vertical;
+    let h = glyphs.horizontal;
+    if columns < 8 {
+        // Degenerate width: chrome would eat the whole row, so emit the bare
+        // content exactly like the pre-box layout did.
+        let line: String = content.iter().map(|(text, _)| *text).collect();
+        return vec![FrameRow::plain(pad(&line, columns, symbols))];
+    }
+    let interior = columns - 4;
+
+    // Top rail. The hint degrades whole-clause-first exactly like the TS
+    // `COMPOSER_HINT_FULL_WIDTH` tiering: full text, then first clause, then
+    // nothing; the label never clips mid-word because labels here are one
+    // or two short words.
+    let head = format!("{}{} ", glyphs.top_left, h);
+    let head_cells = visible_len(&head);
+    let hint_variants: Vec<&str> = if hint.is_empty() {
+        Vec::new()
+    } else {
+        let first_clause = hint.split(" \u{b7} ").next().unwrap_or(hint);
+        vec![hint, first_clause, ""]
+    };
+    let mut rail_label = String::new();
+    for candidate in hint_variants {
+        let assembled = if candidate.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} {candidate}")
+        };
+        // head + assembled + one space + at least one fill glyph + corner
+        if head_cells + visible_len(&assembled) + 3 <= columns {
+            rail_label = assembled;
+            break;
+        }
+    }
+    if rail_label.is_empty() {
+        rail_label = fit(label, columns.saturating_sub(head_cells + 3), symbols);
+    }
+    let fill_cells = columns
+        .saturating_sub(head_cells + visible_len(&rail_label) + 1 + 1);
+    let fill = if fill_cells == 0 {
+        String::new()
+    } else {
+        format!(" {}", h.to_string().repeat(fill_cells.saturating_sub(1)))
+    };
+    let mut rail = FrameRow::plain(format!("{head}{rail_label}{fill}{}", glyphs.top_right));
+    paint_whole(&mut rail, rail_style);
+
+    // Content row: `| content...padding |`. Border glyphs ride the rail tone;
+    // interior segments keep their own styles, clipped at the fitted length.
+    let prefix = format!("{v} ");
+    let mut body = String::new();
+    let mut body_spans: Vec<(usize, usize, Style)> = Vec::new();
+    for (text, style) in content {
+        let start = body.len();
+        body.push_str(text);
+        if *style != Style::default() && body.len() > start {
+            body_spans.push((start, body.len(), *style));
+        }
+    }
+    let fitted = fit(&body, interior, symbols);
+    let fitted_len = fitted.len();
+    let missing = interior.saturating_sub(visible_len(&fitted));
+    let mut row_text = prefix.clone();
+    let base = row_text.len();
+    row_text.push_str(&fitted);
+    row_text.push_str(&" ".repeat(missing));
+    let suffix = format!(" {v}");
+    let suffix_start = row_text.len();
+    row_text.push_str(&suffix);
+    let mut row = FrameRow::plain(row_text);
+    if rail_style != Style::default() {
+        row.spans.push((0, v.len_utf8(), rail_style));
+    }
+    for (start, end, style) in body_spans {
+        if start >= fitted_len {
+            break;
+        }
+        row.spans
+            .push((base + start, base + end.min(fitted_len), style));
+    }
+    if rail_style != Style::default() {
+        row.spans.push((suffix_start + 1, suffix_start + 1 + v.len_utf8(), rail_style));
+    }
+
+    // Bottom rail: `+-----------+`.
+    let mut bottom = FrameRow::plain(format!(
+        "{}{}{}",
+        glyphs.bottom_left,
+        h.to_string().repeat(columns.saturating_sub(2)),
+        glyphs.bottom_right
+    ));
+    paint_whole(&mut bottom, rail_style);
+
+    vec![rail, row, bottom]
+}
 /// Build the exact `rows x columns` frame. Every row is exactly `columns`
 /// terminal cells wide; the frame never overflows and never underfills.
 #[cfg(test)]
@@ -1682,11 +1799,19 @@ fn frame_lines_impl(
         format!("{separator}{model_label}")
     };
     let tail_width = visible_len(&tail);
+    // Facts join by priority, but never repeat each other: with no active
+    // session the status word is the `no-session` fallback, which the
+    // display label already says in operator language, so the status fact
+    // skips itself rather than doubling the same fact in one row.
+    let sessionless = !state.has_active_session();
     for (fact, tone) in [
         (state.status.clone(), Tone::Muted),
         (display_label.clone(), Tone::Muted),
         (format!("theme {}", options.theme.name.id()), Tone::Muted),
     ] {
+        if sessionless && fact == "no-session" {
+            continue;
+        }
         let addition = format!("{separator}{fact}");
         let addition_width = visible_len(&addition);
         if used + addition_width + tail_width > columns {
@@ -1836,68 +1961,65 @@ fn frame_lines_impl(
 
     // Footer rows.
     let pending = state.pending_approvals();
-    // The composer row carries exactly one thing: the search input, the
-    // composer draft, or the ambient facts line. Notices never ride this
-    // row anymore - they have their own band below, mirroring the TS chat
-    // notice band, so an asynchronous outcome (clipboard copy, undo,
-    // recovery) is visible even while the composer is open.
-    enum ComposerRowTone {
-        /// The prompt/find prompt word carries the accent tone.
-        Prompt(usize),
-        /// A pending approval band: the whole row is a warning.
-        Approval,
-        /// Ambient run facts: the whole row is muted.
-        Facts,
-    }
-    let (composer_row, composer_tone) = match (composer, options.search) {
-        (_, Some(buffer)) => (
-            format!("find> {}", buffer.display(symbols)),
-            ComposerRowTone::Prompt("find>".len()),
-        ),
-        (Some(buffer), None) => (
-            format!("prompt> {}", buffer.display(symbols)),
-            ComposerRowTone::Prompt("prompt>".len()),
-        ),
-        (None, None) => {
-            if let Some(first) = pending.first() {
-                (
-                    format!(
-                        "{} approval pending: {} ({}/{}) · a approve · d deny",
-                        symbols.pending,
-                        first.tool,
-                        pending.len(),
-                        state.approvals.len().max(pending.len())
-                    ),
-                    ComposerRowTone::Approval,
-                )
-            } else {
-                (
-                    format!("{} tokens · seq {}", state.run_tokens, state.latest_seq),
-                    ComposerRowTone::Facts,
-                )
+    // The composer rides a three-row rounded box exactly like the TS draft
+    // frame: the rail names the mode and the key hints, the content row
+    // carries exactly one thing - the search input, the composer draft, the
+    // approval band or the ambient facts line. Notices never ride this row
+    // anymore - they have their own band below, mirroring the TS chat notice
+    // band, so an asynchronous outcome (clipboard copy, undo, recovery) is
+    // visible even while the composer is open.
+    let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
+        match (composer, options.search) {
+            (_, Some(buffer)) => (
+                "Find",
+                "Enter search \u{b7} Esc close",
+                Tone::Accent,
+                buffer.display(symbols),
+                None,
+            ),
+            (Some(buffer), None) => (
+                "Draft",
+                "Enter send \u{b7} Esc cancel",
+                Tone::Accent,
+                buffer.display(symbols),
+                None,
+            ),
+            (None, None) => {
+                if let Some(first) = pending.first() {
+                    (
+                        "Approval",
+                        "a approve \u{b7} d deny",
+                        Tone::Warning,
+                        format!(
+                            "{} approval pending: {} ({}/{}) · a approve · d deny",
+                            symbols.pending,
+                            first.tool,
+                            pending.len(),
+                            state.approvals.len().max(pending.len())
+                        ),
+                        Some(Tone::Warning),
+                    )
+                } else {
+                    (
+                        "Draft",
+                        "i prompt",
+                        Tone::Muted,
+                        format!("{} tokens · seq {}", state.run_tokens, state.latest_seq),
+                        Some(Tone::Muted),
+                    )
+                }
             }
-        }
-    };
-    let mut composer_cell = FrameRow::plain(pad(
-        &format!(" {composer_row}"),
+        };
+    let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
+    let segments = [(content_text.as_str(), content_style)];
+    out.extend(composer_box_rows(
         columns,
+        label,
+        hint,
+        options.theme.style(rail_tone),
+        &segments,
         symbols,
     ));
-    match composer_tone {
-        ComposerRowTone::Prompt(prefix_len) => paint_range(
-            &mut composer_cell,
-            1,
-            1 + prefix_len,
-            options.theme.style(Tone::Accent),
-        ),
-        ComposerRowTone::Approval => {
-            paint_whole(&mut composer_cell, options.theme.style(Tone::Warning))
-        }
-        ComposerRowTone::Facts => {
-            paint_whole(&mut composer_cell, options.theme.style(Tone::Muted))
-        }
-    }
-    out.push(composer_cell);
 
     // The status strip keeps its dim modifier in draw_lines; the theme adds
     // the muted foreground on top when color is on.
