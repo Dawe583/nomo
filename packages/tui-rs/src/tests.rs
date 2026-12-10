@@ -10785,13 +10785,13 @@ fn slash_menu_budget_leaves_a_transcript_row_at_small_heights() {
     assert_eq!(slash_menu_budget(80, 10, false), 0);
     assert_eq!(slash_menu_budget(80, 11, false), 0);
     assert_eq!(slash_menu_budget(20, 24, false), 0);
-    // 12 rows = 2 body rows: the menu takes 1 and leaves one transcript row.
-    assert_eq!(slash_menu_budget(80, 12, false), 1);
-    assert_eq!(slash_menu_budget(80, 13, false), 2);
-    assert_eq!(slash_menu_budget(80, 14, false), 3);
-    // A notice band costs the last spare body row, so the menu hides.
-    assert_eq!(slash_menu_budget(80, 12, true), 0);
-    assert_eq!(slash_menu_budget(80, 13, true), 1);
+    // 12 rows = 4 body rows: the menu takes 3 and leaves one transcript row.
+    assert_eq!(slash_menu_budget(80, 12, false), 3);
+    assert_eq!(slash_menu_budget(80, 13, false), 4);
+    assert_eq!(slash_menu_budget(80, 14, false), 5);
+    // A notice band costs one body row of menu budget.
+    assert_eq!(slash_menu_budget(80, 12, true), 2);
+    assert_eq!(slash_menu_budget(80, 13, true), 3);
     // Wide/tall terminals cap at the TS row budget.
     assert_eq!(slash_menu_budget(80, 24, false), SLASH_MENU_ROWS);
     assert_eq!(slash_menu_budget(80, 24, true), SLASH_MENU_ROWS);
@@ -10829,15 +10829,15 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
     );
-    // Body is rows 5..6; the menu takes row 6 and row 5 keeps the transcript.
+    // Body is rows 5..9; the menu takes rows 6..9 and row 5 keeps the transcript.
     assert!(
         !rows[5].text.contains("/new"),
         "first body row was covered by the menu: {:?}",
         rows[5].text
     );
     assert!(rows[6].text.contains("/new"), "{:?}", rows[6].text);
-    // Separator stays at 5 + body budget (2) = row 7.
-    assert!(rows[7].text.trim().chars().all(|ch| ch == '─'));
+    // Separator stays at 5 + body budget (4) = row 9.
+    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
     for row in &rows {
         assert_eq!(visible_len(&row.text), 80);
     }
@@ -10872,8 +10872,8 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         rows[5].text
     );
     assert!(rows[6].text.contains("/new"));
-    // Separator at 5 + body budget (2) = row 7.
-    assert!(rows[7].text.trim().chars().all(|ch| ch == '─'));
+    // Separator at 5 + body budget (4) = row 9.
+    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
 }
 
 #[test]

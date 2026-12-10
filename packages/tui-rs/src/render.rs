@@ -957,14 +957,29 @@ pub fn minimap_drag_row(
     Some(clamped - band.top)
 }
 
+/// Height tier of the composer chrome: at sixteen rows and up the draft
+/// rides the three-row rounded box (top rail, content, bottom rail) exactly
+/// like the TS draft frame; below that the box would cost the transcript its
+/// last rows, so the composer collapses to its single content line. Small
+/// terminals keep an honest transcript first, exactly the TS tiering spirit.
+pub fn composer_chrome_rows(rows: usize) -> usize {
+    // Sixteen rows is the smallest height where the box leaves a monotone
+    // body budget: below it the single line keeps one more transcript row
+    // than the box would, so resizing never shrinks the body by growing.
+    if rows >= 16 {
+        3
+    } else {
+        1
+    }
+}
+
 pub fn body_budget(columns: usize, rows: usize) -> usize {
-    // 2 header rows + 3 activity-strip rows + 1 separator + 4 footer rows:
-    // the composer is a three-row rounded box (top rail, content, bottom
-    // rail) over the status strip, mirroring the TS draft chrome. The strip
-    // rows are a constant cost exactly like the notice band: they render in
-    // every frame (the empty state is itself an honest sentence), so scroll
-    // math and painting share one budget.
-    rows.saturating_sub(10 + brand_extra_rows(columns, rows))
+    // 2 header rows + 3 activity-strip rows + 1 separator + the composer
+    // chrome rows + 1 status strip row. The strip rows are a constant cost
+    // exactly like the notice band: they render in every frame (the empty
+    // state is itself an honest sentence), so scroll math and painting
+    // share one budget.
+    rows.saturating_sub(7 + composer_chrome_rows(rows) + brand_extra_rows(columns, rows))
 }
 
 /// The transcript budget once the notice band is visible. The band mirrors
@@ -2146,7 +2161,14 @@ fn frame_lines_impl(
                         "Draft",
                         "i prompt",
                         Tone::Muted,
-                        format!("{} tokens · seq {}", state.run_tokens, state.latest_seq),
+                        // Zero-facts are noise, not information: before the
+                        // first event the content row stays an honest empty
+                        // state inside the box, exactly like the TS draft.
+                        if state.run_tokens == 0 && state.latest_seq == 0 {
+                            String::new()
+                        } else {
+                            format!("{} tokens \u{b7} seq {}", state.run_tokens, state.latest_seq)
+                        },
                         Some(Tone::Muted),
                     )
                 }
@@ -2154,14 +2176,33 @@ fn frame_lines_impl(
         };
     let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
     let segments = [(content_text.as_str(), content_style)];
-    out.extend(composer_box_rows(
-        columns,
-        label,
-        hint,
-        options.theme.style(rail_tone),
-        &segments,
-        symbols,
-    ));
+    if composer_chrome_rows(rows) == 3 {
+        out.extend(composer_box_rows(
+            columns,
+            label,
+            hint,
+            options.theme.style(rail_tone),
+            &segments,
+            symbols,
+        ));
+    } else {
+        // Small-terminal tier: the box would eat the transcript, so the
+        // composer collapses to its single content line. Without the rail
+        // the row needs its own mode marker; the approval band is a warning
+        // sentence that already names itself.
+        let prefix = if content_tone == Some(Tone::Warning) {
+            ""
+        } else if composer.is_some() || options.search.is_some() {
+            "\u{203a} "
+        } else {
+            ""
+        };
+        let mut row = FrameRow::plain(format!("{prefix}{content_text}"));
+        if content_style != Style::default() {
+            row.spans.push((prefix.len(), row.text.len(), content_style));
+        }
+        out.push(pad_rich(&row, columns, symbols));
+    }
 
     // The status strip keeps its dim modifier in draw_lines; the theme adds
     // the muted foreground on top when color is on.

@@ -177,7 +177,10 @@ def header_hints(columns, rows):
             len(lines) == rows,
             "lines=%d" % len(lines),
         )
-        return lines[1] if len(lines) > 1 else ""
+        for line in lines:
+            if "? help" in line:
+                return line
+        return ""
     finally:
         tui.quit()
         tui.close()
@@ -228,7 +231,7 @@ def invisible_menu_case(columns, rows):
         tui.pump(0.4)
         check(
             "%dx%d first Esc closes the composer" % (columns, rows),
-            "prompt>" not in tui.text(),
+            "/th" not in tui.text(),
             tui.text()[-300:],
         )
         # Enter submits the literal draft; the hidden /theme never runs.
@@ -345,7 +348,10 @@ try:
     tui.pump(0.5)
     check(
         "Down then Tab completes to /model",
-        "prompt> /model" in tui.text(),
+        any(
+            line.startswith("\u2502") and "/model" in line and "/models" not in line
+            for line in tui.lines()
+        ),
         tui.text()[-400:],
     )
     tui.send("\x1b")
@@ -361,12 +367,19 @@ try:
     tui.pump(0.4)
     check(
         "Esc dismisses the menu but keeps the draft",
-        "prompt> /th" in tui.text() and "Theme (color" not in tui.text(),
+        any(
+            line.startswith("\u2502") and "/th" in line for line in tui.lines()
+        )
+        and "Theme (color" not in tui.text(),
         tui.text()[-400:],
     )
     tui.send("\x1b")
     tui.pump(0.4)
-    check("a second Esc closes the composer", "prompt>" not in tui.text(), tui.text()[-300:])
+    check(
+        "a second Esc closes the composer",
+        not any(line.startswith("\u2502") and "/th" in line for line in tui.lines()),
+        tui.text()[-300:],
+    )
 
     # A cursor move is not a draft edit: it must not reopen a dismissed
     # menu. Typing is an edit: it reopens the menu.
