@@ -53,6 +53,17 @@ TypeScript frontend je v deprecation horizonu jednoho release cycle: zůstává
 plně funkční jako fallback, nové operátorské povrchy se už pro něj neimplementují,
 a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 
+Wave-4 parita (2026-12-10, vlna r47+): stavový pruh nese animovaný spinner a
+fázový popisek běhu (`Waiting for approval` s těžkým caution spinnerem při
+čekání na rozhodnutí), kontextový meter se čtvercovými bloky (`ctx ▰▰▱ 45%`),
+chip `? 1 queued` dokud čeká prompt ve frontě, attachment chip pro `@path`
+zmínky managed dokumentů a umístění `~/cesta větev*` vpravo. Tool řádky
+renderují jako lifecycle karty (hlavička `╭─ tool`, tělo s diff/fence/secret
+redakcí, patička s dobou trvání) ve třech režimech compact/details/expanded;
+Ctrl+O cykluje režim, Ctrl+Shift+O skryje tool řádky úplně. Notices expirují
+po 4 s jako TS toasty (bez life baru, dokumentovaná divergence). Kompaktní
+režim nese output summary s počty vynechaných řádků přesně jako TS.
+
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
 v `packages/workbench/src/tui-transport-server.ts`. Operátorská parita vln
