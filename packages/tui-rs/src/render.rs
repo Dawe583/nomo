@@ -1311,6 +1311,45 @@ pub fn resolve_location() -> Option<String> {
     Some(label)
 }
 
+/// The attachment chip exactly the TypeScript composerAttachmentChip: an
+/// `@path` mention counts only when it names a managed document verbatim,
+/// so the chip never claims an attachment the send path would reject.
+pub fn attachment_chip(draft: &str, paths: &[String]) -> Option<String> {
+    if !draft.contains('@') || paths.is_empty() {
+        return None;
+    }
+    // The TypeScript matchAll(/@([^\s@][^\s]*)/g) exactly: a mention counts
+    // mid-word too, the first character just cannot be whitespace or @.
+    static MATCHER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let matcher = MATCHER.get_or_init(|| regex::Regex::new(r"@([^\s@][^\s]*)").expect("static regex"));
+    let mut referenced: Vec<&str> = Vec::new();
+    for capture in matcher.captures_iter(draft) {
+        let mention = capture.get(1).expect("group").as_str();
+        if paths.iter().any(|path| path == mention) && !referenced.contains(&mention) {
+            referenced.push(mention);
+        }
+    }
+    if referenced.is_empty() {
+        return None;
+    }
+    // COMPOSER_ATTACHMENT_CHIP_MAX = 32 exactly; overflow truncates rather
+    // than wrapping so the rail never grows a second cell.
+    let joined = referenced
+        .iter()
+        .map(|path| format!("@{path}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = joined.chars();
+    let capped: String = chars.by_ref().take(32).collect();
+    Some(if chars.next().is_some() {
+        let mut out = capped;
+        out.push('\u{2026}');
+        out
+    } else {
+        capped
+    })
+}
+
 pub fn status_strip(
     state: &ClientState,
     symbols: &Symbols,
@@ -1343,6 +1382,9 @@ pub fn status_strip(
     // accept mode must be visible even though it never bypasses approvals.
     if state.mode != crate::state::Mode::Normal {
         parts.push(state.mode.word().to_string());
+    }
+    if let Some(chip) = &state.attachment_chip {
+        parts.push(chip.clone());
     }
     if state.queued_prompt_waiting {
         // The `⚑ 1 queued` chip exactly the TypeScript composer rail affordance:

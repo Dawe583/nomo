@@ -1027,6 +1027,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // every mutation site: the loop head is the one place the mirror
         // cannot drift.
         app.queued_prompt_waiting = queued_prompt.is_some();
+        // The attachment chip scans the live draft exactly the TypeScript
+        // way: only `@path` mentions naming a managed document count, so a
+        // draft full of unknown @mentions shows nothing rather than lying.
+        app.attachment_chip = composer.as_ref().and_then(|buffer| {
+            let paths: Vec<String> = app
+                .documents_panel
+                .as_ref()
+                .map(|panel| panel.files.iter().map(|file| file.path.clone()).collect())
+                .unwrap_or_default();
+            render::attachment_chip(&buffer.text, &paths)
+        });
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
         let budget = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));

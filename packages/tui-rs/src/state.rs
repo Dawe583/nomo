@@ -374,6 +374,9 @@ pub struct ClientState {
     /// TypeScript queuedPrompt mirror exactly. Written by the event loop at
     /// the queue mutation sites, read only for the strip chip.
     pub queued_prompt_waiting: bool,
+    /// The composer attachment chip (`@path` names of managed documents in
+    /// the draft), mirrored by the event loop exactly like the queue chip.
+    pub attachment_chip: Option<String>,
     /// Client-local TUI mode (r43): plan mode prefixes prompts at send time,
     /// accept mode is presentation only. The wire never sees an unprefixed
     /// plan prompt, and the prefix never becomes part of the composer draft.

@@ -1329,6 +1329,31 @@ fn tool_card_fence_bounds_long_output_honestly() {
 }
 
 #[test]
+fn attachment_chip_names_only_managed_document_paths() {
+    // The chip mirrors the TypeScript rule exactly: an @mention counts when
+    // it names a managed document verbatim, unknown mentions show nothing,
+    // duplicates collapse, overflow truncates with the ellipsis.
+    let paths = vec!["src/main.rs".to_string(), "docs/guide.md".to_string()];
+    assert_eq!(
+        crate::render::attachment_chip("fix @src/main.rs please", &paths).as_deref(),
+        Some("@src/main.rs")
+    );
+    assert_eq!(
+        crate::render::attachment_chip("fix @unknown.txt please", &paths),
+        None,
+        "unknown mentions must not claim attachments"
+    );
+    assert_eq!(
+        crate::render::attachment_chip("@src/main.rs @src/main.rs twice", &paths).as_deref(),
+        Some("@src/main.rs")
+    );
+    assert_eq!(
+        crate::render::attachment_chip("plain text without mentions", &paths),
+        None
+    );
+}
+
+#[test]
 fn status_strip_shows_the_queue_chip_only_while_a_prompt_waits() {
     // The `⚑ 1 queued` chip mirrors the client-side queue exactly: present
     // while a prompt waits for the run to settle, absent otherwise.
