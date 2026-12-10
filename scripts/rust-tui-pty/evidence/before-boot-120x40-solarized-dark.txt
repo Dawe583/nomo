@@ -1,9 +1,9 @@
 # nomo-tui visual capture - before-boot-120x40-solarized-dark
 # scenario: boot   size: 120x40   theme: solarized-dark   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T21:23:49.925845+00:00
-# git HEAD: 3cde6237329b12955cd34417fd2ecbae78f7a1a0
-# captured: 2026-12-10T21:36:47.222642+00:00   status: ok
+# binary mtime: 2026-12-10T22:12:29.051158+00:00
+# git HEAD: a37a1518456589242a3bae60dca8df678c95d36a
+# captured: 2026-12-10T22:29:07.982086+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color NOMO_TUI_THEME=solarized-dark
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
@@ -11,12 +11,12 @@
     +------------------------------------------------------------------------------------------------------------------------+
   0||
   1||
-  2|  ██ ██ ██ ██ ██ ██|
-  3|  █████ ██ ██ ██ ██|
-  4|  █████ ██ ██ ██ ██  NOMO  Chat|
-  5|  █████ ██ ██ ██ ██|
-  6|  ██ ██ ██ ██ ██ ██|
-  7|  ██ ██ ██ ██ ██ ██|
+  2|  ██ ██ ██ ██ ██ ██                                                                                           ╭─────╮|
+  3|  █████ ██ ██ ██ ██                                                                                           │ o o │|
+  4|  █████ ██ ██ ██ ██  NOMO  Chat                                                                               │  .  │|
+  5|  █████ ██ ██ ██ ██                                                                                           ╰─┬─┬─╯|
+  6|  ██ ██ ██ ██ ██ ██                                                                                             ╰─╯|
+  7|  ██ ██ ██ ██ ██ ██                                                                                           NIB idle|
   8|   NORMAL · no active session · theme solarized-dark · no model|
   9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
  10||

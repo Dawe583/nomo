@@ -1,9 +1,9 @@
 # nomo-tui visual capture - before-help-120x40
 # scenario: help   size: 120x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T21:23:49.925845+00:00
-# git HEAD: 3cde6237329b12955cd34417fd2ecbae78f7a1a0
-# captured: 2026-12-10T21:35:43.930726+00:00   status: ok
+# binary mtime: 2026-12-10T22:12:29.051158+00:00
+# git HEAD: a37a1518456589242a3bae60dca8df678c95d36a
+# captured: 2026-12-10T22:28:04.105125+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
@@ -11,12 +11,12 @@
     +------------------------------------------------------------------------------------------------------------------------+
   0||
   1||
-  2|  ██ ██ ██ ██ ██ ██|
-  3|  █████ ██ ██ ██ ██          ╭─ ? help ───────────────────────────────────────────────────╮|
-  4|  █████ ██ ██ ██ ██  NOMO  Ch│ GLOBAL                                                     │|
-  5|  █████ ██ ██ ██ ██          │ q / Ctrl+C       quit                                      │|
-  6|  ██ ██ ██ ██ ██ ██          │ i                open the prompt composer                  │|
-  7|  ██ ██ ██ ██ ██ ██          │ s                stop the active run (run.stop)            │|
+  2|  ██ ██ ██ ██ ██ ██                                                                                           ╭─────╮|
+  3|  █████ ██ ██ ██ ██          ╭─ ? help ───────────────────────────────────────────────────╮                   │ o o │|
+  4|  █████ ██ ██ ██ ██  NOMO  Ch│ GLOBAL                                                     │                   │  .  │|
+  5|  █████ ██ ██ ██ ██          │ q / Ctrl+C       quit                                      │                   ╰─┬─┬─╯|
+  6|  ██ ██ ██ ██ ██ ██          │ i                open the prompt composer                  │                     ╰─╯|
+  7|  ██ ██ ██ ██ ██ ██          │ s                stop the active run (run.stop)            │                   NIB idle|
   8|   NORMAL · no active session│ [ / ]            cycle sessions (session.select)           │|
   9|   ? help  Ctrl+P cmds  i pro│ o                sessions browser, sections and inspector  │+O activity  Up/Down scroll|
  10|                             │ P                reopen a pending project-access           │|
@@ -31,20 +31,20 @@
  19|                             │                  selections (S or Esc closes)              │|
  20|                             │ Ctrl+O           cycle compact, details and expanded agent │|
  21|                             │                  activity                                  │|
- 22|                             │ Alt+P            choose a model for the current            │|
- 23|                             │                  conversation, provider stays fixed        │|
- 24|                             │ Alt+Shift+P      toggle plan mode; prompts ask for a plan  │|
- 25|                             │                  before any tool runs                      │|
- 26|                             │ Shift+Tab        cycle mode: normal, accept, plan          │|
- 27|                             │ R                runs panel, workspace-scoped run states;  │|
- 28|                             │                  j/k select, Enter inspects the run, R or  │|
- 29|                             │                  Esc closes                                │|
- 30|                             │ h                health panel, workspace-scoped subsystem  │|
- 31|                             │                  verdicts (h or Esc closes)                │|
- 32|                             │ T                tools panel, session-scoped catalog with  │|
- 33|                             │                  schemas; j/k select, Enter expands, T or  │|
- 34|                             │                  Esc closes                                │|
- 35|   ──────────────────────────│ M                memory panel, workspace memory facts (M   │──────────────────────────|
+ 22|                             │ Ctrl+Shift+O     hide or show tool rows in the transcript  │|
+ 23|                             │ Alt+P            choose a model for the current            │|
+ 24|                             │                  conversation, provider stays fixed        │|
+ 25|                             │ Alt+Shift+P      toggle plan mode; prompts ask for a plan  │|
+ 26|                             │                  before any tool runs                      │|
+ 27|                             │ Shift+Tab        cycle mode: normal, accept, plan          │|
+ 28|                             │ R                runs panel, workspace-scoped run states;  │|
+ 29|                             │                  j/k select, Enter inspects the run, R or  │|
+ 30|                             │                  Esc closes                                │|
+ 31|                             │ h                health panel, workspace-scoped subsystem  │|
+ 32|                             │                  verdicts (h or Esc closes)                │|
+ 33|                             │ T                tools panel, session-scoped catalog with  │|
+ 34|                             │                  schemas; j/k select, Enter expands, T or  │|
+ 35|   ──────────────────────────│                  Esc closes                                │──────────────────────────|
  36|  ╭─ Draft i prompt ─────────╰────────────────────────────────────────────────────────────╯─────────────────────────╮|
  37|  │                                                                                                                  │|
  38|  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|

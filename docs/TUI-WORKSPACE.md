@@ -64,6 +64,14 @@ Ctrl+O cykluje režim, Ctrl+Shift+O skryje tool řádky úplně. Notices expiruj
 po 4 s jako TS toasty (bez life baru, dokumentovaná divergence). Kompaktní
 režim nese output summary s počty vynechaných řádků přesně jako TS.
 
+NIB pet (vlna r51, 2026-12-10): animovaná maskotka z TS `pet.ts` je portovaná
+v `packages/tui-rs/src/pet.rs` - perch forma vpravo v záhlaví na širokém
+terminálu, mini forma na úzkém, skrytá podle šířky nebo volby. Stav se odvozuje
+z běhu klienta (idle/thinking/streaming/tool/approval/done/error/cancelled) a
+caption řádek nese stavové slovo. `/pet` cykluje zapnuto/vypnuto, Alt+N taktéž;
+volba se ukládá vedle stavu TUI jako client-local preference a přežije restart.
+Integrace je ověřená PTY driverem r51 (10/10) proti debug i release binárce.
+
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
 v `packages/workbench/src/tui-transport-server.ts`. Operátorská parita vln
