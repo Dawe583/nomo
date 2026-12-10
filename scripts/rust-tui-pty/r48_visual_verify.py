@@ -349,7 +349,7 @@ try:
     check(
         "Down then Tab completes to /model",
         any(
-            line.startswith("\u2502") and "/model" in line and "/models" not in line
+            line.lstrip().startswith("\u2502") and "/model" in line and "/models" not in line
             for line in tui.lines()
         ),
         tui.text()[-400:],
@@ -368,7 +368,7 @@ try:
     check(
         "Esc dismisses the menu but keeps the draft",
         any(
-            line.startswith("\u2502") and "/th" in line for line in tui.lines()
+            line.lstrip().startswith("\u2502") and "/th" in line for line in tui.lines()
         )
         and "Theme (color" not in tui.text(),
         tui.text()[-400:],
@@ -377,7 +377,7 @@ try:
     tui.pump(0.4)
     check(
         "a second Esc closes the composer",
-        not any(line.startswith("\u2502") and "/th" in line for line in tui.lines()),
+        not any(line.lstrip().startswith("\u2502") and "/th" in line for line in tui.lines()),
         tui.text()[-300:],
     )
 
