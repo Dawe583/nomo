@@ -258,6 +258,10 @@ pub struct ClientState {
     /// runTokenCount otherwise. None when the snapshot carries no usage
     /// object at all, the footer strip stays honestly blank then.
     pub usage_tokens: Option<u64>,
+    /// Last prompt size in tokens when the wire reports it. Kept separate
+    /// from cumulative usage: the context percentage is only honest against
+    /// the actual prompt, never against the session total.
+    pub prompt_tokens: Option<u64>,
     pub latest_seq: u64,
     /// Newest seq that arrived on the wire for the selected session. Never
     /// a synthesized display seq (the reasoning flush can mint one past the
@@ -785,6 +789,10 @@ impl ClientState {
             .usage
             .as_ref()
             .map(|usage: &WireUsage| usage.total_tokens.unwrap_or(usage.run_token_count));
+        self.prompt_tokens = snapshot
+            .usage
+            .as_ref()
+            .and_then(|usage: &WireUsage| usage.prompt_tokens);
         self.tail_appended = Vec::new();
         self.paging_in_flight = None;
         self.pages_requested = HashSet::new();

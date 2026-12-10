@@ -1247,6 +1247,38 @@ fn status_strip_content_is_honest() {
 }
 
 #[test]
+#[test]
+fn status_strip_context_percentage_is_honest_about_absence() {
+    // The percentage appears only when the wire reports BOTH the last prompt
+    // size and the model catalog carries a context window - never fabricated.
+    let mut state = fixture_state();
+    assert!(
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        "no catalog, no percentage"
+    );
+    state.prompt_tokens = Some(64_000);
+    assert!(
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        "prompt without a catalog window stays silent"
+    );
+    let catalog = snapshot_with_catalog(&catalog_json());
+    apply_line(&mut state, &catalog);
+    state.model = "nvidia/llama-3".to_string();
+    state.prompt_tokens = None;
+    assert!(
+        !crate::render::status_strip(&state, &UNICODE_SYMBOLS).contains("% of"),
+        "window without a prompt stays silent"
+    );
+    // nvidia/llama-3 carries a 8192-cell window in catalog_json; half of it
+    // is exactly 50 percent.
+    state.prompt_tokens = Some(4096);
+    let strip = crate::render::status_strip(&state, &UNICODE_SYMBOLS);
+    assert!(
+        strip.contains("50% of 8k"),
+        "honest percentage in strip: {strip}"
+    );
+}
+
 fn status_strip_row_is_muted_dim() {
     use crate::render::draw_lines;
     let lines = vec![

@@ -1200,6 +1200,19 @@ pub fn status_strip(state: &ClientState, symbols: &Symbols) -> String {
     if let Some(tokens) = state.usage_tokens {
         parts.push(format!("{tokens} tokens"));
     }
+    if let (Some(prompt), Some(catalog)) = (state.prompt_tokens, state.model_catalog.as_deref()) {
+        let window = catalog
+            .iter()
+            .flat_map(|provider| provider.models.iter())
+            .find(|model| model.id == state.model || model.name == state.model)
+            .and_then(|model| model.context_window);
+        if let Some(window) = window {
+            if window > 0 {
+                let pct = ((prompt as f64 / window as f64) * 100.0).round() as u64;
+                parts.push(format!("{}% of {}", pct.min(100), humanize_context(window)));
+            }
+        }
+    }
     if let Some(next) = &state.pending_model {
         // Only shown when it differs from the active session's model, the
         // selection is for NEW sessions, so mirroring the current one is noise.
