@@ -10929,8 +10929,9 @@ fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
         .find(|row| row.text.contains("/beta"))
         .expect("last candidate row");
     assert!(
-        beta.text.starts_with(UNICODE_SYMBOLS.select_marker),
-        "out-of-range selection drew no marker: {:?}",
+        beta.text.chars().nth(crate::render::chat_panel_margin_x(80))
+            == Some(UNICODE_SYMBOLS.select_marker),
+        "out-of-range selection drew no marker at the inner edge: {:?}",
         beta.text
     );
 }

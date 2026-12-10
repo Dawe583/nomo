@@ -3665,6 +3665,38 @@ pub fn overlay_slash_menu(
         .unwrap_or(0);
     let marker_style = theme.styled(Tone::Accent, Modifier::BOLD);
     let description_style = theme.style(Tone::Muted);
+    // Wide terminals split the menu into the command list and a preview
+    // pane, exactly the TypeScript `paletteWithPreview`: the pane is at
+    // most 40 cells, never narrower than 24, takes about a third of the
+    // inner width and only appears when the list keeps 24 cells of its
+    // own. The preview narrates the selected command with facts the
+    // catalog actually carries - no placeholder text.
+    let margin_x = chat_panel_margin_x(columns);
+    let inner = columns.saturating_sub(2 * margin_x);
+    let preview_width = if columns >= 100 {
+        let width = (inner * 34 / 100).max(24).min(40);
+        if inner >= width + 2 + 24 {
+            width
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let list_width = if preview_width > 0 {
+        inner - preview_width - 2
+    } else {
+        inner
+    };
+    let preview_lines = if preview_width > 0 {
+        palette_preview_lines(
+            candidates[start..end].get(selection - start),
+            preview_width,
+            symbols,
+        )
+    } else {
+        Vec::new()
+    };
     for (offset, (command, description)) in candidates[start..end].iter().enumerate() {
         let selected = start + offset == selection;
         let marker = if selected {
@@ -3675,31 +3707,67 @@ pub fn overlay_slash_menu(
         let category = crate::slash::command_group(command);
         let icon = crate::slash::command_icon(command);
         let command_style = theme.style(slash_command_tone(category));
-        let mut row = FrameRow::plain(pad(
-            &format!("{marker} {icon} {command:command_width$}  {description}"),
-            columns,
-            symbols,
-        ));
-        paint_range(&mut row, 0, marker.len_utf8(), marker_style);
+        let plain = format!("{marker} {icon} {command:command_width$}  {description}");
+        let fitted = fit(&plain, list_width, symbols);
+        let fitted_len = fitted.len();
+        let mut text = pad(&fitted, list_width, symbols);
+        if preview_width > 0 {
+            let pane = preview_lines.get(offset).cloned().unwrap_or_default();
+            text = format!("{text}  {}", pad(&pane, preview_width, symbols));
+        }
+        let mut row = FrameRow::plain(pad(&text, inner, symbols));
+        let mark_end = marker.len_utf8();
+        paint_range(&mut row, 0, mark_end.min(fitted_len), marker_style);
         let icon_start = marker.len_utf8() + 1;
-        paint_range(&mut row, icon_start, icon_start + icon.len(), theme.style(Tone::Info));
+        paint_range(&mut row, icon_start, (icon_start + icon.len()).min(fitted_len), theme.style(Tone::Info));
         let command_start = icon_start + icon.len() + 1;
         paint_range(
             &mut row,
             command_start,
-            command_start + command.len(),
+            (command_start + command.len()).min(fitted_len),
             command_style,
         );
         let description_start = command_start + command_width + 2;
-        let row_len = row.text.len();
         paint_range(
             &mut row,
             description_start,
-            row_len,
+            (description_start + description.len()).min(fitted_len),
             description_style,
         );
+        inset_row(&mut row, margin_x);
         frame[first + offset] = row;
     }
+}
+
+/// The preview pane lines for the selected palette command: group header,
+/// the id itself, the wrapped hint and the close/run keys, exactly the
+/// TypeScript `palettePreviewLines` minus the metadata the Rust catalog
+/// does not carry (aliases, usage shapes).
+fn palette_preview_lines(
+    item: Option<&(&str, &str)>,
+    width: usize,
+    symbols: &Symbols,
+) -> Vec<String> {
+    let cells = width.max(1);
+    let row = |value: &str| pad(&fit(value, cells, symbols), cells, symbols);
+    let mut lines: Vec<String> = Vec::new();
+    let Some((command, hint)) = item else {
+        lines.push(row("PREVIEW"));
+        lines.push(row(""));
+        lines.push(row("No command selected."));
+        return lines;
+    };
+    let group = crate::slash::command_group(command);
+    lines.push(row(&format!("PREVIEW · {}", group.to_uppercase())));
+    lines.push(row(""));
+    lines.push(row(command));
+    for wrapped in wrap_draft_lines(hint, cells, '\u{e000}').0 {
+        lines.push(row(&wrapped));
+    }
+    lines.push(row(""));
+    lines.push(row("Enter runs it"));
+    lines.push(row("Esc closes"));
+    lines
 }
 
 /// Semantic tone per command category: the icon and the word both carry
