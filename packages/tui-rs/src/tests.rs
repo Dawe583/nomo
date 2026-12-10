@@ -114,6 +114,45 @@ fn frame_rows_of(
 // ---------------------------------------------------------------------------
 
 #[test]
+fn icon_registry_never_collides_within_a_table() {
+    // The uniqueness contract: no two commands, panels or file kinds share a
+    // glyph in the unicode tier, because a repeated icon reads as a repeated
+    // meaning. Alias arms (exit/quit, policy/permissions) share one match
+    // arm by construction and never reach this table twice.
+    use std::collections::HashMap;
+    let commands = [
+        "new", "clear", "stop", "sessions", "approvals", "help", "bottom", "chat",
+        "exit", "status", "cost", "usage", "ledger", "runs", "documents", "learned",
+        "harness scores", "health", "tools", "models", "model", "memory", "context",
+        "policy", "projects", "project", "agent", "settings", "undo", "rename",
+        "archive", "compact", "export", "share", "rewind", "todos", "expand",
+        "recovery", "queue", "cancel", "resume", "open", "branch", "retry", "diff",
+        "diff-next", "edit", "filter", "verify", "find", "approve", "deny",
+        "history", "keybindings", "theme", "pet", "discover", "plan", "revoke-agent",
+    ];
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for verb in commands {
+        let glyph = crate::icons::command_icon(verb, &UNICODE_SYMBOLS);
+        if let Some(other) = seen.insert(glyph, verb) {
+            panic!("command icons collide: {other} and {verb} both use {glyph}");
+        }
+    }
+    let panels = [
+        "sessions", "models", "approvals", "usage", "ledger", "help", "settings",
+        "documents", "tools", "health", "context", "memory", "policy", "projects",
+        "runs", "todos", "diff", "recovery", "learned", "harness", "discover",
+        "keybindings", "status", "theme", "palette",
+    ];
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for panel in panels {
+        let glyph = crate::icons::panel_icon(panel, &UNICODE_SYMBOLS);
+        if let Some(other) = seen.insert(glyph, panel) {
+            panic!("panel icons collide: {other} and {panel} both use {glyph}");
+        }
+    }
+}
+
+#[test]
 fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
     // TypeScript composerBottomRail: step = floor(frame / 8), the lit cell
     // swaps the glyph itself. Within a step the cell does not move.
@@ -10391,7 +10430,7 @@ fn command_rows_interpret_guard() {
 #[test]
 fn discover_lines_group_and_absent_tail() {
     use crate::slash::{discover_lines, rust_absent_capabilities, COMMAND_ROWS};
-    let rows = discover_lines();
+    let rows = discover_lines(&UNICODE_SYMBOLS);
     let text = rows.join("\n");
     assert!(text.contains(&format!("{} commands", COMMAND_ROWS.len())), "{text}");
     // Group headings carry icons, counts and blurbs.
@@ -10400,11 +10439,16 @@ fn discover_lines_group_and_absent_tail() {
     assert!(text.contains("CONFIGURING"), "{text}");
     assert!(text.contains("Start a session and find your way"), "{text}");
     // The absent tail is the rust-adjusted list, never the TS copy: the TS
-    // list has four entries and no pet/mouse sentences.
+    // list has four entries and no mouse sentence. The pet line was retired
+    // when the pet perch/mini shipped (r51) - the surface exists now.
     let absent = rust_absent_capabilities();
     assert!(
-        absent.iter().any(|line| line.contains("pet display decoration")),
+        absent.iter().any(|line| line.contains("Mouse capture")),
         "rust absences are adjusted, not copied"
+    );
+    assert!(
+        !absent.iter().any(|line| line.contains("pet display decoration")),
+        "the pet surface exists since r51, the absence must not claim otherwise"
     );
     assert!(
         text.contains(&format!("{} capabilities deliberately absent", absent.len())),

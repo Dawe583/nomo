@@ -4362,8 +4362,8 @@ fn discovery_icon(group: &str) -> &'static str {
 /// rather than copied: every sentence names something THIS client does not
 /// have. The TS list lives in discover.ts; the rust render captures the
 /// mouse for wheel scrolling (so native selection is not guaranteed), and
-/// genuinely lacks session tabs, the pet surface and the editor-integration
-/// keys beyond /edit.
+/// genuinely lacks session tabs and the editor-integration keys beyond
+/// /edit.
 pub fn rust_absent_capabilities() -> Vec<String> {
     vec![
         "Background tasks have no equivalent here -- keep the session open while a run works instead of parking it in the background.".to_string(),
@@ -4371,7 +4371,7 @@ pub fn rust_absent_capabilities() -> Vec<String> {
         "Clipboard paste has no shortcut beyond the operating system's normal terminal paste; clipboard image attachments are unsupported.".to_string(),
         "Live voice and speech input have no NOMO TUI backend here.".to_string(),
         "Vim editing has no equivalent here -- /edit opens the managed document editor, or type directly at the prompt.".to_string(),
-        "The pet display decoration has no render surface here.".to_string(),
+
         "Session tabs, the minimap and checkpoint browsing have no render surface here.".to_string(),
     ]
 }
@@ -4380,7 +4380,7 @@ pub fn rust_absent_capabilities() -> Vec<String> {
 /// TS discovery panel (group order, counts, blurbs) over the rust client's
 /// own command table, plus the deliberate-absence tail adjusted to what
 /// this client cannot do.
-pub fn discover_lines() -> Vec<String> {
+pub fn discover_lines(symbols: &crate::render::Symbols) -> Vec<String> {
     let mut grouped: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
     for (id, summary) in COMMAND_ROWS {
         let group = discovery_group_for(id);
@@ -4410,7 +4410,14 @@ pub fn discover_lines() -> Vec<String> {
             discovery_blurb(group)
         ));
         for (id, summary) in commands {
-            rows.push(format!("  {:<18} {}", id, summary));
+            // One unique thematic glyph per command exactly like the slash
+            // menu paints; group headers keep the group icon above.
+            rows.push(format!(
+                "  {} {:<18} {}",
+                crate::icons::command_icon(id, symbols),
+                id,
+                summary
+            ));
         }
         rows.push(String::new());
     }

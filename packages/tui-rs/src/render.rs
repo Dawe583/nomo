@@ -2342,7 +2342,11 @@ fn transcript_rich_lines_impl(
         // mode keeps the single-line treatment below.
         if event.kind == "tool" && state.activity_mode != crate::state::ToolActivityMode::Compact {
             let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
-            let tool_glyph = activity_mark("tool", true, symbols.ascii);
+            // The lifecycle card heading carries the tool family's own
+            // thematic icon (bash ⌘, edit ✏, search ⌕, ...) exactly the
+            // density reference TUIs paint; the activity strip keeps the
+            // generic mark because its rows are one cell wide.
+            let tool_glyph = crate::icons::tool_icon(&tool_name_of(event), symbols);
             let heading = format!("{tool_glyph} {} · {}", tool_name_of(event), tool_status_word(event));
             let mut block: Vec<(String, Tone)> = vec![(heading, Tone::Warning)];
             for line in tool_block_body(event, &pairing, expanded) {
@@ -3078,9 +3082,10 @@ fn frame_lines_impl(
     let separator = " · ";
     // At very narrow widths the "model" word costs the id its last cells:
     // drop the label, keep the full id, so the active model never vanishes.
+    let model_glyph = crate::icons::panel_icon("models", symbols);
     let tail = if columns < 48 {
         format!(
-            "{separator}{}",
+            "{separator}{model_glyph} {}",
             if state.model.is_empty() {
                 "no model"
             } else {
@@ -3088,7 +3093,7 @@ fn frame_lines_impl(
             }
         )
     } else {
-        format!("{separator}{model_label}")
+        format!("{separator}{model_glyph} {model_label}")
     };
     let tail_width = visible_len(&tail);
     // Facts join by priority, but never repeat each other: with no active
@@ -3096,8 +3101,9 @@ fn frame_lines_impl(
     // display label already says in operator language, so the status fact
     // skips itself rather than doubling the same fact in one row.
     let sessionless = !state.has_active_session();
+    let status_glyph = crate::icons::status_icon(&state.status, symbols);
     for (fact, tone) in [
-        (state.status.clone(), Tone::Muted),
+        (format!("{status_glyph} {}", state.status), Tone::Muted),
         (display_label.clone(), Tone::Muted),
         (format!("theme {}", options.theme.name.id()), Tone::Muted),
     ] {
@@ -4750,7 +4756,10 @@ pub fn overlay_slash_menu(
             ' '
         };
         let category = crate::slash::command_group(command);
-        let icon = crate::slash::command_icon(command);
+        // Unique thematic glyph per command exactly like reference agent
+        // TUIs paint; the category keeps its color tone, so grouping still
+        // reads without borrowing one repeated shape.
+        let icon = crate::icons::command_icon(command, symbols);
         let command_style = theme.style(slash_command_tone(category));
         let plain = format!("{marker} {icon} {command:command_width$}  {description}");
         let fitted = fit(&plain, list_width, symbols);
@@ -4940,14 +4949,17 @@ pub fn overlay_palette_panel(
             } else {
                 Style::default()
             };
+            let glyph = crate::icons::command_icon(&command.command, symbols);
             content.push(chrome.row_styled(&[
                 (" ", Style::default()),
                 (&format!("{marker} "), marker_style),
+                (glyph, theme.style(Tone::Info)),
+                (" ", Style::default()),
                 (
                     &format!("/{}", command.command),
                     theme.styled(Tone::Accent, Modifier::BOLD),
                 ),
-                (", ", theme.style(Tone::Muted)),
+                ("  ", theme.style(Tone::Muted)),
                 (&command.description, theme.style(Tone::Fg)),
             ]));
         }

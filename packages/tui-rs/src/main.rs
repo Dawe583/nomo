@@ -192,6 +192,7 @@
 //!                            (role emphasis degrades to bold/dim modifiers)
 
 mod clipboard;
+mod icons;
 mod markdown;
 mod pet;
 mod protocol;
@@ -4892,7 +4893,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     SlashAction::OpenDiscover => {
                                         detail_panel = Some((
                                             "discover".to_string(),
-                                            slash::discover_lines(),
+                                            slash::discover_lines(&symbols),
                                             0,
                                         ));
                                         browser = None;
