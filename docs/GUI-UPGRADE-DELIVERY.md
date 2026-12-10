@@ -2,6 +2,8 @@
 
 > Scope note (2026-12-06): this delivery covers `apps/control-plane/ui` and
 > `apps/control-plane/api`; the root `gui-web/` directory is a prototype.
+> Packaged desktop references are historical: `apps/desktop` was removed in
+> December 2026 (see `docs/HANDBOOK.md` §15).
 
 Produkce: https://void-tui.vercel.app. Implementace na větvi `codex/gui-upgrade`.
 Plán: [GUI-UPGRADE-PLAN.md](GUI-UPGRADE-PLAN.md), původní audit: [GUI-UPGRADE-AUDIT.md](GUI-UPGRADE-AUDIT.md).
@@ -30,8 +32,10 @@ Plán: [GUI-UPGRADE-PLAN.md](GUI-UPGRADE-PLAN.md), původní audit: [GUI-UPGRADE
   active-run safety capacity is occupied, the session is visibly `queued` and
   drains after the active provider settles. Shutdown cancels queued work rather
   than pretending it completed.
-- Approval review exposes class, workspace, blast radius and precision when the
-  server provides them, plus the server policy rationale.
+- Approval review shows class, workspace and blast radius only when the server
+  provides real values, plus a policy rationale only when the record carries
+  one. Missing values stay explicitly unknown and no separate precision measure
+  is claimed.
 - Existing message actions, command palette, export, model picker, attachments,
   session rename, pin, archive, search, retry and safe branch controls remain
   the shared management surface.
@@ -43,8 +47,10 @@ Plán: [GUI-UPGRADE-PLAN.md](GUI-UPGRADE-PLAN.md), původní audit: [GUI-UPGRADE
   Vercel artifact with 4 frontend assets, Node API and streaming route.
 
 This increment does not claim full Claude Code parity. Structured permission
-modes, background tasks, custom agents, hooks, durable context compaction and
-dependency-aware multi-operation rewind remain in `PLAN-GAPS.md`.
+modes, hooks and dependency-aware multi-operation rewind remain outside the
+delivered surface; background execution, agent presets and compact context are
+partial implementations, not full parity. The original `PLAN-GAPS.md` inventory
+was retired in 98d22612 on 2026-10-09.
 
 ## Ověření
 
@@ -52,7 +58,7 @@ dependency-aware multi-operation rewind remain in `PLAN-GAPS.md`.
 |---|---|
 | `pnpm run typecheck` | Prošlo včetně nového UI |
 | `pnpm test` | 514 testů, 10 sad, bez chyby |
-| Lokální a zabalený desktop runtime | Obě varianty prošly; zabalená varianta používá sdílený hashovaný web build |
+| Lokální a zabalený desktop runtime | **Historické.** Obě varianty prošly v době, kdy `apps/desktop` existoval; `apps/desktop` byl v prosinci 2026 odstraněn, takže dnes neexistuje zabalená varianta ani cíl balení (viz `docs/HANDBOOK.md` §15). |
 | Build Vite, Nitro a Vercel | Prošly, produkční deployment READY |
 | Izolovaný cloud dataset | 151 sessions, přes 1000 events, 10 000 podepsaných ledger records; staré záznamy a další stránky dohledány |
 | Preview skutečný TokenRouter | Generace, tool write, idempotence, editace, konflikt, Undo a ověřený ledger prošly |
@@ -143,5 +149,22 @@ URLs, per-conversation drafts, explicit welcome state) with the palette
 added on top, A11/A16/A05/A06/A09 re-verified unchanged (structured
 approval rationale with explicit unknowns, provider usage reports with
 cost unknown, server-side search and cursor pagination in every table).
-Still open: hard conversation delete (no server endpoint) and a thinking
-toggle (no server contract for extended thinking; nothing was invented).
+Still open: hard conversation delete (no server endpoint). The thinking toggle
+listed here is historical: it had no server contract then and is superseded by
+the 2026-12-08 update below.
+
+2026-12-08 update: the thinking control is no longer open. The shipped local
+contract is the exact provider-native `provider-default`/`enabled`/`disabled`
+mode, validated per model before start or patch and immutable while a run is
+active. Anthropic thinking/redacted-thinking blocks are replayed unchanged for
+tool-use continuity. Cloud advertises `reasoningControl.api:false` and rejects
+reasoning bodies explicitly. Effort and budget-token controls remain outside
+the contract; live provider generation and browser evidence remain separate
+gates.
+
+2026-12-08 approvals addendum: the inbox reads
+`GET /api/approvals?history=true`, which merges the workbench approval record
+with pending proxy holds only; resolved and expired proxy holds are not
+reconstructed. Approval detail follows the limits stated above: class,
+workspace and blast radius only when real values are present, rationale only
+when the record carries one.

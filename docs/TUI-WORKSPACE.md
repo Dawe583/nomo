@@ -35,7 +35,7 @@ pnpm. Interaktivní rozhraní běží přímo v Node.js, bez Bun nebo FFI re-exe
 Není to `tui:preview`: tento příkaz používá skutečný lokální Workbench,
 šifrované uložiště, skutečný model a skutečné dokumentové operace.
 
-## Rust frontend (výchozí, feature-complete)
+## Rust frontend (výchozí; operátorský rozsah, nikoli administrace)
 
 Výchozí frontend je Rust (rozhodnutí operátora 2026-12-03 podle záznamu R32 v
 `docs/plans/2026-11-26-tui-protocol-boundary.md`). TypeScript frontend zůstává
@@ -55,17 +55,38 @@ a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
-v `packages/workbench/src/tui-transport-server.ts`. Feature parity je
-dokončená pro operátorské povrchy vln r18-r46 včetně mutací:
-transcript, composer, slash příkazy, schvalování, modely, usage, ledger,
-dokumenty s diff náhledy a undo, nastavení se zápisem, recovery, fronta
-promptů (Ctrl+Q/Ctrl+Enter zařadí, Alt+Up/Shift+Up obnoví do composeru),
-vyhledávání, /filter. Klíče se liší tam, kde TS vazba koliduje (například
-`D` dokumenty, `S` nastavení); Rust má navíc vlastní panely. Vědomě chybí:
-administrace providerů (zůstává CLI: `nomo provider ...`). Přejmenování
-konverzace existuje v Rust klientovi (`/rename`), v TS TUI chybí (tam je jen
-`/mcp rename`). Clipboard copy je hotový: `Ctrl+Y` v Rust klientovi zkopíruje
-draft přes OS clipboard s OSC52 záložkou; výběr myší zůstává nativní.
+v `packages/workbench/src/tui-transport-server.ts`. Operátorská parita vln
+r18-r46 je doložená historickým plným PTY sweepem: transcript, composer, slash
+příkazy, schvalování, modely, usage, ledger, dokumenty s diff náhledy a undo,
+nastavení se zápisem, recovery, fronta promptů (Ctrl+Q/Ctrl+Enter zařadí,
+Alt+Up/Shift+Up obnoví do composeru), vyhledávání, /filter. Klíče se liší tam,
+kde TS vazba koliduje (například `D` dokumenty, `S` nastavení); Rust má navíc
+vlastní panely. Tento odstavec popisuje operátorský rozsah, nikoli administraci
+a nikoli aktuální vizuální vlnu.
+
+TS fallback zůstává trvale jediným povrchem pro administraci a pro `--once` a
+`--import-provider`: patří sem `--once`, `--import-provider`, `/login`,
+`/logout`, `/providers`, `/mcp`, `/agents`, `/hooks`, `/init`, `/doctor`,
+`/conformance` a file-review family (R27/R32). Rust klient tyto administrační
+povrchy neimplementuje; provider administraci odmítá s odkazem na TS-only a
+`--once`/`--import-provider` s explicitním `--frontend rust` poctivě odmítne.
+Následující `/mcp` a hook/agent správa v tomto dokumentu proto platí pro TS
+fallback, pokud není výslovně řečeno jinak. Administrace providerů zůstává mimo
+Rust TUI; v CLI povrch tvoří `nomo tui --import-provider` a klíče v prostředí,
+samostatný příkaz `nomo provider` neexistuje.
+
+Rust klient má pevnou hustotu `comfortable` a žádné časové značky u řádků.
+Obojí je client-local render preference bez wire povrchu (R27); aktuální
+operátorský rozsah je záměrně nemění. `/theme` a `/keybindings` jsou také
+client-local. Změna hustoty nebo časových značek by vyžadovala nové rozhodnutí
+a zůstala by v klientovi.
+
+Přejmenování konverzace umí oba klienti (`/rename`; `/mcp rename` je
+samostatné přejmenování MCP konektoru a patří TS fallbacku). Clipboard copy je
+hotový: `Ctrl+Y` v Rust klientovi zkopíruje draft přes OS clipboard s OSC52
+záložkou; výběr myší v Rust klientovi zůstává na nativním mechanismu terminálu,
+protože klient zapíná mouse capture, a je dostupný jen přes override modifikátor
+terminálu.
 
 Chování při pádu serveru je poctivé ukončení: transport server je stdio
 vrstva nad workbenchem v jednom procesu, jeho smrt znamená smrt stavu
@@ -73,15 +94,66 @@ konverzace, takže klient obnoví terminál, vypíše poctivý stderr řádek a
 skončí rc 0. Přerušené práce se neztrácejí: recovery žurnál je trvanlivý
 a další spuštění je nabídne poctivě.
 
-Ověření parity: `bash scripts/rust-tui-pty/final_battery.sh` projede všechny
-PTY drivery vln (`r*_verify.py`) a `narrow_verify.py` plus transport a cargo
-gates v jednom sweepu.
+Ověření parity: `bash scripts/rust-tui-pty/final_battery.sh` je historický plný
+sweep vln r18-r46 (`r*_verify.py` a `narrow_verify.py` plus transport a cargo
+gates). Aktuální vizuální vlna má samostatný
+`scripts/rust-tui-pty/r48_visual_verify.py`; výsledek r48 nenahrazuje plný sweep
+a plný sweep není důkazem nové vizuální vlny.
 
-Výchozím providerem nových konverzací je OpenCode Zen s modelem
-`opencode/muse-spark-1.3-contributor-free`; glm modely se v NOMO nepoužívají.
-Klíč se čte pouze z proměnné prostředí, nikdy se nezadává do historie příkazů
-ani do repozitáře. Bez klíče je stav `Setup required`. NOMO nikdy tiše
-nepřepne na jiný provider a nikdy neodhadne cenu. `/sources` ukáže další dostupné zdroje:
+Vizuální vlna r48 (fixture/PTY, bez živého providera) ověřila:
+
+- width-tiered hint chips: základní `?`, `Ctrl+P`, `i`, `q` zůstávají už na 40
+  sloupcích, širší terminály postupně dostávají `m models`, `A approvals`,
+  `/ search`, `o sessions`/`Ctrl+O activity` a scroll klávesy; řádek je
+  context-sensitive (běh, pending schválení, composer, hledání);
+- `/theme` dosáhne všech šesti TS palet (`default`, `paper`, `dark`,
+  `high-contrast`, `solarized-light`, `solarized-dark`) a symbol presetů
+  `unicode`/`ascii` v Rust klientovi; `classic` a `nerd` zůstávají TS presety,
+  které Rust klient odmítne. Barva je foreground-only a nikdy nenatírá pozadí
+  terminálu;
+- non-TTY, `TERM=dumb` nebo `CI` je odmítnuto exit 2 před alternativní
+  obrazovkou, raw modem, mouse capture i barvou, stejně jako TS caps gate;
+- bare `/` otevře filtrovanou nabídku příkazů; Enter spustí vybraný příkaz, Tab
+  doplní, Esc zavře a Down mění výběr. Tool catalog overlay (`/tools`/`T`) je
+  pokrytý historickou vlnou r18-r46;
+- menu pod 12 řádky nebo pod 24 sloupci se nekreslí a nespotřebovává klávesy; od
+  12 řádků zůstává jeden řádek transkriptu, menu sedí nad separátorem a stale
+  výběr se clampne; `/edit` a hledání jsou z konzumace menu vyloučeny a výběr se
+  resetuje jen při skutečné změně draftu;
+- minimap hit band odpovídá malovanému tělu (`BODY_TOP`): horní řádek mapuje na
+  nejstarší, spodní na konec, lišta/separator/footer se odmítnou a drag zůstává
+  clampovaný; transientní stream řádky nerozšiřují settled rozsah;
+- `/compact` se kotví na poslední skutečné wire seq, nikoli na syntetizovaný
+  display řádek.
+
+Limity této evidence: vizuální a compact PTY cesty prošly pod default Node 24
+bez transform shimu. Isolated approval PTY smoke (throwaway `/tmp` skript
+odstraněný po běhu, skutečný kontrolující terminál přes `pty.fork`, výchozí
+`nomo.mjs tui` bez `--frontend`, default Node 24 bez transform shimu, pinned
+lokální binárka, inertní lokální `TOOLCALL` fixture s loopback MCP serverem a
+lokálním fixture credentialem) prošel bootem, potvrzením konektoru přes skutečnou
+consent cestu, pending holdem s nulovým dispatch, deny s nulovým dispatch, druhým
+holdem, approve s právě jedním dispatch, žádným druhým dispatch a `q` exit 0 s
+obnoveným terminálem. Nešel přes žádný reálný provider, credential, konektor ani
+externí provoz.
+
+No tracked `r*` driver však approval nekryje: tento smoke byl throwaway, takže
+není tracked-battery ani release evidence. `scripts/rust-tui-pty/base.py`
+`scenario_approval` zůstává nefunkční, protože `NOMO_FIXTURE_MODE` je inertní,
+chybí approval-mode connector seed, chybí `holds`/`dispatched` state a název
+nástroje je neklasifikovaný. Skutečný operátorský tok s živým providerem a lidská
+brána boot → send → approve → quit zůstávají neověřené; project workspace
+access/apply PTY driver nemá. Nezakládá to nárok na approval ani project-workspace
+gate. `/edit` nelze ve fixture otevřít end-to-end (chybí document.read), takže
+jeho vyloučení je pinované sdíleným predikátem a r48 keyboard cases, ne editorem
+v PTY. Minimap pointer je ověřen focused band testem, ne PTY klikem. Živý
+provider, produkce a fyzická zařízení zůstávají samostatné brány.
+
+NOMO neposílá výchozí provider ani model (`providerId` a `defaultModel` jsou
+`null`): konverzace vybírá z ověřeného katalogu a vyřazené identifikátory
+modelů se odmítají. Klíč se čte pouze z proměnné prostředí, nikdy se nezadává
+do historie příkazů ani do repozitáře. Bez klíče je stav `Setup required`.
+NOMO nikdy tiše nepřepne na jiný provider a nikdy neodhadne cenu. `/sources` ukáže další dostupné zdroje:
 OpenCode Zen, TokenRouter, OpenRouter, Anthropic, Google, Groq, DeepSeek,
 Vercel AI Gateway, Ollama a LM Studio. Model pro nové konverzace vybírá
 ověřený katalog; žádný tichý placený fallback. existující konverzace si
@@ -212,6 +284,9 @@ Výsledek se kontroluje v ledgeru.
 
 ## MCP konektory a souhlas
 
+Tato sekce popisuje TS fallback. Rust klient `/mcp` neimplementuje; MCP správa
+patří k TS-only administračnímu povrchu (R27/R32).
+
 `/mcp` vypíše všechny konektory: název, stav souhlasu, počet nástrojů, hosta
 bez cesty dotazu a jeden řádek `next` s dalším krokem. Zástupce dokumentů je
 zapsaný jako `builtin` a je vždy v použití.
@@ -289,7 +364,7 @@ samotným připojením MCP. Podrobný stav všech adaptérů je v `RECOVERY-COVE
   integritu. Poškozený ledger se vyznačí a blokuje export; TUI jej neopravuje
   přepsáním důkazů. `NOMO_VERIFY_KEY` umožňuje dodat odpovídající veřejný klíč.
 
-Karta ledger ukazuje vedle podepsaných záznamů řetězce a naučených pravidel
+V TS fallbacku karta ledger ukazuje vedle podepsaných záznamů řetězce a naučených pravidel
 (`learned:*`) také to, kdo řetězec produkoval. Řádek `harness:current`
 ukazuje výchozí harness pro nové konverzace, vybraný agent profile a zda jsou
 hooky spustitelné. Každý uložený hook má vlastní řádek `hook:<id>` s
@@ -300,8 +375,9 @@ uložený profil, má řádek `agent:<id>`; u uloženého profilu panel ukazuje
 policy profil, limity, povolené nástroje a zkrácený system prompt. Enter
 profil vybere pro nové konverzace (stejná volba jako `/agent <id>`), další
 Enter výběr zruší zpět na runtime default. Existující konverzace si vždy
-ponechají svůj snapshot. Stejná fakta lze kdykoli vypsat přes `/harness`,
-`/hooks` a `/agents`.
+ponechají svůj snapshot. V TS fallbacku lze stejná fakta kdykoli vypsat přes
+`/harness`, `/hooks` a `/agents`; Rust klient tyto administrační příkazy
+neimplementuje.
 
 Editor je standardně `nano`; `EDITOR` může obsahovat cestu k programu.
 Argumenty se bezpečně předávají bez shellu přes JSON pole:

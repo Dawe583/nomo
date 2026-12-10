@@ -78,6 +78,7 @@ class ForkTui:
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
+        env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()

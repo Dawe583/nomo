@@ -78,12 +78,19 @@ The system must never fall back from a denied local route to a cloud route. A ro
 
 ## Implementation work packages after the NOMO first-live gate
 
-### WP-A: integration audit
+### WP-A: integration preflight and approval gate
 
-- Re-read current `docs/CONTEXT.md`, `docs/DECISIONS.md`, the Harness spec, TUI release plan, source code, and tests.
-- Mark capability shipped, partial, planned, or absent with file and test evidence.
-- Confirm authentication and tenant boundaries before touching customer data.
-- Exit: an approved integration map and no conflicting worktree ownership.
+**Status: provisional.** No NOMO first-live release evidence is recorded here. The map classifies reuse for a future read-only pilot; it is not a release or support claim. The [current trust contract](../CONTEXT.md#trust-and-enforcement-model) governs the local and cloud boundaries.
+
+| Reuse status | Source evidence | Current limit |
+|---|---|---|
+| Candidate primitive | [Canonical value digest (`canonicalDigest`)](../../packages/ledger/src/sign.ts), [canonical encoding and chained entry hash](../../packages/ledger/src/canonical.ts), [ledger attribution](../../packages/ledger/src/attribution.ts), and [standalone verifier](../../packages/verifier/verify-ledger.mjs) | Reuse digest and independent evidence verification, not verification of a tenant or person. Record only approved metadata and evidence references, never customer content. |
+| Pattern only | [Workbench](../../packages/workbench/src/index.ts) for local exact consent and agent/run identity; [approval tests](../../packages/policy/src/approvals.test.ts) cover policy and argument digest binding | The local `local-operator` label is not an authenticated customer. Owner-scoped cloud approval is not customer tenancy or evidence of tenant isolation, tenant verification, or support readiness. |
+| Excluded from pilot | [Coding Harness learning](../../packages/workbench/src/learned-harness.ts), [cloud store](../../cloud/store.mjs), and [operator TUI](../../packages/cli/src/tui/) | Do not repurpose coding-agent learning as customer knowledge or evaluation, the cloud store as the customer data plane, or the TUI as the worker UI. |
+
+**Now — interview preparation only, not outreach.** Use the existing [interview evidence record](2026-10-27-nomoyc-first-customer-interview.md#evidence-record) as the intake for the decision packet. Prepare prompts to reconstruct a recent recurring task and its baseline (time, delay, rework, error cost, incumbent); identify the operator, process owner, buyer, data owner and expert; and ask neutrally about allowable data handling, critical errors, budget and a dated priced next step. Leave buyer-dependent fields blank. The contact route is not demand evidence; no workflow is selected, sample authorized, rubric agreed, or priced next step recorded. Do not contact the buyer, request or use live data, or start implementation in this preflight.
+
+**Decision packet and gates.** Once discovery is separately authorized and evidence exists, use that same record to assemble the [sprint's minimum evidence packet](2026-10-27-nomoyc-demand-validation-sprint.md#minimum-evidence-packet-before-implementation): independently reconstructed cases, named owners, baseline and incumbent comparison, representative samples authorized for the proposed handling, an expert rubric with critical failures, and the buyer's dated response to a priced offer. Separate observations from assumptions and record proceed, narrow, change segment, or stop. Formal WP-A approval follows documented NOMO first-live release: recheck source and test evidence, mark capabilities shipped, partial, planned, or absent, confirm identity and tenant boundaries before any customer data, and obtain map approval with no ownership conflict. Neither the provisional map nor formal WP-A approval clears implementation: WP-B also requires the [workflow-selection gate](2026-10-27-nomoyc-expert-workflow-product-spec.md#workflow-selection-contract). The first pilot remains read-only; consider a manual concierge before adding a service boundary.
 
 ### WP-B: customer workflow and data contract
 

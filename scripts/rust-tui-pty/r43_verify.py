@@ -50,6 +50,7 @@ class ForkTui:
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
+        env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()
@@ -112,6 +113,16 @@ def wait_for(tui, needle, seconds=20):
         if needle in tui.text():
             return True
     return False
+
+def footer_line(tui):
+    lines = [line for line in tui.text().splitlines() if line.strip()]
+    # Client-local notices paint below the status strip, so the last nonblank
+    # row is not always the strip. The fixture model name is the stable strip
+    # anchor in this production-chain scenario.
+    for line in reversed(lines):
+        if "fixture-model" in line:
+            return line
+    return lines[-1] if lines else ""
 
 tui = ForkTui(120, 40)
 try:
@@ -210,13 +221,17 @@ try:
     tui.send("\x1b")
     tui.pump(0.4)
 
-    # 7. /theme bare prints the scoped honest detail; the switch notices;
-    # a TS color theme name refuses because color themes do not exist here.
+    # 7. /theme bare prints both theme families; a TS color theme name
+    # switches the palette, while symbol-only switching keeps its
+    # established notice.
     tui.slash("/theme")
-    wait_for(tui, "THEME: symbols", 12)
-    check("/theme prints the honest scoped detail",
-          "THEME: symbols" in tui.text() and "no color themes" in tui.text(),
-          tui.text()[-500:])
+    wait_for(tui, "THEME: color", 12)
+    check("/theme prints the current color and symbol detail",
+          "THEME: color default | symbols unicode" in tui.text()
+          and "COLOR THEMES:" in tui.text()
+          and "solarized-dark" in tui.text()
+          and "SYMBOL PRESETS:" in tui.text(),
+          tui.text()[-700:])
     tui.send("\x1b")
     tui.pump(0.4)
     tui.slash("/theme ascii")
@@ -224,9 +239,9 @@ try:
     check("/theme ascii switches the preset",
           "symbol preset ascii" in tui.text(), tui.text()[-300:])
     tui.slash("/theme dark")
-    wait_for(tui, "Unknown symbol preset: dark", 12)
-    check("/theme dark refuses honestly (no color themes in rust)",
-          "Unknown symbol preset: dark" in tui.text(), tui.text()[-300:])
+    wait_for(tui, "color dark for this session", 12)
+    check("/theme dark switches the color palette",
+          "color dark for this session" in tui.text(), tui.text()[-300:])
     tui.slash("/theme unicode")
     tui.pump(0.3)
 
@@ -308,6 +323,36 @@ try:
     check("Alt+Shift+P restores normal mode with the TS notice",
           "Normal mode restored. Every change and approval needs your key." in tui.text(),
           tui.text()[-300:])
+
+    # 11b. Shift+Tab cycles normal -> accept -> plan, and Alt+Shift+P from
+    # plan restores accept rather than dropping the stacked mode to normal.
+    tui.send("\x1b[Z")
+    tui.pump(0.4)
+    check("Shift+Tab enters accept mode with the TS notice",
+          "Accept mode. Shorter edit keys, approvals stay explicit." in tui.text()
+          and "accept" in footer_line(tui),
+          footer_line(tui) + " || " + tui.text()[-240:])
+    tui.send("\x1b[Z")
+    tui.pump(0.4)
+    check("Shift+Tab cycles accept into plan mode",
+          "Plan mode. Prompts ask for a plan before any tool runs." in tui.text()
+          and "plan" in footer_line(tui),
+          footer_line(tui) + " || " + tui.text()[-240:])
+    tui.send("\x1bP")
+    tui.pump(0.5)
+    check("Alt+Shift+P restores the underlying accept mode",
+          "Accept mode restored. Tool approvals stay explicit." in tui.text()
+          and "accept" in footer_line(tui),
+          footer_line(tui) + " || " + tui.text()[-240:])
+    tui.send("\x1b[Z")
+    tui.pump(0.3)
+    tui.send("\x1b[Z")
+    tui.pump(0.4)
+    check("Shift+Tab completes the cycle back to normal mode",
+          "Normal mode. Every change and approval needs your key." in tui.text()
+          and "accept" not in footer_line(tui)
+          and "plan" not in footer_line(tui),
+          footer_line(tui) + " || " + tui.text()[-240:])
 
     # 12. clean quit.
     tui.type("q")

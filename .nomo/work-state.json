@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-06",
+ "updatedAt": "2026-12-07",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -9247,6 +9247,777 @@
     "Connectors degradation root cause found by subagent investigation: NOT repo code. Renice-19 under CPU contention amplifies spawn-heavy tests 4-5x (priority-0 iterations flat at 2083ms/8.25% spread; post-renice mean 10951ms). One commit lifecycle spawns ~215 git children, 95% of test wall time. Clean full serial run 191/191 in 770s. Mitigation: watchdog age-gated at 300s so finite verification completes at full priority; runaway load still deprioritized. Side finding: prepared-shutdown diagnostic child can leak only when the transaction implementation itself is broken; not fixed, marginal.",
     "Wave 6 sdk lane closed by integrator (bfda267b40): CRITICAL timed-out requests never settled the pending promise awaited by approval waiters (hang forever + possible silent host death mid-approval), HIGH confused-deputy hold binding by tool name alone (concurrent same-tool calls cross-paired approvals), HIGH malformed frames escaping into the output pump, MEDIUM waiter drain and duplicate pollers. Verified sdk 25/25, tsc clean. packages/sdk was the last unhunted package surface; every package in the repo has now been adversarially hunted across waves 1-6."
    ]
+  },
+  {
+   "id": "r43-theme-expectations-repair",
+   "title": "repair the omp-owned r43 PTY theme expectations after the Rust color-theme port",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "r43-client-cleanup",
+    "omp-release-tui-rs-to-pi"
+   ],
+   "scope": [
+    "scripts/rust-tui-pty/r43_verify.py",
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "CR-2 is closed without editing pi-owned Rust client files.",
+    "The r43 driver expects the current color-theme behavior instead of the removed no-color-theme limitation.",
+    "The focused production-chain PTY verifier passes."
+   ],
+   "verifier": [
+    "python3 scripts/rust-tui-pty/r43_verify.py"
+   ],
+   "evidence": [
+    "python3 scripts/rust-tui-pty/r43_verify.py observed exit 0 in 35.71s: 29 PASS lines and ALL PASS, including '/theme prints the current color and symbol detail', '/theme ascii switches the preset' and '/theme dark switches the color palette'.",
+    "No file under packages/tui-rs/** was edited by this node; the pre-existing dirty Rust client diff remains preserved for its pi owner."
+   ],
+   "stopCondition": "Stop after one targeted repair if the verifier exposes a Rust-client runtime defect outside the omp-owned PTY expectation surface; that defect belongs to the pi crate owner."
+  },
+  {
+   "id": "tui-ownership-truth-repair-2026-12-07",
+   "title": "refresh the live TUI ownership contract against current checkout truth",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "r43-theme-expectations-repair"
+   ],
+   "scope": [
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "CR-1 is marked closed only after the required Workbench methods are observed in current source.",
+    "The absent pi worktree and preserved root Rust diff are stated without taking ownership of the crate.",
+    "The stale r34-in-flight pipeline state and obsolete workspace em-dash note are corrected."
+   ],
+   "verifier": [
+    "scripts/nomo-wt.sh list",
+    "rg -n \"subscribe\\(|ledgerRevision|ledgerStatus|providerModelsProjection\" packages/workbench/src/index.ts packages/workbench/src/tui-transport-server.ts",
+    "rg -n \"—\" packages/cli/src/tui/workspace.ts"
+   ],
+   "evidence": [
+    "scripts/nomo-wt.sh list observed only the repo-root worktree; .worktrees/tui-gui-components was absent.",
+    "Current source probe observed subscribe at packages/workbench/src/index.ts:1471, providerModelsProjection at 2161, ledgerStatus at 8081, ledgerRevision at 8130, and transport subscription at tui-transport-server.ts:3741.",
+    "rg for an em dash in packages/cli/src/tui/workspace.ts observed no matches; the cleanup commit is 21f818ef.",
+    "git status continued to show the pre-existing dirty packages/tui-rs/src/{main,render,slash,theme}.rs diff; this node preserved it and did not edit the crate."
+   ],
+   "stopCondition": "Stop if correcting the live contract would require claiming or editing pi-owned Rust client files; ownership reassignment is an operator decision."
+  },
+  {
+   "id": "control-plane-hunt-completion-verification-2026-12-07",
+   "title": "verify the preserved control-plane completion hunks from the hunt wave",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "adversarial-hunt-wave-2026-12-05"
+   ],
+   "scope": [
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "apps/control-plane/api/server.ts",
+    "apps/control-plane/api/companion/companion.test.ts",
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "The preserved scopeless-pairing regression test passes against the current tree.",
+    "The preserved bounded-decision validation passes its focused decision tests.",
+    "No pre-existing control-plane source hunk is rewritten by this verification node."
+   ],
+   "verifier": [
+    "node --test apps/control-plane/api/companion/companion.test.ts",
+    "node --test --test-name-pattern='decision' apps/control-plane/api/server.test.ts"
+   ],
+   "evidence": [
+    "node --test apps/control-plane/api/companion/companion.test.ts observed exit 0: 26 tests, 26 pass, 0 fail, including 'pairing refuses an empty scope list instead of poisoning the registry'.",
+    "node --test --test-name-pattern='decision' apps/control-plane/api/server.test.ts observed exit 0: 6 tests, 6 pass, 0 fail, including 'decision input is bounded before it reaches durable evidence'.",
+    "HEAD commit 4b2595be contains most of the control-plane hunt fix but HEAD still lacks the parseDecision bounded-text use and direct companion route regression test; the preserved dirty hunks supply exactly those missing pieces and were not edited."
+   ],
+   "stopCondition": "If either focused check fails, diagnose once and stop rather than rewriting the preserved control-plane hunks without ownership clarity."
+  },
+  {
+   "id": "upgrade-verification-default-contract-addendum-2026-12-07",
+   "title": "mark the historical NVIDIA/GLM default in upgrade verification as superseded by the null-default contract",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "docs/UPGRADE-VERIFICATION.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "The old NVIDIA NIM/GLM delivered-scope line is explicitly bounded to frozen source 17a3c94.",
+    "The document names the current null providerId/defaultModel contract with source evidence.",
+    "doc-truth remains green."
+   ],
+   "verifier": [
+    "node --test scripts/src/doc-truth.test.mjs"
+   ],
+   "evidence": [
+    "packages/cli/src/tui/workspace-parity.test.ts:3007-3020 observed the current contract: provider presets stay a choice, providerId null, defaultModel null, and app.start rejects before a model-less silent fallback.",
+    "node --test scripts/src/doc-truth.test.mjs observed exit 0 after the addendum: 9 tests, 9 pass, 0 fail."
+   ],
+   "stopCondition": "Stop if the verification record is intended to be a frozen historical artifact immune to current-contract addenda; do not rewrite its evidence tables."
+  },
+  {
+   "id": "approval-decision-refusal-truth-2026-12-07",
+   "title": "make unrecorded approval decisions and whitespace-only identities fail closed",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "control-plane-hunt-completion-verification-2026-12-07"
+   ],
+   "scope": [
+    "apps/control-plane/api/server.ts",
+    "apps/control-plane/api/server.test.ts",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "apps/control-plane/api/companion/companion.test.ts",
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "A broker result of false is a 409 decision_refused, never a 200 success or an approval-decided fleet event.",
+    "A whitespace-only decision identity is invalid before it reaches durable evidence.",
+    "The preserved bounded-text hunks remain intact."
+   ],
+   "verifier": [
+    "node --test --test-name-pattern='decision' apps/control-plane/api/server.test.ts"
+   ],
+   "evidence": [
+    "Read-only ApiDiffReview identified the inherited gaps: false returned by Workbench.decide still produced 200 ok, and a whitespace-only identity passed the server edge while the shared durable-evidence validator rejects it.",
+    "node --test --test-name-pattern='decision' apps/control-plane/api/server.test.ts observed exit 0 after the repair: 7 tests, 7 pass, 0 fail, including 'a decision the broker does not record is a conflict, not a success' and the whitespace-only identity case."
+   ],
+   "stopCondition": "Stop after one targeted repair if the false result is revealed to mean a successful negative decision rather than a refusal; the current Workbench source uses false for missing, decided or expired holds."
+  },
+  {
+   "id": "tui-docs-truth-repair-2026-12-07",
+   "title": "repair live TUI and GUI documentation truth plus restore the append-only work log",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "docs/TUI-WORKSPACE.md",
+    "docs/plans/2026-11-26-tui-upgrade-completion.md",
+    "docs/plans/2026-11-26-tui-protocol-boundary.md",
+    "docs/GUI-UPGRADE-DELIVERY.md",
+    "docs/memory/vault/work-log/NOMO Work Log.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "No live document claims that a `nomo provider` command or `nomo config` provider administration surface exists.",
+    "Mouse-selection wording matches the Rust client's unconditional mouse capture and terminal-modifier escape hatch.",
+    "The broken `PLAN-GAPS.md` reference is replaced by current truthful gap wording.",
+    "The append-only repository work log is byte-identical with HEAD again.",
+    "doc-truth remains green."
+   ],
+   "verifier": [
+    "node --test scripts/src/doc-truth.test.mjs",
+    "git diff --name-status -- docs/memory/vault/work-log/NOMO Work Log.md",
+    "shasum docs/memory/vault/work-log/NOMO Work Log.md plus git show HEAD:docs/memory/vault/work-log/NOMO Work Log.md | shasum"
+   ],
+   "evidence": [
+    "DocsTruthReview verified the preserved foreign completion-plan hunks as true, verified `nomo provider` never existed in `packages/cli/src/argv.ts`, verified `/rename` exists in both clients, and identified the two false TUI-WORKSPACE claims repaired here.",
+    "docs/TUI-WORKSPACE.md now names `nomo tui --import-provider` plus environment credentials and states that native mouse selection is available only through the terminal override modifier because the Rust client enables mouse capture.",
+    "docs/plans/2026-11-26-tui-protocol-boundary.md carries a dated correction that the `nomo provider add|list|remove` command never existed, without rewriting the original R34 decision.",
+    "docs/GUI-UPGRADE-DELIVERY.md no longer points at missing `PLAN-GAPS.md`; it records the retirement commit 98d22612 and separates remaining gaps from partial implementations.",
+    "The repository work-log worktree and HEAD hashes both observed a9451e923ae7f709b3df087b284f6f9ce04e53bd; `git diff --name-status` for the file was empty.",
+    "node --test scripts/src/doc-truth.test.mjs observed exit 0 after the repairs: 9 tests, 9 pass, 0 fail."
+   ],
+   "stopCondition": "Stop if correcting a live document would require rewriting a frozen historical evidence table rather than appending a dated correction."
+  },
+  {
+   "id": "r42-model-picker-expectations-repair-2026-12-07",
+   "title": "repair the r42 driver for the TS two-pane picker and isolate the dirty crate defect",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "r43-theme-expectations-repair"
+   ],
+   "scope": [
+    "scripts/rust-tui-pty/r42_verify.py",
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "The r42 driver expects the TypeScript two-pane picker contract, including `No models match the current filter.` and Esc clearing a non-empty filter before closing.",
+    "The driver no longer fails for stale one-pane expectations.",
+    "Any remaining failure is a single pi-owned crate runtime defect and is recorded as a crossing request without editing the crate."
+   ],
+   "verifier": [
+    "python3 scripts/rust-tui-pty/r42_verify.py"
+   ],
+   "evidence": [
+    "Before the driver repair, `python3 scripts/rust-tui-pty/r42_verify.py` observed exit 1 with two stale-expectation failures: honest emptiness and `/models` default scope.",
+    "TypeScript source of truth `packages/cli/src/tui/workspace.ts:10347-10354` carries the exact empty state `No models match the current filter.`; the picker focus and pane behavior are implemented around `focusedPane` in the same file.",
+    "After the driver repair, `python3 scripts/rust-tui-pty/r42_verify.py` observed exit 1 in 10.42s with 11 passes and one remaining failure, `the filtered picker reports honest emptiness`; pane close/reopen, Esc filter-clear, second-Esc close, `/models` default scope and clean quit all passed.",
+    "CR-3 in `.nomo/TUI-OWNERSHIP.md` records the remaining pi-owned crate defect: the dirty Rust binary renders `no models under this provider` instead of the TS filter-empty row. No file under `packages/tui-rs/**` was edited."
+   ],
+   "stopCondition": "Stop after one targeted repair if the verifier exposes a Rust-client runtime defect outside the omp-owned PTY expectation surface; that defect belongs to the pi crate owner."
+  },
+  {
+   "id": "capabilities-active-runs-truth-2026-12-07",
+   "title": "make capabilities advertise the configured concurrent-run ceiling",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "packages/workbench/src/gui.ts",
+    "packages/workbench/src/gui-harness-settings.test.ts",
+    "apps/control-plane/api/harness-settings.test.ts",
+    "docs/GUI-UPGRADE-AUDIT.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "`maxActiveRuns` is the enforced `maxConcurrentRuns` setting rather than a hardcoded default.",
+    "The default fallback remains `1` when no settings are supplied.",
+    "The GUI audit states the live configured contract instead of a fixed capacity claim.",
+    "A cloud-mode capabilities answer does not advertise the local-only background queue."
+   ],
+   "verifier": [
+    "node --test packages/workbench/src/gui-harness-settings.test.ts",
+    "node --test apps/control-plane/api/harness-settings.test.ts",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json --noEmit"
+   ],
+   "evidence": [
+    "`packages/workbench/src/index.ts:4232-4235`, `4527-4529` and `4717-4720` enforce `harness.maxConcurrentRuns`; the previous capabilities answer hardcoded `maxActiveRuns: 1`.",
+    "node --test packages/workbench/src/gui-harness-settings.test.ts observed exit 0 after the repair: 5 tests, 5 pass, 0 fail, including configured maxActiveRuns 4 and default fallback 1.",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json --noEmit observed exit 0.",
+    "node --test apps/control-plane/api/harness-settings.test.ts observed exit 0 after the end-to-end assertion was added: 2 tests, 2 pass, 0 fail, with PATCHed maxConcurrentRuns 3 reported as capabilities.maxActiveRuns 3.",
+    "node --test packages/workbench/src/gui.test.ts packages/workbench/src/lifecycle.test.ts observed exit 0 for the nearest capabilities callers: 18 tests, 18 pass, 0 fail.",
+    "docs/GUI-UPGRADE-AUDIT.md A07 now states configured `maxActiveRuns` default `1` and configured `maxQueuedRuns` default twenty.",
+    "After `backgroundQueue` was changed to `mode === \"local\"`, node --test packages/workbench/src/gui-harness-settings.test.ts observed 5 pass, 0 fail; pnpm exec tsc -p packages/workbench/tsconfig.json --noEmit observed exit 0; node --test packages/workbench/src/gui.test.ts packages/workbench/src/lifecycle.test.ts observed 18 pass, 0 fail."
+   ],
+   "stopCondition": "Stop if `maxActiveRuns` is deliberately defined as a UI-only constant unrelated to the runtime concurrent-run setting; current consumers present it as the run capacity."
+  },
+  {
+   "id": "rust-model-picker-review-handoff-2026-12-07",
+   "title": "hand off the complete read-only Rust model-picker review without crossing crate ownership",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "r42-model-picker-expectations-repair-2026-12-07"
+   ],
+   "scope": [
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "The pi owner has a complete crossing request covering every material RustDiffReview finding, not only the r42 symptom.",
+    "The full serial battery is not represented as evidence while a known pi-owned runtime defect remains open.",
+    "No crate file is edited by omp."
+   ],
+   "verifier": [
+    "python3 -m json.tool .nomo/work-state.json",
+    "node scripts/src/work-graph-check.mjs"
+   ],
+   "evidence": [
+    "RustDiffReview returned verdict `incorrect` with confidence 0.94 and identified eight material defects: paint/input source mismatch, session provider namespace mismatch, inactive catalog misrepresentation, unconditional picker close on Enter, wrong initial selection, incomplete dumb/CI parity, narrow windowing, and ambiguous Tab/filter presentation.",
+    "CR-4 in `.nomo/TUI-OWNERSHIP.md` now carries the full finding list plus the minimum verifier set expected after pi repair; CR-3 remains the measured r42 symptom inside that wider handoff.",
+    "The full serial battery was not run because a production-chain r42 failure is already measured and the owning crate cannot be edited by this session; rerunning the authority suite would only spend machine time to rediscover a known red state."
+   ],
+   "stopCondition": "Stop if the operator explicitly reassigns `packages/tui-rs/**` or asks omp to implement the crate repair; until then implementation remains pi-owned."
+  },
+  {
+   "id": "hunt-commit-completeness-audit-2026-12-07",
+   "title": "audit whether adversarial-hunt commit messages match committed mechanisms",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "Every claimed mechanism in the selected hunt commits is classified statically as present, absent, partial or undecidable against HEAD.",
+    "Any security-relevant absence is named with exact HEAD evidence and current worktree mitigation status.",
+    "No source file is edited for this read-only audit."
+   ],
+   "verifier": [
+    "read-only reviewer inspection of git commit messages, git show HEAD paths and current source"
+   ],
+   "evidence": [
+    "HuntCommitCompleteness audited e32a432493, 3562e919ae, 02d0ebb919, 8b682f956d, ea1a0ab1a5, 4f6d289875, f1635524e7, 8058c00d, 583ea48a, 06fef0e2, bfda267b and control case 4b2595be against HEAD caff05b0.",
+    "Ten commits were fully present in HEAD. 583ea48a was a hollow commit at landing (tests only), but its implementation is present in HEAD through follow-up d84aab09, so there is no current Slack mechanism absence.",
+    "4b2595be is confirmed incomplete in HEAD: parseDecision has no `by`/`reason` length or control bounds, while the preserved uncommitted worktree hunks plus this session's approval repair do carry them. The remaining risk is therefore commit/landing state, not absence of a verified local repair.",
+    "The replay executor seam failure reported by the earlier CLI hunt did not reproduce in the current tree: `node --test --test-name-pattern='library executor seam' packages/cli/src/replay.test.ts` observed 1 pass, 0 fail."
+   ],
+   "stopCondition": "Stop at static undecidability; runtime suite execution was outside this audit node and broad tests were not authorized."
+  },
+  {
+   "id": "pty-harness-binary-provenance-2026-12-07",
+   "title": "make the PTY harness execute the exact validated Rust binary",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "scripts/rust-tui-pty/rust_binary.py",
+    "scripts/rust-tui-pty/base.py",
+    "scripts/rust-tui-pty/r22b_eof_verify.py",
+    "scripts/rust-tui-pty/final_battery.sh",
+    "scripts/rust-tui-pty/parallel_battery.sh",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "A NOMO_TUI_RS_BIN override accepted by preflight is propagated to the spawned frontend instead of silently falling back to target/debug.",
+    "r22b uses the same binary resolution as the rest of the harness rather than a hardcoded debug path.",
+    "Battery cargo build/test artifacts stay outside packages/tui-rs/target and use --locked so the lockfile cannot mutate silently.",
+    "No pi-owned crate file is edited."
+   ],
+   "verifier": [
+    "python3 -m py_compile scripts/rust-tui-pty/rust_binary.py scripts/rust-tui-pty/base.py scripts/rust-tui-pty/r22b_eof_verify.py",
+    "bash -n scripts/rust-tui-pty/final_battery.sh",
+    "bash -n scripts/rust-tui-pty/parallel_battery.sh",
+    "python3 scripts/rust-tui-pty/r22b_eof_verify.py"
+   ],
+   "evidence": [
+    "python3 -m py_compile observed exit 0 for rust_binary.py, base.py and r22b_eof_verify.py; bash -n observed exit 0 for final_battery.sh and parallel_battery.sh.",
+    "A monkeypatched Tui constructor observed NOMO_TUI_RS_BIN in the child environment as packages/tui-rs/target/debug/nomo-tui for the default path and as the exact temporary override when NOMO_TUI_RS_BIN was set.",
+    "A nonexistent override now fails r22b preflight with `NOMO_TUI_RS_BIN points at` instead of silently using another binary.",
+    "python3 scripts/rust-tui-pty/r22b_eof_verify.py observed exit 0 after the resolver repair: all five EOF/restore checks passed.",
+    "cargo build --help confirms --locked means the lockfile remains unchanged and packages/tui-rs/Cargo.lock is present. The full battery was not rerun because the known pi-owned r42 model-picker defect is already measured and implementation remains ownership-blocked."
+   ],
+   "stopCondition": "Stop if the battery contract intentionally requires validating whatever stale binary happens to exist in the repository target directory; current evidence treats that as a provenance bug."
+  },
+  {
+   "id": "rust-palette-truth-and-wire-crossings-2026-12-07",
+   "title": "correct RUST_PALETTE metadata and hand off wire catalog decisions",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "rust-model-picker-review-handoff-2026-12-07"
+   ],
+   "scope": [
+    "packages/cli/src/tui/rust-frontend.ts",
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "The operator palette names only commands useful in the Rust slash surface.",
+    "`/models`, `/harness scores` and `/theme` metadata match the implemented behavior instead of the stale one-pane era wording.",
+    "Wire metadata/lazy-loading and missing ratatui-plan ownership decisions are recorded as crossing requests rather than implemented unilaterally."
+   ],
+   "verifier": [
+    "pnpm exec tsc -p packages/cli/tsconfig.json --noEmit",
+    "static palette assertion script against packages/cli/src/tui/rust-frontend.ts"
+   ],
+   "evidence": [
+    "RUST_PALETTE now uses `models` for the picker instead of bare `model`, uses the executable `harness scores` row instead of bare `harness`, drops unsupported singular `document` while `documents` remains, and describes `/theme` as color plus symbol themes.",
+    "pnpm exec tsc -p packages/cli/tsconfig.json --noEmit observed exit 0.",
+    "A static assertion script observed `PASS RUST_PALETTE metadata matches the implemented slash surface` after the edit.",
+    "CR-5 in `.nomo/TUI-OWNERSHIP.md` records the required joint decision for optional model metadata (`maxTokens`, `inputPrice`, `outputPrice`) and provider-catalog lazy loading; the wire shape was not changed.",
+    "CR-6 records that the ratatui migration plan is absent from both the root checkout and the absent pi worktree, so the pi/user lane must publish it or nominate the Obsidian note as canonical."
+   ],
+   "stopCondition": "Stop if the wire-contract freeze is explicitly lifted; until then additive wire metadata and lazy loading remain crossing decisions, not omp implementation."
+  },
+  {
+   "id": "pty-production-chain-binary-and-accept-coverage-2026-12-07",
+   "title": "complete PTY binary propagation and verify accept-mode cycling",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [
+    "pty-harness-binary-provenance-2026-12-07"
+   ],
+   "scope": [
+    "scripts/rust-tui-pty/",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**"
+   ],
+   "acceptance": [
+    "Every PTY production-chain spawn carries NOMO_TUI_RS_BIN from the shared resolver instead of silently falling back to target/debug.",
+    "The shell-wrapper spawn path and the ForkTui production-chain path both execute against the propagated binary.",
+    "r43 verifies Shift+Tab normal/accept/plan cycling and Alt+Shift+P accept restoration without editing the pi-owned crate.",
+    "No pi-owned crate file is edited."
+   ],
+   "verifier": [
+    "python3 -m py_compile scripts/rust-tui-pty/*.py",
+    "static audit that every PTY frontend spawn file carries NOMO_TUI_RS_BIN",
+    "python3 scripts/rust-tui-pty/r43_verify.py",
+    "python3 scripts/rust-tui-pty/r22b_verify.py"
+   ],
+   "evidence": [
+    "python3 -m py_compile scripts/rust-tui-pty/*.py observed exit 0 after the propagation edit.",
+    "The static audit observed `PASS every PTY frontend spawn file carries NOMO_TUI_RS_BIN`; narrow_verify.py, r18 through r46 production-chain drivers, r22b_verify.py, base.Tui and the base termination harness now propagate the resolver result.",
+    "python3 scripts/rust-tui-pty/r43_verify.py observed exit 0 with ALL PASS, including Shift+Tab normal -> accept -> plan, Alt+Shift+P restoring the underlying accept mode, and Shift+Tab completing the cycle back to normal.",
+    "python3 scripts/rust-tui-pty/r22b_verify.py observed exit 0 after propagation through the shell-wrapper path: client booted, q exited with status 0 and the alternate screen was restored.",
+    "The full battery remains intentionally unrun in this session because the known pi-owned r42 model-picker defect is already measured and implementation is ownership-blocked; this node verifies harness provenance, not crate correctness."
+   ],
+   "stopCondition": "Stop if a driver intentionally must test implicit target/debug fallback rather than the validated binary; no such driver is part of the production-chain battery contract."
+  },
+  {
+   "id": "provider-reasoning-forwarding-2026-12-07",
+   "title": "forward provider reasoning through Prime and Bedrock Mantle adapters",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "packages/workbench/src/provider-adapters/prime-inference.ts",
+    "packages/workbench/src/provider-adapters/prime-inference.test.ts",
+    "packages/workbench/src/provider-adapters/bedrock-mantle-responses.ts",
+    "packages/workbench/src/provider-adapters/bedrock-mantle-credential-chain.test.ts",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "apps/control-plane/**"
+   ],
+   "acceptance": [
+    "Prime Inference forwards the provider reasoning callback instead of dropping reasoning_content/reasoning deltas.",
+    "Bedrock Mantle forwards reasoning on a channel separate from answer text so one stream redactor cannot interleave the two channels.",
+    "Reasoning remains secret-redacted and ordered before answer text; no server, GUI or wire contract is invented.",
+    "Regression tests cover both forwarding paths and credential redaction split across reasoning chunks."
+   ],
+   "verifier": [
+    "node --test packages/workbench/src/provider-adapters/prime-inference.test.ts packages/workbench/src/provider-adapters/bedrock-mantle-credential-chain.test.ts",
+    "node --test packages/workbench/src/provider-reasoning.test.ts packages/workbench/src/provider-adapters/openai-responses-reasoning.test.ts packages/workbench/src/provider-adapters/anthropic-messages-reasoning.test.ts",
+    "pnpm typecheck"
+   ],
+   "evidence": [
+    "PrimeInferenceProvider.complete now accepts onReasoning and passes it to CompatibleProvider.complete; BedrockMantleResponsesAdapter.complete accepts onReasoning and uses a second streamRedactor for reasoningStream.emit.",
+    "node --test packages/workbench/src/provider-adapters/prime-inference.test.ts packages/workbench/src/provider-adapters/bedrock-mantle-credential-chain.test.ts observed 17 pass and 0 fail, including `Prime forwards provider reasoning to the sixth callback` and `Bedrock Mantle forwards reasoning through its own redacting channel`.",
+    "node --test packages/workbench/src/provider-reasoning.test.ts packages/workbench/src/provider-adapters/openai-responses-reasoning.test.ts packages/workbench/src/provider-adapters/anthropic-messages-reasoning.test.ts observed 14 pass and 0 fail.",
+    "pnpm typecheck observed exit 0 across packages, control-plane, paid and control-plane-ui after the adapter edits.",
+    "The broader thinking-toggle capability remains a server/API contract decision recorded in the GUI audit; this node fixed only the concrete adapter forwarding defect."
+   ],
+   "stopCondition": "Stop if a provider intentionally requires reasoning to be hidden from the client even when the transport emits it; no such contract is present in the audited TypeScript workbench path."
+  },
+  {
+   "id": "residual-hunt-small-defects-2026-12-07",
+   "title": "fix the two small residual hunt defects",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-07",
+   "dependsOn": [],
+   "scope": [
+    "packages/connectors/src/s3/apply.ts",
+    "packages/connectors/src/s3/apply-guard.test.ts",
+    "packages/policy/src/decide.ts",
+    "packages/policy/src/rules.test.ts",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "apps/control-plane/**",
+    "cloud/**"
+   ],
+   "acceptance": [
+    "S3 restore does not treat a matching ETag as proof of content equality; readable current bytes are digest-compared and unreadable bytes fail closed as verification_unavailable.",
+    "Policy deny/hold matching recognizes both canonical unknown spellings: proxy `klass: r3` plus `unclassified` and recovery literal `klass: unknown`.",
+    "Allow behavior remains strict opt-in and arbitrary garbage classes still fall to the catch-all instead of borrowing a measured-class rule.",
+    "Regression tests cover the proxy spelling, recovery spelling, matching-ETag changed bytes, and matching-ETag unreadable bytes."
+   ],
+   "verifier": [
+    "node --test packages/connectors/src/s3/apply.test.ts packages/connectors/src/s3/apply-guard.test.ts packages/connectors/src/s3/s3.test.ts",
+    "node --test packages/policy/src/rules.test.ts packages/policy/src/attribution.test.ts packages/policy/src/packs.test.ts",
+    "pnpm typecheck"
+   ],
+   "evidence": [
+    "packages/connectors/src/s3/apply.ts now treats equal or missing etags as no content-equality evidence and requires the measured byte comparison before overwrite.",
+    "node --test packages/connectors/src/s3/apply.test.ts packages/connectors/src/s3/apply-guard.test.ts packages/connectors/src/s3/s3.test.ts observed 22 pass and 0 fail, including `a matching ETag does not hide changed current bytes` and `a matching ETag without readable current bytes is verification_unavailable`.",
+    "packages/policy/src/decide.ts now normalizes deny/hold class matching only for the canonical proxy flag and recovery literal unknown spellings; the packs test still proves noncanonical `unclassified` falls through to deny.",
+    "node --test packages/policy/src/rules.test.ts packages/policy/src/attribution.test.ts packages/policy/src/packs.test.ts observed 70 pass and 0 fail, including explicit unknown deny/hold for the proxy spelling, recovery literal unknown matching unknown/r3, and garbage classes not borrowing the worst-class rule.",
+    "pnpm typecheck observed exit 0 across the workspace after both fixes.",
+    "Larger residual findings remain deferred by their owning design contracts: cloud artifact lifecycle, taint receipt schema, reverse-capture transactionality, S3 streaming/size ceiling, SDK hold retention, billing grace semantics and DNS-pinned egress."
+   ],
+   "stopCondition": "Stop if the project decides ETag equality is contractual content equality for every supported S3-compatible endpoint, or if unknown-class policy semantics are redesigned; neither decision exists in the audited contracts."
+  },
+  {
+   "id": "omp-project-agent-model-selector-2026-12-08",
+   "title": "pin the project OMP task-agent selector to devin/deepseek-v4-1-flash for six exact names",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-08",
+   "dependsOn": [],
+   "scope": [
+    ".omp/config.yml",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "apps/control-plane/**"
+   ],
+   "acceptance": [
+    "Only `.omp/config.yml` changes: `task.agentModelOverrides` pins scout, security-reviewer, sonic-worker and reviewer to `devin/deepseek-v4-1-flash`, sonic to `:low`, task to `:high`; no wildcard, role, default/smol, advisor, global, plugin or credential change.",
+    "Fresh OMP 19.4.9 project and effective `omp config list` show the six exact-name overrides and leave `task.disabledAgents` as [\"sonic\",\"reviewer\"], so reviewer stays disabled for ordinary dispatch.",
+    "The selector is verified in the local model catalog; session-only agents, future names and higher-priority runtime overrides are explicitly outside this exact-name map."
+   ],
+   "verifier": [
+    "omp config list --scope project --json | jq -c '{overrides:.\"task.agentModelOverrides\".value,roles:.modelRoles.value}'",
+    "omp config list --json | jq -c '{overrides:.\"task.agentModelOverrides\".value,roles:.modelRoles.value,disabled:.\"task.disabledAgents\".value,extensions:.extensions.value}'",
+    "omp models find devin/deepseek-v4-1-flash --no-extensions --json"
+   ],
+   "evidence": [
+    "OMP 19.4.9 resolves `task.agentModelOverrides[agentName]` by exact, case-sensitive name and has no wildcard key; the five bundled names plus the project `sonic-worker` definition were enumerated from discovery docs, `.omp/agents` frontmatter and `/Users/dawe/.omp/agent/agents`.",
+    "Project output observed: overrides scout/security-reviewer/sonic-worker/reviewer `devin/deepseek-v4-1-flash`, sonic `devin/deepseek-v4-1-flash:low`, task `devin/deepseek-v4-1-flash:high`; roles advisor `openai-codex/gpt-5.6-luna:medium`.",
+    "Effective output observed the same overrides with disabled [\"sonic\",\"reviewer\"] and empty extensions; default `devin/gpt-6-2-sol:high`, smol `devin/swe-2-1:max` and advisor remained unchanged.",
+    "`omp models find devin/deepseek-v4-1-flash --no-extensions --json` observed the catalog entry (DeepSeek V4.1 Flash, 1048576 context, thinking low/high/max); no model-provider call was made.",
+    "`omp agents list --json` is unsupported in 19.4.9 (`Expected action to be one of: unpack`), so agent enumeration used the documented discovery paths; parked workers predate the edit and were not revived, restarted or switched."
+   ],
+   "stopCondition": "Stop if the project or effective config rejects a key, or if a role/global/plugin/credential change would be required; neither occurred."
+  },
+  {
+   "id": "yc-wpa-provisional-reuse-map-interview-prep-2026-12-08",
+   "title": "record the provisional WP-A reuse map and interview preparation without release or outreach",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-08",
+   "dependsOn": [],
+   "scope": [
+    "docs/strategy/2026-10-27-nomoyc-nomo-integration-plan.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "docs/strategy/2026-10-27-nomoyc-first-customer-interview.md",
+    "docs/strategy/2026-10-27-nomoyc-demand-validation-sprint.md",
+    "docs/strategy/2026-10-27-nomoyc-expert-workflow-product-spec.md",
+    "docs/CONTEXT.md",
+    "cloud/**",
+    "apps/control-plane/**"
+   ],
+   "acceptance": [
+    "The existing WP-A section becomes a status-keyed provisional reuse map with source evidence and current limits: candidate primitive (canonical digest, metadata-only ledger, independent verifier), pattern only (local exact consent and agent identity; owner-scoped cloud is not customer tenancy), and excluded from pilot (coding-harness learning, cloud store, operator TUI).",
+    "The decision packet uses the existing interview evidence record and permits interview preparation only; it does not claim outreach, a selected workflow, authorized sample, expert rubric, priced next step, release or pilot.",
+    "Both product gates remain unchanged: formal WP-A approval follows documented NOMO first-live release, and the customer evidence packet remains required before implementation."
+   ],
+   "verifier": [
+    "git diff --check -- docs/strategy/2026-10-27-nomoyc-nomo-integration-plan.md",
+    "scoped WP-A local link resolution over docs/strategy/2026-10-27-nomoyc-nomo-integration-plan.md"
+   ],
+   "evidence": [
+    "WP-A now carries the provisional reuse map at lines 81-93 with `Status: provisional`, source links and the explicit statement that no NOMO first-live release evidence is recorded.",
+    "Final source-label corrections: line 87 links `canonicalDigest` to `packages/ledger/src/sign.ts` and canonical encoding/chained entry hash to `packages/ledger/src/canonical.ts`; line 89 links the cloud-store restriction to `cloud/store.mjs`.",
+    "Scoped `git diff --check` observed exit 0; all 13 WP-A local links resolved, including four heading anchors.",
+    "No customers were contacted, no live or customer data was used, no workflow/sample/rubric/priced response was invented, and no release, pilot or implementation claim was made."
+   ],
+   "stopCondition": "Stop at absent external evidence: no documented NOMO first-live release, selected recurring workflow, authorized sample, expert rubric or dated buyer response exists."
+  },
+  {
+   "id": "workbench-approval-mode-evidence-compaction-2026-12-09",
+   "title": "settle Workbench approval, permission mode, evidence and compaction backend",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-09",
+   "dependsOn": [],
+   "scope": [
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/gui.ts",
+    "packages/workbench/src/approval-recheck.test.ts",
+    "packages/workbench/src/compaction-summary.test.ts",
+    "apps/control-plane/api/server.ts",
+    "apps/control-plane/api/local-approvals.ts",
+    "apps/control-plane/api/server.test.ts",
+    "packages/proxy/src/forward/tools.ts",
+    "docs/UPGRADE-VERIFICATION.md",
+    "docs/CODING-TOOLS-MAP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "apps/control-plane/ui/**"
+   ],
+   "acceptance": [
+    "F1 mode guards cover `confirmProjectAccess`, `applyProjectWorkspaceChange` and `deleteProjectWorkspace`; revoke stays unguarded so the operator can always exit a restriction.",
+    "F2/F3 use one post-approval recheck inside `authorizeTool` for `>= expiresAt` expiry equality, stop, args digest, agent-run grant and live file-profile policy re-read; file profiles re-read policy, session-pinned connector policies pass none, and `assertDispatchNotStopped` runs after authorization and inside locked callbacks (plan update, managed-document write/delete, both pre- and post-`subagentResult` read with abort rethrow).",
+    "The five decision strings are truthful: `hold:approved`, `hold:denied`, `hold:expired`, `hold:cancelled`, `hold:refused-after-approval`; denial-then-stop stays `hold:denied`, and `approvedBy` is written only on terminal human approval.",
+    "F4 normalizes loopback identity to `local-operator`; F5 comments state policy is pinned for the proxy process lifetime and live sources recheck fresh.",
+    "H19 decision-10 writes one signed per-root metadata record (`project.workspace.apply`, no content, diff or absolute path) and `ProjectWorkspaceEvidenceError` carries `outcome` and `sourceWritten`; HTTP 500 reports `project_workspace_evidence_failed` with both fields.",
+    "Compaction summary passes session reasoning options; Node 24 strip-only syntax works without parameter properties; `/api/capabilities` adds loopback-scoped `projectWorkspace` and `workbench.permissionModeState()`."
+   ],
+   "verifier": [
+    "pnpm typecheck",
+    "node --test packages/workbench/src/approval-recheck.test.ts",
+    "node --test apps/control-plane/api/server.test.ts",
+    "node --test packages/workbench/src/project-access.test.ts packages/workbench/src/project-workspace.test.ts",
+    "node --test packages/workbench/src/workbench.test.ts packages/workbench/src/permission-authority.test.ts",
+    "node --test packages/workbench/src/safety-boundaries.test.ts packages/workbench/src/harness-refinement-ledger.test.ts",
+    "node --test packages/workbench/src/agent-messages-tool.test.ts packages/workbench/src/delegate-tool.test.ts packages/workbench/src/agent-runners/agent-runner-workbench.test.ts",
+    "node --test packages/cli/src/tui/workspace-approval.test.ts",
+    "node --test scripts/src/doc-truth.test.mjs"
+   ],
+   "evidence": [
+    "FinalGate, post-last-edit, default Node 24 with `nice -n 19`: `pnpm typecheck` exit 0; `approval-recheck.test.ts` 8/8; `server.test.ts` 62/62; `project-access.test.ts` plus `project-workspace.test.ts` 22 pass, 0 fail, 1 env-conditional skip (no sandbox); `workbench.test.ts` plus `permission-authority.test.ts` 47/47; `safety-boundaries.test.ts` plus `harness-refinement-ledger.test.ts` 39/39; `agent-messages-tool` plus `delegate-tool` plus `agent-runner-workbench` 16/16; `workspace-approval.test.ts` 1/1; `doc-truth.test.mjs` 9/9.",
+    "Independent read-only re-reviews `HarnessCompleteness` t4->t5->t6 closed all four initial findings, two residual items and the subagent-read-window item.",
+    "Limits: no fault-injected real-store failure (the boundary fake was used); no live-provider, production, cloud-tenancy or release claim; the `approvalReason` field-name legacy limit and the simultaneous expired-plus-aborted tie remain noted.",
+    "Local fixture and unit evidence only; NOMO first-live release remains a separate human gate."
+   ],
+   "stopCondition": "Stop if a mode guard blocks revoke, if a post-approval refusal is recorded as approval, or if a real-store fault path is claimed without fault injection; none occurred."
+  },
+  {
+   "id": "control-plane-project-consent-inbox-hooks-ui-2026-12-09",
+   "title": "settle Control Plane project workspace, consent, inbox and hooks UI",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-09",
+   "dependsOn": [
+    "workbench-approval-mode-evidence-compaction-2026-12-09"
+   ],
+   "scope": [
+    "apps/control-plane/ui/src/project-workspace-state.ts",
+    "apps/control-plane/ui/src/project-workspace.tsx",
+    "apps/control-plane/ui/src/project-workspace.test.ts",
+    "apps/control-plane/ui/src/main.tsx",
+    "apps/control-plane/ui/src/api.ts",
+    "apps/control-plane/ui/src/agent-runner-consent-state.ts",
+    "apps/control-plane/ui/src/agent-runner-consent-state.test.ts",
+    "packages/workbench/README.md",
+    "docs/UPGRADE-VERIFICATION.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "cloud/**"
+   ],
+   "acceptance": [
+    "`projectWorkspaceSurface()` is fail-closed through `unknown`, `unsupported`, `restricted` and `supported`; `projects` alone never enables the surface and `permissionModeAuthority === \"server\"`, `permissionMode === \"normal\"` plus `documentEditing === true` are required for support.",
+    "Navigation, mobile drawer and command palette hide the project workspace until `projectWorkspace === true`; a direct URL still renders the honest unavailable state without workspace, agent-runner or agents requests.",
+    "Restricted modes show the restricted notice, disable prepare, apply and delete, and keep revoke enabled; a 403 re-reads capabilities and shows the mode-changed notice.",
+    "`alreadyApplied` renders distinct copy; a 500 evidence failure parses `applied`, `already-applied`, `conflict` or unknown fallback, offers refresh only and never blind-retries.",
+    "Mediated AgentRunner consent stays available in plan/read-only; approvals inbox and hooks remain truthful local surfaces.",
+    "Evidence is local fixture only; no production, cloud-tenancy, customer or release claim."
+   ],
+   "verifier": [
+    "node --test apps/control-plane/ui/src/project-workspace.test.ts apps/control-plane/ui/src/agent-runner-consent-state.test.ts",
+    "pnpm typecheck"
+   ],
+   "evidence": [
+    "FinalGate, post-last-edit: `project-workspace.test.ts` plus `agent-runner-consent-state.test.ts` 10/10; `pnpm typecheck` exit 0.",
+    "Prior `ProjectWorkspacePort` t4 real loopback browser sweep: unavailable host, normal apply plus `alreadyApplied`, restricted saved-only, restricted active copy with 403 then revoke, and synthetic 500 evidence failure with refresh-only recovery.",
+    "Approvals inbox and hooks were verified as existing local surfaces; no new inbox or hooks mutation was added.",
+    "Limits: local fixture services and loopback browser only; no remote-token verified identity, production, cloud tenancy, customer data or release claim."
+   ],
+   "stopCondition": "Stop if the UI enables project workspace before a loopback `projectWorkspace:true` answer or if restricted mode permits a mutation other than revoke; neither occurred."
+  },
+  {
+   "id": "rust-visual-menu-transcript-minimap-pty-2026-12-09",
+   "title": "settle Rust visual, menu, transcript, minimap and default-Node PTY evidence",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-09",
+   "dependsOn": [
+    "workbench-approval-mode-evidence-compaction-2026-12-09"
+   ],
+   "scope": [
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r41_verify.py",
+    "scripts/rust-tui-pty/r47_verify.py",
+    "scripts/rust-tui-pty/r48_visual_verify.py",
+    "docs/TUI-WORKSPACE.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-web/**",
+    "apps/control-plane/**",
+    "cloud/**"
+   ],
+   "acceptance": [
+    "The slash menu uses one shared paint and input gate, preserves at least one body row, excludes editing and search, and resets selection only on real draft edits.",
+    "The transient stream tail carries `source: None` and `viewport_seq_range` ignores source-less rows, so settled search and anchor targets stay honest.",
+    "Minimap paint and hit testing share `BODY_TOP` and the same painted band, with top, bottom, separator, activity-strip, width and empty-transcript behavior pinned.",
+    "`/compact` anchors on `latest_wire_seq`, advanced only by real wire events and the selected session page or snapshot.",
+    "Default Node 24 runs the PTY checks without a transform shim after the strip-only syntax fix.",
+    "Evidence is local binary and local fixture only; no release, battery or live-provider claim beyond the recorded runs."
+   ],
+   "verifier": [
+    "cd packages/tui-rs && cargo test --offline",
+    "python3 scripts/rust-tui-pty/r41_verify.py",
+    "python3 scripts/rust-tui-pty/r48_visual_verify.py",
+    "python3 scripts/rust-tui-pty/r47_verify.py",
+    "python3 scripts/rust-tui-pty/narrow_verify.py",
+    "node --test packages/workbench/src/tui-transport-server.test.ts",
+    "git diff --check"
+   ],
+   "evidence": [
+    "FinalGate serial battery: `cargo test --offline` 395/395, transport 105/105, `git diff --check` clean, 30 of 31 PTY drivers plus narrow passed; the sole `r41_verify` failure was triaged to a partial-first-frame boot race (not a rendering regression).",
+    "The `r41_verify.py` wait predicate was fixed, then standalone `r41_verify` observed 2/2 PASS plus 5/5 probe, `r48_visual_verify` observed ALL PASS, `r47_verify` observed ALL PASS and `narrow_verify` observed PASS under default Node 24.",
+    "Independent review `TUICompleteness` t4 found no actionable regressions.",
+    "Limits: `r47_verify.py`, `r48_visual_verify.py` and `rust_binary.py` remain untracked; the full battery was not re-run end-to-end after the `r41` wait fix, only targeted reruns; local binary only; out-of-band drag clamp and `/edit` PTY fixture gaps remain; the human real-terminal smoke (`boot -> send -> approve -> quit`) remains an open release gate."
+   ],
+   "stopCondition": "Stop if a PTY rerun fails for a rendering reason or if release or battery evidence is claimed from targeted reruns; neither occurred."
+  },
+  {
+   "id": "rust-approval-pty-local-2026-12-09",
+   "title": "settle isolated local Rust approval PTY evidence",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-09",
+   "dependsOn": [
+    "rust-visual-menu-transcript-minimap-pty-2026-12-09",
+    "workbench-approval-mode-evidence-compaction-2026-12-09"
+   ],
+   "scope": [
+    "docs/TUI-WORKSPACE.md",
+    "docs/UPGRADE-VERIFICATION.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "apps/control-plane/**"
+   ],
+   "acceptance": [
+    "One isolated real-terminal run exercises boot, consent, hold pending with zero dispatch, deny with zero dispatch, a second hold, approve with exactly one dispatch, no second dispatch, clean `q` exit and alternate-screen restoration.",
+    "The run uses default `nomo.mjs tui` with no `--frontend`, default Node 24 without a shim and the pinned local debug binary.",
+    "The evidence remains throwaway and local; no tracked driver, battery, release, live-provider or production claim is made."
+   ],
+   "verifier": [
+    "python3 /tmp/approval_smoke.py"
+   ],
+   "evidence": [
+    "Isolated throwaway `/tmp/approval_smoke.py` (deleted after the run), real controlling terminal via `pty.fork`, default `nomo.mjs tui` with no `--frontend`, default Node 24 without a shim, pinned local debug binary, inert local `TOOLCALL` fixture plus loopback MCP server: 12/12 PASS in 13.23 s.",
+    "The 12 checks covered boot, consent path, hold pending with 0 dispatch, deny with 0 dispatch, second hold, approve with exactly 1 dispatch, no second dispatch, `q` exit 0 and alternate screen restored.",
+    "Limits: throwaway only, no tracked `r*` driver; `base.py` `scenario_approval` remains broken by documented fixture gaps; no tracked-battery, release or live-provider claim; the human release gate remains open.",
+    "Local fixture and local binary evidence only; not a first-live or production approval claim."
+   ],
+   "stopCondition": "Stop if approval PTY evidence is claimed from an untracked throwaway or if dispatch occurs before approval; neither occurred."
   }
  ]
 }

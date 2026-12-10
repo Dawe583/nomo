@@ -30,20 +30,26 @@ FAIL=0
 PIDS=""
 CONCURRENCY=4
 
-# Serial prologue: every driver execs packages/tui-rs/target/debug/nomo-tui,
-# and `cargo test` does not produce that binary (measured 2026-12-04: the
-# test harness builds land in target/debug/deps, the bin target never links
-# there). Without this build the battery only ever passed because a stale
-# binary happened to sit in target/ from earlier development. On a clean
-# checkout every driver would have raced a build that never ran.
+# The drivers must exec the binary built from this checkout, never a stale
+# artifact in the repository target directory. Cargo therefore uses an
+# external shared target cache and the drivers receive the exact binary path
+# through NOMO_TUI_RS_BIN. --locked keeps dependency resolution immutable.
 if ! command -v cargo >/dev/null 2>&1; then
   echo "UNRUN: no cargo toolchain on this runner" >&2
   exit 2
 fi
-if ! (cd packages/tui-rs && cargo build --offline > "$STATE_DIR"/build.log 2>&1); then
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/nomo-tui-cargo-target}"
+case "$CARGO_TARGET_DIR" in
+  /*) ;;
+  *) CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR" ;;
+esac
+export CARGO_TARGET_DIR
+mkdir -p "$CARGO_TARGET_DIR" || exit 2
+if ! (cd packages/tui-rs && cargo build --offline --locked > "$STATE_DIR"/build.log 2>&1); then
   echo "FAIL cargo build (see $STATE_DIR/build.log)"
   exit 1
 fi
+export NOMO_TUI_RS_BIN="$CARGO_TARGET_DIR/debug/nomo-tui"
 
 spawn_driver() {
   driver="$1"
@@ -84,7 +90,7 @@ done
 # Gates run concurrently with the drivers: cargo test and the transport
 # test are independent of the PTY chains.
 (
-  if (cd packages/tui-rs && cargo test --offline > "$STATE_DIR"/cargo.log 2>&1); then
+  if (cd packages/tui-rs && cargo test --offline --locked > "$STATE_DIR"/cargo.log 2>&1); then
     echo "PASS cargo" > "$STATE_DIR"/gate-cargo.verdict
   else
     echo "FAIL cargo test (see "$STATE_DIR"/cargo.log)" > "$STATE_DIR"/gate-cargo.verdict

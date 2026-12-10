@@ -62,8 +62,16 @@ or proof of customer demand.
   identity, scope, policy, broker, revocation or ledger state fails closed.
   `observe-only` is opt-in and never an error fallback.
 - For a held operation, approval binds the exact canonical operation digest,
-  policy version and verified operator. Scope, expiry and revocation are checked
-  again before dispatch.
+  the policy digest (which covers the policy's declared version) and the
+  operator identity the deployment can actually verify. Scope, expiry,
+  revocation, the policy digest and the current policy decision are checked
+  again before dispatch; a changed decision, a changed policy digest, an
+  aborted signal or an expired hold refuses the call. The cloud deployment
+  verifies the operator as the owning account presenting the hold's
+  unguessable token. The local deployment has no user-to-user authentication,
+  so it records the server-derived `local-operator` label from its loopback
+  control plane and never treats a caller-supplied name as a verified
+  principal.
 - Append write-decision evidence before forwarding a high-risk write. If the
   append fails, do not dispatch. Append a result or explicit unknown outcome
   after the upstream response.

@@ -3,14 +3,15 @@
 under a PTY with stdin at EOF (exactly what a dead server's closed pipe
 delivers); assert restore precedes the stderr message, exit code 0."""
 import fcntl
-from pathlib import Path
 import os
 import pty
 import signal
 import sys
 import time
 
-binary = str(Path(__file__).resolve().parents[2] / "packages/tui-rs/target/debug/nomo-tui")
+from rust_binary import require_rust_binary
+
+binary = require_rust_binary()
 failures = []
 
 def check(label, condition, detail=""):

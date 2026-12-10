@@ -12,6 +12,8 @@ Current contract (2026-12-06): NOMO sends no default provider or model (`provide
 
 The old API proposal is partially delivered: local `/projects`, `/agents`, session `/compact`, `/runs/:id/stop`, and session `/recovery-jobs/plan`, `/recovery-jobs/apply`, `/recovery-jobs/:job` exist. Cloud does not advertise local projects, custom profiles, hooks or background queue support. E8/E9 and whole-upgrade DoD retain external, mobile hardware, production and rollback execution gates.
 
+Current inventory addendum (2026-12-08): the “proposed extensions” table in section 11 is the original proposal, not the current inventory. These local endpoints now exist: `GET/PATCH /api/preferences`, `GET /api/capabilities`, filtered session listing plus `PATCH /api/sessions/:id`, session branches/events/stream/compact, `/api/runs`, `/api/usage`, `/api/overview`, `/api/documents`, extended `/api/feed`, `GET /api/approvals?history=true` (workbench record plus pending proxy holds), `/api/project-workspace` (access/diff/apply/revoke/delete), `/api/agent-runners`, `/api/agent-runs/preview` and exact-consent `/api/agent-runs`. Packaged desktop references in this plan are historical: `apps/desktop` was removed in December 2026, so no packaged desktop or `pnpm desktop:test` target exists today (see `docs/HANDBOOK.md` §15).
+
 
 Datum: 2026-09-11. Stav: **implementace nasazena; výsledky a otevřené ověření viz [předání](GUI-UPGRADE-DELIVERY.md)**. Výchozí audit: [GUI-UPGRADE-AUDIT.md](GUI-UPGRADE-AUDIT.md). Tento dokument zachovává původní zadání a akceptační cíle. Skutečně dodaný rozsah a dosud neprovedené kontroly rozlišuje předávací dokument.
 
@@ -265,7 +267,7 @@ Strom udává odpovědnosti, nikoli příkaz vytvořit prázdné soubory. Soubor
 | `cloud/steps.mjs`, `cloud/workflow.mjs` | Emise průběhu, usage a konečného výsledku při zachování durable orchestrace |
 | `apps/control-plane/api/server.ts` | Parita lokálního API; bezpečné servírování build assets a SPA fallback |
 | `scripts/src/build-web.mjs`, `nitro.config.ts` | Vite build do `dist/web`, asset hashing, route fallback mimo `/api` |
-| `apps/desktop/scripts/prepare.mjs` | Balení stejného sestaveného webu včetně vnořených assets |
+| `apps/desktop/scripts/prepare.mjs` | **Historická položka.** `apps/desktop` byl v prosinci 2026 odstraněn, takže dnes neexistuje cíl balení desktopu ani tento skript; viz `docs/HANDBOOK.md` §15. |
 | `docs/GUI-RULES.md` | Nové závazné komponentové a responzivní zásady po implementaci |
 
 Zastaralý web odstranit až po funkční paritě. CSS testy a testy pevné sady souborů upravit podle nového kontraktu, ne je prostě smazat.
@@ -366,11 +368,11 @@ Každý checkpoint obsahuje demo URL nebo lokální příkaz, reálný dataset, 
 | Dlouhý název, JSON, kód a Markdown tabulka | Žádný overflow shellu; detail zůstává ovladatelný |
 | Klávesnice a screen reader | Žádná focus past, správné labely a krátká live oznámení |
 | Vercel cold start / reload deep linku | API i app route fungují; žádné 404 statických assetů |
-| Lokální a zabalený desktop | Stejné GUI, správné lokální capabilities a download |
+| Lokální a zabalený desktop | **Historické.** `apps/desktop` byl v prosinci 2026 odstraněn; dnes existuje jen lokální webový server, žádný zabalený desktop ani download (viz `docs/HANDBOOK.md` §15). |
 
 Viewporty: 320×568, 390×844, 430×932, 768×1024, 1024×768, 1280×720, 1440×900, 1920×1080. Chrome/Safari/Firefox/Edge podle podporované platformy; alespoň fyzický Android Chrome pro klávesnici, safe area a návrat z backgroundu. Light/dark, 200% zoom, reduced motion. Nejde o nutnost všech kombinací v kartézském součinu; každá kritická vlastnost má zvolený reprezentativní test.
 
-Základní příkazy zachovat: `pnpm run typecheck`, `pnpm test`, relevantní `pnpm desktop:test`. Přidat frontend build a browser E2E script teprve s konkrétní testovací sadou. Preview musí ověřit skutečný cloudový provider a storage; QA fixture ověřuje UI a nástrojový tok, nikoli dostupnost TokenRouteru.
+Základní příkazy zachovat: `pnpm run typecheck`, `pnpm test`. Historické: `pnpm desktop:test` (desktop byl odstraněn, viz `docs/HANDBOOK.md` §15). Přidat frontend build a browser E2E script teprve s konkrétní testovací sadou. Preview musí ověřit skutečný cloudový provider a storage; QA fixture ověřuje UI a nástrojový tok, nikoli dostupnost TokenRouteru.
 
 ## 16. Nasazení a návrat
 

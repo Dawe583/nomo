@@ -284,10 +284,6 @@ const INVENTORY = {
     "planned provider credential lifecycle; individual auth contracts remain blocked by the approved spec",
   "scripts/verify-nomoyc-api.mjs":
     "private nomoyc API verification script cited by archived strategy records; not present in this checkout",
-  "apps/control-plane/ui/src/project-workspace.tsx":
-    "planned UI implementation from the historical Project Workspace spec; web UI was excluded from current Harness scope",
-  "apps/control-plane/ui/src/project-workspace.test.ts":
-    "planned UI test from the historical Project Workspace spec; web UI was excluded from current Harness scope",
 
 
   // Historical harness proposals and pre-split operational files. The work log

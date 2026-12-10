@@ -9,17 +9,26 @@
 # logs land in /tmp/battery-<name>.log for failure diagnosis.
 cd "$(dirname "$0")/../.." || exit 2
 FAIL=0
-# Same build prologue as the parallel runner: the drivers exec the debug
-# binary, and `cargo test` below does not link it. Serial stays the
-# authority on real defects, so it must not depend on a stale target/.
+# The drivers must exec the binary built from this checkout, never a stale
+# artifact in the repository target directory. Cargo therefore uses an
+# external shared target cache and the drivers receive the exact binary path
+# through NOMO_TUI_RS_BIN. --locked keeps dependency resolution immutable.
 if ! command -v cargo >/dev/null 2>&1; then
   echo "UNRUN: no cargo toolchain on this runner" >&2
   exit 2
 fi
-if ! (cd packages/tui-rs && cargo build --offline > /tmp/battery-build.log 2>&1); then
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/nomo-tui-cargo-target}"
+case "$CARGO_TARGET_DIR" in
+  /*) ;;
+  *) CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR" ;;
+esac
+export CARGO_TARGET_DIR
+mkdir -p "$CARGO_TARGET_DIR" || exit 2
+if ! (cd packages/tui-rs && cargo build --offline --locked > /tmp/battery-build.log 2>&1); then
   echo "FAIL cargo build (see /tmp/battery-build.log)"
   exit 1
 fi
+export NOMO_TUI_RS_BIN="$CARGO_TARGET_DIR/debug/nomo-tui"
 
 
 for driver in scripts/rust-tui-pty/r*_verify.py scripts/rust-tui-pty/narrow_verify.py; do
@@ -35,7 +44,7 @@ done
 # Gate semantics: every gate must flip FAIL on failure. cargo test itself
 # exits nonzero on failure, so the exit code is the truth; grep display is
 # cosmetic only. Piped display output never decides the verdict.
-if (cd packages/tui-rs && cargo test --offline > /tmp/battery-cargo.log 2>&1); then
+if (cd packages/tui-rs && cargo test --offline --locked > /tmp/battery-cargo.log 2>&1); then
   grep "test result" /tmp/battery-cargo.log | tail -1
 else
   echo "FAIL cargo test (see /tmp/battery-cargo.log)"

@@ -54,6 +54,7 @@ def boot(directory):
     # wrapper the forked node IS the session leader and its death delivers
     # SIGHUP to the client before stdin EOF, a harness artifact, not the
     # production death mode. No `exec`: the shell must stay alive as leader.
+    env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
     argv = ["sh", "-c",
             "node --import '%s' packages/cli/bin/nomo.mjs tui --frontend rust" % module.FIXTURE_PATH]
     pid, master = pty.fork()

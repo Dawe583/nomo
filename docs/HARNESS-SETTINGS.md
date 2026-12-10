@@ -55,7 +55,7 @@ operator as applied while changing nothing.
 | `hookTimeoutMs`       | 5000    | 100 to 60000     | how long one hook process may run before it is killed        |
 | `retryAttempts`       | 3       | 1 to 10          | attempts for a transient provider rejection                  |
 | `retryBaseDelayMs`    | 1000    | 100 to 60000     | base wait between those attempts                             |
-| `maxConcurrentRuns`   | 1       | 1 to 10          | how many background runs may execute in parallel             |
+| `maxConcurrentRuns`   | 1       | 1 to 10          | how many runs may execute in parallel; the rest wait         |
 | `maxContinuations`    | 3       | 0 to 20          | how many times a run may continue after a hold approval      |
 | `maxRunTokens`        | 0       | 0 to 1000000     | total token budget for one run (0 = unlimited)               |
 | `retryMaxDelayMs`     | 60000   | 1000 to 600000   | ceiling on the exponential backoff between provider retries  |

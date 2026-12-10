@@ -4,9 +4,11 @@
 
 See [current verification scope](UPGRADE-VERIFICATION.md). Earlier browser measurements below remain historical.
 
-A07: capabilities now expose `maxActiveRuns:1`. Local background queue capacity is twenty; cloud advertises `backgroundQueue:false`.
+A07: capabilities expose the configured `maxActiveRuns` (default `1`). Local background queue capacity is the configured `maxQueuedRuns` (default twenty); cloud advertises `backgroundQueue:false`.
 
 A05/A06/A09: server-page UI is implemented, but pagination does not prove bounded server verification. Cloud ledger verification still reads and verifies the complete ledger. No verification cache/job or measured server performance claim is made. Physical devices, screen readers, live provider generation and production authentication remain separate gates.
+
+Approvals: `history=true` merges the workbench approval record with pending proxy holds only; resolved and expired proxy holds are not reconstructed. Approval detail shows class, workspace and blast radius only when real values are present, and a policy rationale only when the record carries one; missing values stay explicitly unknown, and no separate precision measure is claimed.
 
 
 Datum: 2026-09-11. Lokální commit: `e301162`. Rozsah: všechny čtyři webové stránky, jejich společné CSS a klientské moduly, napojení lokálního i cloudového API, provider, session storage, dokumenty, schvalování, ledger a balení stejného webu do desktopové aplikace.
@@ -15,7 +17,7 @@ Datum: 2026-09-11. Lokální commit: `e301162`. Rozsah: všechny čtyři webové
 
 - Pročteny `apps/control-plane/web/index.html`, `feed.html`, `approvals.html`, `ledger.html`, `workbench.css`, `app.js`, `sessions.js`, `workspace-ui.js`, `cloud-settings.js`, `theme.js` a relevantní testy.
 - Projit tok přes `apps/control-plane/api/server.ts`, `packages/workbench/src/{index,provider,workspace,storage}.ts` a `cloud/{server,provider,store,steps,workflow}.mjs`; inventarizovány endpointy a storage limity.
-- Prohlédnuty `vercel.json`, `nitro.config.ts`, `scripts/src/build-web.mjs`, `apps/desktop/runtime.mjs`, `apps/desktop/scripts/prepare.mjs` a desktopová vstupní stránka.
+- Prohlédnuty `vercel.json`, `nitro.config.ts`, `scripts/src/build-web.mjs`, `apps/desktop/runtime.mjs`, `apps/desktop/scripts/prepare.mjs` a desktopová vstupní stránka. Historický záznam: `apps/desktop` byl v prosinci 2026 odstraněn, tyto soubory už v stromu nejsou (viz `docs/HANDBOOK.md` §15).
 - Použit existující graphify graf. Je z 6. září a nepopisuje spolehlivě nejnovější webový workbench. Sloužil k orientaci; níže uvedené nálezy vycházejí z aktuálního kódu a prohlížeče.
 - V prohlížeči spuštěn izolovaný `scripts/src/preview-workspace.mjs`. QA model byl výslovně označený fixture, nikoli TokenRouter.
 - Na desktopu 1440 × 900 ověřeno odeslání zprávy, dokončená odpověď a reálné vytvoření `plan.md` přes NOMO document tool.
@@ -45,7 +47,7 @@ Datum: 2026-09-11. Lokální commit: `e301162`. Rozsah: všechny čtyři webové
 | A14 | P2 | `workbench.css:30` | Vlastní focus pravidlo neobsahuje `textarea`. Ověřit browser fallback a zavést konzistentní focus pro všechny ovladače. |
 | A15 | P1 | `sessions.js:13-16,74-80,124-132` | Aktivní session není stabilně adresovaná URL; nové konverzace nemají zachovaný draft a nový výběr nevykreslí původní welcome. Doplnit router, draft a explicitní stavy. |
 | A16 | P1 | `cloud/store.mjs:153-163`; `cloud/steps.mjs:184-188` | Spotřeba je textový event, ne strukturovaná metrika. Ceny, latence, context usage a historie modelů potřebují sběr dat. |
-| A17 | P1 | `apps/desktop/scripts/prepare.mjs`; `server.ts:71,490` | Desktop kopíruje současné webové soubory; lokální server má omezené public asset cesty. Nový bundler musí řešit oba distribuční kanály. |
+| A17 | P1 | `apps/desktop/scripts/prepare.mjs`; `server.ts:71,490` | Historický nález z doby, kdy existoval `apps/desktop`. Desktop kopíroval současné webové soubory; lokální server má omezené public asset cesty. Nový bundler musí řešit oba distribuční kanály. Desktop byl v prosinci 2026 odstraněn, takže zůstává jen lokální/cloudový kanál (viz `docs/HANDBOOK.md` §15). |
 | A18 | P1 | Produkční screenshot před přihlášením | Connect panel se přidává nad celý workbench a ubírá výšku. Vyhradit samostatnou přihlašovací plochu a nespouštět chráněná načítání před připojením. |
 
 ## Přesné mobilní měření
@@ -105,8 +107,8 @@ zadne chyby v konzoli.
 | A18 | uzavreno | Samostatna prihlasovaci plocha existovala; nove se pred uspesnym probe na `/api/provider` nevysilaji zadne chranene dotazy (sessions, approvals, hledani, preferences, detail konverzace). |
 | A07 | uzavreno viditelne | Stranka Behy ukazuje zivou kapacitu z `/api/overview` a pravidlo cekani, ktere composer uz vymaha. Limit jedineho behu v cloudu se netvrdi, protoze lokalni kontrakt ho neposkytuje. |
 | A15 | overeno, zustava uzavreno | Stabilni `/chat/:id`, drafty na konverzaci, explicitni welcome stav. Nove paleta prikazu nad akci i historii. |
-| A11 | overeno, zustava uzavreno | ApprovalReview ukazuje tridu, workspace, blast radius i presnost a duvod politiky; chybejici udaje zustavaji explicitne nezname. |
+| A11 | overeno, zustava uzavreno | ApprovalReview ukazuje tridu, workspace a blast radius, kdyz je server dodá, a policy rationale jen kdyz ho záznam nese; chybejici udaje zustavaji explicitne nezname. Presnost se jako samostatna mira nezobrazuje ani netvrdi. |
 | A16 | overeno, zustava uzavreno | Spotreba cte strukturovane provider reporty; cena zustava unknown, nic se nevymysli. |
 | A05, A06, A09 | overeno, zustava uzavreno | Vsechny tabulky pouzivaji serverove hledani a cursor strankovani pres `DataTable`; zadny linearni prepad v prohlizeci. |
 | mazani konverzace | otevreno | Server nema endpoint pro smazani session; DELETE rusi beh. Cesta je archivace s potvrzenim. Vyzaduje novy kontrakt; do spolecneho kontraktu patri jen po dohode s TUI drahou. Soucasne chovani (2026-12-06): pouze archivace, zadny hard delete. |
-| thinking toggle | otevreno | Zadny serverovy kontrakt pro extended thinking; do GUI se nepridalo nic vymysleneho. |
+| thinking toggle | lokalne implementovano, cloud explicitne odmita | Od 2026-12-08 existuje jen presny provider-native kontrakt `provider-default`/`enabled`/`disabled`; lokalni server validuje model, zamitne neznamou nebo nedokumentovanou podporu a nemeni rezim behem aktivniho behu. Cloud capability hlasi `api:false` a pozadavek s reasoning odmita. Anthropic adaptive/disabled mapovani je staticke podle oficialni dokumentace; zadne effort ani budgetTokens se nevymysli. Zive provider generovani a browser evidence zustavaji samostatne brany. |

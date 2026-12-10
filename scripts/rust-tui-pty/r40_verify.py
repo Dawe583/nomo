@@ -74,6 +74,7 @@ class ForkTui:
             # least two 500-row transcript.page responses before building.
             "NOMO_FIXTURE_TRANSCRIPT_SEED": "95",
         }
+        env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()

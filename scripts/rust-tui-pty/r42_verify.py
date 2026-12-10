@@ -48,6 +48,7 @@ class ForkTui:
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
+        env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()
@@ -152,17 +153,25 @@ try:
     check("the acceptance notice names the session model",
           "this conversation now uses model" in tui.text(),
           tui.text()[-500:])
-    # 4b. filter honesty: a needle matching nothing shows the honest empty
-    # state, never fabricated rows.
+    # 4b. filter honesty: a needle matching nothing shows the TS empty state,
+    # never fabricated rows or a provider blame row.
     tui.send("\x1bp")
     tui.pump(0.5)
     tui.type("zzzz-no-such-model")
     tui.pump(0.5)
     check("the filtered picker reports honest emptiness",
-          "no models match the filter" in tui.text(),
+          "No models match the current filter." in tui.text(),
           tui.text()[-400:])
     tui.send("\x1b")
     tui.pump(0.4)
+    check("Esc clears the picker filter before closing",
+          "model (this conversation)" in tui.text() and "zzzz-no-such-model" not in tui.text(),
+          tui.text()[-400:])
+    tui.send("\x1b")
+    tui.pump(0.4)
+    check("the second Esc closes the filtered picker",
+          "model (this conversation)" not in tui.text(),
+          tui.text()[-300:])
     # 5. /models is TS-exact: it opens the picker in DEFAULT scope even
     # inside an active session - session scope is Alt+P only, no slash
     # inference exists anywhere in the TypeScript surface.

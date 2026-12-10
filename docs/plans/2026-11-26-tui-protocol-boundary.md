@@ -639,6 +639,12 @@ snapshot. No TS TUI keybinding or slash command pauses, retires, or
 reconfigures a provider, grep across `packages/cli/src/tui/` finds no
 such mutation path.
 
+Correction (2026-12-07): `nomo provider add|list|remove` never existed in
+`packages/cli/src/argv.ts`; current provider administration is
+`nomo tui --import-provider SOURCE-ID` plus environment credentials. This
+corrects the evidence wording only; the decision that the TS TUI has no
+provider-mutation surface remains verified.
+
 Decision: provider administration stays CLI-only permanently; it is
 TS-only-by-design in the exact sense the plan already applied to
 `--import-provider` and `--once`. The rust TUI is feature-complete for
@@ -1305,3 +1311,19 @@ session resumes from persisted state.
 
 What remains true: the client exits when the pipes close, and that is correct.
 No further work is queued under r22.
+
+
+## r47 stream-render pinning (measured 2026-12-08)
+
+The wire contract itself is not in question here: `message.delta`,
+`reasoning.delta` and `message.completed` transcript events are exactly the
+stream model the TypeScript reference renders from, and the fixture proves
+all three cross provider, workbench and wire intact. What the omp pinning
+driver `scripts/rust-tui-pty/r47_verify.py` measured is purely a
+client-side render defect in the pi-owned crate, recorded as CR-7 in
+`.nomo/TUI-OWNERSHIP.md`: delta fragments persist as transcript rows next
+to the completion (one answer renders twice, counts 2/2 against the
+TS-correct 1/1), and reasoning rows render as ordinary answer text with no
+`~ thinking` block. No wire change is queued or needed; the fix is
+crate-internal (drop or collapse delta rows into a transient partial,
+label the reasoning block) and the driver is the green-pin for it.
