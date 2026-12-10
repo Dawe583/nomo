@@ -1344,6 +1344,15 @@ pub fn status_strip(
     if state.mode != crate::state::Mode::Normal {
         parts.push(state.mode.word().to_string());
     }
+    if state.queued_prompt_waiting {
+        // The `⚑ 1 queued` chip exactly the TypeScript composer rail affordance:
+        // one queued prompt maximum, so the count word is honest by construction.
+        parts.push(if symbols.ascii {
+            "! 1 queued".to_string()
+        } else {
+            "\u{2691} 1 queued".to_string()
+        });
+    }
     let pending = state.pending_approvals().len();
     if pending > 0 {
         parts.push(format!(
@@ -1373,7 +1382,7 @@ pub fn status_strip(
                     .map(|cell| if cell < filled { '\u{25b0}' } else { '\u{25b1}' })
                     .collect();
                 parts.push(format!(
-                    "{meter} {}% of {}",
+                    "ctx {meter} {}% of {}",
                     pct.min(100),
                     humanize_context(window)
                 ));

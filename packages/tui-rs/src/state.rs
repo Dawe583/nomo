@@ -370,6 +370,10 @@ pub struct ClientState {
     /// startup by the client, exactly the TypeScript footer location. Never
     /// on the wire: it names the machine the TUI runs on, not the session.
     pub location: Option<String>,
+    /// One client-side queued prompt is waiting for the run to settle, the
+    /// TypeScript queuedPrompt mirror exactly. Written by the event loop at
+    /// the queue mutation sites, read only for the strip chip.
+    pub queued_prompt_waiting: bool,
     /// Client-local TUI mode (r43): plan mode prefixes prompts at send time,
     /// accept mode is presentation only. The wire never sees an unprefixed
     /// plan prompt, and the prefix never becomes part of the composer draft.

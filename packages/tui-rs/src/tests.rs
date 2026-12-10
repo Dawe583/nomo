@@ -1329,6 +1329,20 @@ fn tool_card_fence_bounds_long_output_honestly() {
 }
 
 #[test]
+fn status_strip_shows_the_queue_chip_only_while_a_prompt_waits() {
+    // The `⚑ 1 queued` chip mirrors the client-side queue exactly: present
+    // while a prompt waits for the run to settle, absent otherwise.
+    let mut state = fixture_state();
+    assert!(
+        !status_strip(&state, &UNICODE_SYMBOLS, 0, None).contains("queued"),
+        "no chip without a queued prompt"
+    );
+    state.queued_prompt_waiting = true;
+    let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
+    assert!(strip.contains("1 queued"), "chip visible while waiting: {strip}");
+}
+
+#[test]
 fn status_strip_context_percentage_is_honest_about_absence() {
     // The percentage appears only when the wire reports BOTH the last prompt
     // size and the model catalog carries a context window - never fabricated.

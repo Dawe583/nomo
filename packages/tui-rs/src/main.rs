@@ -1023,6 +1023,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 redraw = true;
             }
         }
+        // The strip chip mirrors the queue uniformly instead of editing
+        // every mutation site: the loop head is the one place the mirror
+        // cannot drift.
+        app.queued_prompt_waiting = queued_prompt.is_some();
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
         let budget = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
