@@ -1,9 +1,9 @@
 # nomo-tui visual capture - before-prompted-transcript-40x40
 # scenario: prompted-transcript   size: 40x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T22:12:29.051158+00:00
-# git HEAD: a37a1518456589242a3bae60dca8df678c95d36a
-# captured: 2026-12-10T22:28:26.207611+00:00   status: ok
+# binary mtime: 2026-12-10T23:14:40.456273+00:00
+# git HEAD: d5a1109ed99f74a892ad0ce5ae644417fabfe43d
+# captured: 2026-12-10T23:23:28.678743+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     0000000000111111111122222222223333333333
@@ -11,14 +11,14 @@
     +----------------------------------------+
   0||
   1||
-  2|  NOMO live · NORMAL · fixture-model|
+  2|  NOMO live · NORMAL · ◆ fixture-model|
   3|  ? help  Ctrl+P cmds  i prompt  q quit|
   4|   ▸●|
-  5|   2 events over 24ms, last an assistan|
+  5|   2 events over 21ms, last an assistan|
   6|   ▸ user ● assistant ◆ tool × error ▰|
   7|   ▸ what is the ledger sync status|
   8||
-  9|   JSON REPLY|
+  9|   ● JSON REPLY|
  10||
  11||
  12||

@@ -1,9 +1,9 @@
 # nomo-tui visual capture - before-prompted-transcript-120x40
 # scenario: prompted-transcript   size: 120x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T22:12:29.051158+00:00
-# git HEAD: a37a1518456589242a3bae60dca8df678c95d36a
-# captured: 2026-12-10T22:27:56.066190+00:00   status: ok
+# binary mtime: 2026-12-10T23:14:40.456273+00:00
+# git HEAD: d5a1109ed99f74a892ad0ce5ae644417fabfe43d
+# captured: 2026-12-10T23:22:58.769494+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
@@ -17,14 +17,14 @@
   5|  █████ ██ ██ ██ ██                                                                                           ╰─────╯|
   6|  ██ ██ ██ ██ ██ ██                                                                                            ─────|
   7|  ██ ██ ██ ██ ██ ██                                                                                           NIB done|
-  8|   NORMAL · idle · session what is the ledger sync status 1/1 · theme default · model fixture-model|
+  8|   NORMAL · ○ idle · session what is the ledger sync status 1/1 · theme default · ◆ model fixture-model|
   9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
  10|    ▸●|
- 11|    2 events over 21ms, last an assistant reply|
+ 11|    2 events over 29ms, last an assistant reply|
  12|    ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
  13|    ▸ what is the ledger sync status                                                                                 ▸|
  14|                                                                                                                     ▸|
- 15|    JSON REPLY                                                                                                       ▸|
+ 15|    ● JSON REPLY                                                                                                     ▸|
  16|                                                                                                                     ▸|
  17|                                                                                                                     ▸|
  18|                                                                                                                     ▸|
