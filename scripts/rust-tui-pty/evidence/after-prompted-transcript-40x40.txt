@@ -1,4 +1,4 @@
-# nomo-tui visual capture — after-prompted-transcript-40x40
+# nomo-tui visual capture - after-prompted-transcript-40x40
 # scenario: prompted-transcript   size: 40x40   theme: default   label: after
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T20:13:30.268606+00:00

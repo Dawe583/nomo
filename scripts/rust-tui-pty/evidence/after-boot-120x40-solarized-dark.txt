@@ -1,4 +1,4 @@
-# nomo-tui visual capture — after-boot-120x40-solarized-dark
+# nomo-tui visual capture - after-boot-120x40-solarized-dark
 # scenario: boot   size: 120x40   theme: solarized-dark   label: after
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T20:13:30.268606+00:00

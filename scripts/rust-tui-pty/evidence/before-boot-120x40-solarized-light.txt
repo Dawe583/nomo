@@ -1,4 +1,4 @@
-# nomo-tui visual capture — before-boot-120x40-solarized-light
+# nomo-tui visual capture - before-boot-120x40-solarized-light
 # scenario: boot   size: 120x40   theme: solarized-light   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T21:23:49.925845+00:00

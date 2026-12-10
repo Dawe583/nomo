@@ -1,4 +1,4 @@
-# nomo-tui visual capture — before-help-120x40
+# nomo-tui visual capture - before-help-120x40
 # scenario: help   size: 120x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T21:23:49.925845+00:00

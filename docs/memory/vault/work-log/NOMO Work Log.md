@@ -10846,24 +10846,24 @@ The visual polish wave closed with five atomic commits on main. The frame now op
 
 Verification observed: cargo test 406/406 after every step; r48_visual_verify 59/59 PASS, r49 approval driver PASS, r50 models driver PASS against the production chain; visual_matrix after-captures 21/21 written with 40-48 changed lines per scenario against the pre-polish baseline under scripts/rust-tui-pty/evidence/. The release binary at packages/tui-rs/target/release/nomo-tui was rebuilt (19:43) and smoke-verified to render the lattice and the rounded box through the production resolution chain, so the operator `nomo` command picks it up as the newest artifact. Live provider generation, physical device evidence and the remaining TS-parity gaps (inset chat panel margins, multi-row draft area) stay outside this wave by scope decision.
 
-## 2026-12-10 — TUI wave 2+3: inset panel, multi-row draft, palette preview
+## 2026-12-10 - TUI wave 2+3: inset panel, multi-row draft, palette preview
 Three visual waves landed on main, all verified and pushed:
 
-**Wave 2a — inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
+**Wave 2a - inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
 TS workspace (2 cells at width 56+, 1 at 40+, edge-to-edge below), top margin
 2 rows at height 24+ / 1 at 16+. Every geometry function (body_top, body_band,
 body_budget, minimap hit/drag) is margin-aware and reads terminal size itself,
 so paint, scroll math and hit-tests share one truth. Minimap rail rides the
 inner panel edge at columns-1-marginX.
 
-**Wave 2b — multi-row draft composer (55bf0ea)**: word-preferred wrap ported
+**Wave 2b - multi-row draft composer (55bf0ea)**: word-preferred wrap ported
 from TS workspace.ts:12445 verbatim. Draft rows follow targetChatComposerRows:
 minimum 3, odd only, capped by the 123px/24px pixel limit (5 rows) and frame
 budget. Caret travels inside the text through the wrap; caret line centered in
 the viewport with blank document-edge padding. Draft rows steal body rows;
 main.rs scroll math reads the same draft-aware budget.
 
-**Wave 3 — slash palette preview (5b99f331)**: at width 100+ the menu splits
+**Wave 3 - slash palette preview (5b99f331)**: at width 100+ the menu splits
 into list + preview pane (max 40 cells, ~34% inner width), narrating the
 selected command's group, id and hint - exactly paletteWithPreview. Menu rows
 honor the panel inset.
@@ -10872,5 +10872,5 @@ Verification: cargo test 406/406 green throughout; r48 59 PASS, r49 20 PASS,
 r50 47 PASS after each wave; live PTY captures confirm every visual claim.
 Release binary rebuilt (21:17) - `nomo` shows all three waves.
 
-## 2026-12-10 — wave-4 audit uzavřena kompletně (8/8)
-Tool lifecycle blocks (pairing, diff/fence cards, durations — 05977f4ec2), motion framework (braille spinner+phase+elapsed — e971d289ca), hide-activity Ctrl+Shift+O, context meter bar, scroll position History a-b/c, streaming rail cell (69e1b9c897), expiring notices 4s TTL (e9222180a0), footer location ~/cwd branch* (92be6604af). Vše pushnuto na main, release binárka čerstvá pro `nomo`. Verifikace: cargo test 410/410, r43 ALL PASS, r48 59 PASS, r49 20 PASS, live PTY captures. Zdokumentované divergence: toast stack nemá 3-row stacking ani life bar (jen expirace), tok/s chybí i v TS bez provider reportu, failed-run zůstává holé slovo v strip.
+## 2026-12-10 - wave-4 audit uzavřena kompletně (8/8)
+Tool lifecycle blocks (pairing, diff/fence cards, durations - 05977f4ec2), motion framework (braille spinner+phase+elapsed - e971d289ca), hide-activity Ctrl+Shift+O, context meter bar, scroll position History a-b/c, streaming rail cell (69e1b9c897), expiring notices 4s TTL (e9222180a0), footer location ~/cwd branch* (92be6604af). Vše pushnuto na main, release binárka čerstvá pro `nomo`. Verifikace: cargo test 410/410, r43 ALL PASS, r48 59 PASS, r49 20 PASS, live PTY captures. Zdokumentované divergence: toast stack nemá 3-row stacking ani life bar (jen expirace), tok/s chybí i v TS bez provider reportu, failed-run zůstává holé slovo v strip.
