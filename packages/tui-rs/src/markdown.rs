@@ -305,7 +305,17 @@ pub fn parse_markdown(text: &str) -> Vec<MdLine> {
         if trimmed.is_empty() {
             quote_depth = 0;
             quote_in_code = false;
-            out.push(MdLine::Runs(parse_inline(line)));
+            // A blank line inside a fenced block is code content: the box
+            // gutter must never break mid-block.
+            if in_code {
+                out.push(MdLine::Code {
+                    line: String::new(),
+                    lang: None,
+                    close: false,
+                });
+            } else {
+                out.push(MdLine::Runs(parse_inline(line)));
+            }
             index += 1;
             continue;
         }

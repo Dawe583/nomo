@@ -1889,6 +1889,33 @@ fn markdown_fenced_code_block_and_unclosed_tail() {
 }
 
 #[test]
+fn markdown_blank_line_inside_code_keeps_box_continuity() {
+    let state = assistant_state("```\nfirst\n\nsecond\n```");
+    let rows = md_render(&state, 200);
+    // every line between the caps carries the gutter, even the blank one:
+    // no row may render outside the box as plain text
+    let guttered: Vec<&str> = rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .filter(|text| text.contains('\u{2502}') || text.contains('|'))
+        .collect();
+    assert!(
+        guttered.iter().any(|text| text.contains("first")),
+        "first content in box"
+    );
+    assert!(
+        guttered.iter().any(|text| text.contains("second")),
+        "second content in box"
+    );
+    // three gutter rows: first, blank, second
+    let inner: Vec<&&str> = guttered
+        .iter()
+        .filter(|text| !text.contains("```") && !text.contains('+'))
+        .collect();
+    assert_eq!(inner.len(), 3, "blank line keeps its own gutter row");
+}
+
+#[test]
 fn markdown_atx_headers_are_bold_with_verbatim_marker() {
     let state = assistant_state("# Title\n## Sub\nplain");
     let rows = md_render(&state, 200);
