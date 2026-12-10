@@ -851,7 +851,10 @@ pub const MINIMAP_MIN_WIDTH: usize = 72;
 /// scroll computation, they must never disagree.
 pub fn transcript_width(columns: usize) -> usize {
     let reserved = if columns >= MINIMAP_MIN_WIDTH { 5 } else { 4 };
-    columns.saturating_sub(reserved).max(1)
+    columns
+        .saturating_sub(2 * chat_panel_margin_x(columns))
+        .saturating_sub(reserved)
+        .max(1)
 }
 
 /// The tall brand tile grid rides the top of the frame exactly like the TS
@@ -866,11 +869,56 @@ pub fn brand_extra_rows(columns: usize, rows: usize) -> usize {
     }
 }
 
-/// First screen row of the transcript body: the brand grid rows plus
-/// 2 header rows + 3 activity strip rows. Paint and the minimap hit-test
-/// both read this function, so the band they use cannot drift apart again.
+/// Horizontal inset of the chat panel, exactly the TypeScript workspace
+/// tiers: 2 cells per side at width 56 and up, 1 cell at width 40 and up,
+/// edge-to-edge below. Every geometry function reads the margin from the
+/// terminal size itself, so paint, scroll math and hit-tests share one truth
+/// no matter which dimensions the caller passes.
+pub fn chat_panel_margin_x(columns: usize) -> usize {
+    if columns >= 56 {
+        2
+    } else if columns >= 40 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Top inset of the chat panel, exactly the TypeScript workspace tiers: 2
+/// rows at height 24 and up, 1 row at height 16 and up, none below. The
+/// margin is top-only: the content extends to the bottom edge.
+pub fn chat_panel_margin_y(rows: usize) -> usize {
+    if rows >= 24 {
+        2
+    } else if rows >= 16 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Shift one assembled row right by `margin` spaces and pad it back to full
+/// terminal width. Space cells are one byte each, so span byte ranges move
+/// exactly `margin` positions and the right fill is exactly `margin` spaces
+/// by construction.
+fn inset_row(row: &mut FrameRow, margin: usize) {
+    if margin == 0 {
+        return;
+    }
+    let fill = " ".repeat(margin);
+    row.text = format!("{fill}{}{fill}", row.text);
+    for span in row.spans.iter_mut() {
+        span.0 += margin;
+        span.1 += margin;
+    }
+}
+
+/// First screen row of the transcript body: the top margin rows plus the
+/// brand grid rows plus 2 header rows + 3 activity strip rows. Paint and the
+/// minimap hit-test both read this function, so the band they use cannot
+/// drift apart again.
 pub fn body_top(columns: usize, rows: usize) -> usize {
-    brand_extra_rows(columns, rows) + 5
+    chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 5
 }
 
 /// Legacy constant for the narrow/short layout: no brand grid, so the body
@@ -910,7 +958,7 @@ pub fn minimap_hit(
         return None;
     }
     let band = body_band(columns, rows, notice_present);
-    if band.rows == 0 || mouse_column + 1 != columns {
+    if band.rows == 0 || mouse_column + 1 + chat_panel_margin_x(columns) != columns {
         return None;
     }
     if mouse_row < band.top || mouse_row >= band.top + band.rows {
@@ -946,7 +994,7 @@ pub fn minimap_drag_row(
     if !dragging || columns < MINIMAP_MIN_WIDTH || transcript_empty {
         return None;
     }
-    if mouse_column + 1 != columns {
+    if mouse_column + 1 + chat_panel_margin_x(columns) != columns {
         return None;
     }
     let band = body_band(columns, rows, notice_present);
@@ -979,7 +1027,9 @@ pub fn body_budget(columns: usize, rows: usize) -> usize {
     // exactly like the notice band: they render in every frame (the empty
     // state is itself an honest sentence), so scroll math and painting
     // share one budget.
-    rows.saturating_sub(7 + composer_chrome_rows(rows) + brand_extra_rows(columns, rows))
+    rows.saturating_sub(
+        chat_panel_margin_y(rows) + 7 + composer_chrome_rows(rows) + brand_extra_rows(columns, rows),
+    )
 }
 
 /// The transcript budget once the notice band is visible. The band mirrors
@@ -1822,14 +1872,20 @@ fn frame_lines_impl(
     options: &FrameOptions,
     cache: Option<&mut MarkdownCache>,
 ) -> Vec<FrameRow> {
-    let columns = columns.max(1);
+    let terminal_columns = columns.max(1);
+    let margin_x = chat_panel_margin_x(terminal_columns);
+    let margin_y = chat_panel_margin_y(rows);
+    // Row construction happens at the inner panel width; every geometry
+    // function keeps the terminal dimensions and applies the margin itself,
+    // so paint, scroll math and hit-tests cannot drift apart.
+    let columns = terminal_columns.saturating_sub(2 * margin_x).max(1);
     let symbols = options.symbols;
     // Transcript wrapping uses the same width every scroll computation does:
     // the minimap rail costs exactly one column at wide terminals, and a
     // frame wrapped wider than the scroll math expects mis-measures every
     // viewport jump, anchor and clamp downstream.
-    let body_width = transcript_width(columns);
-    let budget = body_budget_with_notice(columns, rows, options.notice.is_some());
+    let body_width = transcript_width(terminal_columns);
+    let budget = body_budget_with_notice(terminal_columns, rows, options.notice.is_some());
     let composer = options.composer;
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
@@ -1895,7 +1951,7 @@ fn frame_lines_impl(
     // six rows of lattice whenever the terminal has the room for it. The
     // geometry functions already paid for these rows, so paint, scroll math
     // and hit-tests share one truth.
-    if brand_extra_rows(columns, rows) == 6 {
+    if brand_extra_rows(terminal_columns, rows) == 6 {
         for mut tile_row in brand_art_rows(columns, symbols, options.theme) {
             tile_row = pad_rich(&tile_row, columns, symbols);
             out.push(tile_row);
@@ -1910,7 +1966,7 @@ fn frame_lines_impl(
     // The wordmark yields to the tall tile grid: repeating `NOMO` under the
     // lattice would be the same fact twice, so the facts row starts at the
     // mode pill whenever the brand rows are on the frame.
-    let brand = if brand_extra_rows(columns, rows) == 6 {
+    let brand = if brand_extra_rows(terminal_columns, rows) == 6 {
         ""
     } else {
         " NOMO live"
@@ -2055,7 +2111,10 @@ fn frame_lines_impl(
     let minimap_active = columns >= MINIMAP_MIN_WIDTH;
     if let Some((position, thumb)) = scrollbar {
         for body_row in 0..budget {
-            let out_index = body_top(columns, rows) + body_row;
+            // The margin rows are only prepended at finalization, so the
+            // assembly vector indexes body rows without them.
+            let out_index =
+                body_top(terminal_columns, rows) - chat_panel_margin_y(rows) + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -2088,7 +2147,10 @@ fn frame_lines_impl(
         let viewport_seqs = viewport_seq_range(visible);
         let rail = render_minimap_rows(&events, budget, viewport_seqs, options.theme, symbols);
         for (body_row, (glyph, style)) in rail.iter().enumerate() {
-            let out_index = body_top(columns, rows) + body_row;
+            // Assembly indexes exclude the margin rows, exactly like the
+            // scrollbar paint above.
+            let out_index =
+                body_top(terminal_columns, rows) - chat_panel_margin_y(rows) + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -2230,13 +2292,20 @@ fn frame_lines_impl(
         out.push(band);
     }
 
-    while out.len() < rows {
+    let content_rows = rows.saturating_sub(margin_y);
+    while out.len() < content_rows {
         out.push(FrameRow::plain(" ".repeat(columns)));
     }
-    out.truncate(rows);
-    out.into_iter()
-        .map(|line| pad_rich(&line, columns, symbols))
-        .collect()
+    out.truncate(content_rows);
+    let mut frame: Vec<FrameRow> = (0..margin_y)
+        .map(|_| FrameRow::plain(" ".repeat(terminal_columns)))
+        .collect();
+    frame.extend(out.into_iter().map(|line| {
+        let mut line = pad_rich(&line, columns, symbols);
+        inset_row(&mut line, margin_x);
+        line
+    }));
+    frame
 }
 
 // ---------------------------------------------------------------------------
