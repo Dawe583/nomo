@@ -3477,6 +3477,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "D", action: "documents panel, managed documents and operations (D or Esc closes)" },
     KeyHelp { context: "global", keys: "S", action: "harness settings panel, run limits and selections (S or Esc closes)" },
     KeyHelp { context: "global", keys: "Ctrl+O", action: "cycle compact, details and expanded agent activity" },
+    KeyHelp { context: "global", keys: "Ctrl+Shift+O", action: "hide or show tool rows in the transcript" },
     KeyHelp { context: "global", keys: "Alt+P", action: "choose a model for the current conversation, provider stays fixed" },
     KeyHelp { context: "global", keys: "Alt+Shift+P", action: "toggle plan mode; prompts ask for a plan before any tool runs" },
     KeyHelp { context: "global", keys: "Shift+Tab", action: "cycle mode: normal, accept, plan" },
@@ -3565,10 +3566,10 @@ pub struct HintContext {
     /// The composer is editing a document, where Enter inserts a newline.
     pub editing: bool,
     /// The transcript search input owns input.
-    pub search: bool,    /// Ctrl+Shift+O hides tool rows; the chip row names the way back,
+    pub search: bool,
+    /// Ctrl+Shift+O hides tool rows; the chip row names the way back,
     /// exactly the TypeScript `Activity hidden` affordance.
     pub activity_hidden: bool,
-
 }
 
 /// Short, truthful hint chips in priority order. The essentials (`?`,
