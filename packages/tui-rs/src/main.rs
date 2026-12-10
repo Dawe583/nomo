@@ -671,6 +671,48 @@ pub fn install_sighup_ignore() {
     }
 }
 
+/// The pet preference file beside the TUI state, exactly the TypeScript
+/// placement rule: one workspace, one choice, private permissions.
+fn pet_preference_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var("NOMO_DATA_DIR").ok()?;
+    Some(std::path::Path::new(&base).join("tui-pet.json"))
+}
+
+/// Read the saved pet choice; anything unreadable or unknown means the
+/// product default (on), exactly the TypeScript readPetPreference catch.
+fn pet_preference_read() -> bool {
+    let Some(path) = pet_preference_path() else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| value.get("enabled").and_then(|v| v.as_bool()))
+        .unwrap_or(true)
+}
+
+/// Save the choice atomically (temporary file renamed over the target),
+/// exactly the TypeScript writePetPreference contract; a display preference
+/// is never worth failing a session, so errors only return false.
+fn pet_preference_write(enabled: bool) -> bool {
+    let Some(path) = pet_preference_path() else {
+        return false;
+    };
+    if let Some(dir) = path.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+    }
+    let tmp = path.with_extension("json.tmp");
+    let body = format!("{{\"enabled\":{enabled}}}\n");
+    if std::fs::write(&tmp, body).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, &path).is_ok()
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Caps first: a non-interactive terminal must be refused before the
     // client owns anything. TS workspace-runner.ts:1346 refuses the rust
@@ -734,6 +776,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // cached git status trade: branch changes mid-session are rare enough
     // that a subprocess per repaint would buy nothing.
     app.location = render::resolve_location();
+    // The pet ships enabled exactly like the TypeScript default preference;
+    // a saved choice beside the TUI state wins, exactly like readPetPreference.
+    app.pet_enabled = pet_preference_read();
     let mut scroll = 0usize;
     // True between a minimap press and its release: drags clamp into the
     // painted band instead of dropping when the pointer leaves it.
@@ -4834,8 +4879,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         app.set_plan_mode();
                                         notice = Some(slash::PLAN_MODE_NOTICE.to_string());
                                     }
-                                    SlashAction::PetNotice => {
-                                        notice = Some(slash::PET_NOTICE.to_string());
+                                    SlashAction::PetToggle => {
+                                        app.pet_enabled = !app.pet_enabled;
+                                        let saved = pet_preference_write(app.pet_enabled);
+                                        notice = Some(format!(
+                                            "pet {}{}",
+                                            if app.pet_enabled { "on" } else { "off" },
+                                            if saved { "" } else { " (choice not saved)" },
+                                        ));
                                     }
                                     SlashAction::OpenDiscover => {
                                         detail_panel = Some((
@@ -6369,6 +6420,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         app.activity_mode = app.activity_mode.next();
                         notice = Some(format!("Agent activity: {}.", app.activity_mode.word()));
+                        redraw = true;
+                    }
+                    // Alt+N toggles the pet exactly like the TypeScript
+                    // binding and the /pet command; the choice persists.
+                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
+                        app.pet_enabled = !app.pet_enabled;
+                        let saved = pet_preference_write(app.pet_enabled);
+                        notice = Some(format!(
+                            "pet {}{}",
+                            if app.pet_enabled { "on" } else { "off" },
+                            if saved { "" } else { " (choice not saved)" },
+                        ));
                         redraw = true;
                     }
                     KeyCode::Char('/') => {

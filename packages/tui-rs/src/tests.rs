@@ -10473,20 +10473,14 @@ fn plan_prefix_is_the_ts_verbatim() {
 }
 
 #[test]
-fn pet_notice_is_honest_about_the_missing_surface() {
+fn pet_command_toggles_the_animated_mascot() {
     let state = fixture_state();
+    // Exactly the TypeScript Alt+N or /pet choice: the command toggles the
+    // client-local visibility rather than reporting a missing surface.
     assert!(matches!(
         interpret("/pet", &state, false),
-        SlashAction::PetNotice
+        SlashAction::PetToggle
     ));
-    assert!(
-        crate::slash::PET_NOTICE.contains("unimplemented"),
-        "the notice names the absence rather than faking a toggle"
-    );
-    assert!(
-        !crate::slash::PET_NOTICE.contains("pet is on"),
-        "never a fabricated state"
-    );
 }
 
 #[test]

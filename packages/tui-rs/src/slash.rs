@@ -178,9 +178,9 @@ pub enum SlashAction {
     /// at send time. Accept mode is not implemented anywhere in rust (TS
     /// has no consumer for it either, verified R46), the mode is a boolean.
     EnterPlanMode,
-    /// /pet, the display decoration the rust render surface does not have
+    /// /pet, the animated mascot toggle exactly the TypeScript Alt+N choice
     /// at all: one honest notice, never a fabricated toggle.
-    PetNotice,
+    PetToggle,
     /// /discover, the static command catalog browser derived from the
     /// crate's own command table.
     OpenDiscover,
@@ -543,7 +543,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             }
         }
         "plan" => SlashAction::EnterPlanMode,
-        "pet" => SlashAction::PetNotice,
+        "pet" => SlashAction::PetToggle,
         "discover" => SlashAction::OpenDiscover,
         "revoke-agent" => {
             // TS workspace.ts:9578 exactly: the argument is everything after
@@ -4445,12 +4445,6 @@ pub const NORMAL_MODE_CYCLE_NOTICE: &str =
 /// The TS verbatim restore notice when plan mode toggles back into accept
 /// (workspace.ts:4372).
 pub const ACCEPT_RESTORED_NOTICE: &str = "Accept mode restored. Tool approvals stay explicit.";
-
-/// The /pet honest notice: the rust render has no pet surface at all, so
-/// the command names the absence instead of faking a toggle. Recorded as a
-/// divergence in the wave decision log.
-pub const PET_NOTICE: &str =
-    "the pet display decoration has no render surface in the rust client: /pet is unimplemented here, use nomo tui (TypeScript) for it";
 
 /// The /theme detail rows and switches. Color themes are the TS palettes
 /// ported in `crate::theme`; symbol presets remain unicode/ascii because the

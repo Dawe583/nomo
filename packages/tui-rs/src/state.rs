@@ -366,6 +366,13 @@ pub struct ClientState {
     /// toggle exactly. Session-local like the activity mode itself: the
     /// wire carries no such preference and inventing one would diverge.
     pub hide_tool_activity: bool,
+    /// Client-local pet visibility exactly the TypeScript preference: the
+    /// default the product ships is on, Alt+N or /pet toggles it, and the
+    /// choice persists beside the TUI state files. The wire carries no such
+    /// preference and inventing one would diverge. The derive cannot express
+    /// the true default, so the client sets it at startup before the first
+    /// frame, exactly like the footer location.
+    pub pet_enabled: bool,
     /// The operator-facing location (`~/src/proj branch*`) resolved once at
     /// startup by the client, exactly the TypeScript footer location. Never
     /// on the wire: it names the machine the TUI runs on, not the session.
