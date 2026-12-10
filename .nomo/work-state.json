@@ -10069,6 +10069,45 @@
     "node scripts/scaledown.mjs smoke PASS live 2026-12-10: compress score 0.836, ledgerTriage classify label unverified-claim score 0.962, latencies under 4.2s."
    ],
    "stopCondition": "Stop if a fix requires reverting pi/RustChatFix work, if the viewport math cannot hold terminal height, or if pinned contracts conflict with the visual target - report instead of forcing."
+  },
+  {
+   "id": "rust-tui-inset-panel-and-draft-rows-2026-12-10",
+   "status": "done",
+   "owner": "omp-session-main-2026-12-10",
+   "dependsOn": [
+    "rust-tui-visual-masterpiece-polish-2026-12-10"
+   ],
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/main.rs",
+    "scripts/rust-tui-pty/"
+   ],
+   "protectedPaths": [
+    "apps/control-plane/**",
+    "nomo-web/**",
+    "packages/cli/**"
+   ],
+   "acceptance": [
+    "Chat panel insets horizontally exactly like the TS workspace: marginX 2 at width >= 56, 1 at >= 40, 0 below; topMarginY 2 at height >= 24, 1 at >= 16, 0 below.",
+    "Paint, scroll math and mouse hit-tests share the margin-aware geometry; minimap rail sits inside the panel.",
+    "cargo test green; r48/r49/r50 drivers green after harness needle updates where geometry-shifted.",
+    "visual_matrix captures regenerate as wave-2 evidence."
+   ],
+   "verifier": [
+    "cargo test --manifest-path packages/tui-rs/Cargo.toml",
+    "python3 scripts/rust-tui-pty/r48_visual_verify.py",
+    "python3 scripts/rust-tui-pty/visual_matrix.py wave2"
+   ],
+   "evidence": [
+    "cargo test 406/406 after the margin-aware geometry migration",
+    "r48_visual_verify 59 PASS, r49 20 PASS, r50 47 PASS with the inset panel",
+    "live capture: lattice+header+body inset 2 cells at 120x40, marginY 2 blank rows, symmetric composer box",
+    "multi-row draft: TS word-preferred wrap ported, min-3 odd content rows, caret-centered viewport, 5-row pixel cap",
+    "commits 42d0ad7 inset panel + 55bf0ea multi-row draft + b11a0c0 harness needles"
+   ],
+   "stopCondition": "If the inset reveals the TS reference does not inset a chrome row the wave assumes, stop and re-spec rather than improvising a mixed layout.",
+   "closed": "2026-12-10"
   }
  ]
 }
