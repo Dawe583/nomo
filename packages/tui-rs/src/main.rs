@@ -956,6 +956,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut fresh_start_armed = false;
     // One-line notice shown in the composer row after slash interception.
     let mut notice: Option<String> = None;
+    // The notice lives at most NOTICE_TTL_MS, exactly the TypeScript default
+    // toast lifetime: before this clock the band cost one transcript row
+    // forever because nothing ever cleared it.
+    let mut notice_at: Option<std::time::Instant> = None;
+    // Content shadow detecting raises, clears and overwrites uniformly, so
+    // the 159 raise sites keep their one-line shape instead of each
+    // restamping the clock by hand.
+    let mut notice_shadow: Option<String> = None;
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
@@ -992,6 +1000,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (copy_tx, copy_rx) = mpsc::channel::<clipboard::CopyOutcome>();
 
     loop {
+        // Notice lifecycle: the clock restarts on every content change
+        // (raise, overwrite, clear) and an expired notice disappears on the
+        // next repaint, exactly the TypeScript toast expiry pass.
+        if notice != notice_shadow {
+            notice_at = if notice.is_some() {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            notice_shadow = notice.clone();
+        }
+        if let Some(at) = notice_at {
+            if at.elapsed() >= std::time::Duration::from_millis(NOTICE_TTL_MS) {
+                notice = None;
+                notice_at = None;
+                notice_shadow = None;
+                redraw = true;
+            }
+        }
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
         let budget = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
@@ -2329,11 +2356,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if !event::poll(Duration::from_millis(100))? {
-            // Motion tick: repaint at the TypeScript 10fps cadence only while
-            // a run is active. An idle session costs zero wakeups beyond the
-            // poll itself and the frame stays frozen.
+            // Motion tick: repaint at the TypeScript 10fps cadence while a
+            // run is active, and repaint while a notice is alive so its
+            // expiry lands on time even in an idle session, exactly the
+            // TypeScript toast timer's job. An idle noticeless session costs
+            // zero wakeups beyond the poll itself and the frame stays frozen.
             if matches!(app.status.as_str(), "running" | "queued") {
                 motion_frame = motion_frame.wrapping_add(1);
+                redraw = true;
+            } else if notice.is_some() {
                 redraw = true;
             }
             continue;
@@ -6863,6 +6894,11 @@ pub fn exit_stderr_lines(server_gone: bool, exit_error: Option<&str>) -> Vec<Str
     }
     lines
 }
+
+/// How long a notice stays on screen, the TypeScript toast defaultTtl
+/// exactly (toast.ts DEFAULT_TOAST_LIMITS). Sticky danger/pending notices do
+/// not exist yet - see the divergence note where the band renders.
+const NOTICE_TTL_MS: u64 = 4000;
 
 fn main() {
     // catch_unwind converts a UI panic into a reportable exit: the unwinding

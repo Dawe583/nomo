@@ -3171,6 +3171,12 @@ fn frame_lines_impl(
     // and the composer row in TS; here it is the last row, directly under
     // the status strip - a placement difference that keeps the two
     // fixed footer rows in their established positions.
+    // Divergence from the TypeScript toast stack, documented honestly: the
+    // TS hosts up to three right-aligned toasts with per-tone icons, a life
+    // bar and a close glyph, sticky for danger/pending. Here the band is a
+    // single expiring notice - the expiry, the 4s TTL and the idle-time
+    // repaint all match exactly, the stacking and the chrome do not yet.
+
     if let Some(notice) = options.notice {
         let mut band = FrameRow::plain(pad(
             &format!(" {}", notice),
