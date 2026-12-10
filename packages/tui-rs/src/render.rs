@@ -8222,6 +8222,34 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
             }
         }
     }
+    // The output branch exactly the TypeScript compactToolText: the result's
+    // own output text leads, and the omission summary names both the hidden
+    // lines and the hidden characters rather than silently cutting.
+    let output = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("result"))
+        .map(|result| tool_output_text(result).join("\n"))
+        .unwrap_or_default();
+    let output = output.trim();
+    if !output.is_empty() {
+        let redacted = redact_tool_detail(output);
+        let lines: Vec<&str> = redacted.split('\n').collect();
+        let first_line = lines.first().copied().unwrap_or("").trim();
+        let mut omitted: Vec<String> = Vec::new();
+        if lines.len() > 1 {
+            omitted.push(format!("{} more lines", lines.len() - 1));
+        }
+        if first_line.chars().count() > 140 {
+            omitted.push(format!("{} more chars", first_line.chars().count() - 140));
+        }
+        let head: String = first_line.chars().take(140).collect();
+        return if omitted.is_empty() {
+            format!("{verb} · {tool_name} · {head}")
+        } else {
+            format!("{verb} · {tool_name} · {head} · {}", omitted.join(" · "))
+        };
+    }
     let text = row.text.trim().chars().take(140).collect::<String>();
     if tool_name.is_empty() {
         format!("{verb} · {text}")
