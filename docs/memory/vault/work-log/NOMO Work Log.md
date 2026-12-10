@@ -10871,3 +10871,6 @@ honor the panel inset.
 Verification: cargo test 406/406 green throughout; r48 59 PASS, r49 20 PASS,
 r50 47 PASS after each wave; live PTY captures confirm every visual claim.
 Release binary rebuilt (21:17) - `nomo` shows all three waves.
+
+## 2026-12-10 — wave-4 audit uzavřena kompletně (8/8)
+Tool lifecycle blocks (pairing, diff/fence cards, durations — 05977f4ec2), motion framework (braille spinner+phase+elapsed — e971d289ca), hide-activity Ctrl+Shift+O, context meter bar, scroll position History a-b/c, streaming rail cell (69e1b9c897), expiring notices 4s TTL (e9222180a0), footer location ~/cwd branch* (92be6604af). Vše pushnuto na main, release binárka čerstvá pro `nomo`. Verifikace: cargo test 410/410, r43 ALL PASS, r48 59 PASS, r49 20 PASS, live PTY captures. Zdokumentované divergence: toast stack nemá 3-row stacking ani life bar (jen expirace), tok/s chybí i v TS bez provider reportu, failed-run zůstává holé slovo v strip.
