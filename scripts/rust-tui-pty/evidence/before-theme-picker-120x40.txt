@@ -1,0 +1,52 @@
+# nomo-tui visual capture — before-theme-picker-120x40
+# scenario: theme-picker   size: 120x40   theme: default   label: before
+# binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
+# binary mtime: 2026-12-09T00:20:34.772927+00:00
+# git HEAD: fd5eb9a3e4d3dba8b92028f2af9655c764db1970
+# captured: 2026-12-10T00:42:18.395682+00:00   status: ok
+# env: NOMO_TUI_MOTION=0 TERM=xterm-256color
+
+    000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
+    012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+    +------------------------------------------------------------------------------------------------------------------------+
+  0| NOMO live · NORMAL · no-session · no active session · theme default · no model|
+  1| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
+  2|  no activity yet|
+  3|  no activity yet|
+  4|  ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
+  5|  no active session, press i and Enter to create one|
+  6||
+  7||
+  8||
+  9||
+ 10|                               ╭─ ▸ theme ──────────────────────────────────────────────╮|
+ 11|                               │ THEME: color default | symbols unicode                 │|
+ 12|                               │                                                        │|
+ 13|                               │ Usage: /theme <color|symbol> [symbol] | list | preview │|
+ 14|                               │ The choice is client-local and holds for this session. │|
+ 15|                               │                                                        │|
+ 16|                               │ COLOR THEMES:                                          │|
+ 17|                               │   ▸ default                                            │|
+ 18|                               │     paper                                              │|
+ 19|                               │     dark                                               │|
+ 20|                               │     high-contrast                                      │|
+ 21|                               │     solarized-light                                    │|
+ 22|                               │     solarized-dark                                     │|
+ 23|                               │                                                        │|
+ 24|                               │ SYMBOL PRESETS:                                        │|
+ 25|                               │   ▸ unicode                                            │|
+ 26|                               │     ascii                                              │|
+ 27|                               │                                                        │|
+ 28|                               │ No terminal background is painted. The classic and nerd│|
+ 29|                               ╰────────────────────────────────────────────────────────╯|
+ 30||
+ 31||
+ 32||
+ 33||
+ 34||
+ 35||
+ 36||
+ 37| ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
+ 38| 0 tokens · seq 0|
+ 39| no-session|
+    +------------------------------------------------------------------------------------------------------------------------+

@@ -1,0 +1,52 @@
+# nomo-tui visual capture — before-models-40x40
+# scenario: models   size: 40x40   theme: default   label: before
+# binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
+# binary mtime: 2026-12-09T00:20:34.772927+00:00
+# git HEAD: fd5eb9a3e4d3dba8b92028f2af9655c764db1970
+# captured: 2026-12-10T00:42:31.445363+00:00   status: drive-timeout
+# env: NOMO_TUI_MOTION=0 TERM=xterm-256color
+
+    0000000000111111111122222222223333333333
+    0123456789012345678901234567890123456789
+    +----------------------------------------+
+  0| NOMO live · NORMAL · no model|
+  1| ? help  Ctrl+P cmds  i prompt  q quit|
+  2|  no activity yet|
+  3|  no activity yet|
+  4|  ▸ user ● assistant ◆ tool × error ▰ us|
+  5|  no active session, press i and Enter t|
+  6||
+  7||
+  8||
+  9||
+ 10||
+ 11||
+ 12||
+ 13||
+ 14||
+ 15||
+ 16||
+ 17||
+ 18||
+ 19||
+ 20||
+ 21||
+ 22||
+ 23||
+ 24||
+ 25||
+ 26||
+ 27||
+ 28||
+ 29||
+ 30||
+ 31||
+ 32||
+ 33||
+ 34||
+ 35||
+ 36| ──────────────────────────────────────|
+ 37| 0 tokens · seq 0|
+ 38| no-session  · next: fixture-model|
+ 39| next sessions will use model fixture-mo|
+    +----------------------------------------+

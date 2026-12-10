@@ -1,0 +1,52 @@
+# nomo-tui visual capture — before-help-120x40
+# scenario: help   size: 120x40   theme: default   label: before
+# binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
+# binary mtime: 2026-12-09T00:20:34.772927+00:00
+# git HEAD: fd5eb9a3e4d3dba8b92028f2af9655c764db1970
+# captured: 2026-12-10T00:42:10.265993+00:00   status: ok
+# env: NOMO_TUI_MOTION=0 TERM=xterm-256color
+
+    000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
+    012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+    +------------------------------------------------------------------------------------------------------------------------+
+  0| NOMO live · NORMAL · no-session · no active session · theme default · no model|
+  1| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
+  2|  no activity yet|
+  3|  no activity yet            ╭─ ? help ───────────────────────────────────────────────────╮|
+  4|  ▸ user ● assistant ◆ tool ×│ GLOBAL                                                     │|
+  5|  no active session, press i │ q / Ctrl+C       quit                                      │|
+  6|                             │ i                open the prompt composer                  │|
+  7|                             │ s                stop the active run (run.stop)            │|
+  8|                             │ [ / ]            cycle sessions (session.select)           │|
+  9|                             │ o                sessions browser, sections and inspector  │|
+ 10|                             │ P                reopen a pending project-access confirmat │|
+ 11|                             │                  ion                                       │|
+ 12|                             │ u                token activity panel, provider-reported u │|
+ 13|                             │                  sage records                              │|
+ 14|                             │ l                ledger evidence panel, workspace verifica │|
+ 15|                             │                  tion chains (l or Esc closes)             │|
+ 16|                             │ D                documents panel, managed documents and op │|
+ 17|                             │                  erations (D or Esc closes)                │|
+ 18|                             │ S                harness settings panel, run limits and se │|
+ 19|                             │                  lections (S or Esc closes)                │|
+ 20|                             │ Ctrl+O           cycle compact, details and expanded agent │|
+ 21|                             │                   activity                                 │|
+ 22|                             │ Alt+P            choose a model for the current conversati │|
+ 23|                             │                  on, provider stays fixed                  │|
+ 24|                             │ Alt+Shift+P      toggle plan mode; prompts ask for a plan  │|
+ 25|                             │                  before any tool runs                      │|
+ 26|                             │ Shift+Tab        cycle mode: normal, accept, plan          │|
+ 27|                             │ R                runs panel, workspace-scoped run states;  │|
+ 28|                             │                  j/k select, Enter inspects the run, R or  │|
+ 29|                             │                  Esc closes                                │|
+ 30|                             │ h                health panel, workspace-scoped subsystem  │|
+ 31|                             │                  verdicts (h or Esc closes)                │|
+ 32|                             │ T                tools panel, session-scoped catalog with  │|
+ 33|                             │                  schemas; j/k select, Enter expands, T or  │|
+ 34|                             │                  Esc closes                                │|
+ 35|                             │ M                memory panel, workspace memory facts (M o │|
+ 36|                             ╰────────────────────────────────────────────────────────────╯|
+ 37| ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
+ 38| 0 tokens · seq 0|
+ 39| no-session|
+    +------------------------------------------------------------------------------------------------------------------------+
