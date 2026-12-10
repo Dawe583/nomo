@@ -1,22 +1,22 @@
 # nomo-tui visual capture — after-boot-40x40
 # scenario: boot   size: 40x40   theme: default   label: after
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T18:36:21.913303+00:00
-# git HEAD: ff6e208332f40eca41a90e552ec9ca2dd83e836f
-# captured: 2026-12-10T18:40:27.439664+00:00   status: ok
+# binary mtime: 2026-12-10T20:13:30.268606+00:00
+# git HEAD: 5b99f331f453dfc61a8456f58f27a137c907920c
+# captured: 2026-12-10T20:18:22.345585+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     0000000000111111111122222222223333333333
     0123456789012345678901234567890123456789
     +----------------------------------------+
-  0| NOMO live · NORMAL · no model|
-  1| ? help  Ctrl+P cmds  i prompt  q quit|
-  2||
-  3|  no activity yet|
-  4|  ▸ user ● assistant ◆ tool × error ▰ us|
-  5|  no active session, press i and Enter t|
-  6||
-  7||
+  0||
+  1||
+  2|  NOMO live · NORMAL · no model|
+  3|  ? help  Ctrl+P cmds  i prompt  q quit|
+  4||
+  5|   no activity yet|
+  6|   ▸ user ● assistant ◆ tool × error ▰|
+  7|   no active session, press i and Enter|
   8||
   9||
  10||
@@ -44,9 +44,9 @@
  32||
  33||
  34||
- 35| ──────────────────────────────────────|
- 36|╭─ Draft i prompt ────────────────────╮|
- 37|│                                      │|
- 38|╰──────────────────────────────────────╯|
- 39| no-session|
+ 35|  ────────────────────────────────────|
+ 36| ╭─ Draft i prompt ──────────────────╮|
+ 37| │                                    │|
+ 38| ╰────────────────────────────────────╯|
+ 39|  no-session|
     +----------------------------------------+

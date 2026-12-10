@@ -1,28 +1,28 @@
 # nomo-tui visual capture — after-models-80x40
 # scenario: models   size: 80x40   theme: default   label: after
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T18:36:21.913303+00:00
-# git HEAD: ff6e208332f40eca41a90e552ec9ca2dd83e836f
-# captured: 2026-12-10T18:40:55.797035+00:00   status: ok
+# binary mtime: 2026-12-10T20:13:30.268606+00:00
+# git HEAD: 5b99f331f453dfc61a8456f58f27a137c907920c
+# captured: 2026-12-10T20:18:51.950191+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     00000000001111111111222222222233333333334444444444555555555566666666667777777777
     01234567890123456789012345678901234567890123456789012345678901234567890123456789
     +--------------------------------------------------------------------------------+
-  0|██ ██ ██ ██ ██ ██|
-  1|█████ ██ ██ ██ ██|
-  2|█████ ██ ██ ██ ██  NOMO  Chat|
-  3|█████ ██ ██ ██ ██|
-  4|██ ██ ██ ██ ██ ██|
-  5|██ ██ ██ ██ ██ ██|
-  6| NORMAL · no active session · theme default · no model|
-  7| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search|
-  8||
-  9|  no act╭─ ◈ model (new sessions) ─────────────────────────────────────╮|
- 10|  ▸ user│ provider [OpenCode Zen] · 2/3 attached · 3 models            │|
- 11|  no act│ ⌕ /type to filter▏                                       3/3 │|
- 12|        ├──────────────────────────────────────────────────────────────┤|
- 13|        │ models (3) · Tab: providers                                  │|
+  0||
+  1||
+  2|  ██ ██ ██ ██ ██ ██|
+  3|  █████ ██ ██ ██ ██|
+  4|  █████ ██ ██ ██ ██  NOMO  Chat|
+  5|  █████ ██ ██ ██ ██|
+  6|  ██ ██ ██ ██ ██ ██|
+  7|  ██ ██ ██ ██ ██ ██|
+  8|   NORMAL · no active session · theme default · no model|
+  9|   ? hel╭─ ◈ model (new sessions) ─────────────────────────────────────╮h|
+ 10|        │ provider [OpenCode Zen] · 2/3 attached · 3 models            │|
+ 11|    no a│ ⌕ /type to filter▏                                       3/3 │|
+ 12|    ▸ us├──────────────────────────────────────────────────────────────┤|
+ 13|    no a│ models (3) · Tab: providers                                  │|
  14|        │ ▸ ✓ fixture-model  128k ⚡ ◉ ⚒  3.00                         │|
  15|        │     fixture-large  1M ◉ ⚒  5.00                              │|
  16|        │     fixture-small  32k ⚒  1.00                               │|
@@ -43,10 +43,10 @@
  31||
  32||
  33||
- 34| ──────────────────────────────────────────────────────────────────────────────|
- 35|╭─ Draft i prompt ────────────────────────────────────────────────────────────╮|
- 36|│                                                                              │|
- 37|╰──────────────────────────────────────────────────────────────────────────────╯|
- 38| no-session  · next: fixture-model|
- 39| next sessions will use model fixture-model|
+ 34|   ──────────────────────────────────────────────────────────────────────────|
+ 35|  ╭─ Draft i prompt ────────────────────────────────────────────────────────╮|
+ 36|  │                                                                          │|
+ 37|  ╰──────────────────────────────────────────────────────────────────────────╯|
+ 38|   no-session  · next: fixture-model|
+ 39|   next sessions will use model fixture-model|
     +--------------------------------------------------------------------------------+

@@ -1,28 +1,28 @@
 # nomo-tui visual capture — after-models-120x40
 # scenario: models   size: 120x40   theme: default   label: after
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-10T18:36:21.913303+00:00
-# git HEAD: ff6e208332f40eca41a90e552ec9ca2dd83e836f
-# captured: 2026-12-10T18:39:33.664199+00:00   status: ok
+# binary mtime: 2026-12-10T20:13:30.268606+00:00
+# git HEAD: 5b99f331f453dfc61a8456f58f27a137c907920c
+# captured: 2026-12-10T20:17:20.941892+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
     012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
     +------------------------------------------------------------------------------------------------------------------------+
-  0|██ ██ ██ ██ ██ ██|
-  1|█████ ██ ██ ██ ██|
-  2|█████ ██ ██ ██ ██  NOMO  Chat|
-  3|█████ ██ ██ ██ ██|
-  4|██ ██ ██ ██ ██ ██|
-  5|██ ██ ██ ██ ██ ██|
-  6| NORMAL · no active session · theme default · no model|
-  7| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
-  8||
-  9|  no activity yet|
- 10|  ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
- 11|  no active session, press i and Enter to create one|
- 12||
- 13|             ╭─ ◈ model (new sessions) ───────────────────────────────────────────────────────────────────╮|
+  0||
+  1||
+  2|  ██ ██ ██ ██ ██ ██|
+  3|  █████ ██ ██ ██ ██|
+  4|  █████ ██ ██ ██ ██  NOMO  Chat|
+  5|  █████ ██ ██ ██ ██|
+  6|  ██ ██ ██ ██ ██ ██|
+  7|  ██ ██ ██ ██ ██ ██|
+  8|   NORMAL · no active session · theme default · no model|
+  9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
+ 10||
+ 11|    no activity yet|
+ 12|    ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
+ 13|    no active╭─ ◈ model (new sessions) ───────────────────────────────────────────────────────────────────╮|
  14|             │ provider [OpenCode Zen] · 2/3 attached · 3 models                                          │|
  15|             │ ⌕ /type to filter▏                                                                     3/3 │|
  16|             ├────────────────────────────────────────────────────────────────────────────────────────────┤|
@@ -43,10 +43,10 @@
  31||
  32||
  33||
- 34| ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
- 35|╭─ Draft i prompt ────────────────────────────────────────────────────────────────────────────────────────────────────╮|
- 36|│                                                                                                                      │|
- 37|╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
- 38| no-session  · next: fixture-model|
- 39| next sessions will use model fixture-model|
+ 34|   ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
+ 35|  ╭─ Draft i prompt ────────────────────────────────────────────────────────────────────────────────────────────────╮|
+ 36|  │                                                                                                                  │|
+ 37|  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
+ 38|   no-session  · next: fixture-model|
+ 39|   next sessions will use model fixture-model|
     +------------------------------------------------------------------------------------------------------------------------+
