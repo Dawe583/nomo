@@ -250,9 +250,7 @@ def drive(tui, scenario):
         tui.command("/model fixture-model", 0.6)
         # Width-safe needle: at 40 cols the notice clips at the terminal
         # edge ("…fixture-mo"), so match the head of the sentence only.
-        if not tui.wait_for(
-            "next sessions will use model", 10,
-            "the /model selection notice",
+        if not tui.wait_for("next sessions will use model", 10, "the /model selection notice"):
             return False
         tui.command("/models", 0.8)
         if not tui.wait_for("model (new sessions)", 15, "the model picker"):
