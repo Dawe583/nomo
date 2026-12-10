@@ -25,6 +25,9 @@ pub fn command_icon(verb: &str, symbols: &Symbols) -> &'static str {
     if symbols.ascii {
         return command_icon_ascii(verb);
     }
+    // Callers pass the verb with or without the leading slash: the palette
+    // catalog carries bare verbs, the autocomplete rows carry `/verb`.
+    let verb = verb.strip_prefix('/').unwrap_or(verb);
     match verb {
         "new" => "✚",
         "clear" => "⟲",
@@ -90,6 +93,7 @@ pub fn command_icon(verb: &str, symbols: &Symbols) -> &'static str {
 }
 
 fn command_icon_ascii(verb: &str) -> &'static str {
+    let verb = verb.strip_prefix('/').unwrap_or(verb);
     match verb {
         "new" => "+",
         "clear" => "~",
