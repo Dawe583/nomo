@@ -2183,7 +2183,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     Some(documents_selected.unwrap_or(count - 1).min(count - 1))
                 };
-                let (content, _) = slash::documents_panel_render(&app, effective);
+                let (content, _) = slash::documents_panel_render(&app, effective, &symbols);
                 render::overlay_documents_panel(
                     &mut lines,
                     size.0 as usize,
@@ -3478,7 +3478,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // window. The overlay chrome is the usage-panel
                                 // shape, whose visible window is rows_count - 8.
                                 let (_, operation_lines) =
-                                    slash::documents_panel_render(&app, documents_selected);
+                                    slash::documents_panel_render(&app, documents_selected, &symbols);
                                 if let Some(start) = operation_lines.get(next) {
                                     let visible = (size.1 as usize).saturating_sub(8).max(1);
                                     let at = documents_panel_scroll.as_mut().expect("checked");

@@ -2225,6 +2225,7 @@ pub fn projects_panel_render(state: &ClientState) -> Vec<String> {
 pub fn documents_panel_render(
     state: &ClientState,
     selected: Option<usize>,
+    symbols: &crate::render::Symbols,
 ) -> (Vec<String>, Vec<usize>) {
     let mut rows = vec!["DOCUMENTS & OPERATIONS".to_string(), String::new()];
     let mut operation_lines: Vec<usize> = Vec::new();
@@ -2251,8 +2252,11 @@ pub fn documents_panel_render(
                 continue;
             }
             rows.push(format!(
-                "  {:<42}  {:>6}  {}",
-                file.path, file.bytes, file.digest_short
+                "  {} {:<40}  {:>6}  {}",
+                crate::icons::file_icon(&file.path, symbols),
+                file.path,
+                file.bytes,
+                file.digest_short
             ));
         }
     }
@@ -2339,7 +2343,7 @@ pub fn documents_panel_render(
 
 /// Content rows without selection tracking, the plain surface.
 pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
-    documents_panel_render(state, None).0
+    documents_panel_render(state, None, &crate::render::symbols_from_env()).0
 }
 
 // ---------------------------------------------------------------------------

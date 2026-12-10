@@ -5402,8 +5402,8 @@ fn documents_selection_cursor_marks_without_widening() {
         ],
     );
     let state = documents_state(Some(panel));
-    let (plain_rows, plain_lines) = documents_panel_render(&state, None);
-    let (marked_rows, marked_lines) = documents_panel_render(&state, Some(1));
+    let (plain_rows, plain_lines) = documents_panel_render(&state, None, &UNICODE_SYMBOLS);
+    let (marked_rows, marked_lines) = documents_panel_render(&state, Some(1), &UNICODE_SYMBOLS);
     assert_eq!(
         plain_lines.len(),
         2,
