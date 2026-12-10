@@ -235,142 +235,81 @@ pub enum PetSymbolPreset {
 /// session status, so this module deliberately does not define a duplicate
 /// signal type. There is no clock here on purpose.
 
-struct PetDecision {
-    state: PetState,
-    #[allow(dead_code)]
-    evidence: &'static str,
-}
-
-/// Map the existing run signals to one pet state and the evidence for it.
+/// Map the existing run signals to one pet state.
 ///
 /// Exactly the TypeScript `petDecision` precedence: approval, tool, streaming,
 /// thinking, waiting, terminal, idle. In particular a still-running session
 /// waits before terminal error/cancelled/failed status is considered. The
-/// TypeScript has a later unreachable `tool.result -> done` arm because an
-/// earlier arm always claims `tool.result` as `tool`; that precedence quirk is
-/// preserved rather than repaired, because the TypeScript file is the parity
-/// specification.
-fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetDecision {
+/// TypeScript decision also carries a human-readable evidence string for its
+/// accessible card helper; that card is outside this port's scope, so the
+/// evidence field is not duplicated as dead data. The TypeScript has a later
+/// unreachable `tool.result -> done` arm because an earlier arm always claims
+/// `tool.result` as `tool`; that precedence quirk is preserved rather than
+/// repaired, because the TypeScript file is the parity specification.
+fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetState {
     let event_type = signal.last_event_type;
     let kind_user = signal.last_event_kind_user;
     let running = status == "running";
 
     if signal.approval {
-        return PetDecision {
-            state: PetState::Approval,
-            evidence: "approval pending",
-        };
+        return PetState::Approval;
     }
     if event_type == Some("tool.started") {
-        return PetDecision {
-            state: PetState::Tool,
-            evidence: "event=tool.started",
-        };
+        return PetState::Tool;
     }
     if event_type == Some("tool.result") {
-        return PetDecision {
-            state: PetState::Tool,
-            evidence: "event=tool.result",
-        };
+        return PetState::Tool;
     }
     if event_type == Some("message.completed") && signal.tool_calls_present {
-        return PetDecision {
-            state: PetState::Tool,
-            evidence: "event=message.completed asked for tools",
-        };
+        return PetState::Tool;
     }
     if event_type == Some("message.delta") {
-        return PetDecision {
-            state: PetState::Streaming,
-            evidence: "event=message.delta",
-        };
+        return PetState::Streaming;
     }
     if running && event_type.is_none() {
-        return PetDecision {
-            state: PetState::Thinking,
-            evidence: "status=running before any output",
-        };
+        return PetState::Thinking;
     }
     if running && event_type == Some("run.status") {
-        return PetDecision {
-            state: PetState::Thinking,
-            evidence: "status=running at run start",
-        };
+        return PetState::Thinking;
     }
     if running && kind_user {
-        return PetDecision {
-            state: PetState::Thinking,
-            evidence: "status=running after the prompt",
-        };
+        return PetState::Thinking;
     }
     if status == "queued" {
-        return PetDecision {
-            state: PetState::Waiting,
-            evidence: "status=queued",
-        };
+        return PetState::Waiting;
     }
     if status == "paused" {
-        return PetDecision {
-            state: PetState::Waiting,
-            evidence: "status=paused",
-        };
+        return PetState::Waiting;
     }
     // A run that is still active but whose last visible step is already
     // settled has nothing in flight to report, so it waits rather than
     // looking busy.
     if running {
-        return PetDecision {
-            state: PetState::Waiting,
-            evidence: "status=running with nothing in flight",
-        };
+        return PetState::Waiting;
     }
     if signal.error {
-        return PetDecision {
-            state: PetState::Error,
-            evidence: "the last event reported an error",
-        };
+        return PetState::Error;
     }
     if event_type == Some("run.error") {
-        return PetDecision {
-            state: PetState::Error,
-            evidence: "event=run.error",
-        };
+        return PetState::Error;
     }
     if status == "failed" {
-        return PetDecision {
-            state: PetState::Error,
-            evidence: "status=failed",
-        };
+        return PetState::Error;
     }
     if status == "cancelled" {
-        return PetDecision {
-            state: PetState::Cancelled,
-            evidence: "status=cancelled",
-        };
+        return PetState::Cancelled;
     }
     // An unconfirmed outcome is never reported as done.
     if status == "unknown" {
-        return PetDecision {
-            state: PetState::Idle,
-            evidence: "status=unknown",
-        };
+        return PetState::Idle;
     }
     if event_type == Some("message.completed") {
-        return PetDecision {
-            state: PetState::Done,
-            evidence: "event=message.completed",
-        };
+        return PetState::Done;
     }
     if event_type == Some("tool.result") {
-        return PetDecision {
-            state: PetState::Done,
-            evidence: "event=tool.result",
-        };
+        return PetState::Done;
     }
-    PetDecision {
-        state: PetState::Idle,
-        evidence: "no run signal",
-    }
+    PetState::Idle
 }
 
 /// Derive the pet state from observed run signals.
@@ -382,7 +321,7 @@ fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetDecision 
 /// thinking, waiting, terminal, idle. No timestamp, duration, heartbeat or
 /// inference from elapsed time is used.
 pub fn pet_state_from(signal: &crate::render::PetSignal, status: &str) -> PetState {
-    pet_decision(signal, status).state
+    pet_decision(signal, status)
 }
 
 // ---------------------------------------------------------------------------

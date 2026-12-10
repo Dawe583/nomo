@@ -730,7 +730,7 @@
    "evidence": [
     "Implemented in the parent free-for-teams session after the delegated child was terminated before progress. docs/HARNESS-LEARNING.md now documents proposal -> approval -> activation -> measurement -> replay -> trend -> rollback, exact digest activation, one-command rollback, signed record names and commands.",
     "Manual read verifier: docs/HARNESS-LEARNING.md read end to end after writing; command usage checked against harness-replay and trajectory-export usage lines; exact reward, bandit, trajectory and rollback record names included; document states contextual bandit and policy search, not reinforcement learning.",
-    "rg -n \"[\u2014\u2013]\" docs/HARNESS-LEARNING.md observed exit 1 with no matches, so the file uses no em dash or en dash.",
+    "rg -n \"[—–]\" docs/HARNESS-LEARNING.md observed exit 1 with no matches, so the file uses no em dash or en dash.",
     "git diff --check observed exit 0."
    ],
    "stopCondition": "After one targeted repair, record the blocker and continue independent work."
@@ -759,7 +759,7 @@
    "evidence": [
     "Implemented in the parent free-for-teams session after the delegated child was terminated before progress. docs/HARNESS-LEARNING.md now explicitly separates bandit, policy search and gradient RL.",
     "Manual read verifier: docs/HARNESS-LEARNING.md read end to end after the R7 edit. It states that gradient RL updates model weights and that this repository has no trainable local model, GPU budget or training path, so no NOMO surface may claim RL training.",
-    "rg -n \"[\u2014\u2013]\" docs/HARNESS-LEARNING.md observed exit 1 with no matches.",
+    "rg -n \"[—–]\" docs/HARNESS-LEARNING.md observed exit 1 with no matches.",
     "git diff --check observed exit 0."
    ],
    "stopCondition": "After one targeted repair, record the blocker and continue independent work."
@@ -1349,7 +1349,7 @@
     "node --test --test-concurrency=1 packages/cli/src/tui/*.test.ts"
    ],
    "evidence": [
-    "Reviewed rendered empty workspace frames at 40x12 and 52x16 before accepting snapshots: titles, primary facts and Esc hints remain visible; compact mode reads the whole label `mode: normal`, and the 52-column hint reads `Type filter \u00b7 \u2191\u2193 select \u00b7 Enter open \u00b7 Esc Chat` without clipping Tab/Esc.",
+    "Reviewed rendered empty workspace frames at 40x12 and 52x16 before accepting snapshots: titles, primary facts and Esc hints remain visible; compact mode reads the whole label `mode: normal`, and the 52-column hint reads `Type filter · ↑↓ select · Enter open · Esc Chat` without clipping Tab/Esc.",
     "NO_COLOR=1 node --test packages/cli/src/tui/workspace-narrow.test.ts observed exit 0: tests 1, pass 1, fail 0, duration_ms 244.309208.",
     "NOMO_UPDATE_SNAPSHOTS=1 node --test packages/cli/src/tui/visual-snapshots.test.ts observed exit 0 and wrote 120 frame hashes.",
     "NO_COLOR=1 node --test packages/cli/src/tui/workspace.test.ts packages/cli/src/tui/workspace-parity.test.ts packages/cli/src/tui/workspace-narrow.test.ts observed exit 0: tests 231, pass 231, fail 0, duration_ms 12030.20725.",
@@ -1830,7 +1830,7 @@
     "node --test --test-concurrency=1 packages/cli/src/tui/*.test.ts"
    ],
    "evidence": [
-    "NO_COLOR=1 node --test packages/cli/src/tui/workspace-ledger-chain-status.test.ts observed exit 0: tests 1, pass 1, fail 0, duration_ms 305.074625. The row is allow:resolved \u00b7 [R1] postgres.row.update \u00b7 chain000 #1; filter r1 keeps one entry and filter r2 keeps zero.",
+    "NO_COLOR=1 node --test packages/cli/src/tui/workspace-ledger-chain-status.test.ts observed exit 0: tests 1, pass 1, fail 0, duration_ms 305.074625. The row is allow:resolved · [R1] postgres.row.update · chain000 #1; filter r1 keeps one entry and filter r2 keeps zero.",
     "pnpm --filter @nomo/cli typecheck observed exit 0.",
     "NO_COLOR=1 node --test packages/cli/src/tui/workspace-parity.test.ts packages/cli/src/tui/workspace-ledger-chain-status.test.ts packages/cli/src/tui/workspace-narrow.test.ts observed exit 0: tests 105, pass 105, fail 0, duration_ms 12418.632833.",
     "NOMO_UPDATE_SNAPSHOTS=1 NO_COLOR=1 node --test packages/cli/src/tui/visual-snapshots.test.ts observed exit 0: wrote 120 frame hashes, tests 2, pass 2, fail 0; only four intentional ledger hashes changed.",
@@ -6732,7 +6732,7 @@
     "node scripts/src/work-graph-check.mjs after terminal-state update: duplicate ids 0 / dangling deps 0 / done without evidence 0.",
     "2026-12-02 omp re-verification (read-only, node stays blocked): envelope fix present in HEAD via ab57acc7; TS verifiers run clean - node --test apps/control-plane/api/companion/envelope.test.ts 16/16 pass, node --test scripts/src/companion-fixtures.test.mjs 8/8 pass. swift test re-attempted: fails identically - unable to resolve module dependency XCTest (Command Line Tools only, no full Xcode). Environmental block confirmed unchanged; the only missing verifier is swift test --package-path apps/apple/CompanionProtocolKit.",
     "2026-12-02 omp verification pass: everything short of XCTest now green -  companion envelope tests 16/16, shared fixtures 8/8, swift build of the  library target completes (0.63s, arm64); only the test target fails to  resolve the XCTest module because Command Line Tools does not ship it.  Node stays blocked solely on the Xcode install, which is an environment  decision, not an engineering defect.",
-    "RESOLVED 2026-12-04 (ccf6e5b7): the XCTest blocker dissolved by migrating the suite, not excusing it \u2014 the repo's own new-test direction is Swift Testing (NomoDesignSystem), which the CommandLineTools toolchain ships. 6 test files migrated mechanically: 63 tests, same count, same assertions; XCTAssert -> #expect/#require, throwing assertions -> do/catch + Issue.record, file/line forwarding -> SourceLocation. First-ever execution exposed a real contract gap: Foundation URL strips the trailing slash in `path` but preserves it in the serialized request form, so https://host/api/companion/envelope/ passed LocalNetworkIdentity validation while posting to a different resource than the confirmed endpoint. Source repair in CompanionHTTPClient.swift: the serialized form must end exactly on the canonical path. Verifier set: swift test 63/63 (6 suites), envelope.test.ts 16/16, companion-fixtures.test.mjs 8/8, graph-check 0/0/0, diff-check clean. Environment note: the CLT 6.4 swiftbuild macro-plugin flake documented in check-tests is real and nondeterministic \u2014 roughly a third of builds refuse to resolve TestingMacros on an identical tree; the retry harness pattern from the repo runner applies."
+    "RESOLVED 2026-12-04 (ccf6e5b7): the XCTest blocker dissolved by migrating the suite, not excusing it — the repo's own new-test direction is Swift Testing (NomoDesignSystem), which the CommandLineTools toolchain ships. 6 test files migrated mechanically: 63 tests, same count, same assertions; XCTAssert -> #expect/#require, throwing assertions -> do/catch + Issue.record, file/line forwarding -> SourceLocation. First-ever execution exposed a real contract gap: Foundation URL strips the trailing slash in `path` but preserves it in the serialized request form, so https://host/api/companion/envelope/ passed LocalNetworkIdentity validation while posting to a different resource than the confirmed endpoint. Source repair in CompanionHTTPClient.swift: the serialized form must end exactly on the canonical path. Verifier set: swift test 63/63 (6 suites), envelope.test.ts 16/16, companion-fixtures.test.mjs 8/8, graph-check 0/0/0, diff-check clean. Environment note: the CLT 6.4 swiftbuild macro-plugin flake documented in check-tests is real and nondeterministic — roughly a third of builds refuse to resolve TestingMacros on an identical tree; the retry harness pattern from the repo runner applies."
    ],
    "stopCondition": "The source and TypeScript gates pass, but the required Swift package test cannot run in this environment: selected developer directory is /Library/Developer/CommandLineTools, XCTest is unavailable, and no Xcode app is installed. Resume this node only when an authorized compatible Xcode test toolchain is available; do not install tooling under this task authorization."
   },
@@ -6856,9 +6856,9 @@
     "`git diff --check` exited 0. `node scripts/src/work-graph-check.mjs` reported duplicate ids 0 / dangling deps 0 / done without evidence 0. No commit or external release action.",
     "User requested larger generation budget and TPS measurement. Worker MAX_TOKENS raised 512 to 2048; one train-derived validation prompt used 101 input tokens, prefill 265.95 tokens/s, generation 48.94 tokens/s, 2048 generated tokens in 42.282 s, peak MLX allocation 1.002 GB; finish reason length, no final numeric answer. Model config text max_position_embeddings=262144 is a configured limit, not a tested context capacity. No training or adapter. Python AST, git diff --check and work graph check passed.",
     "User requested larger token budget and speed investigation. Official Qwen model card gives native 262144-token context, thinking temperature 0.6/top_p 0.95/top_k 20/presence penalty 1.5. Math worker changed to 8192 output tokens and presence penalty. On the same train-derived validation problem, thinking produced 8192 tokens in 163302 ms, generation 50.47 tokens/s, peak MLX allocation 1.026 GB, finish=length, no final answer. Separate non-thinking diagnostic (0.7/0.8/20/1.5) generated 5 tokens in 1011 ms at 52.72 tokens/s, finish=stop, answer 14 versus expected 16. Neither result establishes accuracy; no training.",
-    "2026-11-30 update: the resume condition is now met \u2014 g5a established the bounded inference route (fewshot4, strict exact 6/24 on validation, zero truncation). This node remains open for its own acceptance (bounded adapter measurement), not for the inference route.",
+    "2026-11-30 update: the resume condition is now met — g5a established the bounded inference route (fewshot4, strict exact 6/24 on validation, zero truncation). This node remains open for its own acceptance (bounded adapter measurement), not for the inference route.",
     "2026-11-30 unblocked: the stop condition (no inference route) is resolved by g5a. The acceptance measurement is being executed by g5b-gsm8k-lora-training-measurement on the user-directed train decision; this node's completion waits on g5b's verdict.",
-    "2026-11-30 done via g5b: the unchanged base and fresh LoRA adapters were measured on the same deterministic validation sample with the strict numeric exact verifier \u2014 base 6/24, iter100 adapter 2/24, final adapter 5/24 (2 truncated). Adapters remain inactive; the base fewshot4 route is the inference path. All artifacts owner-only outside the repository; official test split untouched."
+    "2026-11-30 done via g5b: the unchanged base and fresh LoRA adapters were measured on the same deterministic validation sample with the strict numeric exact verifier — base 6/24, iter100 adapter 2/24, final adapter 5/24 (2 truncated). Adapters remain inactive; the base fewshot4 route is the inference path. All artifacts owner-only outside the repository; official test split untouched."
    ]
   },
   {
@@ -7209,7 +7209,7 @@
     "Regression evidence: ledger test failed before repair with `expected seq 3, found 2` and passed after; post-fix chain verification covered 17 entries. Control Plane host-bind regression passed 1/1. Focused Companion tests passed 41/41; full Control Plane 313/313; Control Plane tsc exit 0; ledger 155/155 and typecheck exit 0; proxy 186/186 and typecheck exit 0; SDK 20/20 and typecheck exit 0.",
     "Swift package source build passed. `swiftc -frontend -parse apps/apple/CompanionProtocolKit/Tests/CompanionProtocolKitTests/*.swift` passed. `swift test --package-path apps/apple/CompanionProtocolKit` is blocked because the selected Command Line Tools cannot resolve XCTest; no physical-device or actual URLSession redirect runtime result is claimed.",
     "`git diff --check` passed. `node scripts/src/work-graph-check.mjs` reported duplicate ids 0 / dangling deps 0 / done without evidence 0. No dependency installation, push, publication, deploy, network packaging, secrets access or nomo-web access.",
-    "Final documentation correction: packages/ledger/README.md and the proxy review handoff now state that JSONL appends across store objects are serialized within one loaded module for a resolved file, while separate worker isolates/processes remain unsupported. The repository work-log snapshot and actual Obsidian work log record the correction; `obsidian vault=NOMO search query='JSONL appendy worker izol\u00e1ty' limit=5` returned `08 Work Log/NOMO Work Log.md`. `git diff --check` exited 0 and `node scripts/src/work-graph-check.mjs` reported duplicate ids 0 / dangling deps 0 / done without evidence 0 before the graph's terminal status update."
+    "Final documentation correction: packages/ledger/README.md and the proxy review handoff now state that JSONL appends across store objects are serialized within one loaded module for a resolved file, while separate worker isolates/processes remain unsupported. The repository work-log snapshot and actual Obsidian work log record the correction; `obsidian vault=NOMO search query='JSONL appendy worker izoláty' limit=5` returned `08 Work Log/NOMO Work Log.md`. `git diff --check` exited 0 and `node scripts/src/work-graph-check.mjs` reported duplicate ids 0 / dangling deps 0 / done without evidence 0 before the graph's terminal status update."
    ]
   },
   {
@@ -7540,7 +7540,7 @@
    "evidence": [
     "cargo test --offline observed exit 0: 29 passed, 0 failed (codec round-trip, malformed-line classification, both approval event spellings, all five intent shapes, transcript seq dedupe/100-cap, session cycling, composer editing, exact-width frames at all five matrix sizes in unicode and ascii, scrollbar, waiting-surface honesty). Re-run by the integrating session: same result.",
     "cargo build --offline observed exit 0, zero warnings; binary packages/tui-rs/target/debug/nomo-tui.",
-    "Subagent live smoke over real pipes with a controlling PTY: 18/18 checks \u2014 snapshot render, incremental appends, malformed skip visible, session.select/run.stop/approval.decide/prompt.submit intents on stdout, stdout clean versioned NDJSON with zero escape sequences, terminal restore on exit.",
+    "Subagent live smoke over real pipes with a controlling PTY: 18/18 checks — snapshot render, incremental appends, malformed skip visible, session.select/run.stop/approval.decide/prompt.submit intents on stdout, stdout clean versioned NDJSON with zero escape sequences, terminal restore on exit.",
     "Transport design: protocol stdin/stdout, UI /dev/tty (crossterm use-dev-tty), stderr fallback; pipe independence proven.",
     "Contract deviation disclosed and handled: goal text named approval.updated but tui-protocol.ts ships approval.changed; client accepts both spellings.",
     "Honest limits recorded: no markdown/panels/minimap/palette/search; transcript capped at newest 100 rows with no wire paging (no paging intent exists in R0); approval decision always first pending hold; no reconnect logic."
@@ -7582,7 +7582,7 @@
    "evidence": [
     "pnpm --filter @nomo/cli typecheck observed exit 0 after the wiring.",
     "packages/cli/src/tui/rust-frontend.ts: runRustFrontend spawns the resolved binary (NOMO_TUI_RS_BIN override, then target/debug, then target/release; missing binary errors with the build instruction) with stdin/stdout pipes and inherited stderr, attaches createTuiTransportServer, and closes server+child on either side ending.",
-    "workspace-runner.ts: --frontend ts|rust parsed, surfaced in --help; TS-only flags (--project/--skill/--import-provider/--session/--once) are refused with an explicit error rather than silently dropped \u2014 observed: '--once is not supported by the experimental Rust frontend yet' rc 1, '--frontend requires ts or rust' rc 1, --help rc 0; non-TTY invocation exits 2 with an honest message; SIGINT/SIGTERM close the frontend so no terminal-owning orphan survives.",
+    "workspace-runner.ts: --frontend ts|rust parsed, surfaced in --help; TS-only flags (--project/--skill/--import-provider/--session/--once) are refused with an explicit error rather than silently dropped — observed: '--once is not supported by the experimental Rust frontend yet' rc 1, '--frontend requires ts or rust' rc 1, --help rc 0; non-TTY invocation exits 2 with an honest message; SIGINT/SIGTERM close the frontend so no terminal-owning orphan survives.",
     "End-to-end proof is the rs4 PTY evidence: a real provider answer painted through the wired chain with exit 0.",
     "Promise.withResolvers used through the project's established es2022 cast pattern (same as packages/workbench/src/project-sandbox.ts)."
    ],
@@ -7620,7 +7620,7 @@
    "evidence": [
     "Model integrity re-verified: shasum -a 256 on model.safetensors observed 9a887c5731520e33bbd324378ecb7b560c1f750af16a6dc28229d500304e656c matching the pinned value before the provenance file was reconstructed (the original run directory was lost).",
     "GSM8K re-pinned: openai/grade-school-math commit 3101c7d5072418e28b9008a6636bde82a006892c, train sha256 17f347dc51477c50d4efb83959dbb7c56297aba886e5544ee2aaed3024813465, test sha256 3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14. Conversion observed: 7090 train / 383 valid / 1319 held-out, disjointness enforced. node --test scripts/src/harness-qwen35-math-data.test.mjs observed 4 pass / 0 fail.",
-    "Route attempts on 24 deterministic validation cases, non-thinking, 512 cap, seed 42: concise zero-shot 0/24 strict exact (model answers '# N' with no reasoning, mean 5.2 tokens); fewshot-1 4/24 (85.6 tokens); fewshot4 6/24 strict exact, 0 truncated, 0 errors, mean 100.2 tokens, mean latency 3218 ms \u2014 SELECTED; fewshot4stop 3/24 regression. Raw completions retained owner-only under runs/gsm8k-math-20261130/route-baseline/.",
+    "Route attempts on 24 deterministic validation cases, non-thinking, 512 cap, seed 42: concise zero-shot 0/24 strict exact (model answers '# N' with no reasoning, mean 5.2 tokens); fewshot-1 4/24 (85.6 tokens); fewshot4 6/24 strict exact, 0 truncated, 0 errors, mean 100.2 tokens, mean latency 3218 ms — SELECTED; fewshot4stop 3/24 regression. Raw completions retained owner-only under runs/gsm8k-math-20261130/route-baseline/.",
     "Verdict recorded in docs/HARNESS-LEARNING.md: the route passes the strict exact verifier; failures are genuine 0.8B capability limits, not route failures. No training ran, base weights unchanged, official test split untouched.",
     "Worker change verified by usage: harness-qwen35-math-inference.py accepts optional thinking/maxTokens; python3 -m py_compile passed."
    ],
@@ -7630,7 +7630,7 @@
    "id": "u8-model-roles-and-share-export",
    "status": "done",
    "owner": "omp-desktop-swe-2-1-2026-11-30",
-   "goal": "Port the two archived product ideas with no committed equivalent \u2014 operator-named model roles and the redacted preview-first session share export \u2014 into the current workbench and TUI.",
+   "goal": "Port the two archived product ideas with no committed equivalent — operator-named model roles and the redacted preview-first session share export — into the current workbench and TUI.",
    "inputs": [
     ".nomo/archive/main-current-dirty-2026-10-30.patch (prototype hunks)",
     "StaleDiffAnalysis verdict: roles ~110 lines and /share ~70 lines are product-scope decisions fully preserved in the archive"
@@ -7664,12 +7664,12 @@
     "pnpm --filter @nomo/workbench typecheck exit 0 and pnpm --filter @nomo/cli typecheck exit 0 after the full implementation.",
     "Roles smoke: set chat/review roles observed {'chat':'fixture-chat','review':'fixture-review'}; catalog refusal observed 'Model not-in-catalog is not in the configured model catalog.'; name refusal observed for illegal characters; removeModelRole verified.",
     "resolveModelRoles fail-closed smoke: garbage version/garbage roles/non-object all resolve to {}; control-character model ids dropped; valid roundtrip preserved.",
-    "TUI smoke end-to-end: /role set notice observed; /role detail shows 'chat \u2192 fixture-chat available'; /model role chat notice observed; missing-role refusal observed; /share confirmation title 'PREVIEW REDACTED SESSION SHARE' observed; after apply, one session-share file with format nomo-session-share version 1, 6 events, zero payload keys; the fixture secret value absent from the written file; [redacted] markers present. File mode 0600, flag wx (never overwrites).",
-    "Caller tests: workspace.test.ts 128/128, workspace-models.test.ts 9/9, workspace-controls+workspace-parity 131/131, a11y+palette-visual 18/18 \u2014 all pass.",
+    "TUI smoke end-to-end: /role set notice observed; /role detail shows 'chat → fixture-chat available'; /model role chat notice observed; missing-role refusal observed; /share confirmation title 'PREVIEW REDACTED SESSION SHARE' observed; after apply, one session-share file with format nomo-session-share version 1, 6 events, zero payload keys; the fixture secret value absent from the written file; [redacted] markers present. File mode 0600, flag wx (never overwrites).",
+    "Caller tests: workspace.test.ts 128/128, workspace-models.test.ts 9/9, workspace-controls+workspace-parity 131/131, a11y+palette-visual 18/18 — all pass.",
     "Visual snapshots: exactly the five help frames changed (help@52x16/80x24/120x40/160x45/200x48) because the command count grew to 77 with /role and /share; the rendered frame was reviewed before accepting with NOMO_UPDATE_SNAPSHOTS=1; 115 of 120 frames unchanged; visual-snapshots.test.ts now passes 2/2.",
     "Persistence: modelRoles saved in the encrypted snapshot beside catalog; loaded through resolveModelRoles so hand-edited state degrades to empty rather than injecting values."
    ],
-   "stopCondition": "If wiring roles into preferences persistence required weakening the string-valued preference shape, stop and use the snapshot-level field instead \u2014 which is what was done."
+   "stopCondition": "If wiring roles into preferences persistence required weakening the string-valued preference shape, stop and use the snapshot-level field instead — which is what was done."
   },
   {
    "id": "r7-transcript-paging-protocol",
@@ -7677,7 +7677,7 @@
    "owner": "omp-desktop-swe-2-1-2026-11-30",
    "goal": "Extend the R0 protocol with the missing transcript paging intent the transport server's honest-limit review identified, and execute it in the production transport server.",
    "inputs": [
-    "tuiTranscriptPage already existed in tui-protocol.ts \u2014 the paging machinery; only the intent vocabulary was missing"
+    "tuiTranscriptPage already existed in tui-protocol.ts — the paging machinery; only the intent vocabulary was missing"
    ],
    "scope": [
     "packages/workbench/src/tui-protocol.ts",
@@ -7703,10 +7703,10 @@
    "evidence": [
     "pnpm --filter @nomo/workbench typecheck observed exit 0; node --test packages/workbench/src/tui-transport-server.test.ts pass 9 fail 0 after the extension.",
     "Production-data smoke observed: transcript.paged events 5, latestSeq 111, hasMore true, nextBeforeSeq 107; second page seqs 102-106, zero overlap between consecutive pages.",
-    "Design: paging reads the retained in-memory window; rows the workbench byte budget already dropped are honestly absent, never invented \u2014 hasMore/nextBeforeSeq carry that truth.",
+    "Design: paging reads the retained in-memory window; rows the workbench byte budget already dropped are honestly absent, never invented — hasMore/nextBeforeSeq carry that truth.",
     "Intent validation: beforeSeq positive integer optional; limit 1..500 optional (TUI_TRANSCRIPT_PAGE_MAX_LIMIT), default 100."
    ],
-   "stopCondition": "If paging required ledger reads beyond the in-memory window, stop and record the boundary \u2014 the in-memory window sufficed for this slice."
+   "stopCondition": "If paging required ledger reads beyond the in-memory window, stop and record the boundary — the in-memory window sufficed for this slice."
   },
   {
    "id": "r8-rust-client-paging-composer-picker",
@@ -7740,7 +7740,7 @@
    ],
    "evidence": [
     "cargo test --offline observed exit 0: 43 passed, 0 failed (all original 29 kept passing plus 14 new); cargo build --offline exit 0 zero warnings. Re-verified by the integrating session with the same result.",
-    "Subagent live smoke over real pipes with a controlling PTY: 14/14 behavioral checks \u2014 auto page request at top with correct beforeSeq, exactly one in flight, no re-request discipline, history recall resubmits, word-move+Ctrl+K correct, picker centered exact-width, session.select emitted on Enter, q-in-picker and q-in-composer correctly do not quit.",
+    "Subagent live smoke over real pipes with a controlling PTY: 14/14 behavioral checks — auto page request at top with correct beforeSeq, exactly one in flight, no re-request discipline, history recall resubmits, word-move+Ctrl+K correct, picker centered exact-width, session.select emitted on Enter, q-in-picker and q-in-composer correctly do not quit.",
     "Integrating-session PTY verification through the production chain observed: picker opened and rendered with box borders; arrow-down navigation produced redraw; Enter emitted session.select and the projection switched to a different production session (its Czech transcript painted); scrolling to top increased paging traffic; final exit 0 with alternate screen entered and restored.",
     "Key correctness insight recorded: scroll is bottom-relative, so paged prepends and cap head-drops cannot move content under the viewport; tail growth is tracked exactly via wrapped-line growth. Transcript cap lifted 100 to 2000 rows, head-drop only.",
     "Honest limits: a lost transcript.paged response permanently blocks that page (no timeout/retry, matching the never-re-request contract); word movement whitespace-delimited only; history is memory-only cap 100 and cannot be re-entered mid-edit; picker has no filtering or mouse; page requests use the server default limit 100."
@@ -7755,7 +7755,7 @@
    "inputs": [
     "user decision 2026-11-30: train the adapter",
     "g5a established route: fewshot4, strict exact 6/24 on validation, zero truncation",
-    "G8 lesson: format-matched training data \u2014 prompts byte-identical to the inference surface"
+    "G8 lesson: format-matched training data — prompts byte-identical to the inference surface"
    ],
    "scope": [
     "runs/gsm8k-math-20261130/lora-train/** (owner-only)",
@@ -7782,11 +7782,11 @@
     "Data contract verified 2026-11-30: 7090 train / 383 valid converted rows, prompts byte-identical to the fewshot4 inference surface, <<...>> calculator annotations stripped, assert-checked.",
     "Training launch observed: mlx_lm.lora, num-layers 8, batch 1, grad-accumulation 8, grad-checkpoint, max-seq-length 1024, lr 5e-5, seed 42, iters 1000. Trainable 0.240% (1.804M/752.392M).",
     "First run interrupted externally (KeyboardInterrupt) around iteration 200; checkpoint 0000200_adapters.safetensors survived; training resumed 2026-11-30 with --resume-adapter-file and save-every 100. Loss trajectory before interruption: 1.632 initial val -> 1.018 (iter 50) -> 0.540 (iter 100) -> 0.546 (iter 150).",
-    "Training completed 2026-11-30: 1000/1000 iterations finished cleanly (200 original + 1000 resumed = 1200 total gradient steps beyond the first interrupted run's initial segment), checkpoints saved every 100. Final val loss 0.518 vs 0.520 at resume start \u2014 validation flat and volatile across the whole run (0.520 -> 0.581 at iter 200 -> 0.424 at iter 800 -> 0.518 final) while train loss declined 1.0 -> ~0.45: the classic signature of memorizing training solutions without generalizable reasoning gain.",
-    "STRICT VERIFIER MEASUREMENT on the same 24 deterministic validation cases, non-thinking, 512 cap, seed 42: base 6/24 strict exact (0 truncated, mean 100.2 tokens); adapter-iter100 2/24 strict exact (0 truncated, mean 99.4 tokens); adapter-final 5/24 strict exact (2 truncated, mean 120.2 tokens). Per-case comparison: final adapter gains 4 cases the base misses but loses 5 the base answers \u2014 churn, not improvement.",
-    "Format analysis: adapter outputs end with '#### N' consistently \u2014 training DID teach the format surface reliably; the regression is in arithmetic/reasoning correctness on multi-step problems, confirming the g5a diagnosis that the binding constraint is 0.8B capability, not the route.",
-    "VERDICT: regression/parity \u2014 no adapter variant beats the unchanged base on the strict verifier; statistically indistinguishable churn at best. All adapters remain INACTIVE; the fewshot4 base route stands as the inference path. Raw completions retained owner-only under runs/gsm8k-math-20261130/route-baseline-adapter-iter100/ and route-baseline-adapter-final/; base weights untouched; official test split never used.",
-    "Lesson recorded in docs/HARNESS-LEARNING.md: format-matching training data is necessary but not sufficient \u2014 a 0.8B model cannot buy multi-step arithmetic reliability with LoRA at this scale; the next hypothesis would need a different lever (larger model, tool-use arithmetic, or verifier-in-the-loop), not more iterations."
+    "Training completed 2026-11-30: 1000/1000 iterations finished cleanly (200 original + 1000 resumed = 1200 total gradient steps beyond the first interrupted run's initial segment), checkpoints saved every 100. Final val loss 0.518 vs 0.520 at resume start — validation flat and volatile across the whole run (0.520 -> 0.581 at iter 200 -> 0.424 at iter 800 -> 0.518 final) while train loss declined 1.0 -> ~0.45: the classic signature of memorizing training solutions without generalizable reasoning gain.",
+    "STRICT VERIFIER MEASUREMENT on the same 24 deterministic validation cases, non-thinking, 512 cap, seed 42: base 6/24 strict exact (0 truncated, mean 100.2 tokens); adapter-iter100 2/24 strict exact (0 truncated, mean 99.4 tokens); adapter-final 5/24 strict exact (2 truncated, mean 120.2 tokens). Per-case comparison: final adapter gains 4 cases the base misses but loses 5 the base answers — churn, not improvement.",
+    "Format analysis: adapter outputs end with '#### N' consistently — training DID teach the format surface reliably; the regression is in arithmetic/reasoning correctness on multi-step problems, confirming the g5a diagnosis that the binding constraint is 0.8B capability, not the route.",
+    "VERDICT: regression/parity — no adapter variant beats the unchanged base on the strict verifier; statistically indistinguishable churn at best. All adapters remain INACTIVE; the fewshot4 base route stands as the inference path. Raw completions retained owner-only under runs/gsm8k-math-20261130/route-baseline-adapter-iter100/ and route-baseline-adapter-final/; base weights untouched; official test split never used.",
+    "Lesson recorded in docs/HARNESS-LEARNING.md: format-matching training data is necessary but not sufficient — a 0.8B model cannot buy multi-step arithmetic reliability with LoRA at this scale; the next hypothesis would need a different lever (larger model, tool-use arithmetic, or verifier-in-the-loop), not more iterations."
    ],
    "stopCondition": "If training exhausts memory or is externally interrupted again without a final adapter, stop and evaluate the latest surviving checkpoint instead, recording the truncation honestly."
   },
@@ -7821,9 +7821,9 @@
    ],
    "evidence": [
     "cargo test --offline observed exit 0: 55 passed, 0 failed (43 prior kept passing plus 12 new); cargo build --offline exit 0 zero warnings. Re-verified by the integrating session with the same result.",
-    "Subagent live smoke over real pipes with a controlling PTY: 20/21 first-pass (the one failure was harness scroll depth, re-verified with PageDown) \u2014 per-hold decision targeting h2 proven on the wire, approve/deny with reason emitted correctly, quick-path no-reason unchanged, both panels capture keys, footer renders tokens/approvals on the last row only.",
+    "Subagent live smoke over real pipes with a controlling PTY: 20/21 first-pass (the one failure was harness scroll depth, re-verified with PageDown) — per-hold decision targeting h2 proven on the wire, approve/deny with reason emitted correctly, quick-path no-reason unchanged, both panels capture keys, footer renders tokens/approvals on the last row only.",
     "Integrating-session PTY verification through the production chain observed: help panel opens and closes rendering content; approvals panel opens rendering rows; final exit 0 with alternate screen entered and restored.",
-    "Reason design deviation recorded and accepted: r opens the reason line directly for the highlighted hold \u2014 Enter approves with reason, Ctrl+D denies with reason, Esc cancels emitting nothing; empty reasons never cross the wire. The staged variant was rejected as incoherent with hold resolution timing.",
+    "Reason design deviation recorded and accepted: r opens the reason line directly for the highlighted hold — Enter approves with reason, Ctrl+D denies with reason, Esc cancels emitting nothing; empty reasons never cross the wire. The staged variant was rejected as incoherent with hold resolution timing.",
     "Drift-proofing: KEY_CATALOG is the single structure generating both the help panel and the header hints line; key dispatch stays the hand-written match documented honestly.",
     "Honest limits: hold age is expiry-based only (wire carries no creation timestamp); expiresAt unit heuristic; resolved holds drop out with no decision history retained client-side."
    ],
@@ -7898,13 +7898,13 @@
     "python PTY harness driving the real CLI binary with scripted keys"
    ],
    "evidence": [
-    "PTY integration proof observed 2026-11-30: python harness spawned node packages/cli/bin/nomo.mjs tui --frontend rust on a real PTY with a controlling terminal (TIOCSCTTY); scripted keys drove the composer: session.create for 'hello integration test' flowed through the rust client stdout pipe to the transport server, the workbench started a real run, the provider answered in Czech ('Ahoj, integra\u010dn\u00ed test p\u0159ijat...'), and the answer painted into the terminal frame. 89872 bytes captured; alternate screen entered AND restored; final exit code 0 after q.",
+    "PTY integration proof observed 2026-11-30: python harness spawned node packages/cli/bin/nomo.mjs tui --frontend rust on a real PTY with a controlling terminal (TIOCSCTTY); scripted keys drove the composer: session.create for 'hello integration test' flowed through the rust client stdout pipe to the transport server, the workbench started a real run, the provider answered in Czech ('Ahoj, integrační test přijat...'), and the answer painted into the terminal frame. 89872 bytes captured; alternate screen entered AND restored; final exit code 0 after q.",
     "Root-caused blocker found and fixed during verification: snapshots written before continuationCount/runTokenCount existed restore with undefined counters, which the protocol validator rightly rejects. Fix in packages/workbench/src/index.ts restore path normalizes missing counters to 0 (honest floor; counters only count upward). Production data confirmed affected (2 of 13 views had undefined counters).",
     "Post-fix verification: createTuiTransportServer against the production workbench emits a valid snapshot (13 sessions, 52 transcript rows, provider ready) with zero diagnostics; node --test packages/workbench/src/tui-transport-server.test.ts exit 0 (pass 9 fail 0); pnpm --filter @nomo/workbench typecheck exit 0; pnpm --filter @nomo/cli typecheck exit 0; node --test packages/cli/src/tui/workspace.test.ts pass 128 fail 0.",
-    "Diagnostic detail recorded: keys reach the client (redraw bytes grow per keystroke); q does not quit while the composer is open because composer Esc/Ctrl+C owns close \u2014 matching the documented key contract.",
+    "Diagnostic detail recorded: keys reach the client (redraw bytes grow per keystroke); q does not quit while the composer is open because composer Esc/Ctrl+C owns close — matching the documented key contract.",
     "Honest limit: harness timing control only; no operator hand-typing. The chain is proven with a real provider answer, not a fixture."
    ],
-   "stopCondition": "If /dev/tty could not be resolved in the harness, verify with the spawned controlling-terminal discipline before claiming pipe independence \u2014 which is what was done."
+   "stopCondition": "If /dev/tty could not be resolved in the harness, verify with the spawned controlling-terminal discipline before claiming pipe independence — which is what was done."
   },
   {
    "id": "r11-rust-client-slash-palette",
@@ -7934,7 +7934,7 @@
     "r10-rust-client-markdown-session-labels"
    ],
    "evidence": [
-    "cargo test --offline: 80 passed, 0 failed (10 new). Structural interception: slash::interpret() classifies composer submits starting with '/' before any intent construction \u2014 the no-send-to-model guarantee is by construction, not filtering.",
+    "cargo test --offline: 80 passed, 0 failed (10 new). Structural interception: slash::interpret() classifies composer submits starting with '/' before any intent construction — the no-send-to-model guarantee is by construction, not filtering.",
     "PTY-verified end-to-end on the production chain (node CLI -> transport server -> rust client, 100x24): /status overlay renders live connection/session/model/provider/tokens/malformed rows; /vim produces the honest 'not available in the Rust frontend yet' notice with zero prompt bytes on the wire; Ctrl+P opens the palette over wire metadata, typing 'stat' filters, Enter injects '/status' into the composer (never executes blind), confirming Enter opens the overlay with production data; /exit quits rc 0 with alternate screen restored.",
     "Wire palette wired server-side: the CLI rust frontend passes its curated RUST_PALETTE catalog (exactly the commands the client implements) so the panel can never advertise commands the client refuses."
    ],
@@ -8002,7 +8002,7 @@
     "r11-rust-client-slash-palette"
    ],
    "evidence": [
-    "cargo test --offline: 88 passed, 0 failed (8 new). Panic safety proven end-to-end: panic hook captures payload+location before raw mode, catch_unwind drops TerminalGuard first (terminal restored), exit path prints 'nomo-tui: panic: <message>' to stderr rc 2 \u2014 live PTY verification with NOMO_TUI_FORCE_PANIC: leave-alternate-screen present, stderr ends with the panic line.",
+    "cargo test --offline: 88 passed, 0 failed (8 new). Panic safety proven end-to-end: panic hook captures payload+location before raw mode, catch_unwind drops TerminalGuard first (terminal restored), exit path prints 'nomo-tui: panic: <message>' to stderr rc 2 — live PTY verification with NOMO_TUI_FORCE_PANIC: leave-alternate-screen present, stderr ends with the panic line.",
     "Transcript search: '/' opens find> input (reuses Composer mechanics), Enter searches case-insensitively over retained rows, n/N navigate with wraparound, gutter markers survive wrapping through structural seq propagation in FrameRow, honest no-matches and retained-window boundary notices. Live smoke 17/17.",
     "Mouse wheel scrolls transcript 3 rows/notch with composer open or closed, panels consume wheel when open, follow re-engagement verified live."
    ],
@@ -8043,7 +8043,7 @@
     "r12-rust-frontend-session-flag"
    ],
    "evidence": [
-    "Server side done: pnpm typechecks exit 0 (cli+workbench), node --test tui-transport-server.test.ts 9/9. Wire-verified: offer arrives without skill content, refusal removes it from the next full snapshot (offer-change detection added to incremental publishing \u2014 without it the client would render a decided offer), a second decide is rejected with 'no pending project offer'.",
+    "Server side done: pnpm typechecks exit 0 (cli+workbench), node --test tui-transport-server.test.ts 9/9. Wire-verified: offer arrives without skill content, refusal removes it from the next full snapshot (offer-change detection added to incremental publishing — without it the client would render a decided offer), a second decide is rejected with 'no pending project offer'.",
     "Client panel done: cargo test 95/95 (7 new). End-to-end PTY verification through the REAL CLI chain (node nomo tui --frontend rust --project /tmp/fake-project-test, 100x30, VT100 screen emulator oracle): the confirmation panel auto-opens with canonical root, drift state, sandbox label and the full security warning copy; 'n' refuses exactly once, the offer leaves the wire, the panel closes with a refusal notice; clean rc-0 quit. The agent additionally live-verified: key capture while open, Esc latch semantics (clears on decision, sticky without), reoffer auto-opens after decision, no idempotency key on the wire."
    ],
    "recorded": "2026-11-30T18:57:24Z"
@@ -8051,7 +8051,7 @@
   {
    "id": "r15-model-catalog-picker",
    "status": "done",
-   "owner": "child-rustclientprod (client) \u2014 server done by omp-desktop",
+   "owner": "child-rustclientprod (client) — server done by omp-desktop",
    "goal": "Wire model catalog surface: client picker over snapshot modelCatalog with selection forwarded on the next session.create.",
    "inputs": [
     "packages/workbench/src/tui-protocol.ts",
@@ -8075,8 +8075,8 @@
     "r14-project-access-wire"
    ],
    "evidence": [
-    "Server side done by main session: typechecks exit 0, transport server tests 9/9. Production smoke: 4 providers on the wire, only the attached NVIDIA provider carries its 83 models, idle providers are zero-cost rows. Catalog rides every snapshot \u2014 no dedicated event, since provider attachment changes already force full publishes.",
-    "Client picker done: cargo test 103/103 (8 new). PTY-verified end-to-end on the production chain: 'm' opens the picker with attached NVIDIA provider group (\u25cf marker) and its real models (yi-large, llama, gemma, granite rows visible), filter input line renders, navigation skips unattached providers. Agent live-verified: selection forwarding into session.create model field (never on prompt.submit), /model exact-id validation with honest unknown-id notice, footer next: indicator, k=1024 humanization. Honest limits recorded: NVIDIA wire entries carry no contextWindow so no humanized context shows in production; unattached providers sit below the fold in big catalogs \u2014 filtering is the narrowing mechanism."
+    "Server side done by main session: typechecks exit 0, transport server tests 9/9. Production smoke: 4 providers on the wire, only the attached NVIDIA provider carries its 83 models, idle providers are zero-cost rows. Catalog rides every snapshot — no dedicated event, since provider attachment changes already force full publishes.",
+    "Client picker done: cargo test 103/103 (8 new). PTY-verified end-to-end on the production chain: 'm' opens the picker with attached NVIDIA provider group (● marker) and its real models (yi-large, llama, gemma, granite rows visible), filter input line renders, navigation skips unattached providers. Agent live-verified: selection forwarding into session.create model field (never on prompt.submit), /model exact-id validation with honest unknown-id notice, footer next: indicator, k=1024 humanization. Honest limits recorded: NVIDIA wire entries carry no contextWindow so no humanized context shows in production; unattached providers sit below the fold in big catalogs — filtering is the narrowing mechanism."
    ],
    "recorded": "2026-11-30T19:11:19Z"
   },
@@ -8084,7 +8084,7 @@
    "id": "r16-markdown-tables-blockquotes",
    "status": "done",
    "owner": "child-rustclientprod",
-   "goal": "Markdown tables and blockquotes in assistant rows \u2014 closing the last two rendering gaps of the hand-rolled markdown subset.",
+   "goal": "Markdown tables and blockquotes in assistant rows — closing the last two rendering gaps of the hand-rolled markdown subset.",
    "inputs": [
     "packages/tui-rs/src/markdown.rs",
     "packages/tui-rs/src/render.rs"
@@ -8114,7 +8114,7 @@
    "id": "r17-minimap-mouse-navigation",
    "status": "done",
    "owner": "child-rustclientprod",
-   "goal": "Conversation minimap rail with per-kind positional glyphs plus mouse click/drag viewport navigation \u2014 the last rendering gap vs the TypeScript TUI.",
+   "goal": "Conversation minimap rail with per-kind positional glyphs plus mouse click/drag viewport navigation — the last rendering gap vs the TypeScript TUI.",
    "inputs": [
     "packages/cli/src/tui/minimap.ts reference semantics",
     "packages/tui-rs/**"
@@ -8136,8 +8136,8 @@
    ],
    "evidence": [
     "cargo test --offline: 125 passed, 0 failed (11 new). Minimap rail mirrors TS minimap.ts exactly: per-kind glyphs both presets, gap insertion on seq gaps, exact position math (pinned TS sampling total=8/height=4 -> indices 1,3,5,7), viewport override moving with scroll, dual-rail geometry at >= 72 columns with the scrollback bar in the second-to-last cell, rail costs exactly one transcript column through a shared width helper so wrap math can never disagree.",
-    "Mouse inversion mirrors minimapOffsetAtPoint clamped at both ends; hit bounds exactly the painted rail column and rows; wheel falls through to the transcript path. PTY-verified end-to-end on the production chain: minimap glyphs visible at the right edge (\u25af assistant rows, \u25c6 tool rows, \u2502 track), marker state changes on g/G scroll navigation, clean rc-0 exit.",
-    "Final full verification after all waves: python3 scripts/src/verify-tui-terminal.py \u2014 PASS: every scenario at every size, 54 PASS lines, 0 FAIL. cli typecheck exit 0, workbench typecheck exit 0, transport server tests 9/9, cli tui tests 40/40, git diff --check clean, graph-check: duplicate ids 0 / dangling deps 0 / done without evidence 0."
+    "Mouse inversion mirrors minimapOffsetAtPoint clamped at both ends; hit bounds exactly the painted rail column and rows; wheel falls through to the transcript path. PTY-verified end-to-end on the production chain: minimap glyphs visible at the right edge (▯ assistant rows, ◆ tool rows, │ track), marker state changes on g/G scroll navigation, clean rc-0 exit.",
+    "Final full verification after all waves: python3 scripts/src/verify-tui-terminal.py — PASS: every scenario at every size, 54 PASS lines, 0 FAIL. cli typecheck exit 0, workbench typecheck exit 0, transport server tests 9/9, cli tui tests 40/40, git diff --check clean, graph-check: duplicate ids 0 / dangling deps 0 / done without evidence 0."
    ],
    "recorded": "2026-11-30T19:27:12Z"
   },
@@ -8145,7 +8145,7 @@
    "id": "r18-usage-wire-panel",
    "status": "done",
    "owner": "child-rustclientprod",
-   "goal": "Usage panel over the wire usage surface \u2014 first wire-surface panel wave of the strangler migration.",
+   "goal": "Usage panel over the wire usage surface — first wire-surface panel wave of the strangler migration.",
    "inputs": [
     "packages/cli/src/tui/usage-visual.ts TS reference",
     "packages/tui-rs/**"
@@ -8166,11 +8166,11 @@
     "r17-minimap-mouse-navigation"
    ],
    "evidence": [
-    "Server+protocol wave done before delegation: tui-protocol.ts TuiUsageRecord/TuiUsagePanel types, wire validation inside wireSnapshot, server usageWire aggregation (harness-reviewer spend excluded, absent numbers never zero) riding every snapshot. Workbench typecheck exit 0, transport server tests 9/9. Live wire smoke on production data: session 7b63c40d, recordCount 2, totalTokens 5057 measured, cost correctly unmeasured \u2014 real provider usage records carry model/input/output/total tokens.",
+    "Server+protocol wave done before delegation: tui-protocol.ts TuiUsageRecord/TuiUsagePanel types, wire validation inside wireSnapshot, server usageWire aggregation (harness-reviewer spend excluded, absent numbers never zero) riding every snapshot. Workbench typecheck exit 0, transport server tests 9/9. Live wire smoke on production data: session 7b63c40d, recordCount 2, totalTokens 5057 measured, cost correctly unmeasured — real provider usage records carry model/input/output/total tokens.",
     "Interrupted child state repaired 2026-12-01: usage_lines flat detail implemented in slash.rs (17-cell label column, honest absence 'no usage data', cost row always present); u key and /cost /usage fall back to the flat detail when the wire carries no usagePanel; unused-mut warning removed.",
-    "SERVER BUG FOUND AND FIXED through PTY evidence: usagePanel rides full snapshots only, and the incremental publish path never re-projected it \u2014 a client connected before a run saw an empty panel forever. tui-transport-server.ts now republishes the snapshot when usagePanel content changes (same discipline as projectOffer and approval-vanish). New regression test: usage record arriving mid-stream reaches the connected client with totalTokens 5/3/2, absent cost never zero. Transport server tests 10/10; the streaming test now asserts completeness channel-agnostically because a usage republish can absorb tail rows into the snapshot.",
+    "SERVER BUG FOUND AND FIXED through PTY evidence: usagePanel rides full snapshots only, and the incremental publish path never re-projected it — a client connected before a run saw an empty panel forever. tui-transport-server.ts now republishes the snapshot when usagePanel content changes (same discipline as projectOffer and approval-vanish). New regression test: usage record arriving mid-stream reaches the connected client with totalTokens 5/3/2, absent cost never zero. Transport server tests 10/10; the streaming test now asserts completeness channel-agnostically because a usage republish can absorb tail rows into the snapshot.",
     "cargo build --offline exit 0; cargo test --offline 133/133 passed.",
-    "PTY verification on the production chain (pty.fork controlling terminal, isolated data dir, fixture provider whose stream carries usage {312/87/399}, nothing real): 18/18 checks \u2014 TOKEN ACTIVITY panel shows '399 reported tokens \u00b7 1/1 records', cost unmeasured wording, fixture-model row with input/output columns 312/87, Esc closes, /usage slash path opens the same panel, /status flat detail renders, narrow 60x20 repaint correct, q exits rc 0, alternate screen restored. Harness note: python subprocess start_new_session alone gives no controlling terminal on macOS \u2014 pty.fork is required; two initial harness hangs were the fixture MCP listener and probe interval holding the node event loop, unref fixed both; production shutdown verified clean."
+    "PTY verification on the production chain (pty.fork controlling terminal, isolated data dir, fixture provider whose stream carries usage {312/87/399}, nothing real): 18/18 checks — TOKEN ACTIVITY panel shows '399 reported tokens · 1/1 records', cost unmeasured wording, fixture-model row with input/output columns 312/87, Esc closes, /usage slash path opens the same panel, /status flat detail renders, narrow 60x20 repaint correct, q exits rc 0, alternate screen restored. Harness note: python subprocess start_new_session alone gives no controlling terminal on macOS — pty.fork is required; two initial harness hangs were the fixture MCP listener and probe interval holding the node event loop, unref fixed both; production shutdown verified clean."
    ],
    "recorded": "2026-11-30T23:04:57Z"
   },
@@ -8178,7 +8178,7 @@
    "id": "r19-ledger-wire-panel",
    "status": "done",
    "owner": "LedgerWireWave",
-   "goal": "Ledger wire surface end to end \u2014 workspace evidence chains over the R0 protocol into the Rust client, second wire-surface panel wave.",
+   "goal": "Ledger wire surface end to end — workspace evidence chains over the R0 protocol into the Rust client, second wire-surface panel wave.",
    "inputs": [
     "packages/cli/src/tui/workspace.ts TS ledger access reference (revision-keyed async verification cache)",
     "packages/workbench/src/index.ts ledgerStatus/ledgerRevision",
@@ -8208,19 +8208,19 @@
     "r18-usage-wire-panel"
    ],
    "evidence": [
-    "Async-verification/synchronous-snapshot resolution: took the parent-proposed shape (same as the TS TUI's revision-keyed cache at workspace.ts ~3701): refreshLedger() verifies per-workspace through workbench.ledgerStatus off the synchronous path on a serialized promise tail, one refresh in flight, re-verify when revision or workspace set moved mid-flight; snapshotFor reads only the cache and omits the ledger field while verification is pending \u2014 bounded self-healing absence window, never stale counts. Access path is the workbench's own ledgerStatus (the per-record-verdict read built for surfaces), not a second invention.",
+    "Async-verification/synchronous-snapshot resolution: took the parent-proposed shape (same as the TS TUI's revision-keyed cache at workspace.ts ~3701): refreshLedger() verifies per-workspace through workbench.ledgerStatus off the synchronous path on a serialized promise tail, one refresh in flight, re-verify when revision or workspace set moved mid-flight; snapshotFor reads only the cache and omits the ledger field while verification is pending — bounded self-healing absence window, never stale counts. Access path is the workbench's own ledgerStatus (the per-record-verdict read built for surfaces), not a second invention.",
     "Record rows bounded at newest 50 per chain (LEDGER_WIRE_RECORD_LIMIT); count fields report the whole chain and the client panel names the truncation ('showing newest N of M records').",
-    "node --test packages/workbench/src/tui-transport-server.test.ts: 13/13 pass \u2014 new tests: editDocument append mid-connection republishes with entries/verified/corrupt/unverified exactly matching workbench.ledgerStatus truth; record bodies never cross the wire (no 'body'/'content' keys, file content absent from serialized chain); keyError undefined on resolving key; a workbench without ledger methods sends no ledger field rather than fabricated chains; a never-written workspace yields no fabricated zero-count chain (workbench ledgerStatus itself is undefined there).",
-    "cargo build --offline exit 0; cargo test --offline 142/142 pass \u2014 new tests: full-chain wire parsing, absent-vs-empty honest absence wording (never flattened to zero), counts labelled verification output, keyError carries unverified records never silence, verified-empty chain, workspace-scoped snapshot semantics (chains apply on session switch; absent wire field clears surface), scroll clamp no-panic, truncation notice, /ledger slash action.",
-    "PTY python3 /tmp/nomo-r18-pty/r19_verify.py production chain: 19/19 PASS \u2014 fixture seeded two ledger entries through the real editDocument mutation path (NOMO_FIXTURE_LEDGER_SEED gate added to the throwaway fixture probe); panel counts (2 entries / 2 verified / 0 corrupt / 0 unverified) match the probe's ledgerStatus truth exactly; head hash and record rows render; seeded file content never crosses the wire; scroll keys don't corrupt the frame; Esc closes; /ledger slash path opens the same panel with matching counts; q exits rc 0; alternate screen restored.",
-    "Honest limits: (1) verification-pending absence window \u2014 while refreshLedger is in flight the wire omits ledger entirely, so the panel can flash absence wording once per ledger mutation before converging; documented in the server. (2) 'l' is the binding (no conflict: l was unused); Esc or l closes. (3) Ledger panel is workspace-scoped and deliberately does NOT reset on session change, unlike the session-scoped usage panel. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /ledger entry \u2014 that file is outside this wave's ownership and was not edited."
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 13/13 pass — new tests: editDocument append mid-connection republishes with entries/verified/corrupt/unverified exactly matching workbench.ledgerStatus truth; record bodies never cross the wire (no 'body'/'content' keys, file content absent from serialized chain); keyError undefined on resolving key; a workbench without ledger methods sends no ledger field rather than fabricated chains; a never-written workspace yields no fabricated zero-count chain (workbench ledgerStatus itself is undefined there).",
+    "cargo build --offline exit 0; cargo test --offline 142/142 pass — new tests: full-chain wire parsing, absent-vs-empty honest absence wording (never flattened to zero), counts labelled verification output, keyError carries unverified records never silence, verified-empty chain, workspace-scoped snapshot semantics (chains apply on session switch; absent wire field clears surface), scroll clamp no-panic, truncation notice, /ledger slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r19_verify.py production chain: 19/19 PASS — fixture seeded two ledger entries through the real editDocument mutation path (NOMO_FIXTURE_LEDGER_SEED gate added to the throwaway fixture probe); panel counts (2 entries / 2 verified / 0 corrupt / 0 unverified) match the probe's ledgerStatus truth exactly; head hash and record rows render; seeded file content never crosses the wire; scroll keys don't corrupt the frame; Esc closes; /ledger slash path opens the same panel with matching counts; q exits rc 0; alternate screen restored.",
+    "Honest limits: (1) verification-pending absence window — while refreshLedger is in flight the wire omits ledger entirely, so the panel can flash absence wording once per ledger mutation before converging; documented in the server. (2) 'l' is the binding (no conflict: l was unused); Esc or l closes. (3) Ledger panel is workspace-scoped and deliberately does NOT reset on session change, unlike the session-scoped usage panel. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /ledger entry — that file is outside this wave's ownership and was not edited."
    ]
   },
   {
    "id": "r20-documents-wire-panel",
    "status": "done",
    "owner": "LedgerWireWave",
-   "goal": "Documents/diff wire surface end to end \u2014 managed workspace documents and operation history over the R0 protocol into the Rust client.",
+   "goal": "Documents/diff wire surface end to end — managed workspace documents and operation history over the R0 protocol into the Rust client.",
    "inputs": [
     "packages/cli/src/tui/workspace.ts openOperations/recoveryRows TS reference",
     "packages/workbench/src/workspace.ts WorkspaceOperation types",
@@ -8253,20 +8253,20 @@
     "r19-ledger-wire-panel"
    ],
    "evidence": [
-    "Wire: TuiDocumentsPanel/TuiDocumentFile/TuiDocumentOperation added to tui-protocol.ts with validation inside wireSnapshot (kind/recoverable enums closed, digestShort/text bounds). tuiSnapshotFromWorkbench forwarding \u2014 NOTE: the first pass missed the second adapter's forwarding, caught by PTY evidence (snapshots carried no documents despite the cache converging); fixed and regression-covered by the server test.",
-    "Server: session-scoped aggregation through app.workspace(sessionId); recoverable derived exactly mirroring recoveryRows semantics (undo => already-undone, undone target => kept, open => recoverable). Diff previews computed in the async refresh tail (LCS line diff with 2-line context collapsing), newest 10 operations only, hard cap 200 lines / 16KB with an explicit truncation marker line; older operations ride metadata-only with an honest no-preview note. before/after content never crosses raw \u2014 only inside bounded diff rows. Cache key session+operations.length+newest op id; key mismatch omits the surface (bounded self-healing absence, same as ledger). documentsWire computed once per snapshot (file hashing not duplicated).",
-    "node --test packages/workbench/src/tui-transport-server.test.ts: 15/15 pass \u2014 new tests: mid-connection edit republishes with files (real bytes/digestShort) and operations (recoverable marking, diff rows carrying the before/after truth, no raw before/after fields); second edit diff carries both sides; a workbench without workspace access sends no documents field. pnpm exec tsc -p packages/workbench/tsconfig.json exit 0.",
-    "cargo build --offline exit 0; cargo test --offline 149/149 pass \u2014 new tests: full-panel wire parsing, absent-vs-empty honest wording, rows rendering real metadata and all three recovery states, truncation marker, session-scoped reset semantics (absent wire field clears surface), scroll clamp no-panic, /documents slash action.",
-    "PTY python3 /tmp/nomo-r18-pty/r20_verify.py production chain (run twice, once before and once after the documentsWire hoist): 17/17 PASS \u2014 fixture seeded two editDocument operations; probe extended to dump workspace truth including before/after; panel shows real path/bytes (23 bytes matched), diff preview carries both after-truth (+seeded ledger write two) and before-truth rows, recoverable marking correct, read-only footer honest, no host paths leak, scroll keys frame-clean, Esc closes, /documents slash path identical, q exits rc 0, alternate screen restored.",
-    "Key binding: 'D' uppercase \u2014 lowercase d denies approval holds (main.rs). Documented in the crate header. Esc or D closes.",
-    "Honest limits: (1) verification/diff-pending absence window \u2014 while the preview refresh is in flight the wire omits documents entirely (same self-healing discipline as ledger). (2) read-only wave: recovery state is rendered but undo intents are not carried \u2014 the panel footer says so. (3) the diff preview is a simple LCS line diff, not the TS surface's Myers-with-hunks; the ledger stays authoritative and the wire rows are labeled preview. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /documents palette entry \u2014 outside this wave's ownership."
+    "Wire: TuiDocumentsPanel/TuiDocumentFile/TuiDocumentOperation added to tui-protocol.ts with validation inside wireSnapshot (kind/recoverable enums closed, digestShort/text bounds). tuiSnapshotFromWorkbench forwarding — NOTE: the first pass missed the second adapter's forwarding, caught by PTY evidence (snapshots carried no documents despite the cache converging); fixed and regression-covered by the server test.",
+    "Server: session-scoped aggregation through app.workspace(sessionId); recoverable derived exactly mirroring recoveryRows semantics (undo => already-undone, undone target => kept, open => recoverable). Diff previews computed in the async refresh tail (LCS line diff with 2-line context collapsing), newest 10 operations only, hard cap 200 lines / 16KB with an explicit truncation marker line; older operations ride metadata-only with an honest no-preview note. before/after content never crosses raw — only inside bounded diff rows. Cache key session+operations.length+newest op id; key mismatch omits the surface (bounded self-healing absence, same as ledger). documentsWire computed once per snapshot (file hashing not duplicated).",
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 15/15 pass — new tests: mid-connection edit republishes with files (real bytes/digestShort) and operations (recoverable marking, diff rows carrying the before/after truth, no raw before/after fields); second edit diff carries both sides; a workbench without workspace access sends no documents field. pnpm exec tsc -p packages/workbench/tsconfig.json exit 0.",
+    "cargo build --offline exit 0; cargo test --offline 149/149 pass — new tests: full-panel wire parsing, absent-vs-empty honest wording, rows rendering real metadata and all three recovery states, truncation marker, session-scoped reset semantics (absent wire field clears surface), scroll clamp no-panic, /documents slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r20_verify.py production chain (run twice, once before and once after the documentsWire hoist): 17/17 PASS — fixture seeded two editDocument operations; probe extended to dump workspace truth including before/after; panel shows real path/bytes (23 bytes matched), diff preview carries both after-truth (+seeded ledger write two) and before-truth rows, recoverable marking correct, read-only footer honest, no host paths leak, scroll keys frame-clean, Esc closes, /documents slash path identical, q exits rc 0, alternate screen restored.",
+    "Key binding: 'D' uppercase — lowercase d denies approval holds (main.rs). Documented in the crate header. Esc or D closes.",
+    "Honest limits: (1) verification/diff-pending absence window — while the preview refresh is in flight the wire omits documents entirely (same self-healing discipline as ledger). (2) read-only wave: recovery state is rendered but undo intents are not carried — the panel footer says so. (3) the diff preview is a simple LCS line diff, not the TS surface's Myers-with-hunks; the ledger stays authoritative and the wire rows are labeled preview. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /documents palette entry — outside this wave's ownership."
    ]
   },
   {
    "id": "r21-settings-wire-panel",
    "status": "done",
    "owner": "LedgerWireWave",
-   "goal": "Settings wire surface (read-only) \u2014 harness run limits and selections over the R0 protocol into the Rust client.",
+   "goal": "Settings wire surface (read-only) — harness run limits and selections over the R0 protocol into the Rust client.",
    "inputs": [
     "packages/workbench/src/harness-settings.ts harnessSettingsView/harnessTextSettingsView projections",
     "packages/workbench/src/index.ts harnessSettings/harnessTextSettings/patchHarnessSettings/patchHarnessTextSettings"
@@ -8284,7 +8284,7 @@
    ],
    "actions": [
     "wire type TuiSettingsPanel with validation, forwarding in BOTH snapshot adapters",
-    "synchronous settingsWire projection of the server's own view helpers \u2014 no async cache (reads are shallow copies)",
+    "synchronous settingsWire projection of the server's own view helpers — no async cache (reads are shallow copies)",
     "republish discipline lastSettingsJson",
     "client S key + /settings slash, workbench-scoped"
    ],
@@ -8298,13 +8298,13 @@
     "r20-documents-wire-panel"
    ],
    "evidence": [
-    "Wire: TuiSettingsPanel/TuiSettingsNumericRow/TuiSettingsTextRow with validation inside wireSnapshot; forwarding in BOTH snapshot adapters (the r20 lesson applied). Both reads synchronous shallow copies \u2014 no async cache needed or built, per the parent's audit. The view row omits the spec's maxLength; the wire carries it from HARNESS_TEXT_SETTINGS so the selection's honest shape rides.",
-    "Validation catch worth recording: wireText rejects empty strings, but an empty refinementModel is the legitimate unset default \u2014 the first pass broke EVERY snapshot (projection streaming failed diagnostics, 9/17 tests red). Text selection values validate as bounded strings with empty allowed. Lesson: wire validation must match the honest empty states of the surface it guards.",
-    "node --test packages/workbench/src/tui-transport-server.test.ts: 17/17 pass \u2014 new tests: rows are the exact view projection (maxTurns label/value/default/min/max/changed), patchHarnessSettings mid-connection republishes with changed:true and the compiled default still riding, patchHarnessTextSettings republishes, a workbench without settings access sends no settings field. pnpm exec tsc exit 0.",
-    "cargo build --offline exit 0; cargo test --offline 155/155 pass \u2014 new tests: full-panel wire parsing (empty selection parses), absent-vs-empty honest wording, value/default/bounds rendering, \u00b7changed marking honest on patched rows and absent on defaults, unset selection renders as (unset\u2026) never blank, workbench-scoped semantics, scroll clamp no-panic, /settings slash action.",
-    "PTY python3 /tmp/nomo-r18-pty/r21_verify.py production chain: 16/16 PASS \u2014 Turns per run label with default 20 and bounds 1\u201320 visible, no changed marking on compiled defaults, Output tokens rows, selections section reached by scrolling (table is longer than the viewport; the driver first asserted off-screen rows \u2014 fixed honestly by scrolling), unset selection wording, read-only footer, scroll keys frame-clean, Esc closes, /settings identical, q exits rc 0, alternate screen restored.",
-    "Key binding: 'S' uppercase \u2014 lowercase s stops the active run. Documented in the crate header. Esc or S closes.",
-    "Honest limits: (1) read-only wave \u2014 recovery of write intents is a later mutation wave, the footer says so. (2) workbench-scoped: no session-change reset. (3) client-owned settings (terminal/theme/chat render context) are out of scope entirely \u2014 not wire. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /settings entry \u2014 outside this wave's ownership."
+    "Wire: TuiSettingsPanel/TuiSettingsNumericRow/TuiSettingsTextRow with validation inside wireSnapshot; forwarding in BOTH snapshot adapters (the r20 lesson applied). Both reads synchronous shallow copies — no async cache needed or built, per the parent's audit. The view row omits the spec's maxLength; the wire carries it from HARNESS_TEXT_SETTINGS so the selection's honest shape rides.",
+    "Validation catch worth recording: wireText rejects empty strings, but an empty refinementModel is the legitimate unset default — the first pass broke EVERY snapshot (projection streaming failed diagnostics, 9/17 tests red). Text selection values validate as bounded strings with empty allowed. Lesson: wire validation must match the honest empty states of the surface it guards.",
+    "node --test packages/workbench/src/tui-transport-server.test.ts: 17/17 pass — new tests: rows are the exact view projection (maxTurns label/value/default/min/max/changed), patchHarnessSettings mid-connection republishes with changed:true and the compiled default still riding, patchHarnessTextSettings republishes, a workbench without settings access sends no settings field. pnpm exec tsc exit 0.",
+    "cargo build --offline exit 0; cargo test --offline 155/155 pass — new tests: full-panel wire parsing (empty selection parses), absent-vs-empty honest wording, value/default/bounds rendering, ·changed marking honest on patched rows and absent on defaults, unset selection renders as (unset…) never blank, workbench-scoped semantics, scroll clamp no-panic, /settings slash action.",
+    "PTY python3 /tmp/nomo-r18-pty/r21_verify.py production chain: 16/16 PASS — Turns per run label with default 20 and bounds 1–20 visible, no changed marking on compiled defaults, Output tokens rows, selections section reached by scrolling (table is longer than the viewport; the driver first asserted off-screen rows — fixed honestly by scrolling), unset selection wording, read-only footer, scroll keys frame-clean, Esc closes, /settings identical, q exits rc 0, alternate screen restored.",
+    "Key binding: 'S' uppercase — lowercase s stops the active run. Documented in the crate header. Esc or S closes.",
+    "Honest limits: (1) read-only wave — recovery of write intents is a later mutation wave, the footer says so. (2) workbench-scoped: no session-change reset. (3) client-owned settings (terminal/theme/chat render context) are out of scope entirely — not wire. (4) LEFT FOR PARENT: packages/cli/src/tui/rust-frontend.ts RUST_PALETTE needs a /settings entry — outside this wave's ownership."
    ]
   },
   {
@@ -8336,19 +8336,19 @@
     "r21-settings-wire-panel"
    ],
    "evidence": [
-    "Accounting discovery worth keeping: Node streams consume a chunk even when write() returns false, so the pendingWrites array itself can never grow unboundedly \u2014 the R25 exposure is bytes handed to the stream that never drain. The cap therefore tracks streamDebt (bytes written since the last drain event; drain is the reader's proof of catching up and resets the debt), not the pendingWrites content. First implementation counted pendingWrites bytes and its test never fired \u2014 the failure was evidence, not noise.",
-    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 19/19 pass \u2014 new tests: a write() that never accepts pumps transcript.page republishes to the cap, the connection closes (end() called), the final direct write carries 'wire queue overflow \u2014 client not keeping up, connection closed', total bytes stay bounded; a stream written-while-full then drained loses nothing, order preserved, every line parses as a valid envelope.",
-    "cargo test --offline 158/158 pass \u2014 3 new tests on exit_stderr_lines: server close is never silent, clean quit prints nothing, error+close both surface with ordering.",
-    "Client change: exit_stderr_lines extracted as a testable pure function; after terminal restore, stdin EOF (server close) prints 'nomo-tui: server closed the connection' to stderr \u2014 never stdout, the protocol stream stays clean NDJSON. Exit code 0 preserved: a server shutdown is not a client failure.",
-    "PTY python3 /tmp/nomo-r18-pty/r22b_verify.py production chain: 4/4 PASS \u2014 boot, clean quit rc 0, alternate screen restored. python3 /tmp/nomo-r18-pty/r22b_eof_verify.py direct stdin-EOF verification: 5/5 PASS \u2014 client exits rc 0, message present, restore precedes message.",
-    "HARNESS-LIMIT FINDING (also a production-relevant note): the full chain cannot drive the server-death path because in every arrangement where node is the posix session leader (pty.fork makes the first process the leader, and sh -c execs through), node's death delivers SIGHUP to the foreground process group before stdin EOF propagates \u2014 the client dies by signal without running its exit path. In real production the operator's shell is the leader so EOF is the true signal; but for any wrapper that makes node the leader, the message never prints. No fix built in this wave (out of scope); candidate would be the client ignoring SIGHUP or node spawning the client outside the foreground group."
+    "Accounting discovery worth keeping: Node streams consume a chunk even when write() returns false, so the pendingWrites array itself can never grow unboundedly — the R25 exposure is bytes handed to the stream that never drain. The cap therefore tracks streamDebt (bytes written since the last drain event; drain is the reader's proof of catching up and resets the debt), not the pendingWrites content. First implementation counted pendingWrites bytes and its test never fired — the failure was evidence, not noise.",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 19/19 pass — new tests: a write() that never accepts pumps transcript.page republishes to the cap, the connection closes (end() called), the final direct write carries 'wire queue overflow — client not keeping up, connection closed', total bytes stay bounded; a stream written-while-full then drained loses nothing, order preserved, every line parses as a valid envelope.",
+    "cargo test --offline 158/158 pass — 3 new tests on exit_stderr_lines: server close is never silent, clean quit prints nothing, error+close both surface with ordering.",
+    "Client change: exit_stderr_lines extracted as a testable pure function; after terminal restore, stdin EOF (server close) prints 'nomo-tui: server closed the connection' to stderr — never stdout, the protocol stream stays clean NDJSON. Exit code 0 preserved: a server shutdown is not a client failure.",
+    "PTY python3 /tmp/nomo-r18-pty/r22b_verify.py production chain: 4/4 PASS — boot, clean quit rc 0, alternate screen restored. python3 /tmp/nomo-r18-pty/r22b_eof_verify.py direct stdin-EOF verification: 5/5 PASS — client exits rc 0, message present, restore precedes message.",
+    "HARNESS-LIMIT FINDING (also a production-relevant note): the full chain cannot drive the server-death path because in every arrangement where node is the posix session leader (pty.fork makes the first process the leader, and sh -c execs through), node's death delivers SIGHUP to the foreground process group before stdin EOF propagates — the client dies by signal without running its exit path. In real production the operator's shell is the leader so EOF is the true signal; but for any wrapper that makes node the leader, the message never prints. No fix built in this wave (out of scope); candidate would be the client ignoring SIGHUP or node spawning the client outside the foreground group."
    ]
   },
   {
    "id": "r23a-undo-over-wire",
    "status": "done",
    "owner": "UndoWireWave",
-   "goal": "Workspace undo over the wire \u2014 the first mutation wave (R26): drift-checked undo-preview/undo intents with exactly-once idempotency, confirmation overlay in the Rust client.",
+   "goal": "Workspace undo over the wire — the first mutation wave (R26): drift-checked undo-preview/undo intents with exactly-once idempotency, confirmation overlay in the Rust client.",
    "inputs": [
     "docs/plans/2026-11-26-tui-protocol-boundary.md R26 mutation-wave design",
     "/tmp/r23a-brief.md implementation brief"
@@ -8369,7 +8369,7 @@
    "actions": [
     "workspace.undo-preview/workspace.undo intents plus workspace.undo-preview-result event with closed wire validation",
     "server-owned drift gate: recompute preview, sha256 over canonicalJson, drift wording mirrors the TS surface copy",
-    "already-undone converges to accepted before the digest check \u2014 audit divergence correction, see evidence",
+    "already-undone converges to accepted before the digest check — audit divergence correction, see evidence",
     "exactly-once cache: in-flight join plus bounded completed retention",
     "client: j/k operation selection cursor in the documents panel, u preview, y/Esc confirmation overlay, in-flight latch, /undo guidance"
    ],
@@ -8384,19 +8384,19 @@
     "r22b-bounded-write-queue"
    ],
    "evidence": [
-    "Audit divergence from the brief, correctness-critical: the brief claimed completed undos are 'naturally idempotent server-side because a second undo of the same operation fails preview honestly'. False on both halves. previewWorkspaceUndo never fails for already-undone \u2014 it RETURNS {canApply:false, reason:'Operation has already been undone.'} \u2014 and app.undo does not throw either: the undoes exemption plus duplicate() replay make it a silent no-op success. Worse, the digest gate fires first: after a successful undo the recomputed preview can never match the confirmed digest, so a legitimate retry would hit the drift rejection claiming 'no change applied' about a change the server itself applied. Resolution implemented in executeUndo: (1) already-undone converges to accepted BEFORE the digest check \u2014 the outcome is settled truth signed in evidence, and this is also the crash-recovery path; (2) digest mismatch otherwise rejects with drift wording; (3) digest-matched but non-applicable rejects with the preview reason \u2014 never the silent no-op acceptance app.undo would produce. The completed-keys cache is a fast path over this truth, not a correctness dependency.",
-    "Second divergence: brief said the preview result shape is '{canApply, reason, before, after, path, ...}' \u2014 actual WorkspaceUndoPreview is {operationId, path, canApply, reason?, before, after} where before=CURRENT content and after=restored content. The reversal diff is computed previewDiff(before, after) i.e. current\u2192restored, bounded with the same helper as documents previews.",
-    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 24/24 pass \u2014 new tests: preview returns bounded reversal diff + 64-hex digest with no raw content fields, unknown operation rejects with evidence-mismatch wording, unknown session rejects; correct digest accepted + operation log grows the undo row + republished snapshot carries it with kept/already-undone markings; stale digest rejects with exact drift wording and appends nothing (operations AND ledger counts verified); superseded operation preview answers canApply:false and its undo rejects with the preview reason; four retries of one key accept four times with exactly one undo row.",
-    "cargo test --offline: 170/170 pass, 0 warnings \u2014 new tests: undo-preview-result parsing incl. malformed digest/empty operationId rejection, undo intent shape (digest+key, no content fields, invalid shapes never emit), overlay lines capture the transition without rendering the digest, in-flight latch footer, refusal rows, truncation honesty, /undo slash interception, selection cursor marking without row widening, footer guidance.",
-    "PTY python3 /tmp/nomo-r18-pty/r23a_verify.py production chain: 33/33 PASS, and identical count in the repo copy scripts/rust-tui-pty/r23a_verify.py \u2014 seeded writes through real editDocument, D panel with selection cursor, superseded-write preview refuses with server reason (no dead-end overlay), u/y applies: undo row grows the log, undoes targets the newest write, after-content restored to seeded write one, workspace truth reports kept; acceptance notice; republished panel carries undo row and kept marking; undo row itself refuses 'cannot themselves be undone' with no overlay and no mutation; Esc cancel mutates nothing; /undo opens documents with guidance; q exits rc 0; alternate screen restored.",
-    "graph-check exit 0. Honest limits: (1) the drift-rejection wire path is transport-test verified but not triggerable in the single-client PTY chain \u2014 the client wires no other workspace mutation, so nothing can drift a confirmed preview; server-side coverage is exact. (2) Esc during in-flight undo is a no-op by design \u2014 a signed mutation never cancels. (3) The undo-preview-result event carries no correlation key; the client enforces single-flight. (4) LEFT FOR PARENT: RUST_PALETTE in packages/cli/src/tui/rust-frontend.ts needs a /undo entry (file outside wave ownership)."
+    "Audit divergence from the brief, correctness-critical: the brief claimed completed undos are 'naturally idempotent server-side because a second undo of the same operation fails preview honestly'. False on both halves. previewWorkspaceUndo never fails for already-undone — it RETURNS {canApply:false, reason:'Operation has already been undone.'} — and app.undo does not throw either: the undoes exemption plus duplicate() replay make it a silent no-op success. Worse, the digest gate fires first: after a successful undo the recomputed preview can never match the confirmed digest, so a legitimate retry would hit the drift rejection claiming 'no change applied' about a change the server itself applied. Resolution implemented in executeUndo: (1) already-undone converges to accepted BEFORE the digest check — the outcome is settled truth signed in evidence, and this is also the crash-recovery path; (2) digest mismatch otherwise rejects with drift wording; (3) digest-matched but non-applicable rejects with the preview reason — never the silent no-op acceptance app.undo would produce. The completed-keys cache is a fast path over this truth, not a correctness dependency.",
+    "Second divergence: brief said the preview result shape is '{canApply, reason, before, after, path, ...}' — actual WorkspaceUndoPreview is {operationId, path, canApply, reason?, before, after} where before=CURRENT content and after=restored content. The reversal diff is computed previewDiff(before, after) i.e. current→restored, bounded with the same helper as documents previews.",
+    "pnpm exec tsc -p packages/workbench/tsconfig.json exit 0. node --test packages/workbench/src/tui-transport-server.test.ts: 24/24 pass — new tests: preview returns bounded reversal diff + 64-hex digest with no raw content fields, unknown operation rejects with evidence-mismatch wording, unknown session rejects; correct digest accepted + operation log grows the undo row + republished snapshot carries it with kept/already-undone markings; stale digest rejects with exact drift wording and appends nothing (operations AND ledger counts verified); superseded operation preview answers canApply:false and its undo rejects with the preview reason; four retries of one key accept four times with exactly one undo row.",
+    "cargo test --offline: 170/170 pass, 0 warnings — new tests: undo-preview-result parsing incl. malformed digest/empty operationId rejection, undo intent shape (digest+key, no content fields, invalid shapes never emit), overlay lines capture the transition without rendering the digest, in-flight latch footer, refusal rows, truncation honesty, /undo slash interception, selection cursor marking without row widening, footer guidance.",
+    "PTY python3 /tmp/nomo-r18-pty/r23a_verify.py production chain: 33/33 PASS, and identical count in the repo copy scripts/rust-tui-pty/r23a_verify.py — seeded writes through real editDocument, D panel with selection cursor, superseded-write preview refuses with server reason (no dead-end overlay), u/y applies: undo row grows the log, undoes targets the newest write, after-content restored to seeded write one, workspace truth reports kept; acceptance notice; republished panel carries undo row and kept marking; undo row itself refuses 'cannot themselves be undone' with no overlay and no mutation; Esc cancel mutates nothing; /undo opens documents with guidance; q exits rc 0; alternate screen restored.",
+    "graph-check exit 0. Honest limits: (1) the drift-rejection wire path is transport-test verified but not triggerable in the single-client PTY chain — the client wires no other workspace mutation, so nothing can drift a confirmed preview; server-side coverage is exact. (2) Esc during in-flight undo is a no-op by design — a signed mutation never cancels. (3) The undo-preview-result event carries no correlation key; the client enforces single-flight. (4) LEFT FOR PARENT: RUST_PALETTE in packages/cli/src/tui/rust-frontend.ts needs a /undo entry (file outside wave ownership)."
    ]
   },
   {
    "id": "r23b-settings-writes-over-wire",
    "status": "done",
    "owner": "UndoWireWave",
-   "goal": "Settings writes over the wire \u2014 the second mutation wave (R26): numeric limits and text selections ride one settings.patch intent, validated atomically server-side against the registry, never clamped silently.",
+   "goal": "Settings writes over the wire — the second mutation wave (R26): numeric limits and text selections ride one settings.patch intent, validated atomically server-side against the registry, never clamped silently.",
    "inputs": [
     "docs/plans/2026-11-26-tui-protocol-boundary.md",
     "/tmp/r23b-brief.md"
@@ -8415,7 +8415,7 @@
    "actions": [
     "settings.patch intent {patch, idempotencyKey} + closed wire validation",
     "server routes keys by registry: HARNESS_SETTINGS numeric / HARNESS_TEXT_SETTINGS text / unknown rejects atomically",
-    "transport validates ranges against the HARNESS_SETTINGS spec FIRST because patchHarnessSettings clamps silently \u2014 out-of-range rejects naming min/max, integer rounding rejects naming the integer rule",
+    "transport validates ranges against the HARNESS_SETTINGS spec FIRST because patchHarnessSettings clamps silently — out-of-range rejects naming min/max, integer rounding rejects naming the integer rule",
     "permissionMode rejected explicitly with server-controlled authority wording, explicit test",
     "settings_panel_render selection-aware with j/k unified cursor mirroring documents; e opens Composer-based edit prompt pre-filled with current value",
     "/settings key value direct-write slash parsing with key validation client-side when rows ride the wire",
@@ -8432,9 +8432,9 @@
    ],
    "evidence": [
     "tsc exit 0; node --test 30/30 pass 0 fail (6 new settings tests); cargo test 177/177 pass, 0 warnings (7 new settings tests); PTY r23b_verify.py 30/30 PASS both copies incl. q rc 0 and alternate-screen restore; graph-check exit 0.",
-    "Propagation audit (parent question): persist() at packages/workbench/src/index.ts line ~2017 DOES call notifyStateListeners() \u2014 two spaces indentation, inside the method, after storage.save. The claim that patchHarnessSettings never triggers republish is incorrect: persist() is called inside patchHarnessSettings and its tail notifies; the transport subscribe re-projects on the microtask-scheduled listener. Verified end-to-end by the test 'a valid numeric patch is accepted and the republished snapshot echoes changed state', which fails if the echo never arrives. executeSettingsPatch still calls publish() explicitly post-apply for synchronous ordering identical to executeUndo.",
-    "Honesty spine: the transport validates ranges itself because clampHarnessSetting inside patchHarnessSettings rounds/clamps silently (clamp min/max, round to precision) \u2014 a wire that accepted the clamped value would report a different number than the operator typed. Out-of-range input rejects with 'must be between {min} and {max}; got {value}'; integer rounding rejects with the integer-limit wording. permissionMode has its own refusal text because the generic unknown-key error would hide the authority boundary.",
-    "Idempotency: natural convergence \u2014 settings are last-write-wins key-value state, so a retried patch applies the same resolved state. No dedupe cache server-side; the idempotencyKey rides for wire discipline and rejection correlation client-side.",
+    "Propagation audit (parent question): persist() at packages/workbench/src/index.ts line ~2017 DOES call notifyStateListeners() — two spaces indentation, inside the method, after storage.save. The claim that patchHarnessSettings never triggers republish is incorrect: persist() is called inside patchHarnessSettings and its tail notifies; the transport subscribe re-projects on the microtask-scheduled listener. Verified end-to-end by the test 'a valid numeric patch is accepted and the republished snapshot echoes changed state', which fails if the echo never arrives. executeSettingsPatch still calls publish() explicitly post-apply for synchronous ordering identical to executeUndo.",
+    "Honesty spine: the transport validates ranges itself because clampHarnessSetting inside patchHarnessSettings rounds/clamps silently (clamp min/max, round to precision) — a wire that accepted the clamped value would report a different number than the operator typed. Out-of-range input rejects with 'must be between {min} and {max}; got {value}'; integer rounding rejects with the integer-limit wording. permissionMode has its own refusal text because the generic unknown-key error would hide the authority boundary.",
+    "Idempotency: natural convergence — settings are last-write-wins key-value state, so a retried patch applies the same resolved state. No dedupe cache server-side; the idempotencyKey rides for wire discipline and rejection correlation client-side.",
     "PTY discoveries: the settings panel captures keys while open, so /settings direct writes require closing it first (same discipline as /undo, documented in driver); the cursor row carries the panel border before the cursor glyph; footer guidance rows sit below the scroll fold at 120x40 and require paging to verify."
    ],
    "updatedAt": "2026-12-01T23:59:00Z"
@@ -8448,11 +8448,11 @@
    ],
    "owner": "UndoWireWave",
    "evidence": [
-    "tsc exit 0 (direct, no pipe); node --test 43/43 pass 0 fail (5 new security regression tests); cargo test 185/185 unchanged (no client surface affected); PTY regressions r23a PASS + r23b PASS + r23cd PASS \u2014 the input cap never trips legit flows; graph-check exit 0.",
-    "Security review 2026-12-01 (independent): F1 HIGH inbound byte accumulation unbounded \u2014 fixed with TUI_WIRE_INPUT_MAX_BYTES 1 MiB checked before newline consumption, best-effort diagnostic + close mirroring closeForOverflow. Cap justification: largest legit intent is a 32000-char prompt, two orders below the cap. Tests: newline-less overflow closes with diagnostic; giant single line closes; legitimate 32000-char prompt passes.",
-    "F2 MEDIUM key-only completion records \u2014 undoCompleted/compactCompleted now store payload identity ({sessionId, operationId, confirmedPreviewDigest} / {sessionId, confirmedTailSeq}). Payload match joins; mismatch rejects with 'idempotency key reuse ... a key names one mutation, never two'. In-flight joins compare identity too via undoInflightPayloads. Tests prove: reuse with different operation rejects, beta never mutated; legitimate same-payload retry accepts; alpha undone exactly once.",
-    "F3 LOW compact eviction false drift \u2014 compact never evicts within the connection lifetime: eviction would convert legitimate retries into false drift rejections because compaction moves the tail seq by design. Volume justified as operator-small; test proves a post-compaction retry with the original seq accepts rather than drift-rejecting. Undo keeps eviction because already-undone convergence is workspace truth.",
-    "F4 LOW encode-side validation \u2014 transcript text capped at 1 MiB (generous by design: user prompts cap at 32000, no hard provider bound exists, so the cap protects the client from server defects and never rejects legitimate content; the correct response to a legit excess is raising the cap, never truncation). Transcript optional fields id/sessionId/runId/type/schemaVersion now validated; payload validated as record only \u2014 closed validation would reject future kinds, exactly what envelope versioning exists to allow. Session optional fields state/provider/runId/parentId/project/agent/contextMessages validated.",
+    "tsc exit 0 (direct, no pipe); node --test 43/43 pass 0 fail (5 new security regression tests); cargo test 185/185 unchanged (no client surface affected); PTY regressions r23a PASS + r23b PASS + r23cd PASS — the input cap never trips legit flows; graph-check exit 0.",
+    "Security review 2026-12-01 (independent): F1 HIGH inbound byte accumulation unbounded — fixed with TUI_WIRE_INPUT_MAX_BYTES 1 MiB checked before newline consumption, best-effort diagnostic + close mirroring closeForOverflow. Cap justification: largest legit intent is a 32000-char prompt, two orders below the cap. Tests: newline-less overflow closes with diagnostic; giant single line closes; legitimate 32000-char prompt passes.",
+    "F2 MEDIUM key-only completion records — undoCompleted/compactCompleted now store payload identity ({sessionId, operationId, confirmedPreviewDigest} / {sessionId, confirmedTailSeq}). Payload match joins; mismatch rejects with 'idempotency key reuse ... a key names one mutation, never two'. In-flight joins compare identity too via undoInflightPayloads. Tests prove: reuse with different operation rejects, beta never mutated; legitimate same-payload retry accepts; alpha undone exactly once.",
+    "F3 LOW compact eviction false drift — compact never evicts within the connection lifetime: eviction would convert legitimate retries into false drift rejections because compaction moves the tail seq by design. Volume justified as operator-small; test proves a post-compaction retry with the original seq accepts rather than drift-rejecting. Undo keeps eviction because already-undone convergence is workspace truth.",
+    "F4 LOW encode-side validation — transcript text capped at 1 MiB (generous by design: user prompts cap at 32000, no hard provider bound exists, so the cap protects the client from server defects and never rejects legitimate content; the correct response to a legit excess is raising the cap, never truncation). Transcript optional fields id/sessionId/runId/type/schemaVersion now validated; payload validated as record only — closed validation would reject future kinds, exactly what envelope versioning exists to allow. Session optional fields state/provider/runId/parentId/project/agent/contextMessages validated.",
     "F5 documented in the server header: unbounded concurrent intent execution + full-projection publish cost is a known self-inflicted exposure under the operator-child threat model; machinery becomes mandatory only if the wire crosses a trust boundary.",
     "Verified-as-sound surface left untouched per the review: settings.patch validation, session.patch allowlist, digest gate, already-undone convergence ordering, no secrets on wire, output debt accounting, project.decide exactly-once."
    ],
@@ -8503,8 +8503,8 @@
    "evidence": [
     "tsc exit 0 (verified directly, not through pipe); node --test 38/38 pass 0 fail (4 new r23c tests + 4 r24 tests); cargo test 185/185, 0 warnings (8 new tests); PTY r23cd_verify.py 20/20 both copies incl. q rc 0, alternate screen restore.",
     "Divergence fixed not followed: the brief guessed sessionPatch keys as {title, archived}; the audited truth is title/project/pinned/archived/tags, and per the parent scope correction the wire carries title/pinned/archived/tags with project rejected explicitly.",
-    "R31 edge documented: when the first user row falls out of the retained event window the derivation is impossible, so the title carries unconditionally \u2014 absence would render an operator-chosen title invisible and wrong. The no-op rename edge (renaming to exactly the derived title) renders as invisibility, which R31 declares the honest rendering.",
-    "R30 ordering verified with a carrier semantic fix: the effect crosses before acceptance as either snapshot or granular session.updated \u2014 the first test draft only accepted full snapshots, but the incremental publisher prefers granular events; the test now matches the wire's real semantics."
+    "R31 edge documented: when the first user row falls out of the retained event window the derivation is impossible, so the title carries unconditionally — absence would render an operator-chosen title invisible and wrong. The no-op rename edge (renaming to exactly the derived title) renders as invisibility, which R31 declares the honest rendering.",
+    "R30 ordering verified with a carrier semantic fix: the effect crosses before acceptance as either snapshot or granular session.updated — the first test draft only accepted full snapshots, but the incremental publisher prefers granular events; the test now matches the wire's real semantics."
    ],
    "updatedAt": "2026-12-01T23:59:30Z"
   },
@@ -8547,8 +8547,8 @@
    ],
    "evidence": [
     "Same gate run as r23c (one integration): tsc exit 0; node --test 38/38; cargo test 185/185, 0 warnings; PTY r23cd 20/20 both copies.",
-    "Drift semantics documented honestly: confirmedTailSeq is the newest transcript row the CLIENT last saw, not server truth \u2014 drift means events arrived the operator never reviewed. This is exactly what the client can know; the server compares against the live tail.",
-    "The compact dedupe mirrors session.create rather than undo: compaction is not convergent, so the completed-key cache is a correctness dependency, not a fast path \u2014 tested via createdAt identity after a retry."
+    "Drift semantics documented honestly: confirmedTailSeq is the newest transcript row the CLIENT last saw, not server truth — drift means events arrived the operator never reviewed. This is exactly what the client can know; the server compares against the live tail.",
+    "The compact dedupe mirrors session.create rather than undo: compaction is not convergent, so the completed-key cache is a correctness dependency, not a fast path — tested via createdAt identity after a retry."
    ],
    "updatedAt": "2026-12-01T23:59:30Z"
   },
@@ -8556,7 +8556,7 @@
    "id": "r25-export-over-wire",
    "status": "done",
    "owner": "UndoWireWave",
-   "goal": "Server-side export (ledger/chat/document) over the wire: TS write discipline exactly \u2014 env-resolved dir, generated filenames, wx/0600, strict verification gate \u2014 with payload-identity idempotency and no-eviction completion cache.",
+   "goal": "Server-side export (ledger/chat/document) over the wire: TS write discipline exactly — env-resolved dir, generated filenames, wx/0600, strict verification gate — with payload-identity idempotency and no-eviction completion cache.",
    "inputs": [
     "docs/plans/2026-11-26-tui-protocol-boundary.md",
     "/tmp/r25-export-brief.md"
@@ -8618,7 +8618,7 @@
    "actions": [
     "three intents + three result events with wire validation; selection shapes closed (operations ids / run id)",
     "server handlers: plan bounding with honest truncation flags (digest covers FULL plan), apply with payload-identity cache and no eviction, status reads plan-or-result shape with detail JSON",
-    "apply errors are workspace.recovery-outcome unconfirmed:true \u2014 TS parity exactly, never clean rejections",
+    "apply errors are workspace.recovery-outcome unconfirmed:true — TS parity exactly, never clean rejections",
     "client: /rewind IDS plan overlay, y applies with confirmed digest, Esc cancels, /recovery read-only status overlay, full operation id on selected documents row"
    ],
    "acceptance": [
@@ -8628,7 +8628,7 @@
    ],
    "evidence": [
     "Recovery semantics probed in-process before writing assertions: unknown operation ids plan honestly as missing residuals (the wire mirrors, never invents a rejection); applying both seeded writes returns the document to content:null exactly",
-    "applyRecoveryJob validates planDigest server-side by reloading the signed plan \u2014 verified in source and exercised by the stale-digest test"
+    "applyRecoveryJob validates planDigest server-side by reloading the signed plan — verified in source and exercised by the stale-digest test"
    ],
    "dependsOn": [
     "r25-export-over-wire"
@@ -8657,7 +8657,7 @@
    ],
    "actions": [
     "client-side prompt queue: one max, TS refusal wording verbatim, 32000-cap, auto-dispatch with FRESH key on idle transition, Ctrl+Q queue / Alt+Up restore bindings mirroring TS",
-    "/queue detail surface + /cancel discards with TS wording; no /queue resume needed \u2014 rust has no recovery-paused queue state",
+    "/queue detail surface + /cancel discards with TS wording; no /queue resume needed — rust has no recovery-paused queue state",
     "/resume /open reversed-rows numeric or exact-id selection (TS rows semantics exactly)",
     "session.branch wire intent + session.branched event; server default-seq resolution mirroring TS; idempotency passed through to the workbench's own key+payload dedupe"
    ],
@@ -8668,7 +8668,7 @@
    ],
    "evidence": [
     "TS queue semantics audited to source: queueFollowUpPrompt REFUSES a second (no replace), queue is global not session-scoped, dispatch re-queues on failure, /cancel is the documented discard",
-    "workbench branch dedupes by (idempotencyKey, payload) through this.request \u2014 verified in source; transport adds nothing because anything added would diverge from the domain"
+    "workbench branch dedupes by (idempotencyKey, payload) through this.request — verified in source; transport adds nothing because anything added would diverge from the domain"
    ],
    "dependsOn": [
     "r27-rewind-recovery-over-wire"
@@ -9131,7 +9131,7 @@
    "evidence": [
     "check-tests.mjs times out at 1100s on pi's side; full pnpm test was never observed green. Needs a clean pnpm install --frozen-lockfile plus budget. Not claimed by anyone; blocked pending budget.",
     "2026-12-04 main-session diagnosis: the full run completed locally (19 suites, 4676 tests) with exactly two failures, both root-caused and fixed. (1) script/tui-pty: the verifier spawned bare `nomo tui` which post-flip boots the rust client; the client needs a real controlling terminal the subprocess harness cannot provide, so boot died with os error 6. Fixed by pinning --frontend ts at all four spawn sites (the suite tests the TS surface) and by implementing the alternate screen in both harness emulators - pre-boot plaintext (the deprecation notice) wraps in the primary buffer on real terminals and never reaches the frame area, while the emulator counted it as renderer overflow (f4a68b7a, verifier matrix 54 PASS 0 FAIL). (2) swift/apple-design: the palette appearance invariant contradicted the token contract it protects - brandCoral/brandTeal are decorative and fixed across appearances by the document. Test aligned through isDecorative (f5fe15db, swift 31/31). Full suite rerun in flight for the final green evidence.",
-    "RESOLVED 2026-12-04 03:05: definitive full run green \u2014 19 suites, 4740 tests, 0 fail (/tmp/full-test-final.log, started 02:33:36, finished ~03:05). Four deterministic faults found and fixed on main, each verified in isolation first: (1) scripts/src/verify-tui-terminal.py + scripts/rust-tui-pty/base.py emulators implemented the alternate screen as wrap-overflow into a buffer the renderer never paints \u2014 bootstrap notices pushed every first row off the top at 40x12; real terminals start alt-screen on a clean grid and discard pre-boot content. Fixed emulator semantics (f4a68b7a). (2) swift palette test contradicted the token contract: docs/design-tokens.json marks brandCoral/brandTeal decorative with deliberately identical light/dark values; the test asserted every role differs per appearance. Test aligned to the contract (f5fe15db). (3) workspace-models test isolation: host omp credential store leaked through homedir() fallback (passwd entry) adding an 'OpenRouter - not loaded' provider row; test env now carries HOME pointed at the temp dir. workspace-terminal assertions updated for post-flip semantics: bare nomo non-TTY boots rust which correctly errors (interactive TTY required), --once prints the loud operator-decided fallback notice per 9ca9386c design (71530683). (4) ui-layout D04.04+D04.05 single root cause: fixture completion bodies carried no finish_reason, refused by workbench validation (openai-completions contract since 27a67f45) \u2014 seed rounds rendered error text (987<1000 chars) and the rate-limit recovery reply itself failed validation. Fixtures now declare stop/tool_calls per message shape (f4a00d70, 622272b7). ui-layout 30/30 verified standalone twice before the definitive run."
+    "RESOLVED 2026-12-04 03:05: definitive full run green — 19 suites, 4740 tests, 0 fail (/tmp/full-test-final.log, started 02:33:36, finished ~03:05). Four deterministic faults found and fixed on main, each verified in isolation first: (1) scripts/src/verify-tui-terminal.py + scripts/rust-tui-pty/base.py emulators implemented the alternate screen as wrap-overflow into a buffer the renderer never paints — bootstrap notices pushed every first row off the top at 40x12; real terminals start alt-screen on a clean grid and discard pre-boot content. Fixed emulator semantics (f4a68b7a). (2) swift palette test contradicted the token contract: docs/design-tokens.json marks brandCoral/brandTeal decorative with deliberately identical light/dark values; the test asserted every role differs per appearance. Test aligned to the contract (f5fe15db). (3) workspace-models test isolation: host omp credential store leaked through homedir() fallback (passwd entry) adding an 'OpenRouter - not loaded' provider row; test env now carries HOME pointed at the temp dir. workspace-terminal assertions updated for post-flip semantics: bare nomo non-TTY boots rust which correctly errors (interactive TTY required), --once prints the loud operator-decided fallback notice per 9ca9386c design (71530683). (4) ui-layout D04.04+D04.05 single root cause: fixture completion bodies carried no finish_reason, refused by workbench validation (openai-completions contract since 27a67f45) — seed rounds rendered error text (987<1000 chars) and the rate-limit recovery reply itself failed validation. Fixtures now declare stop/tool_calls per message shape (f4a00d70, 622272b7). ui-layout 30/30 verified standalone twice before the definitive run."
    ]
   },
   {
@@ -9304,7 +9304,7 @@
    "verifier": [
     "scripts/nomo-wt.sh list",
     "rg -n \"subscribe\\(|ledgerRevision|ledgerStatus|providerModelsProjection\" packages/workbench/src/index.ts packages/workbench/src/tui-transport-server.ts",
-    "rg -n \"\u2014\" packages/cli/src/tui/workspace.ts"
+    "rg -n \"—\" packages/cli/src/tui/workspace.ts"
    ],
    "evidence": [
     "scripts/nomo-wt.sh list observed only the repo-root worktree; .worktrees/tui-gui-components was absent.",
@@ -10130,6 +10130,31 @@
     "live PTY capture: notice band present at raise, gone after 4.6s idle; strip shows ~/cwd branch* dirty star"
    ],
    "stopCondition": "Any regression in r43-r50 drivers or cargo test that root-causes to these waves rather than the fixture."
+  },
+  {
+   "id": "rust-tui-pet-port-r51-2026-12-10",
+   "status": "done",
+   "owner": "omp-desktop-swe-2-1-2026-11-30",
+   "dependsOn": [
+    "rust-tui-wave4-parity-completion-2026-12-10"
+   ],
+   "scope": [
+    "packages/tui-rs/src/pet.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs",
+    "scripts/rust-tui-pty/r51_pet_verify.py",
+    "scripts/rust-tui-pty/r43_verify.py"
+   ],
+   "acceptance": "NIB pet ported from packages/cli/src/tui/pet.ts: perch/mini/hidden placement, /pet toggle + Alt-N, persisted preference, state words, animated poses. r51 PTY driver green end to end.",
+   "evidence": [
+    "cargo test 426/426 passed (14 new pet module tests + overlay integration tests)",
+    "r51_pet_verify.py: 10/10 PASS incl. perch visible at boot, /pet hides, toggle notice, narrow frame no overflow",
+    "r43_verify.py: 34 PASS incl. updated /pet toggle check (placeholder assertion retired)",
+    "live 110x34 capture: perch rows show +-----+ / | o o | / NIB idle at right edge; /pet off removes it, /pet restores",
+    "commits bb3ba508d3 (pet port + integration), a37a151845 (no-dash compliance) pushed origin+gitlab"
+   ],
+   "stopCondition": "pet.rs internals may be further refined; integration API is stable so any refinement compiles or reverts"
   }
  ]
 }
