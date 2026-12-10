@@ -854,9 +854,27 @@ pub fn transcript_width(columns: usize) -> usize {
     columns.saturating_sub(reserved).max(1)
 }
 
-/// First screen row of the transcript body: 2 header rows + 3 activity
-/// strip rows. Paint and the minimap hit-test both read this constant, so
-/// the band they use cannot drift apart again.
+/// The tall brand tile grid rides the top of the frame exactly like the TS
+/// `brandHeader`: six rows at terminals with room (height >= 22 and width
+/// >= 64), nothing otherwise. The count is a pure function of the terminal
+/// size, so paint, scroll math and hit-tests all read one geometry.
+pub fn brand_extra_rows(columns: usize, rows: usize) -> usize {
+    if columns >= 64 && rows >= 22 {
+        6
+    } else {
+        0
+    }
+}
+
+/// First screen row of the transcript body: the brand grid rows plus
+/// 2 header rows + 3 activity strip rows. Paint and the minimap hit-test
+/// both read this function, so the band they use cannot drift apart again.
+pub fn body_top(columns: usize, rows: usize) -> usize {
+    brand_extra_rows(columns, rows) + 5
+}
+
+/// Legacy constant for the narrow/short layout: no brand grid, so the body
+/// starts at row 5 exactly like before.
 pub const BODY_TOP: usize = 5;
 
 /// The screen band the transcript body occupies. `rows` is the body budget
@@ -867,10 +885,10 @@ pub struct BodyBand {
     pub rows: usize,
 }
 
-pub fn body_band(rows: usize, notice_present: bool) -> BodyBand {
+pub fn body_band(columns: usize, rows: usize, notice_present: bool) -> BodyBand {
     BodyBand {
-        top: BODY_TOP,
-        rows: body_budget_with_notice(rows, notice_present),
+        top: body_top(columns, rows),
+        rows: body_budget_with_notice(columns, rows, notice_present),
     }
 }
 
@@ -891,7 +909,7 @@ pub fn minimap_hit(
     if columns < MINIMAP_MIN_WIDTH || transcript_empty {
         return None;
     }
-    let band = body_band(rows, notice_present);
+    let band = body_band(columns, rows, notice_present);
     if band.rows == 0 || mouse_column + 1 != columns {
         return None;
     }
@@ -931,7 +949,7 @@ pub fn minimap_drag_row(
     if mouse_column + 1 != columns {
         return None;
     }
-    let band = body_band(rows, notice_present);
+    let band = body_band(columns, rows, notice_present);
     if band.rows == 0 {
         return None;
     }
@@ -939,22 +957,22 @@ pub fn minimap_drag_row(
     Some(clamped - band.top)
 }
 
-pub fn body_budget(rows: usize) -> usize {
+pub fn body_budget(columns: usize, rows: usize) -> usize {
     // 2 header rows + 3 activity-strip rows + 1 separator + 4 footer rows:
     // the composer is a three-row rounded box (top rail, content, bottom
     // rail) over the status strip, mirroring the TS draft chrome. The strip
     // rows are a constant cost exactly like the notice band: they render in
     // every frame (the empty state is itself an honest sentence), so scroll
     // math and painting share one budget.
-    rows.saturating_sub(10)
+    rows.saturating_sub(10 + brand_extra_rows(columns, rows))
 }
 
 /// The transcript budget once the notice band is visible. The band mirrors
 /// the TypeScript chat notice band exactly: it costs one row of transcript
 /// whenever a notice exists, and because notices persist until replaced,
 /// the cost is the steady-state layout, not a transient rearrangement.
-pub fn body_budget_with_notice(rows: usize, notice_present: bool) -> usize {
-    body_budget(rows).saturating_sub(usize::from(notice_present))
+pub fn body_budget_with_notice(columns: usize, rows: usize, notice_present: bool) -> usize {
+    body_budget(columns, rows).saturating_sub(usize::from(notice_present))
 }
 
 /// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
@@ -1716,6 +1734,72 @@ pub fn frame_lines_cached(
     frame_lines_impl(columns, rows, state, options, Some(cache))
 }
 
+/// The tall brand tile grid, a direct port of the TS `brandHeader`: a 6x6
+/// tile lattice where the left stem column is five cells wide, the second
+/// tile of row one burns coral, the fifth tile of row four burns cyan, and
+/// the title rides row two in bold accent. Tiles are full blocks in every
+/// symbol preset - the lattice *is* the logo - and the coral/cyan hexes are
+/// brand identity, not theme palette, exactly like the TS fixed hexes.
+fn brand_art_rows(columns: usize, symbols: &Symbols, theme: UiTheme) -> Vec<FrameRow> {
+    const CORAL: ratatui::style::Color = ratatui::style::Color::Rgb(0xff, 0x70, 0x5e);
+    const CYAN: ratatui::style::Color = ratatui::style::Color::Rgb(0x00, 0xa9, 0xbd);
+    // Tile tones per row: stem rows carry five tiles, full rows six.
+    const LATTICE: [&[&str]; 6] = [
+        &["base", "base", "base", "base", "base", "base"],
+        &["stem", "coral", "base", "base", "base"],
+        &["stem", "base", "base", "base", "base"],
+        &["stem", "base", "base", "base", "base"],
+        &["base", "base", "base", "base", "coral2", "base"],
+        &["base", "base", "base", "base", "base", "base"],
+    ];
+    let coral = if theme.color {
+        Style::default().fg(CORAL)
+    } else {
+        Style::default()
+    };
+    let cyan = if theme.color {
+        Style::default().fg(CYAN)
+    } else {
+        Style::default()
+    };
+    let mut rows_out = Vec::new();
+    for (row_index, tones) in LATTICE.iter().enumerate() {
+        let mut row = FrameRow::plain(String::new());
+        for (tile_index, tone) in tones.iter().enumerate() {
+            if tile_index > 0 {
+                row.text.push(' ');
+            }
+            let glyph = if *tone == "stem" { "█████" } else { "██" };
+            let start = row.text.len();
+            row.text.push_str(glyph);
+            let style = match *tone {
+                "coral" => coral,
+                "coral2" => cyan,
+                _ => Style::default(),
+            };
+            if style != Style::default() {
+                row.spans.push((start, row.text.len(), style));
+            }
+        }
+        if row_index == 2 {
+            // The title rides the middle stem row after two spaces, bold
+            // accent, fitted exactly like the TS `columns - 23` budget.
+            let title = fit("NOMO  Chat", columns.saturating_sub(23), symbols);
+            if !title.is_empty() {
+                row.text.push_str("  ");
+                let start = row.text.len();
+                row.text.push_str(&title);
+                let accent = theme.styled(Tone::Accent, Modifier::BOLD);
+                if accent != Style::default() {
+                    row.spans.push((start, row.text.len(), accent));
+                }
+            }
+        }
+        rows_out.push(row);
+    }
+    rows_out
+}
+
 fn frame_lines_impl(
     columns: usize,
     rows: usize,
@@ -1730,7 +1814,7 @@ fn frame_lines_impl(
     // frame wrapped wider than the scroll math expects mis-measures every
     // viewport jump, anchor and clamp downstream.
     let body_width = transcript_width(columns);
-    let budget = body_budget_with_notice(rows, options.notice.is_some());
+    let budget = body_budget_with_notice(columns, rows, options.notice.is_some());
     let composer = options.composer;
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
@@ -1790,14 +1874,32 @@ fn frame_lines_impl(
     } else {
         format!("model {}", state.model)
     };
+
     let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
+    // The tall brand tile grid opens the frame exactly like the TS workspace:
+    // six rows of lattice whenever the terminal has the room for it. The
+    // geometry functions already paid for these rows, so paint, scroll math
+    // and hit-tests share one truth.
+    if brand_extra_rows(columns, rows) == 6 {
+        for mut tile_row in brand_art_rows(columns, symbols, options.theme) {
+            tile_row = pad_rich(&tile_row, columns, symbols);
+            out.push(tile_row);
+        }
+    }
     // Header: the brand carries the accent tone, the mode a semantic pill,
     // the facts stay muted. Width-tiered by priority: brand, mode and model
     // are always present; status, theme and the session position join only
     // when they fit, so the essential facts never vanish first. In
     // monochrome mode every style is default and the row is spanless, so
     // NO_COLOR output is byte-identical to the legacy frame.
-    let brand = " NOMO live";
+    // The wordmark yields to the tall tile grid: repeating `NOMO` under the
+    // lattice would be the same fact twice, so the facts row starts at the
+    // mode pill whenever the brand rows are on the frame.
+    let brand = if brand_extra_rows(columns, rows) == 6 {
+        ""
+    } else {
+        " NOMO live"
+    };
     let mode_word = state.mode.word().to_uppercase();
     let mode_tone = match state.mode {
         crate::state::Mode::Normal => Tone::Muted,
@@ -1809,12 +1911,20 @@ fn frame_lines_impl(
     } else {
         options.theme.styled(mode_tone, Modifier::BOLD)
     };
-    let mut segments: Vec<(String, Style)> = vec![
-        (brand.to_string(), options.theme.style(Tone::Accent)),
-        (" · ".to_string(), options.theme.style(Tone::Muted)),
-        (mode_word.clone(), mode_style),
-    ];
-    let mut used = visible_len(brand) + 3 + visible_len(&mode_word);
+    let mut segments: Vec<(String, Style)> = if brand.is_empty() {
+        vec![(format!(" {mode_word}"), mode_style)]
+    } else {
+        vec![
+            (brand.to_string(), options.theme.style(Tone::Accent)),
+            (" \u{b7} ".to_string(), options.theme.style(Tone::Muted)),
+            (mode_word.clone(), mode_style),
+        ]
+    };
+    let mut used = if brand.is_empty() {
+        visible_len(&mode_word) + 1
+    } else {
+        visible_len(brand) + 3 + visible_len(&mode_word)
+    };
     let separator = " · ";
     // At very narrow widths the "model" word costs the id its last cells:
     // drop the label, keep the full id, so the active model never vanishes.
@@ -1930,7 +2040,7 @@ fn frame_lines_impl(
     let minimap_active = columns >= MINIMAP_MIN_WIDTH;
     if let Some((position, thumb)) = scrollbar {
         for body_row in 0..budget {
-            let out_index = BODY_TOP + body_row;
+            let out_index = body_top(columns, rows) + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -1963,7 +2073,7 @@ fn frame_lines_impl(
         let viewport_seqs = viewport_seq_range(visible);
         let rail = render_minimap_rows(&events, budget, viewport_seqs, options.theme, symbols);
         for (body_row, (glyph, style)) in rail.iter().enumerate() {
-            let out_index = BODY_TOP + body_row;
+            let out_index = body_top(columns, rows) + body_row;
             if out_index >= out.len() {
                 break;
             }
@@ -3208,7 +3318,7 @@ pub fn slash_menu_budget(columns: usize, rows: usize, notice_present: bool) -> u
     if columns < 24 || rows < 12 {
         return 0;
     }
-    let body = body_budget_with_notice(rows, notice_present);
+    let body = body_budget_with_notice(columns, rows, notice_present);
     SLASH_MENU_ROWS.min(body.saturating_sub(1))
 }
 
@@ -3269,7 +3379,7 @@ pub fn overlay_slash_menu(
     if candidates.is_empty() || budget == 0 {
         return;
     }
-    let separator = BODY_TOP + body_budget_with_notice(rows_count, notice_present);
+    let separator = body_top(columns, rows_count) + body_budget_with_notice(columns, rows_count, notice_present);
     if separator >= frame.len() {
         return;
     }
@@ -5231,6 +5341,14 @@ pub fn render_minimap_rows(
     }
     (0..height)
         .map(|row| {
+            // The displayed glyph keeps the exact TS sampling: position =
+            // (row + 0.5) / height, index = floor(position * total). The
+            // viewport mark instead covers the positional bucket
+            // [row*total/height, (row+1)*total/height) of the event list and
+            // appears exactly when that bucket *intersects* the visible seq
+            // range. Center-sampling is not enough there: a small viewport
+            // falls between bucket centers and the rail would show no mark
+            // at all even though the transcript is visibly inside it.
             let position = if total > height {
                 (row as f64 + 0.5) / height as f64
             } else {
@@ -5238,11 +5356,17 @@ pub fn render_minimap_rows(
             };
             let index = ((position * total as f64).floor() as usize).min(total - 1);
             let event = &events[index];
+            let bucket_start = row * total / height;
+            let bucket_end = (((row + 1) * total) / height).max(bucket_start + 1);
             // Gap rows carry the seq of the FOLLOWING event; membership is
-            // by seq range, exactly the positional reading the TS client
-            // gives viewport overrides.
+            // by seq range intersection, exactly the positional reading the
+            // TS client gives viewport overrides.
             let in_viewport = viewport_seqs
-                .map(|(lo, hi)| event.seq >= lo && event.seq <= hi)
+                .map(|(lo, hi)| {
+                    let first = events[bucket_start.min(total - 1)].seq;
+                    let last = events[(bucket_end - 1).min(total - 1)].seq;
+                    first <= hi && last >= lo
+                })
                 .unwrap_or(false);
             if in_viewport {
                 (

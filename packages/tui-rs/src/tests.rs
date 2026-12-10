@@ -575,15 +575,16 @@ fn transcript_scrolls_to_oldest_and_newest() {
     // maximum scroll puts it on the first body row. Width 80 is above the
     // minimap threshold, so the bar rides the second-to-last cell with the
     // minimap outermost.
-    // Body rows start at index 5 (2 header + 3 activity-strip rows).
+    // Body rows start after the brand lattice, header and strip rows.
+    let top_row = crate::render::body_top(80, 24);
     let thumb_at = |row: &str| row.chars().nth_back(1) == Some('█');
-    assert!(thumb_at(&bottom[5 + body_budget(24) - 1]));
-    assert!(thumb_at(&top[5]));
-    assert!(bottom[5].chars().nth_back(1) == Some('│'));
+    assert!(thumb_at(&bottom[top_row + body_budget(80, 24) - 1]));
+    assert!(thumb_at(&top[top_row]));
+    assert!(bottom[top_row].chars().nth_back(1) == Some('│'));
     assert!(
-        bottom[5].ends_with('▮') || bottom[5].ends_with('▯') || bottom[5].ends_with('▸'),
+        bottom[top_row].ends_with('▮') || bottom[top_row].ends_with('▯') || bottom[top_row].ends_with('▸'),
         "minimap occupies the outermost cell: {:?}",
-        bottom[2]
+        bottom[top_row]
     );
 }
 
@@ -642,11 +643,11 @@ fn session_position_is_visible_in_header() {
     let state = fixture_state();
     let frame = frame_of(&state, 80, 24, 0);
     assert!(
-        frame[0].contains("session sess-1 1/2"),
+        frame[6].contains("session sess-1 1/2"),
         "header carries label and position: {}",
-        frame[0]
+        frame[6]
     );
-    assert!(frame[0].contains("fixture-model"));
+    assert!(frame[6].contains("fixture-model"));
 }
 
 #[test]
@@ -1365,9 +1366,9 @@ fn header_hints_are_width_tiered_and_context_sensitive() {
     // catalog dump.
     let state = fixture_state();
     let frame = frame_of(&state, 120, 24, 0);
-    assert!(frame[1].contains("q quit"), "{:?}", frame[1]);
-    assert!(frame[1].contains("Ctrl+P cmds"), "{:?}", frame[1]);
-    assert!(!frame[1].contains("reopen a pending project-access"));
+    assert!(frame[7].contains("q quit"), "{:?}", frame[7]);
+    assert!(frame[7].contains("Ctrl+P cmds"), "{:?}", frame[7]);
+    assert!(!frame[7].contains("reopen a pending project-access"));
 }
 
 #[test]
@@ -1877,11 +1878,11 @@ fn header_and_picker_use_derived_label() {
     apply_line(&mut state, line);
     let frame = frame_of(&state, 120, 24, 0);
     assert!(
-        frame[0].contains("label-in-header proof"),
+        frame[6].contains("label-in-header proof"),
         "header carries derived label: {}",
-        frame[0]
+        frame[6]
     );
-    assert!(frame[0].contains("1/2"), "position retained");
+    assert!(frame[6].contains("1/2"), "position retained");
     // picker rows derive through the same memo
     let rows: Vec<String> = state
         .sessions
@@ -3584,7 +3585,8 @@ fn minimap_paints_only_at_wide_terminals() {
     let frame = frame_of(&state, MINIMAP_MIN_WIDTH - 2, 24, 0);
     // Body rows start at index 5 (2 header + 3 activity-strip rows); the
     // strip legend carries ▸ in every frame, so rail checks scan the body.
-    let narrow_body = &frame[5..(5 + body_budget(24)).min(frame.len())];
+    let narrow_top = crate::render::body_top(MINIMAP_MIN_WIDTH - 2, 24);
+    let narrow_body = &frame[narrow_top..(narrow_top + body_budget(MINIMAP_MIN_WIDTH - 2, 24)).min(frame.len())];
     assert!(
         !narrow_body
             .iter()
@@ -3592,7 +3594,8 @@ fn minimap_paints_only_at_wide_terminals() {
         "narrow frames carry no minimap"
     );
     let wide = frame_of(&state, MINIMAP_MIN_WIDTH + 8, 24, 0);
-    let wide_body = &wide[5..(5 + body_budget(24)).min(wide.len())];
+    let wide_top = crate::render::body_top(MINIMAP_MIN_WIDTH + 8, 24);
+    let wide_body = &wide[wide_top..(wide_top + body_budget(MINIMAP_MIN_WIDTH + 8, 24)).min(wide.len())];
     assert!(
         wide_body.iter().any(|row| row.contains('\u{25ae}')
             || row.contains('\u{25af}')
@@ -3662,8 +3665,9 @@ fn minimap_paints_exactly_the_outermost_body_column() {
     let frame = frame_of(&state, width, 24, 0);
     let rail_chars = "\u{25ae}\u{25af}\u{25c6}\u{25cf}\u{25c9}\u{25b2}\u{00b7}\u{25b8}?";
     let mut found = 0;
-    // Body rows start at index 5 (2 header + 3 activity-strip rows).
-    for row in 5..(5 + body_budget(24)) {
+    // Body rows start after the brand lattice, header and strip rows.
+    let top = crate::render::body_top(width, 24);
+    for row in top..(top + body_budget(width, 24)) {
         let line = &frame[row];
         let last = line.chars().last().unwrap_or(' ');
         assert!(
@@ -3682,7 +3686,7 @@ fn minimap_paints_exactly_the_outermost_body_column() {
             second
         );
     }
-    assert_eq!(found, body_budget(24));
+    assert_eq!(found, body_budget(width, 24));
     // viewport override present at scroll 0 (tail visible)
     assert!(
         frame.iter().any(|line| line.ends_with('\u{25b8}')),
@@ -10592,7 +10596,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     }
     // Header, activity strip, summary, legend, separator, composer, status
     // and the notice band all carry tone spans now.
-    for index in [0usize, 2, 3, 4] {
+    for index in [6usize, 8, 9, 10] {
         assert!(
             !rows[index].spans.is_empty(),
             "chrome row {index} is unpainted: {:?}",
@@ -10620,11 +10624,11 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     // The solarized-dark accent is genuinely painted, not the default one.
     let accent = Color::Rgb(0xd6, 0x71, 0x47);
     assert!(
-        rows[0]
+        rows[2]
             .spans
             .iter()
             .any(|(_, _, style)| style.fg == Some(accent)),
-        "header does not carry the active palette accent"
+        "brand title does not carry the active palette accent"
     );
     assert!(
         composer_row
@@ -10641,7 +10645,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         ..options
     };
     let rows = frame_lines(120, 24, &state, &mono);
-    for index in [0usize, 1, 2, 3, 4, separator] {
+    for index in [6usize, 7, 8, 9, 10, separator] {
         assert!(
             rows[index].spans.is_empty(),
             "monochrome chrome row {index} carries spans"
@@ -11017,17 +11021,17 @@ fn latest_wire_seq_excludes_display_rows_and_tracks_switches_and_pages() {
 #[test]
 fn minimap_hit_band_matches_the_painted_band() {
     use crate::render::{
-        body_band, minimap_hit, minimap_scroll_at_row, BODY_TOP, MINIMAP_MIN_WIDTH,
+        body_band, body_top, minimap_hit, minimap_scroll_at_row, MINIMAP_MIN_WIDTH,
     };
     let columns = 120;
     let rows = 40;
-    let band = body_band(rows, false);
-    assert_eq!(band.top, BODY_TOP);
-    assert_eq!(band.rows, 30);
+    let band = body_band(columns, rows, false);
+    assert_eq!(band.top, body_top(columns, rows));
+    assert_eq!(band.rows, 24);
     // The top painted rail row maps to rail row 0 (oldest content), not to
     // a row three rows into the transcript.
     assert_eq!(
-        minimap_hit(columns, rows, false, false, BODY_TOP, columns - 1),
+        minimap_hit(columns, rows, false, false, band.top, columns - 1),
         Some(0)
     );
     // The bottom painted rail row is live and maps to the tail row.
@@ -11037,7 +11041,7 @@ fn minimap_hit_band_matches_the_painted_band() {
             rows,
             false,
             false,
-            BODY_TOP + band.rows - 1,
+            band.top + band.rows - 1,
             columns - 1
         ),
         Some(band.rows - 1)
@@ -11049,13 +11053,13 @@ fn minimap_hit_band_matches_the_painted_band() {
             rows,
             false,
             false,
-            BODY_TOP + band.rows,
+            band.top + band.rows,
             columns - 1
         ),
         None
     );
     assert_eq!(
-        minimap_hit(columns, rows, false, false, BODY_TOP - 1, columns - 1),
+        minimap_hit(columns, rows, false, false, band.top - 1, columns - 1),
         None
     );
     assert_eq!(
@@ -11064,7 +11068,7 @@ fn minimap_hit_band_matches_the_painted_band() {
     );
     // The column left of the rail is transcript, not chrome.
     assert_eq!(
-        minimap_hit(columns, rows, false, false, BODY_TOP, columns - 2),
+        minimap_hit(columns, rows, false, false, band.top, columns - 2),
         None
     );
     // Below the minimap width threshold, an empty transcript, or no body
@@ -11075,22 +11079,22 @@ fn minimap_hit_band_matches_the_painted_band() {
             rows,
             false,
             false,
-            BODY_TOP,
+            band.top,
             MINIMAP_MIN_WIDTH - 2
         ),
         None
     );
     assert_eq!(
-        minimap_hit(columns, rows, false, true, BODY_TOP, columns - 1),
+        minimap_hit(columns, rows, false, true, band.top, columns - 1),
         None
     );
     assert_eq!(
-        minimap_hit(columns, 8, false, false, BODY_TOP, columns - 1),
+        minimap_hit(columns, 8, false, false, band.top, columns - 1),
         None
     );
     // A notice band shrinks the painted band by one row and the hit band
     // follows it exactly.
-    let noticed = body_band(rows, true);
+    let noticed = body_band(columns, rows, true);
     assert_eq!(noticed.rows, band.rows - 1);
     assert_eq!(
         minimap_hit(
@@ -11098,7 +11102,7 @@ fn minimap_hit_band_matches_the_painted_band() {
             rows,
             true,
             false,
-            BODY_TOP + noticed.rows,
+            band.top + noticed.rows,
             columns - 1
         ),
         None
@@ -11109,7 +11113,7 @@ fn minimap_hit_band_matches_the_painted_band() {
             rows,
             true,
             false,
-            BODY_TOP + noticed.rows - 1,
+            band.top + noticed.rows - 1,
             columns - 1
         ),
         Some(noticed.rows - 1)
@@ -11307,7 +11311,7 @@ fn minimap_drag_clamps_into_the_painted_band() {
     use crate::render::{body_band, minimap_drag_row, MINIMAP_MIN_WIDTH};
     let columns = MINIMAP_MIN_WIDTH;
     let rows = 40;
-    let band = body_band(rows, false);
+    let band = body_band(columns, rows, false);
     assert!(band.rows > 0);
     // A press inside the rail starts a drag at the pressed row.
     assert_eq!(
@@ -11442,14 +11446,14 @@ fn wire_model_entry_decodes_additive_fields_and_keeps_absence() {
 fn header_carries_the_active_mode_pill() {
     let mut state = fixture_state();
     let normal = frame_of(&state, 80, 24, 0);
-    assert!(normal[0].contains("NORMAL"), "mode pill: {}", normal[0]);
-    assert!(normal[0].contains("fixture-model"));
+    assert!(normal[6].contains("NORMAL"), "mode pill: {}", normal[6]);
+    assert!(normal[6].contains("fixture-model"));
     state.mode = crate::state::Mode::Accept;
     let accept = frame_of(&state, 80, 24, 0);
-    assert!(accept[0].contains("ACCEPT"), "accept pill: {}", accept[0]);
+    assert!(accept[6].contains("ACCEPT"), "accept pill: {}", accept[6]);
     state.mode = crate::state::Mode::Plan;
     let plan = frame_of(&state, 80, 24, 0);
-    assert!(plan[0].contains("PLAN"), "plan pill: {}", plan[0]);
+    assert!(plan[6].contains("PLAN"), "plan pill: {}", plan[6]);
 }
 
 

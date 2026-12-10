@@ -620,6 +620,7 @@ fn take_utf16_units(text: &str, max: usize) -> String {
 fn jump_to_match(
     app: &ClientState,
     search: &search::Search,
+    columns: usize,
     width: usize,
     symbols: &render::Symbols,
     theme: theme::UiTheme,
@@ -631,7 +632,7 @@ fn jump_to_match(
     match line_index_of_seq(&lines, search.target_seq()) {
         Some(line) => search::scroll_to_line(
             lines.len(),
-            render::body_budget_with_notice(rows_count, notice_present),
+            render::body_budget_with_notice(columns, rows_count, notice_present),
             line,
         ),
         None => 0,
@@ -979,7 +980,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
-        let budget = body_budget_with_notice(size.1 as usize, notice.is_some());
+        let budget = body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some());
         let mut updated = false;
         let mut session_changed = false;
         while let Ok(input) = rx.try_recv() {
@@ -2322,7 +2323,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let total =
                             transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
                         let budget =
-                            render::body_budget_with_notice(size.1 as usize, notice.is_some());
+                            render::body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some());
                         scroll =
                             render::minimap_scroll_at_row(row_index, budget, total, budget)
                                 .min(max_scroll);
@@ -3739,7 +3740,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // wave for the small informational panels, and dropping it
                 // would strand operators inside /status.
                 if detail_panel.is_some() {
-                    let page = body_budget_with_notice(size.1 as usize, notice.is_some()).max(4);
+                    let page = body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some()).max(4);
                     let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
                     if close {
                         detail_panel = None;
@@ -4235,6 +4236,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 scroll = jump_to_match(
                                     &app,
                                     &active,
+                                    size.0 as usize,
                                     width,
                                     &symbols,
                                     ui_theme,
@@ -6263,6 +6265,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             scroll = jump_to_match(
                                 &app,
                                 active,
+                                size.0 as usize,
                                 width,
                                 &symbols,
                                 ui_theme,
@@ -6281,6 +6284,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             scroll = jump_to_match(
                                 &app,
                                 active,
+                                size.0 as usize,
                                 width,
                                 &symbols,
                                 ui_theme,
@@ -6730,12 +6734,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::PageUp => {
                         scroll = (scroll
-                            + body_budget_with_notice(size.1 as usize, notice.is_some()))
+                            + body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some()))
                         .min(max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
                         scroll = scroll.saturating_sub(body_budget_with_notice(
+                            size.0 as usize,
                             size.1 as usize,
                             notice.is_some(),
                         ));
@@ -6756,7 +6761,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 size = (columns, rows);
                 let width = render::transcript_width(columns as usize);
                 max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
-                    .saturating_sub(body_budget_with_notice(rows as usize, notice.is_some()));
+                    .saturating_sub(body_budget_with_notice(size.0 as usize, rows as usize, notice.is_some()));
                 scroll = scroll.min(max_scroll);
                 redraw = true;
             }
