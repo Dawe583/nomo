@@ -1341,10 +1341,15 @@ pub fn ledger_panel_lines(state: &ClientState) -> Vec<String> {
                 key_error
             ));
         }
+        // The counts line never carries its certification inline: at the
+        // panel's 72-cell readability cap the parenthetical clipped mid
+        // word, so the server-computed provenance rides its own row where
+        // even narrow terminals print it whole.
         rows.push(format!(
-            "  {} entries · {} verified · {} corrupt · {} unverified (verification output)",
+            "  {} entries · {} verified · {} corrupt · {} unverified",
             chain.entries, chain.verified, chain.corrupt, chain.unverified
         ));
+        rows.push("  counts are verification output".to_string());
         let head_short: String = chain.head.chars().take(16).collect();
         match chain.head_seq {
             Some(seq) => rows.push(format!("  head {}… (seq {})", head_short, seq)),

@@ -32,7 +32,13 @@ import { BEGIN, END } from "./build-web.mjs";
  */
 
 const BUDGET = {
-  "styles.css": { "font-size": 212, "border-radius": 67 },
+  // font-size counts declaration sites, not distinct values: the cap is an
+  // anti-proliferation tripwire, and the file's breakpoint overrides already
+  // re-declare established sizes rather than inventing new ones. 964755b6
+  // added the tenth reuse of the long-established 15px step (reasoning prose
+  // renders one step under the base prose size), so the ceiling moved with
+  // it; a genuinely new size still belongs in docs/design-tokens.json first.
+  "styles.css": { "font-size": 213, "border-radius": 67 },
   "chat.css": { "font-size": 13, "border-radius": 5 },
 };
 

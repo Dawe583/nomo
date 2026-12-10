@@ -4443,9 +4443,17 @@ fn ledger_counts_render_as_verification_output() {
     assert!(counts.contains("2 verified"), "{counts}");
     assert!(counts.contains("1 corrupt"), "{counts}");
     assert!(counts.contains("0 unverified"), "{counts}");
+    // The certification rides the row after the counts: at the panel's
+    // 72-cell readability cap the inline parenthetical clipped mid-word,
+    // so provenance prints on its own line where it always fits whole.
+    let position = lines
+        .iter()
+        .position(|line| line.contains("entries"))
+        .expect("counts row position");
+    let certification = &lines[position + 1];
     assert!(
-        counts.contains("verification output"),
-        "counts are labelled verification output: {counts}"
+        certification.contains("verification output"),
+        "counts are labelled verification output: {certification}"
     );
     // record rows: seq, short hash, verdict word, reason when present
     let corrupt_row = lines

@@ -1653,25 +1653,24 @@ pub(crate) fn assistant_event_rows(
     symbols: &Symbols,
     label_style: Style,
 ) -> Vec<FrameRow> {
-    // TS parity: assistant rows carry no role label at all - the bare
-    // markdown content is the assistant voice, while user/tool/error rows
-    // are glyph-headed. The label machinery stays for the table reserve
-    // math but inserts an empty string, which the row assembly skips.
-    let label = String::new();
+    // Rust-client divergence from the bare TS layout, r52: the assistant
+    // voice carries the role glyph on its first row and every continuation
+    // aligns under the text, the same gutter language the user rows speak.
+    // One visual scan column for the whole transcript: user ▸, assistant ●,
+    // tool cards their own family icon, so a long conversation reads as
+    // alternating voices rather than an unmarked wall of prose. The content
+    // renders narrower by the gutter and the prefix rides on after, so the
+    // total row width never exceeds the transcript budget.
     let _ = kind;
+    let mark = activity_mark("assistant", true, symbols.ascii);
+    let glyph = format!("{mark} ");
+    let gutter = crate::render::visible_len(&glyph).max(1);
+    let inner_width = width.saturating_sub(gutter).max(1);
     let mut rows = Vec::new();
-    let mut labeled = false;
     for line in crate::markdown::parse_markdown(text) {
         match line {
             crate::markdown::MdLine::Runs(runs) => {
-                let mut full: crate::markdown::Runs = Vec::new();
-                if !labeled {
-                    full.push((label.clone(), label_style));
-                }
-                for (text, style) in &runs {
-                    full.push((text.clone(), *style));
-                }
-                for chunk in crate::markdown::wrap_runs(&full, width, symbols) {
+                for chunk in crate::markdown::wrap_runs(&runs, inner_width, symbols) {
                     let mut row = FrameRow::plain(String::new());
                     row.source = source;
                     let mut offset = 0usize;
@@ -1684,31 +1683,11 @@ pub(crate) fn assistant_event_rows(
                         offset += text.len();
                     }
                     rows.push(row);
-                    labeled = true;
                 }
             }
             crate::markdown::MdLine::Table(table) => {
-                let reserve = if labeled {
-                    0
-                } else {
-                    unicode_width::UnicodeWidthStr::width(label.as_str())
-                };
-                let (mut table_rows, _grid_width) =
-                    crate::markdown::render_table_reserved(&table, width, reserve, symbols);
-                // The event label rides the first table row when the table
-                // opens the event, degrading to no-label would hide which
-                // role produced the grid. The grid was laid out narrower by
-                // exactly the label width, so label + grid never exceeds
-                // the budget; the final clip in fit_rich is the backstop.
-                if !labeled && !table_rows.is_empty() {
-                    let first = &mut table_rows[0];
-                    first.insert(0, (label.clone(), label_style));
-                    // Degenerate widths: the label alone can exceed the
-                    // budget before any grid content fits. Hard-clip the
-                    // composite, width honesty beats partial grid content.
-                    let clipped = crate::markdown::clip_runs_to_width(first, width);
-                    *first = clipped;
-                }
+                let (table_rows, _grid_width) =
+                    crate::markdown::render_table_reserved(&table, inner_width, 0, symbols);
                 for runs in table_rows {
                     let mut row = FrameRow::plain(String::new());
                     row.source = source;
@@ -1722,14 +1701,26 @@ pub(crate) fn assistant_event_rows(
                         offset += text.len();
                     }
                     rows.push(row);
-                    labeled = true;
                 }
             }
         }
     }
+    // The gutter lands after the content exists: the first row carries the
+    // glyph in the role tone, every later row blank padding, so wrapped
+    // prose, tables and blank separators all share the one scan column.
+    let inset = " ".repeat(gutter);
+    let glyph_bytes = glyph.len();
+    for (index, row) in rows.iter_mut().enumerate() {
+        if index == 0 {
+            let prefixed = prefix_rich(&glyph, row.clone());
+            *row = prefixed;
+            row.spans.insert(0, (0, glyph_bytes, label_style));
+        } else {
+            *row = prefix_rich(&inset, row.clone());
+        }
+    }
     rows
 }
-
 pub fn transcript_rich_lines_cached(
     state: &ClientState,
     width: usize,
@@ -3102,14 +3093,25 @@ fn frame_lines_impl(
     // skips itself rather than doubling the same fact in one row.
     let sessionless = !state.has_active_session();
     let status_glyph = crate::icons::status_icon(&state.status, symbols);
-    for (fact, tone) in [
-        (format!("{status_glyph} {}", state.status), Tone::Muted),
-        (display_label.clone(), Tone::Muted),
-        (format!("theme {}", options.theme.name.id()), Tone::Muted),
-    ] {
-        if sessionless && fact == "no-session" {
-            continue;
-        }
+    // With no active session the status word is the `no-session` fallback,
+    // which the display label already says in operator language, so the
+    // status fact skips itself rather than doubling the same fact in one
+    // row. The comparison keys on the raw status, never the formatted
+    // fact: the icon prefix would defeat the equality either way.
+    let status_fact = if state.status.is_empty()
+        || (sessionless && state.status == "no-session")
+    {
+        None
+    } else {
+        Some(format!("{status_glyph} {}", state.status))
+    };
+    let mut fact_list: Vec<(String, Tone)> = Vec::new();
+    if let Some(fact) = status_fact {
+        fact_list.push((fact, Tone::Muted));
+    }
+    fact_list.push((display_label.clone(), Tone::Muted));
+    fact_list.push((format!("theme {}", options.theme.name.id()), Tone::Muted));
+    for (fact, tone) in fact_list {
         let addition = format!("{separator}{fact}");
         let addition_width = visible_len(&addition);
         if used + addition_width + tail_width > columns {

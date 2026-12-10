@@ -275,13 +275,17 @@ pub fn status_icon(status: &str, symbols: &Symbols) -> &'static str {
     }
     match status {
         "running" => "\u{23f5}",
-        "queued" => "⏳",
+        // Half-filled circle: waiting its turn. The hourglass codepoints
+        // render two cells in most terminal fonts, breaking the one-cell
+        // icon column, so the geometric shape carries the meaning instead.
+        "queued" => "\u{25d1}",
         "idle" => "○",
         "error" | "failed" => "✗",
         "done" | "completed" => "✔",
         "cancelled" => "⊘",
-        "awaiting-approval" => "✋",
-        _ => "·",
+        // The approvals tab glyph: the run is literally waiting on one.
+        "awaiting-approval" => "\u{25c9}",
+        _ => "?",
     }
 }
 
