@@ -901,6 +901,66 @@ pub fn chat_panel_margin_y(rows: usize) -> usize {
 /// terminal width. Space cells are one byte each, so span byte ranges move
 /// exactly `margin` positions and the right fill is exactly `margin` spaces
 /// by construction.
+/// Word-preferred hard wrap of the draft text, a direct port of the
+/// TypeScript `wrap` (workspace.ts:12445): rows break at the latest
+/// contiguous whitespace run when one exists, hard-wrap at the cell width
+/// otherwise, the dropped whitespace run never renders, and blank logical
+/// lines stay blank. The caret marker travels inside the text, exactly
+/// like the TS composer cursor marker, so the wrapped output carries it
+/// at the correct row and cell. Returns the rows plus the index of the
+/// row holding the caret (`usize::MAX` when the text carries no caret).
+pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, usize) {
+    let width = width.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut caret_row = usize::MAX;
+    for line in text.split('\n') {
+        let mut part = String::new();
+        let mut part_width = 0usize;
+        let mut space_start: Option<usize> = None;
+        let mut space_end = 0usize;
+        for ch in line.chars() {
+            let ch_width = char_cells(ch).max(1);
+            let whitespace = ch == ' ' || ch == '\t';
+            if !part.is_empty() && part_width + ch_width > width {
+                if let Some(ss) = space_start {
+                    if ss > 0 {
+                        let before: String = part.chars().take(ss).collect();
+                        out.push(before);
+                        part = part.chars().skip(space_end).collect();
+                        part_width = visible_len(&part);
+                        space_start = None;
+                    }
+                }
+                if !part.is_empty() && part_width + ch_width > width {
+                    out.push(std::mem::take(&mut part));
+                    part_width = 0;
+                    space_start = None;
+                }
+                if whitespace && part.is_empty() {
+                    continue;
+                }
+            }
+            let point_start = part.chars().count();
+            part.push(ch);
+            part_width += ch_width;
+            if whitespace {
+                if space_end != point_start || space_start.is_none() {
+                    space_start = Some(point_start);
+                }
+                space_end = part.chars().count();
+            }
+        }
+        out.push(part);
+    }
+    for (index, row) in out.iter().enumerate() {
+        if row.contains(caret) {
+            caret_row = index;
+            break;
+        }
+    }
+    (out, caret_row)
+}
+
 fn inset_row(row: &mut FrameRow, margin: usize) {
     if margin == 0 {
         return;
@@ -1010,6 +1070,46 @@ pub fn minimap_drag_row(
 /// like the TS draft frame; below that the box would cost the transcript its
 /// last rows, so the composer collapses to its single content line. Small
 /// terminals keep an honest transcript first, exactly the TS tiering spirit.
+/// Number of content rows the composer draft honestly needs at this
+/// terminal size, capped so the transcript keeps at least one body row.
+/// The single-line fallback tier never grows. Mirrors the TypeScript
+/// `targetChatComposerRows` clamp.
+pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) -> usize {
+    if composer_chrome_rows(rows) != 3 {
+        return 1;
+    }
+    let inner = terminal_columns.saturating_sub(2 * chat_panel_margin_x(terminal_columns));
+    let text_width = inner.saturating_sub(4).max(1);
+    let (lines, _) = wrap_draft_lines(draft, text_width, '\u{e000}');
+    let n = lines.len().max(1);
+    // Exactly the TypeScript targetChatComposerRows: at least three rows,
+    // odd counts only, capped by the configured pixel height (the 123px
+    // default over a 24px cell is five rows) and by what the frame can
+    // spare while one transcript row survives.
+    let needed = (n + usize::from(n % 2 == 0)).max(3);
+    let pixel_limit = 5usize;
+    let margin_y = chat_panel_margin_y(rows);
+    let brand = brand_extra_rows(terminal_columns, rows);
+    // header 2 + strip 3 + separator 1 + box rails 2 + status 1 + min body 1
+    let fixed = margin_y + brand + 10;
+    let available = rows.saturating_sub(fixed).max(1);
+    let target = needed.min(pixel_limit).min(available);
+    (target - usize::from(target % 2 == 0)).max(1)
+}
+
+/// Body budget with the composer draft honestly accounted for: every
+/// content row beyond the first steals one transcript row, exactly like
+/// the TypeScript composer pushing the chat rows upward.
+pub fn body_budget_with_notice_and_draft(
+    columns: usize,
+    rows: usize,
+    notice_present: bool,
+    draft_rows: usize,
+) -> usize {
+    body_budget_with_notice(columns, rows, notice_present)
+        .saturating_sub(draft_rows.saturating_sub(1))
+}
+
 pub fn composer_chrome_rows(rows: usize) -> usize {
     // Sixteen rows is the smallest height where the box leaves a monotone
     // body budget: below it the single line keeps one more transcript row
@@ -1677,7 +1777,7 @@ fn composer_box_rows(
     label: &str,
     hint: &str,
     rail_style: Style,
-    content: &[(&str, Style)],
+    content_rows: &[Vec<(String, Style)>],
     symbols: &Symbols,
 ) -> Vec<FrameRow> {
     let glyphs = border_glyphs(symbols);
@@ -1686,7 +1786,11 @@ fn composer_box_rows(
     if columns < 8 {
         // Degenerate width: chrome would eat the whole row, so emit the bare
         // content exactly like the pre-box layout did.
-        let line: String = content.iter().map(|(text, _)| *text).collect();
+        let line: String = content_rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .map(|(text, _)| text.as_str())
+            .collect();
         return vec![FrameRow::plain(pad(&line, columns, symbols))];
     }
     let interior = columns - 4;
@@ -1732,6 +1836,8 @@ fn composer_box_rows(
     // Content row: `| content...padding |`. Border glyphs ride the rail tone;
     // interior segments keep their own styles, clipped at the fitted length.
     let prefix = format!("{v} ");
+    let mut rows_out: Vec<FrameRow> = Vec::new();
+    for content in content_rows {
     let mut body = String::new();
     let mut body_spans: Vec<(usize, usize, Style)> = Vec::new();
     for (text, style) in content {
@@ -1765,6 +1871,8 @@ fn composer_box_rows(
     if rail_style != Style::default() {
         row.spans.push((suffix_start + 1, suffix_start + 1 + v.len_utf8(), rail_style));
     }
+    rows_out.push(row);
+    }
 
     // Bottom rail: `+-----------+`.
     let mut bottom = FrameRow::plain(format!(
@@ -1775,7 +1883,10 @@ fn composer_box_rows(
     ));
     paint_whole(&mut bottom, rail_style);
 
-    vec![rail, row, bottom]
+    let mut out_rows = vec![rail];
+    out_rows.append(&mut rows_out);
+    out_rows.push(bottom);
+    out_rows
 }
 /// Build the exact `rows x columns` frame. Every row is exactly `columns`
 /// terminal cells wide; the frame never overflows and never underfills.
@@ -1885,8 +1996,18 @@ fn frame_lines_impl(
     // frame wrapped wider than the scroll math expects mis-measures every
     // viewport jump, anchor and clamp downstream.
     let body_width = transcript_width(terminal_columns);
-    let budget = body_budget_with_notice(terminal_columns, rows, options.notice.is_some());
     let composer = options.composer;
+    // The composer draft content rows beyond the first steal transcript
+    // rows, so the budget accounts for them before the viewport is cut.
+    let draft_rows = composer.map_or(1, |buffer| {
+        composer_draft_rows(&buffer.text, terminal_columns, rows)
+    });
+    let budget = body_budget_with_notice_and_draft(
+        terminal_columns,
+        rows,
+        options.notice.is_some(),
+        draft_rows,
+    );
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
     // and role spans; scroll math uses the same rows the renderer draws, so
@@ -2237,14 +2358,55 @@ fn frame_lines_impl(
             }
         };
     let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
-    let segments = [(content_text.as_str(), content_style)];
+    // Multi-row draft: the buffer wraps at the interior width exactly like
+    // the TypeScript composer; the caret line rides the middle of the
+    // viewport, with blank rows padding the document edges. Approval bands
+    // and the facts row stay single-row.
+    let mut content_rows: Vec<Vec<(String, Style)>> = Vec::new();
+    if let Some(buffer) = composer {
+        if composer_chrome_rows(rows) == 3 {
+            let text_width = columns.saturating_sub(4).max(1);
+            // The caret travels inside the text through the wrap, exactly
+            // like the TypeScript composer cursor marker, so wrapping
+            // cannot desynchronize it from the logical cursor position.
+            let mut marked = buffer.text.clone();
+            marked.insert(buffer.cursor.min(marked.len()), symbols.cursor);
+            let (lines, cursor_line) = wrap_draft_lines(&marked, text_width, symbols.cursor);
+            // The box always occupies exactly `draft_rows` content rows:
+            // the budget already paid for them, short drafts pad with
+            // blank rows around the caret line exactly like the TypeScript
+            // odd-height composer, long drafts window around it.
+            let height = draft_rows.max(1);
+            let cursor_line = if cursor_line == usize::MAX { 0 } else { cursor_line };
+            let start = cursor_line as isize - (height / 2) as isize;
+            for row_index in 0..height {
+                let line_index = start + row_index as isize;
+                let line_text = if line_index >= 0 {
+                    lines
+                        .get(line_index as usize)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let line_text: String = line_text
+                    .chars()
+                    .map(|ch| if ch == symbols.cursor { ch } else { sanitize(ch, symbols) })
+                    .collect();
+                content_rows.push(vec![(line_text, content_style)]);
+            }
+        }
+    }
+    if content_rows.is_empty() {
+        content_rows.push(vec![(content_text.clone(), content_style)]);
+    }
     if composer_chrome_rows(rows) == 3 {
         out.extend(composer_box_rows(
             columns,
             label,
             hint,
             options.theme.style(rail_tone),
-            &segments,
+            &content_rows,
             symbols,
         ));
     } else {

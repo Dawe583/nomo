@@ -225,7 +225,7 @@ use protocol::{
     transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
-    anchored_scroll, body_budget_with_notice, draw_lines, help_rows, history_active,
+    anchored_scroll, body_budget_with_notice, body_budget_with_notice_and_draft, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
@@ -617,6 +617,15 @@ fn take_utf16_units(text: &str, max: usize) -> String {
 /// markdown consumption changes wrap counts.
 /// Jump the viewport so the search state's current match sits at the top of
 /// the viewport. Returns the new bottom-relative scroll offset.
+/// Composer draft rows at this terminal size: one when the composer is
+/// closed, otherwise the wrapped+capped count the frame assembly uses, so
+/// scroll math and paint never disagree while a draft grows.
+fn draft_rows_for(composer: &Option<Composer>, columns: usize, rows: usize) -> usize {
+    composer
+        .as_ref()
+        .map_or(1, |buffer| render::composer_draft_rows(&buffer.text, columns, rows))
+}
+
 fn jump_to_match(
     app: &ClientState,
     search: &search::Search,
@@ -980,7 +989,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize);
-        let budget = body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some());
+        let budget = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
         let mut updated = false;
         let mut session_changed = false;
         while let Ok(input) = rx.try_recv() {
@@ -2323,7 +2332,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let total =
                             transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
                         let budget =
-                            render::body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some());
+                            render::body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
                         scroll =
                             render::minimap_scroll_at_row(row_index, budget, total, budget)
                                 .min(max_scroll);
@@ -3740,7 +3749,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // wave for the small informational panels, and dropping it
                 // would strand operators inside /status.
                 if detail_panel.is_some() {
-                    let page = body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some()).max(4);
+                    let page = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
                     let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
                     if close {
                         detail_panel = None;
@@ -6734,15 +6743,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::PageUp => {
                         scroll = (scroll
-                            + body_budget_with_notice(size.0 as usize, size.1 as usize, notice.is_some()))
+                            + body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize)))
                         .min(max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
-                        scroll = scroll.saturating_sub(body_budget_with_notice(
+                        scroll = scroll.saturating_sub(body_budget_with_notice_and_draft(
                             size.0 as usize,
                             size.1 as usize,
                             notice.is_some(),
+                            draft_rows_for(&composer, size.0 as usize, size.1 as usize),
                         ));
                         redraw = true;
                     }
@@ -6761,7 +6771,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 size = (columns, rows);
                 let width = render::transcript_width(columns as usize);
                 max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
-                    .saturating_sub(body_budget_with_notice(size.0 as usize, rows as usize, notice.is_some()));
+                    .saturating_sub(body_budget_with_notice_and_draft(size.0 as usize, rows as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, rows as usize)));
                 scroll = scroll.min(max_scroll);
                 redraw = true;
             }
