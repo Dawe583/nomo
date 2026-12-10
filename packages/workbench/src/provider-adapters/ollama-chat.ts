@@ -3,6 +3,8 @@ import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
 import type { ProviderAdapterConfig, ProviderClient } from "./types.ts";
 import { isLoopbackHostname, isRecord } from "./guards.ts";
+import { assertNoReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 type StreamTool = { function?: { name?: unknown; arguments?: unknown } };
 const MAX_STREAM_CHARS = 2_000_000;
@@ -88,7 +90,8 @@ export class OllamaChatAdapter implements ProviderClient {
     });
   }
 
-  async complete(model: string, messages: readonly ModelMessage[], tools: readonly unknown[], signal: AbortSignal, onDelta?: (text: string) => void | Promise<void>): Promise<ModelReply> {
+  async complete(model: string, messages: readonly ModelMessage[], tools: readonly unknown[], signal: AbortSignal, onDelta?: (text: string) => void | Promise<void>, _onReasoning?: (text: string) => void | Promise<void>, options?: { readonly reasoning?: ReasoningControl }): Promise<ModelReply> {
+    assertNoReasoningControl("ollama-chat", options?.reasoning);
     const body = {
       model,
       messages: toOllamaMessages(messages),

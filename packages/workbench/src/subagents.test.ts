@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { LocalStorage } from "./storage.ts";
@@ -20,11 +21,16 @@ const answer = (content: string = "Done") =>
 const successFetcher: typeof fetch = async (url) =>
   String(url).endsWith("/models") ? models() : answer();
 
-async function toolCatalogServer(name: string, description = name) {
+async function toolCatalogServer(
+  name: string,
+  description = name,
+  beforeList?: () => Promise<void>,
+) {
   const server: Server = createServer(async (request, response) => {
     let text = "";
     for await (const chunk of request) text += chunk;
     const message = JSON.parse(text) as { id?: string; method?: string };
+    if (message.method === "tools/list" && beforeList) await beforeList();
     response.setHeader("content-type", "application/json");
     response.end(
       JSON.stringify({
@@ -56,7 +62,7 @@ test("spawn creates a child with parentId and fresh history", async (t) => {
   assert.notEqual(child.id, parent.id);
   assert.equal(child.parentId, parent.id);
   assert.notEqual(child.workspace, parent.workspace);
-  assert.equal(child.status === "queued" || child.status === "idle", true);
+  assert.equal(["queued", "idle", "running"].includes(child.status), true);
   const childView = app.get(child.id)!;
   // fresh history: only system + at most one pending queued user event
   assert.ok(
@@ -64,6 +70,247 @@ test("spawn creates a child with parentId and fresh history", async (t) => {
       childView.events.some((e) => e.kind === "user"),
   );
   assert.equal((await app.list()).find((s) => s.id === parent.id)!.parentId, undefined);
+});
+
+test("spawn uses free parallel capacity while the parent is still running", async (t) => {
+  let calls = 0;
+  const releases: Array<() => void> = [];
+  const gatedFetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith("/models")) return models();
+    calls++;
+    await new Promise<void>((resolve) => releases.push(resolve));
+    return answer();
+  };
+  const { app } = await isolatedWorkbench(t, gatedFetcher, {}, {
+    prefix: "nomo-spawn-parallel-",
+    beforeShutdown: () => releases.forEach((release) => release()),
+  });
+  await app.patchHarnessSettings({ maxConcurrentRuns: 2 });
+
+  const parent = await app.start("Parent request", "fixture");
+  for (let poll = 0; poll < 200 && calls < 1; poll++) await delay(5);
+  assert.equal(calls, 1, "the parent provider request is in flight");
+
+  const child = await app.spawnSubagent(parent.id, "Do the delegated task");
+  for (let poll = 0; poll < 200 && calls < 2; poll++) await delay(5);
+  assert.equal(calls, 2, "the child dispatches beside the running parent");
+  assert.equal(app.get(child.id)?.status, "running");
+  assert.equal(app.get(parent.id)?.status, "running");
+
+  releases.splice(0).forEach((release) => release());
+  await app.settled();
+  assert.equal(app.get(parent.id)?.status, "idle");
+  assert.equal(app.get(child.id)?.status, "idle");
+});
+
+test("a goal continuation waits behind a spawn commit instead of overfilling the queue", async (t) => {
+  let calls = 0;
+  let releaseCapacity!: () => void;
+  const capacityGate = new Promise<void>((resolve) => {
+    releaseCapacity = resolve;
+  });
+  const gatedFetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith("/models")) return models();
+    calls++;
+    if (calls === 3) await capacityGate;
+    return answer();
+  };
+  const { app } = await isolatedWorkbench(t, gatedFetcher, {}, {
+    prefix: "nomo-spawn-queue-race-",
+    beforeShutdown: releaseCapacity,
+  });
+  await app.patchHarnessSettings({ maxConcurrentRuns: 1, maxQueuedRuns: 1 });
+
+  const parent = await app.start("Parent request", "fixture");
+  for (let poll = 0; poll < 200 && app.get(parent.id)?.status !== "idle"; poll++)
+    await delay(5);
+  assert.equal(app.get(parent.id)?.status, "idle");
+  const continuation = await app.start("Future goal continuation", "fixture");
+  for (let poll = 0; poll < 200 && app.get(continuation.id)?.status !== "idle"; poll++)
+    await delay(5);
+  assert.equal(app.get(continuation.id)?.status, "idle");
+  const holder = await app.start("Capacity holder", "fixture");
+  for (let poll = 0; poll < 200 && calls < 3; poll++) await delay(5);
+  assert.equal(calls, 3, "the capacity holder is in flight");
+  assert.equal(app.get(holder.id)?.status, "running");
+
+  // Hold only the signed spawn commit. That makes the otherwise microscopic
+  // admission window deterministic; production behavior is still asserted
+  // through the public session and queue state below.
+  type CommitWorkspace = (...args: unknown[]) => Promise<unknown>;
+  type Locked = <T>(fn: () => Promise<T>) => Promise<T>;
+  type MutableSession = {
+    view: {
+      id: string;
+      status: string;
+      goal?: unknown;
+      [key: string]: unknown;
+    };
+    queuedPrompt?: string;
+  };
+  const internal = app as unknown as {
+    commitWorkspace: CommitWorkspace;
+    locked: Locked;
+    serviceGoal(session: MutableSession): Promise<void>;
+    sessions: Map<string, MutableSession>;
+  };
+  const originalCommit = internal.commitWorkspace.bind(app);
+  let openCommit!: () => void;
+  let markCommit!: () => void;
+  const commitGate = new Promise<void>((resolve) => {
+    openCommit = resolve;
+  });
+  const commitStarted = new Promise<void>((resolve) => {
+    markCommit = resolve;
+  });
+  internal.commitWorkspace = async (...args: unknown[]) => {
+    if (args[2] === "void_subagent_spawn") {
+      markCommit();
+      await commitGate;
+    }
+    return originalCommit(...args);
+  };
+
+  const continuationInternal = internal.sessions.get(continuation.id);
+  assert.ok(continuationInternal, "the future continuation session is registered");
+  continuationInternal.view = {
+    ...continuationInternal.view,
+    goal: {
+      id: "goal-queue-race",
+      objective: "Continue until the gate passes",
+      tokenBudget: 1000,
+      gates: ["false"],
+      status: "active",
+      runTokenBase: 0,
+      lastWorkspaceDigest: "stale-digest",
+      continuationCount: 0,
+    },
+  };
+
+  const spawn = app.spawnSubagent(parent.id, "Queued child");
+  try {
+    await commitStarted;
+
+    // The first later admission-lock request is the continuation inside
+    // serviceGoal. If that request does not happen, the continuation can admit
+    // itself during the spawn commit window, which is exactly the race under test.
+    const originalLocked = internal.locked.bind(app) as Locked;
+    let serviceAdmissionRequested = false;
+    internal.locked = (<T>(fn: () => Promise<T>): Promise<T> => {
+      serviceAdmissionRequested = true;
+      internal.locked = originalLocked;
+      return originalLocked(fn);
+    }) as Locked;
+    const service = internal.serviceGoal(continuationInternal);
+    for (let poll = 0; poll < 200 && !serviceAdmissionRequested; poll++)
+      await delay(5);
+    assert.equal(
+      serviceAdmissionRequested,
+      true,
+      "goal continuation admission must enter the workbench lock",
+    );
+
+    openCommit();
+    const child = await spawn;
+    await service;
+    assert.equal(child.status, "queued");
+    assert.equal(app.list().filter((session) => session.status === "queued").length, 1);
+    assert.equal(app.get(continuation.id)?.status, "idle");
+    assert.equal(
+      (app.get(continuation.id)?.goal as { status?: string } | undefined)?.status,
+      "stalled",
+      "the later continuation sees the occupied queue and stalls instead of overfilling it",
+    );
+  } finally {
+    openCommit();
+    internal.commitWorkspace = originalCommit;
+  }
+
+  releaseCapacity();
+  await app.settled();
+  assert.equal(app.get(holder.id)?.status, "idle");
+  assert.equal(app.list().every((session) => session.status !== "queued"), true);
+});
+
+test("background admission rechecks queue capacity after connector setup", async (t) => {
+  let holdCatalog = false;
+  let openCatalog!: () => void;
+  let markCatalog!: () => void;
+  const catalogGate = new Promise<void>((resolve) => {
+    openCatalog = resolve;
+  });
+  const catalogStarted = new Promise<void>((resolve) => {
+    markCatalog = resolve;
+  });
+  const server = await toolCatalogServer("lookup", "Lookup", async () => {
+    if (!holdCatalog) return;
+    holdCatalog = false;
+    markCatalog();
+    await catalogGate;
+  });
+  t.after(() => server.close());
+
+  let calls = 0;
+  let releaseCapacity!: () => void;
+  const capacityGate = new Promise<void>((resolve) => {
+    releaseCapacity = resolve;
+  });
+  const gatedFetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith("/models")) return models();
+    calls++;
+    if (calls === 2) await capacityGate;
+    return answer();
+  };
+  const { app } = await isolatedWorkbench(t, gatedFetcher, {}, {
+    prefix: "nomo-background-queue-race-",
+    beforeShutdown: releaseCapacity,
+  });
+  await app.patchHarnessSettings({ maxConcurrentRuns: 1, maxQueuedRuns: 1 });
+  await app.addConnector({ url: server.url, name: "Catalog gate" });
+  const connectorId = app.connectionState().connectors.at(-1)!.id;
+  await app.probeConnector(connectorId);
+  await app.confirmConnector(connectorId);
+
+  const continuation = await app.start("Future queued continuation", "fixture");
+  for (let poll = 0; poll < 200 && app.get(continuation.id)?.status !== "idle"; poll++)
+    await delay(5);
+  assert.equal(app.get(continuation.id)?.status, "idle");
+  const holder = await app.start("Capacity holder", "fixture");
+  for (let poll = 0; poll < 200 && calls < 2; poll++) await delay(5);
+  assert.equal(calls, 2, "the capacity holder is in flight");
+  assert.equal(app.get(holder.id)?.status, "running");
+
+  // Adding the idle session to the queue while catalog setup is suspended has
+  // the same admission effect as a continuation landing in that window, without
+  // driving a second provider run in this connector-focused test.
+  const internal = app as unknown as { queued: Set<string> };
+  holdCatalog = true;
+  const admission = app.start(
+    "Late background admission",
+    "fixture",
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  try {
+    await catalogStarted;
+    internal.queued.add(continuation.id);
+    openCatalog();
+    await assert.rejects(admission, /Background queue is full/);
+  } finally {
+    openCatalog();
+    internal.queued.delete(continuation.id);
+  }
+  assert.equal(
+    app.list().some((session) => session.title === "Late background admission"),
+    false,
+    "a refused background start publishes no session",
+  );
+
+  releaseCapacity();
+  await app.settled();
+  assert.equal(app.get(holder.id)?.status, "idle");
 });
 
 test("a promoted workspace profile configures a child without widening its tool set", async (t) => {

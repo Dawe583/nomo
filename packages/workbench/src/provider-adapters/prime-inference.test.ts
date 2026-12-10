@@ -214,3 +214,44 @@ test("Prime chat discovery excludes output-only modalities the client cannot rep
   );
   assert.equal(requestCount, 1);
 });
+
+test("Prime forwards provider reasoning to the sixth callback", async () => {
+  const frame = (value: unknown) => `data: ${JSON.stringify(value)}\r\n\r\n`;
+  const stream = new Response(
+    frame({ choices: [{ delta: { reasoning_content: "Think first. " } }] }) +
+      frame({ choices: [{ delta: { reasoning: "Then answer." } }] }) +
+      frame({ choices: [{ delta: { content: "Answer." }, finish_reason: "stop" }] }) +
+      "data: [DONE]\r\n\r\n",
+    { headers: { "content-type": "text/event-stream" } },
+  );
+  const provider = new PrimeInferenceProvider(
+    { baseUrl: "https://api.pinference.ai/api/v1", apiKey: "fixture-key" },
+    async (input) => {
+      const url = String(input);
+      if (url.endsWith("/models"))
+        return Response.json({ data: [{ id: "reasoning-model" }] });
+      if (url.endsWith("/chat/completions")) return stream;
+      throw new Error(`unexpected request: ${url}`);
+    },
+  );
+  await provider.models();
+  const answers: string[] = [];
+  const reasoning: string[] = [];
+
+  const reply = await provider.complete(
+    "reasoning-model",
+    [{ role: "user", content: "Think, then answer." }],
+    [],
+    new AbortController().signal,
+    (delta) => {
+      answers.push(delta);
+    },
+    (delta) => {
+      reasoning.push(delta);
+    },
+  );
+
+  assert.equal(reasoning.join(""), "Think first. Then answer.");
+  assert.equal(answers.join(""), "Answer.");
+  assert.equal(reply.message.content, "Answer.");
+});

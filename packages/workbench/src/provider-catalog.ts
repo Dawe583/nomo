@@ -12,6 +12,10 @@ import {
   normalizeCloudflareAiGatewayEndpoint,
 } from "./provider-adapters/cloudflare-ai-gateway-config.ts";
 import { normalizeCloudflareWorkersAiEndpoint } from "./provider-adapters/cloudflare-workers-ai-config.ts";
+import {
+  reasoningControlSupport,
+  type ReasoningControlSupport,
+} from "./provider-adapters/reasoning-control.ts";
 
 import { readFileSync } from "node:fs";
 
@@ -576,6 +580,7 @@ export type ModelCapabilityDisclosure =
       readonly tools: boolean | null;
       readonly contextWindow: number | null;
       readonly maxTokens: number | null;
+      readonly reasoningControl: ReasoningControlSupport;
     }
   | {
       readonly status: "conflict";
@@ -646,6 +651,7 @@ export function modelCapabilityDisclosure(
     tools: first.tools,
     contextWindow: first.contextWindow,
     maxTokens: first.maxTokens,
+    reasoningControl: reasoningControlSupport(descriptor.transport, modelId),
   };
 }
 

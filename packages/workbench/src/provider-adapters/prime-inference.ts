@@ -10,6 +10,7 @@ import {
 import { PROVIDER_MODEL_MANIFEST } from "../provider-catalog.ts";
 import type { HarnessSettings } from "../harness-settings.ts";
 import type { ProviderClient } from "./types.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 const PRIME_ENDPOINT = "https://api.pinference.ai/api/v1";
 
@@ -252,12 +253,14 @@ export class PrimeInferenceProvider implements ProviderClient {
     tools: readonly unknown[],
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
+    onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
     if (!this.availableModels.has(model))
       throw new Error(
         "Requested model is not present in the Prime Inference model catalog.",
       );
-    return this.provider.complete(model, messages, tools, signal, onDelta);
+    return this.provider.complete(model, messages, tools, signal, onDelta, onReasoning, options);
   }
 
   redact(text: string): string {

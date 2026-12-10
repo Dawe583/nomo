@@ -3,6 +3,8 @@ import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
 import type { ProviderAdapterConfig, ProviderClient } from "./types.ts";
 import { isBedrockMantleBaseUrl } from "./bedrock-mantle-config.ts";
+import { assertNoReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 type ResponsesOutputItem = {
   readonly type?: string;
@@ -112,7 +114,9 @@ class ResponsesAdapter implements ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
+    assertNoReasoningControl("openai-responses", options?.reasoning);
     const instructions = messages.filter(message => message.role === "system").map(message => message.content ?? "").join("\n\n");
     const input: unknown[] = [];
     for (const message of messages) {

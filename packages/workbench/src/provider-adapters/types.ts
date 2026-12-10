@@ -1,4 +1,5 @@
 import type { Model, ModelMessage, ModelReply } from "../provider.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 /**
  * Pinned provider APIs not implemented by Workbench. These names remain
@@ -199,6 +200,10 @@ export interface ProviderClient {
    * `reply.message.content`, never becomes a tool call and never completes a
    * turn. Both callbacks are optional, so a five-argument caller keeps the
    * behaviour it had.
+   *
+   * `options.reasoning` is a validated provider-native reasoning control, not
+   * a display toggle. Transports without a source-backed control reject it
+   * rather than silently falling back to their default.
    */
   complete(
     model: string,
@@ -207,6 +212,7 @@ export interface ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply>;
   redact(text: string): string;
 }

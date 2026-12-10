@@ -116,6 +116,98 @@ test("the summary the provider writes is what the compaction keeps", async (t: T
   );
 });
 
+/** One Anthropic text turn, so the fixture can answer both the conversation
+ * and the compaction summary on the real Messages transport. */
+const anthropicTextTurn = (text: string) => [
+  {
+    type: "message_start",
+    message: { content: [], usage: { input_tokens: 1, output_tokens: 0 } },
+  },
+  { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+  { type: "content_block_stop", index: 0 },
+  { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+  { type: "message_stop" },
+] as const;
+
+test("the compaction summary carries the session's fixed reasoning setting", async (t: TestContext) => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://api.anthropic.com/v1/models"))
+      return Response.json({
+        data: [{ id: "claude-sonnet-5-5", type: "model" }],
+        has_more: false,
+        last_id: "claude-sonnet-5-5",
+      });
+    if (url === "https://api.anthropic.com/v1/messages") {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      const summaryRequest = JSON.stringify(body.messages).includes(
+        "Summarize the earlier turns",
+      );
+      const text = summaryRequest ? "the summary the provider wrote" : "done";
+      // The summary call has no delta sink, so the adapter sends a
+      // non-streaming request and expects the JSON Messages shape.
+      if (body.stream !== true)
+        return Response.json({
+          content: [{ type: "text", text }],
+          stop_reason: "end_turn",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+      const turn = anthropicTextTurn(text);
+      return new Response(
+        turn
+          .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+          .join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }
+    throw new Error(`unexpected provider URL ${url}`);
+  };
+  const { app } = await isolatedWorkbench(t, fetcher, {}, {
+    configure: false,
+    prefix: "nomo-compaction-reasoning-",
+  });
+  await app.configure({
+    baseUrl: "https://api.anthropic.com/v1",
+    apiKey: "fixture-secret",
+    kind: "anthropic",
+  });
+  const session = await app.start(
+    "hello",
+    "claude-sonnet-5-5",
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    { mode: "enabled" },
+  );
+  await app.settled();
+  await app.send(session.id, "and now the report");
+  await app.settled();
+
+  const summary = await app.summarizeForCompaction(session.id);
+  const summaryBody = bodies.find((body) =>
+    JSON.stringify(body.messages).includes("Summarize the earlier turns"),
+  );
+  assert.ok(summaryBody, "the summary request must reach the provider");
+  assert.equal(summary, "the summary the provider wrote");
+  assert.deepEqual(
+    summaryBody.thinking,
+    { type: "adaptive", display: "summarized" },
+    "the hidden summary call must carry the same fixed reasoning setting as the conversation",
+  );
+  assert.deepEqual(
+    bodies[0]?.thinking,
+    { type: "adaptive", display: "summarized" },
+    "the conversational call is the baseline the summary now matches",
+  );
+});
+
 test("a summary that fails leaves the compaction as it was", async (t: TestContext) => {
   const { app } = await isolatedWorkbench(
     t,

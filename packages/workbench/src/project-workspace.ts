@@ -87,6 +87,12 @@ export type ProjectWorkspaceStatus = {
   readonly deleted: number;
   readonly changes: readonly ProjectWorkspaceChange[];
 };
+/** The signed-ledger workspace that owns direct operator apply evidence for
+ * one project root. One chain per root, so a record names the project it
+ * changed without putting the root digest in a filename. */
+export const projectWorkspaceLedgerName = (rootDigest: string): string =>
+  `project-${rootDigest.replace(/^sha256:/, "")}`;
+
 export class ProjectWorkspaceConflictError extends Error {
   readonly code = "PROJECT_WORKSPACE_CONFLICT";
   constructor(message: string) {

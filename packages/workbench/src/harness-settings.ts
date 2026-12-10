@@ -210,9 +210,9 @@ export const HARNESS_SETTINGS: {
   maxConcurrentRuns: {
     label: "Concurrent runs",
     description:
-      "How many background runs may execute in parallel. The queue admits up to this many at once; the rest wait.",
+      "How many runs may execute in parallel. The queue admits up to this many at once; the rest wait.",
     consumerFile: "index.ts",
-    consumers: ["startSession", "drainQueued"],
+    consumers: ["startSession", "sendTurn", "drainQueued", "spawnSubagent"],
     default: 1,
     min: 1,
     max: 10,

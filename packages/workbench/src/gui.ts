@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import type { WorkspaceState } from "./workspace.ts";
 import type { McpTool } from "./mcp.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "./harness-settings.ts";
+import {
+  parseReasoningControl,
+  REASONING_MODES,
+  type ReasoningControl,
+} from "./provider-adapters/reasoning-control.ts";
 
 export function page<T>(
   source: readonly T[],
@@ -56,6 +61,7 @@ export function sessionPatch(body: Record<string, unknown>) {
     archived?: boolean;
     project?: string;
     tags?: string[];
+    reasoning?: ReasoningControl;
   } = {};
   for (const key of ["title", "project"] as const)
     if (key in body) {
@@ -80,6 +86,11 @@ export function sessionPatch(body: Record<string, unknown>) {
     )
       throw new Error("Invalid tags.");
     patch.tags = body.tags as string[];
+  }
+  if ("reasoning" in body) {
+    const reasoning = parseReasoningControl(body.reasoning);
+    if (!reasoning) throw new Error("Invalid reasoning.");
+    patch.reasoning = reasoning;
   }
   return patch;
 }
@@ -203,36 +214,70 @@ export function serverPermissionMode(value: unknown): PermissionMode {
     : "read-only";
 }
 
+/**
+ * A refused mutation in a restricted server mode. A named class rather than a
+ * bare Error so the HTTP edge can answer one stable shape
+ * (`403 {error:"permission_mode_blocks_mutation"}`) without string matching,
+ * while every existing caller that only checks `instanceof Error` keeps the
+ * same message and behaviour.
+ */
+export class PermissionModeBlockedError extends Error {
+  readonly code = "permission_mode_blocks_mutation";
+  readonly mode: PermissionMode;
+  readonly action: string;
+  constructor(mode: PermissionMode, action: string) {
+    super(`Server permission mode ${mode} forbids ${action}.`);
+    this.name = "PermissionModeBlockedError";
+    this.mode = mode;
+    this.action = action;
+  }
+}
+
 /** The advertised limits are the ones the run path will actually enforce.
- * An operator who lowers `maxQueuedRuns` or raises `maxRequestBytes` is
- * configuring this host, so a client that reads defaults here would size its
- * requests against a ceiling the server no longer holds. The settings
- * parameter is optional so a caller that genuinely has no workbench in hand
- * (the view helpers, a test) still resolves to the documented defaults rather
- * than to `undefined` at a limit. */
+ * An operator who lowers `maxQueuedRuns`, raises `maxConcurrentRuns` or raises
+ * `maxRequestBytes` is configuring this host, so a client that reads defaults
+ * here would size its requests against a ceiling the server no longer holds.
+ * The settings parameter is optional so a caller that genuinely has no
+ * workbench in hand (the view helpers, a test) still resolves to the
+ * documented defaults rather than to `undefined` at a limit. */
 export const capabilities = (
   mode: "local" | "cloud",
   permissionMode: PermissionMode = "read-only",
   settings: HarnessSettings = defaultHarnessSettings(),
+  hooksSupported: boolean = mode === "local",
 ) => ({
   mode,
   permissionMode,
   permissionModeAuthority: "server",
-  maxActiveRuns: 1,
+  maxActiveRuns: settings.maxConcurrentRuns,
   ...(mode === "local" ? { maxQueuedRuns: settings.maxQueuedRuns } : {}),
-  backgroundQueue: true,
+  backgroundQueue: mode === "local",
   projects: mode === "local",
   customAgents: mode === "local",
   // Hooks fire on the live dispatch path on a local workbench (`index.ts`
-  // `fireHooks` at the three run boundaries). The cloud Prime runtime reports
-  // `hooksSupported: false` for itself, so this follows `mode` the same way
-  // `customAgents` and `contextCompaction` do rather than claiming a host
-  // limitation that does not exist.
-  hooks: mode === "local",
+  // `fireHooks` at the three run boundaries), but only for a command on the
+  // operator allowlist. A hardcoded `true` advertised an executable capability
+  // a workspace with an empty allowlist does not have, so the caller supplies
+  // the allowlist-derived value. The default keeps the pure helper's local
+  // contract for callers with no workbench in hand.
+  hooks: hooksSupported,
   contextCompaction: mode === "local",
   recoveryJobs: true,
+  reasoningControl: {
+    api: mode === "local",
+    modes: mode === "local" ? [...REASONING_MODES] : [],
+    effort: false,
+    budgetTokens: false,
+    modelDependent: true,
+  },
   limitations: [
-    ...(mode === "local" ? [] : ["Hooks are not executable on this host."]),
+    ...(mode === "local"
+      ? hooksSupported
+        ? []
+        : [
+            "Hooks are executable only for commands on the operator allowlist; this workspace allowlist is empty.",
+          ]
+      : ["Hooks are not executable on this host."]),
     "Project roots are descriptive metadata, not filesystem authority.",
   ],
   streaming: true,

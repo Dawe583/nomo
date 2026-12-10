@@ -6,6 +6,8 @@ import type {
 import { OpenAICompletionsAdapter } from "./provider-adapters/openai-completions.ts";
 import { AnthropicMessagesAdapter } from "./provider-adapters/anthropic-messages.ts";
 import { isRecord } from "./provider-adapters/guards.ts";
+import { assertNoReasoningControl } from "./provider-adapters/reasoning-control.ts";
+import type { ReasoningControl } from "./provider-adapters/reasoning-control.ts";
 import {
   defaultHarnessSettings,
   type HarnessSettings,
@@ -238,6 +240,14 @@ export type ModelMessage = {
   /** Images are accepted on user messages only and are not copied into events. */
   readonly images?: readonly ModelImage[];
   readonly tool_calls?: readonly ToolCall[];
+  /** Opaque provider-native content blocks needed for transcript continuity.
+   * They are never display text and may be replayed only to the transport that
+   * produced them; the namespace prevents cross-provider leakage. */
+  readonly providerContent?: {
+    readonly anthropicMessages?: readonly unknown[];
+    /** Fingerprint of the exact system/tool prefix the blocks were signed against. */
+    readonly anthropicMessagesPrefix?: string;
+  };
   readonly tool_call_id?: string;
 };
 export type ToolCall = {
@@ -443,6 +453,7 @@ export class CompatibleProvider implements ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
     if (this.config.kind === "anthropic")
       return this.anthropic.complete(
@@ -452,7 +463,9 @@ export class CompatibleProvider implements ProviderClient {
         signal,
         onDelta,
         onReasoning,
+        options,
       );
+    assertNoReasoningControl("openai-completions", options?.reasoning);
     return this.completions.complete(
       model,
       messages,

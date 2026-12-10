@@ -100,6 +100,7 @@ import {
   type ViewName,
   type RunState,
   type PermissionMode,
+  PermissionModeBlockedError,
   serverPermissionMode,
   DEFAULT_LOCAL_PERMISSION_MODE,
 } from "./gui.ts";
@@ -192,6 +193,7 @@ import {
   ProjectWorkspaceConflictError,
   ProjectWorkspaceLimitError,
   projectWorkspaceDiff,
+  projectWorkspaceLedgerName,
   projectWorkspaceStatus,
   withProjectWorkspaceLock,
   type ProjectWorkspace,
@@ -277,6 +279,7 @@ import {
   mineRefinementOutcomes,
   repeatRefusal,
   repeatsSettledProposal,
+  settledRefinements,
 } from "./refinement-outcomes.ts";
 import { buildConversationTail } from "./harness-conversation.ts";
 import {
@@ -363,6 +366,14 @@ import type {
   ProviderAdapterDependencies,
   ProviderClient,
 } from "./provider-adapters/types.ts";
+import {
+  assertReasoningControlSupported,
+  DEFAULT_REASONING_CONTROL,
+  parseReasoningControl,
+  reasoningControlOrDefault,
+  ReasoningControlError,
+} from "./provider-adapters/reasoning-control.ts";
+import type { ReasoningControl } from "./provider-adapters/reasoning-control.ts";
 import type { JsonObject } from "../../proxy/src/rpc.ts";
 
 /** How much of a compaction summary is kept, and how much of the dropped
@@ -395,6 +406,9 @@ export type SessionView = {
   readonly workspace: string;
   readonly model: string;
   readonly title?: string;
+  /** Provider-native reasoning generation/display state fixed for this session.
+   * Absence in older snapshots means the safe fallback: provider default. */
+  readonly reasoning?: ReasoningControl;
   readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly pinned?: boolean;
@@ -787,6 +801,18 @@ function providerMatchesSession(
     (identity.transport === undefined ||
       candidate.transport === identity.transport)
   );
+}
+
+function providerTransportForConfig(
+  config: WorkbenchProviderConfig | ProviderSessionIdentity | undefined,
+): string | undefined {
+  if (!config) return undefined;
+  if ("auth" in config) return (config as ProviderAdapterConfig).transport;
+  const persistedTransport = (config as ProviderSessionIdentity).transport;
+  if (persistedTransport) return persistedTransport;
+  return config.kind === "anthropic"
+    ? "anthropic-messages"
+    : config.api ?? "openai-completions";
 }
 
 function providerSecretValues(
@@ -1321,6 +1347,66 @@ export type WorkspaceLedgerStatus = {
   readonly verification?: VerificationKey;
   readonly keyError?: string;
 };
+
+/** One tool call as the policy and the hold record see it. */
+type AuthorizedToolCall = {
+  readonly tool: string;
+  readonly workspace: string;
+  readonly connector: string;
+  readonly klass: string;
+  readonly blastRadius: number | undefined;
+  readonly reason: string;
+  readonly arguments: JsonObject;
+  // True when the registry had no case for this tool, so the call was denied
+  // as r3 by default. Recorded so the ratchet can measure how often the
+  // registry's coverage is the limiting factor.
+  readonly unclassified?: boolean;
+};
+
+type ToolAuthorization = {
+  readonly allowed: boolean;
+  /**
+   * Set only when an approved hold was refused by the pre-dispatch recheck.
+   * The callers render this text instead of the operator-denial text, because
+   * the operator did approve; the refusal came from the current state.
+   */
+  readonly refusal?: {
+    readonly decision: "hold:refused-after-approval";
+    readonly text: string;
+  };
+};
+
+/**
+ * A direct project apply whose source outcome happened but whose signed
+ * evidence could not be appended. It carries whether the source was actually
+ * written so the HTTP edge can say that plainly instead of reporting a rollback
+ * that did not happen.
+ */
+export class ProjectWorkspaceEvidenceError extends Error {
+  readonly path: string;
+  readonly digest: string;
+  readonly outcome: "applied" | "already-applied" | "conflict";
+  readonly sourceWritten: boolean;
+  constructor(
+    path: string,
+    digest: string,
+    outcome: "applied" | "already-applied" | "conflict",
+    sourceWritten: boolean,
+  ) {
+    super(
+      sourceWritten
+        ? "The project change was applied, but its signed ledger record could not be written. Inspect the source file before retrying."
+        : outcome === "conflict"
+          ? "The project apply was refused as a conflict, and that outcome could not be recorded. No source change was written."
+          : "The project apply outcome could not be recorded; this call wrote no source change.",
+    );
+    this.name = "ProjectWorkspaceEvidenceError";
+    this.path = path;
+    this.digest = digest;
+    this.outcome = outcome;
+    this.sourceWritten = sourceWritten;
+  }
+}
 
 export class Workbench {
   private readonly env: Readonly<NodeJS.ProcessEnv>;
@@ -1886,6 +1972,17 @@ export class Workbench {
           providerMatchesSession(savedProvider, sessionIdentity)
             ? savedProvider
             : undefined;
+        const restoredReasoning = (() => {
+          try {
+            const parsed = parseReasoningControl(item.view.reasoning);
+            if (parsed) return parsed;
+          } catch {
+            // The snapshot is input, not authority: malformed reasoning state
+            // falls back to the provider default and is rewritten once.
+          }
+          migrated = true;
+          return DEFAULT_REASONING_CONTROL;
+        })();
         this.sessions.set(item.view.id, {
           ...item,
           ...(item.evalAttribution === undefined
@@ -1899,6 +1996,7 @@ export class Workbench {
           config: sessionIdentity,
           view: {
             ...item.view,
+            reasoning: restoredReasoning,
             status:
               item.view.status === "running"
                 ? "unknown"
@@ -2745,6 +2843,7 @@ export class Workbench {
       session.recoveryBlock?.jobId ?? session.view.lastRecoveryJob?.jobId;
     return {
       ...session.view,
+      reasoning: session.view.reasoning ?? DEFAULT_REASONING_CONTROL,
       ...(session.evalAttribution
         ? { harnessEval: { ...session.evalAttribution } }
         : {}),
@@ -2763,6 +2862,9 @@ export class Workbench {
     projectRoot: string,
     skills: readonly ProjectSkillSnapshot[],
   ): Promise<{ readonly rootDigest: string; readonly restoredSessions: number }> {
+    // Reading a project root copies it into the workspace copy and writes
+    // durable state, so it is a mutation, not a read.
+    this.assertNormalMutation("project workspace access");
     const orderedSkills = [...skills].sort((a, b) => a.id.localeCompare(b.id));
     const skillDigests = await Promise.all(
       orderedSkills.map(async (skill) => {
@@ -2869,15 +2971,93 @@ export class Workbench {
     });
   }
   async applyProjectWorkspaceChange(path: string, digest: string) {
+    this.assertNormalMutation("project workspace apply");
     const binding = this.projectAccess;
     if (!binding) throw new Error("No project workspace is currently confirmed.");
     return this.runProjectOperationSerial(async () => {
       if (this.projectAccess !== binding)
         throw new Error("Project access was revoked before apply completed.");
-      return applyWorkspaceProjectChange(binding.workspace, path, digest);
+      let result: Awaited<ReturnType<typeof applyWorkspaceProjectChange>>;
+      try {
+        result = await applyWorkspaceProjectChange(binding.workspace, path, digest);
+      } catch (error) {
+        // A conflict is a decided outcome with no source write, so it is
+        // recorded as such. Every other failure has no reliable outcome and is
+        // left to the caller rather than labelled.
+        if (error instanceof ProjectWorkspaceConflictError) {
+          try {
+            await this.commitProjectApplyEvidence(binding, path, digest, "conflict");
+          } catch {
+            throw new ProjectWorkspaceEvidenceError(path, digest, "conflict", false);
+          }
+        }
+        throw error;
+      }
+      try {
+        await this.commitProjectApplyEvidence(
+          binding,
+          path,
+          digest,
+          result.alreadyApplied ? "already-applied" : "applied",
+          result.operation,
+        );
+      } catch {
+        throw new ProjectWorkspaceEvidenceError(
+          path,
+          digest,
+          result.alreadyApplied ? "already-applied" : "applied",
+          !result.alreadyApplied,
+        );
+      }
+      return result;
     });
   }
+  /**
+   * One signed record per direct operator apply: the root digest, the relative
+   * path, the reviewed change digest and the truthful outcome. It stores no
+   * diff, no file content and no absolute path (decision 10 of the project
+   * workspace boundary spec), and `commitWorkspaceEntry` binds the arguments by
+   * digest instead of persisting them.
+   */
+  private async commitProjectApplyEvidence(
+    binding: ProjectAccess,
+    path: string,
+    digest: string,
+    outcome: "applied" | "already-applied" | "conflict",
+    operation?: "add" | "update" | "delete",
+  ): Promise<void> {
+    const workspace = projectWorkspaceLedgerName(binding.rootDigest);
+    const state = this.documents[workspace] ?? createWorkspace();
+    this.documents[workspace] = state;
+    // A direct operator action is durable state even when no session or
+    // preference has been written yet; without this the persist guard would
+    // keep the record in memory only.
+    this.hasState = true;
+    await this.locked(() =>
+      this.commitWorkspaceEntry(
+        workspace,
+        state,
+        "project.workspace.apply",
+        { rootDigest: binding.rootDigest, path, digest },
+        `project-workspace:${outcome}`,
+        undefined,
+        { by: "operator" },
+        {
+          projectWorkspace: {
+            rootDigest: binding.rootDigest,
+            outcome,
+            paths: [path],
+            changeDigest: digest,
+            ...(operation === undefined ? {} : { operation }),
+          },
+        },
+      ),
+    );
+  }
   async revokeProjectAccess(): Promise<void> {
+    // Deliberately not gated by permission mode: revoking project access is
+    // the operator's way out, and a restriction that also blocked revocation
+    // would keep a project bound that the operator has already withdrawn.
     await this.runProjectOperationSerial(async () => {
       const revoked = this.projectAccess;
       this.projectAccess = undefined;
@@ -2891,6 +3071,8 @@ export class Workbench {
     );
   }
   async deleteProjectWorkspace(rootDigest: string): Promise<void> {
+    // Deleting a saved copy is durable workspace state, not a source read.
+    this.assertNormalMutation("project workspace deletion");
     await this.runProjectOperationSerial(async () => {
       await deleteStoredProjectWorkspace(this.storage.directory, rootDigest);
       if (this.projectAccess?.rootDigest === rootDigest) {
@@ -3131,6 +3313,11 @@ export class Workbench {
     task: string;
     cwdDigest: string;
   }) {
+    // A host runner is unmediated and opaque by contract: Workbench cannot
+    // filter its tools or its workspace effects, so consent for one is only
+    // offered in normal mode. The mediated agent-run path below is different
+    // and is safely filtered by `toolAllowedInMode` and the profile policy.
+    this.assertNormalMutation("host agent run consent");
     const now = Date.now();
     for (const [id, prepared] of this.preparedHostRuns)
       if (prepared.expiresAt <= now) this.preparedHostRuns.delete(id);
@@ -3174,6 +3361,7 @@ export class Workbench {
     consentId: string;
     consentDigest: string;
   }): Promise<SessionView> {
+    this.assertNormalMutation("host agent run start");
     const prepared = this.preparedHostRuns.get(input.consentId);
     if (
       !prepared ||
@@ -3191,7 +3379,7 @@ export class Workbench {
       current.consentDigest !== prepared.consentDigest ||
       canonicalJson(current.description) !== canonicalJson(prepared.description)
     ) throw new Error("Host-run consent no longer matches the current host runner.");
-    if (this.closing || this.countRunning() >= this.harness.maxConcurrentRuns)
+    if (this.closing || this.runCapacityInUse() >= this.harness.maxConcurrentRuns)
       throw new Error("Workbench cannot start another agent run right now.");
 
     const id = randomUUID();
@@ -3201,6 +3389,7 @@ export class Workbench {
         id,
         workspace: `host-${id}`,
         model: `host-${prepared.host}/host`,
+        reasoning: DEFAULT_REASONING_CONTROL,
         agent: HOST_RUN_PROFILE.id,
         createdAt: new Date().toISOString(),
         title: `Host run: ${prepared.sourceId}`,
@@ -3278,6 +3467,14 @@ export class Workbench {
     });
     return this.view(session);
   }
+  /**
+   * A mediated runner stays available in restricted modes: every effect it
+   * requests crosses `executeAgentRunnerTool` -> `execute` -> `executeTool`,
+   * where `toolAllowedInMode` and the profile policy refuse mutations. Its
+   * contract requires `toolAccess: "mediated"` and
+   * `workspaceMode: "approved-copy"` (`assertSafeAgentRunnerDescription`), so
+   * it is not the unmediated host path guarded above.
+   */
   async prepareAgentRun(input: {
     runnerId: string;
     task: string;
@@ -3370,7 +3567,7 @@ export class Workbench {
       current.project !== prepared.project ||
       current.runner !== prepared.runner
     ) throw new Error("Agent-run consent no longer matches the current project, profile, or runner.");
-    if (this.closing || this.countRunning() >= this.harness.maxConcurrentRuns)
+    if (this.closing || this.runCapacityInUse() >= this.harness.maxConcurrentRuns)
       throw new Error("Workbench cannot start another agent run right now.");
 
     const id = randomUUID();
@@ -3381,6 +3578,7 @@ export class Workbench {
         id,
         workspace: `agent-${id}`,
         model: `${prepared.description.id}/${prepared.runnerProfileId ?? "default"}`,
+        reasoning: DEFAULT_REASONING_CONTROL,
         agent: prepared.profile.id,
         createdAt: new Date().toISOString(),
         title: "Coding agent run",
@@ -4146,24 +4344,32 @@ export class Workbench {
     images?: readonly ModelImageInput[],
     evalAttribution?: unknown,
     replayState?: { replayed: boolean },
+    reasoning?: ReasoningControl,
   ): Promise<SessionView> {
     return this.locked(async () => {
       const selected = model ?? this.preferences.defaultModel;
+      const selectedReasoning = reasoningControlOrDefault(parseReasoningControl(reasoning));
       const imageFingerprint = imageRequestFingerprint(images);
       const validatedEvalAttribution = evalAttribution === undefined
         ? undefined
         : evalCaseAttribution(evalAttribution);
+      // The reasoning field was added after existing idempotency records were
+      // written. Provider-default is semantically identical to the pre-reasoning
+      // request, so it must keep the legacy digest shape rather than making every
+      // stored key look like a different request after upgrade.
+      const startRequestValue = (modelId: string) => [
+        "start",
+        prompt,
+        modelId,
+        project,
+        agent,
+        background,
+        imageFingerprint,
+        validatedEvalAttribution,
+        ...(selectedReasoning.mode === "provider-default" ? [] : [selectedReasoning.mode]),
+      ];
       const prior = selected
-        ? this.request(key, [
-            "start",
-            prompt,
-            selected,
-            project,
-            agent,
-            background,
-            imageFingerprint,
-            validatedEvalAttribution,
-          ])
+        ? this.request(key, startRequestValue(selected))
         : undefined;
       if (prior) {
         if (replayState) replayState.replayed = true;
@@ -4183,19 +4389,11 @@ export class Workbench {
         background,
         images,
         validatedEvalAttribution,
+        selectedReasoning,
       );
       this.remember(
         key,
-        [
-          "start",
-          prompt,
-          selectedModel,
-          project,
-          agent,
-          background,
-          imageFingerprint,
-          validatedEvalAttribution,
-        ],
+        startRequestValue(selectedModel),
         result.id,
       );
       if (replayState) replayState.replayed = false;
@@ -4209,6 +4407,17 @@ export class Workbench {
       (session) => session.view.status === "running",
     ).length;
   }
+  private runCapacityInUse(): number {
+    // Capacity is the union, not the larger count: a cancelled or finishing
+    // run can still have provider and tool teardown in its jobs entry after
+    // its status stopped being "running", while a host or agent run is
+    // already running in the signed startup window before its job is
+    // registered. Neither set alone contains the other.
+    const inUse = new Set<string>(this.jobs.keys());
+    for (const [id, session] of this.sessions)
+      if (session.view.status === "running") inUse.add(id);
+    return inUse.size;
+  }
   private async startSession(
     prompt: string,
     model: string,
@@ -4217,6 +4426,7 @@ export class Workbench {
     background = false,
     images?: readonly ModelImageInput[],
     evalAttributionInput?: unknown,
+    reasoning?: ReasoningControl,
   ): Promise<SessionView> {
     if (!this.provider)
       throw new Error("Connect and validate a provider first.");
@@ -4228,7 +4438,7 @@ export class Workbench {
       throw new Error(
         `Background queue is full (${this.harness.maxQueuedRuns} queued runs). Stop a queued run before adding another.`,
       );
-    const running = this.countRunning();
+    const running = this.runCapacityInUse();
     if (!background && running >= this.harness.maxConcurrentRuns)
       throw new Error(
         `Concurrent run limit reached (${this.harness.maxConcurrentRuns}). Wait for a running session to finish or increase the limit.`,
@@ -4260,6 +4470,12 @@ export class Workbench {
     }));
     if (!this.catalog.some((item) => item.id === model))
       throw new Error("Select a model from the validated catalog.");
+    const selectedReasoning = reasoningControlOrDefault(reasoning);
+    assertReasoningControlSupported(
+      providerTransportForConfig(selectedConfig),
+      model,
+      selectedReasoning,
+    );
     if (this.closing)
       throw new Error(
         "Wait for the active session or cancel it before starting another.",
@@ -4364,22 +4580,29 @@ export class Workbench {
         "Provider changed while connecting tools. Retry after provider setup finishes.",
       );
     }
-    const runningNow = this.countRunning();
+    const runningNow = this.runCapacityInUse();
     if (
       this.closing ||
-      (!background &&
-        (this.jobs.size || runningNow >= this.harness.maxConcurrentRuns))
+      (!background && runningNow >= this.harness.maxConcurrentRuns)
     ) {
       client?.close();
       throw new Error(
         `Concurrent run limit reached (${this.harness.maxConcurrentRuns}). Wait for a running session to finish or increase the limit.`,
       );
     }
+    // Connector setup awaited, so the early queue probe is stale. The recheck
+    // and the insertion below are in one synchronous span inside the workbench
+    // admission lock.
+    if (background && this.queued.size >= this.harness.maxQueuedRuns) {
+      client?.close();
+      throw new Error(
+        `Background queue is full (${this.harness.maxQueuedRuns} queued runs). Stop a queued run before adding another.`,
+      );
+    }
     const systemInstruction = `You are operating through NOMO. Tool calls are classified, governed by policy, and recorded. Respect denied calls; do not retry them with reworded arguments. Wait for operator approval of held calls. Only claim completed actions when they are proven by tool results. You have a managed document workspace with list, read, write and delete tools. Changes in that workspace are captured and can be undone by the operator. These tools do not access the host filesystem. Use them when asked to create or edit documents. You also have a todo_write tool: call it with the complete checklist and each row's real state whenever your plan changes, so the operator's TODO rail reflects the work instead of a guess.${selectedAgent?.instruction ? `\n\nActive agent preset (${selectedAgent.id}): ${selectedAgent.instruction}` : ""}${selectedProfile ? `\n\nActive agent profile (${selectedProfile.id}): ${selectedProfile.systemPrompt}` : ""}${projectSystemContext(projectBinding)}`;
     const queued =
       background &&
-      (this.jobs.size > 0 ||
-        [...this.sessions.values()].some((s) => s.view.status === "running"));
+      (this.queued.size > 0 || runningNow >= this.harness.maxConcurrentRuns);
     this.assertAgentNotRevoked(selectedProfile?.id ?? selectedAgent?.id);
     const evalAttribution = evalAttributionInput === undefined
       ? undefined
@@ -4389,6 +4612,7 @@ export class Workbench {
         id,
         workspace,
         model,
+        reasoning: { mode: selectedReasoning.mode },
         provider: selectedConfig?.baseUrl,
         project: project?.trim().slice(0, 160) || undefined,
         agent: selectedProfile?.id ?? selectedAgent?.id,
@@ -4505,7 +4729,7 @@ export class Workbench {
       );
     if (
       this.closing ||
-      this.jobs.size ||
+      this.jobs.has(id) ||
       !session ||
       session.view.status === "running" ||
       session.view.status === "queued"
@@ -4523,7 +4747,7 @@ export class Workbench {
       throw new Error(
         `Enter a prompt between 1 and ${this.harness.maxPromptCharacters} characters.`,
       );
-    const running = this.countRunning();
+    const running = this.runCapacityInUse();
     if (running >= this.harness.maxConcurrentRuns)
       throw new Error(
         `Concurrent run limit reached (${this.harness.maxConcurrentRuns}). Wait for a running session to finish or increase the limit.`,
@@ -4612,7 +4836,7 @@ export class Workbench {
         `Session not found. ${JSON.stringify(id)} is not a live session in this workspace; the registry holds ${this.sessions.size}.`,
       );
     if (
-      this.jobs.size ||
+      this.jobs.has(id) ||
       session.view.status === "running" ||
       session.view.status === "queued"
     )
@@ -4693,6 +4917,13 @@ export class Workbench {
         ],
         [],
         signal ?? session.controller.signal,
+        undefined,
+        undefined,
+        // The summary runs on the same provider and model as the
+        // conversation, so it carries the same fixed reasoning setting the
+        // conversational call does. Leaving it out would make the one hidden
+        // model call in the run behave differently from every visible one.
+        { reasoning: session.view.reasoning },
       );
       const text = (reply.message.content ?? "").trim();
       return {
@@ -4712,36 +4943,36 @@ export class Workbench {
   }
 
   private drainQueued(): void {
-    if (this.closing || this.jobs.size) return;
-    const running = this.countRunning();
-    const available = this.harness.maxConcurrentRuns - running;
-    if (available <= 0) return;
-    let started = 0;
-    while (started < available) {
+    if (this.closing) return;
+    while (this.runCapacityInUse() < this.harness.maxConcurrentRuns) {
       const id = this.queued.values().next().value as string | undefined;
       if (!id) return;
-      this.queued.delete(id);
       const session = this.sessions.get(id);
       if (
         !session ||
         session.view.status !== "queued" ||
         !session.queuedPrompt
       ) {
+        this.queued.delete(id);
         continue;
       }
       const prompt = session.queuedPrompt;
       session.view = { ...session.view, status: "idle" };
       try {
         this.sendTurn(id, prompt, undefined, session.queuedImages ?? []);
-        started++;
+        this.queued.delete(id);
       } catch (error) {
-        session.view = { ...session.view, status: "failed" };
+        // A dispatch refusal happens before the provider call. Keep the run
+        // queued rather than converting a capacity or configuration problem
+        // into a false terminal failure for work that never started.
+        session.view = { ...session.view, status: "queued" };
         this.event(
           session,
           "error",
-          error instanceof Error ? error.message : "Queued run failed.",
+          error instanceof Error ? error.message : "Queued run could not start.",
         );
         this.persist();
+        return;
       }
     }
   }
@@ -4776,6 +5007,7 @@ export class Workbench {
         "run.status",
       );
       this.persist();
+      this.drainQueued();
       return;
     }
     session.controller.abort();
@@ -5142,6 +5374,7 @@ export class Workbench {
     });
     this.hasState = true;
     this.persist();
+    this.drainQueued();
     return this.harnessSettings();
   }
   permissionModeState() {
@@ -5160,9 +5393,7 @@ export class Workbench {
   }
   private assertNormalMutation(action: string) {
     if (this.permissionMode !== "normal")
-      throw new Error(
-        `Server permission mode ${this.permissionMode} forbids ${action}.`,
-      );
+      throw new PermissionModeBlockedError(this.permissionMode, action);
   }
   private toolAllowedInMode(tool: McpTool) {
     return (
@@ -5250,6 +5481,22 @@ export class Workbench {
         `Session not found. ${JSON.stringify(id)} is not a live session in this workspace; the registry holds ${this.sessions.size}.`,
       );
     const patch = sessionPatch(body);
+    if (patch.reasoning) {
+      if (
+        session.recoveryBlock ||
+        this.jobs.has(id) ||
+        ["running", "queued", "paused", "unknown"].includes(session.view.status)
+      )
+        throw new ReasoningControlError(
+          "reasoning_active",
+          "Reasoning control can change only after the active run settles.",
+        );
+      assertReasoningControlSupported(
+        providerTransportForConfig(session.config),
+        session.view.model,
+        patch.reasoning,
+      );
+    }
     session.view = {
       ...session.view,
       ...patch,
@@ -5512,7 +5759,7 @@ export class Workbench {
       );
     if (
       this.closing ||
-      this.jobs.size ||
+      this.jobs.has(id) ||
       session.recoveryBlock ||
       !["idle", "cancelled", "failed"].includes(session.view.status)
     )
@@ -5881,9 +6128,6 @@ export class Workbench {
           tool.name !== SUBAGENT_RESULT_TOOL.name,
       );
 
-      const queued =
-        this.jobs.size > 0 ||
-        this.countRunning() >= this.harness.maxConcurrentRuns;
 
       this.assertAgentNotRevoked(selectedProfile?.id ?? selectedAgent?.id);
       const session: Session = {
@@ -5891,12 +6135,12 @@ export class Workbench {
           id: childId,
           workspace,
           model: selectedModel,
+          reasoning: DEFAULT_REASONING_CONTROL,
           provider: selectedConfig?.baseUrl,
           agent: selectedProfile?.id ?? selectedAgent?.id,
           createdAt: new Date().toISOString(),
           title: trimmedPrompt.slice(0, 80),
-          status: queued ? "queued" : "idle",
-          ...(queued ? { runId: randomUUID() } : {}),
+          status: "idle",
           events: [],
           continuationCount: 0,
           runTokenCount: 0,
@@ -5906,7 +6150,7 @@ export class Workbench {
         agentProfile: selectedProfile
           ? structuredClone(selectedProfile)
           : undefined,
-        queuedPrompt: queued ? trimmedPrompt : undefined,
+        queuedPrompt: undefined,
         client,
         tools: finalTools,
         connections,
@@ -5924,8 +6168,15 @@ export class Workbench {
           : {}),
       };
 
+      let promptDigest: string;
+      try {
+        promptDigest = `sha256:${await sha256Hex(trimmedPrompt)}`;
+      } catch (error) {
+        client?.close();
+        throw error;
+      }
+
       // ---- ledger-before-wire: commit on the parent chain first ----
-      const promptDigest = `sha256:${await sha256Hex(trimmedPrompt)}`;
       try {
         await this.commitWorkspace(
           parent,
@@ -5957,6 +6208,22 @@ export class Workbench {
               `Failed to record the spawn entry: ${error.message}`,
             )
           : new Error("Failed to record the spawn entry.");
+      }
+
+      // Capacity is decided after the signed spawn entry, not before it. Every
+      // queue producer enters through the workbench admission lock, so this
+      // synchronous decision and insertion cannot interleave with a goal
+      // continuation or another spawn.
+      const queued =
+        this.queued.size > 0 ||
+        this.runCapacityInUse() >= this.harness.maxConcurrentRuns;
+      if (queued) {
+        session.view = {
+          ...session.view,
+          status: "queued",
+          runId: randomUUID(),
+        };
+        session.queuedPrompt = trimmedPrompt;
       }
 
       // ---- publish the session (after its spawn entry is signed) ----
@@ -6011,7 +6278,7 @@ export class Workbench {
         if (!child) throw new Error("Idempotent branch result is unavailable.");
         return child.view;
       }
-      if (this.jobs.size)
+      if (this.jobs.has(id))
         throw new Error("Wait for the active run to settle before branching.");
       const parent = this.sessions.get(id);
       if (
@@ -6492,7 +6759,7 @@ export class Workbench {
       );
     if (
       this.closing ||
-      this.jobs.size ||
+      this.jobs.has(id) ||
       session.view.status === "running" ||
       session.view.status === "queued"
     )
@@ -8410,6 +8677,17 @@ export class Workbench {
         const effects = formatEffectsForReview(mineRefinementEffects(chain));
         return [fates, effects].filter(Boolean).join("\n\n");
       },
+      // The free gate's repeat screen. A rejection or rollback with no newer
+      // ledger record behind it would spend a model call on a proposal the
+      // chain is about to refuse, so the gate answers it first.
+      settled: () => {
+        const chain = this.evidence[session.view.workspace] ?? [];
+        let latestSeq: number | null = null;
+        for (const entry of chain)
+          if (typeof entry.seq === "number" && (latestSeq === null || entry.seq > latestSeq))
+            latestSeq = entry.seq;
+        return { settled: settledRefinements(mineRefinementOutcomes(chain)), latestSeq };
+      },
       ask: async (request) => {
         // The review may name another model than the conversation runs on:
         // a review is a bounded, structured request, and an operator may want
@@ -8765,26 +9043,27 @@ export class Workbench {
       }
     });
   }
+  /**
+   * The one held-call boundary for every Workbench tool dispatch.
+   *
+   * `currentPolicy` names the live policy source for this call when one
+   * exists: a file profile is re-read, a connector policy is pinned session
+   * state and passes nothing. After an approval the same recheck the proxy
+   * runs is applied here: stop/revocation, expiry, the canonical arguments,
+   * the agent-run grant and the current policy decision, before any caller
+   * dispatches. A refusal is committed as `hold:refused-after-approval`, never
+   * as an operator denial, because the operator did approve.
+   */
   private async authorizeTool(
     session: Session,
-    call: {
-      tool: string;
-      workspace: string;
-      connector: string;
-      klass: string;
-      blastRadius: number | undefined;
-      reason: string;
-      arguments: JsonObject;
-      // True when the registry had no case for this tool, so the call was
-      // denied as r3 by default. Recorded so the ratchet can measure how often
-      // the registry's coverage is the limiting factor.
-      unclassified?: boolean;
-    },
+    call: AuthorizedToolCall,
     decision: PolicyDecision | { kind: "deny" },
     policy: ValidPolicy,
-  ) {
+    currentPolicy?: () => Promise<ValidPolicy>,
+  ): Promise<ToolAuthorization> {
     const name = call.tool,
       args = call.arguments;
+    const argsDigest = `sha256:${await sha256Hex(canonicalJson(args))}`;
     await this.locked(() =>
       this.commitWorkspace(
         session,
@@ -8801,78 +9080,201 @@ export class Workbench {
         this.sessionAttribution(session, policy, decision),
       ),
     );
-    let allowed = decision.kind === "allow";
-    if (decision.kind === "hold") {
-      const hold: {
-        holdId: string;
-        call: typeof call;
-        expiresAt: number;
-        status: "pending" | "approved" | "denied";
-        notify: string[];
-        by?: string;
-        reason?: string;
-        heldAt: number;
-        decidedAt?: number;
-      } = {
-        holdId: `${session.view.id}:${randomUUID()}`,
-        call,
-        heldAt: Date.now(),
-        expiresAt: Date.now() + decision.seconds * 1000,
-        status: "pending" as "pending" | "approved" | "denied",
-        notify: [],
-      };
-      this.holds.set(hold.holdId, hold);
-      this.event(session, "tool", `${name}: waiting for your approval.`);
-      this.persist();
-      while (
-        hold.status === "pending" &&
-        hold.expiresAt > Date.now() &&
-        !session.controller.signal.aborted
-      )
-        await delay(100);
-      allowed =
-        hold.status === "approved" && !session.controller.signal.aborted;
-      if (allowed) {
-        // Track continuations: each hold approval is one continuation.
-        // The run loop will stop if the limit is reached.
-        session.view = {
-          ...session.view,
-          continuationCount: session.view.continuationCount + 1,
-        };
-      }
-      if (session.controller.signal.aborted && hold.status === "pending") {
-        hold.status = "denied";
-        hold.by = "runtime";
-        hold.reason = "Session cancelled before approval.";
-      }
-      const approvalMs =
-        (hold.status === "approved" || hold.status === "denied") &&
-        hold.by !== undefined &&
-        hold.by !== "runtime" &&
-        typeof hold.decidedAt === "number" &&
-        Number.isFinite(hold.decidedAt)
-          ? Math.max(0, hold.decidedAt - hold.heldAt)
-          : undefined;
-      await this.locked(() =>
-        this.commitWorkspace(
-          session,
-          this.workspace(session.view.id),
-          name,
-          args,
-          allowed ? "hold:approved" : "hold:denied",
-          undefined,
-          hold,
-          {
-            klass: call.klass,
-            ...(approvalMs === undefined ? {} : { approvalMs }),
-          },
-          this.sessionAttribution(session, policy, decision),
-        ),
-      );
-      this.approvalHistory.push({ ...hold });
-      this.holds.delete(hold.holdId);
+    if (decision.kind !== "hold") return { allowed: decision.kind === "allow" };
+    const hold: {
+      holdId: string;
+      call: AuthorizedToolCall;
+      expiresAt: number;
+      status: "pending" | "approved" | "denied";
+      notify: string[];
+      by?: string;
+      reason?: string;
+      heldAt: number;
+      decidedAt?: number;
+      argsDigest: string;
+      policyDigest: string;
+    } = {
+      holdId: `${session.view.id}:${randomUUID()}`,
+      call,
+      heldAt: Date.now(),
+      expiresAt: Date.now() + decision.seconds * 1000,
+      status: "pending" as "pending" | "approved" | "denied",
+      notify: [],
+      argsDigest,
+      policyDigest: policyDigest(policy.policy),
+    };
+    this.holds.set(hold.holdId, hold);
+    this.event(session, "tool", `${name}: waiting for your approval.`);
+    this.persist();
+    while (
+      hold.status === "pending" &&
+      hold.expiresAt > Date.now() &&
+      !session.controller.signal.aborted
+    )
+      await delay(100);
+    const aborted = session.controller.signal.aborted;
+    // Captured before the status mutation: a stop after an operator decision
+    // must not rewrite that decision. Only a still-pending hold is cancelled.
+    const cancelled = aborted && hold.status === "pending";
+    if (cancelled) {
+      // Cancellation is not a human denial: record the reason without
+      // claiming an approver, and let the decision string say cancelled.
+      hold.status = "denied";
+      hold.reason = "Session cancelled before approval.";
     }
-    return allowed;
+    const expired =
+      !aborted && hold.status === "pending" && hold.expiresAt <= Date.now();
+    let allowed = hold.status === "approved" && !aborted;
+    const refusal = allowed
+      ? await this.recheckApprovedHold(
+          session,
+          call,
+          decision,
+          policy,
+          hold,
+          currentPolicy,
+        )
+      : undefined;
+    if (refusal !== undefined) allowed = false;
+    if (allowed) {
+      // Track continuations: each hold approval that reaches dispatch is one
+      // continuation. A refused recheck is not a continuation.
+      session.view = {
+        ...session.view,
+        continuationCount: session.view.continuationCount + 1,
+      };
+    }
+    const approvalMs =
+      (hold.status === "approved" || hold.status === "denied") &&
+      hold.by !== undefined &&
+      hold.by !== "runtime" &&
+      typeof hold.decidedAt === "number" &&
+      Number.isFinite(hold.decidedAt)
+        ? Math.max(0, hold.decidedAt - hold.heldAt)
+        : undefined;
+    // `approvedBy` names an approval, not any human answer. A denial keeps its
+    // reason and omits the field; an approval that was later cancelled or
+    // refused still names the operator who approved it.
+    const approval = {
+      ...(hold.status === "approved" && hold.by !== undefined
+        ? { by: hold.by }
+        : {}),
+      ...(hold.reason === undefined ? {} : { reason: hold.reason }),
+    };
+    await this.locked(() =>
+      this.commitWorkspace(
+        session,
+        this.workspace(session.view.id),
+        name,
+        args,
+        cancelled
+          ? "hold:cancelled"
+          : refusal !== undefined
+            ? "hold:refused-after-approval"
+            : hold.status === "denied"
+              ? "hold:denied"
+              : aborted
+                ? "hold:cancelled"
+                : hold.status === "approved"
+                  ? "hold:approved"
+                  : expired
+                    ? "hold:expired"
+                    : "hold:denied",
+        undefined,
+        approval,
+        {
+          klass: call.klass,
+          ...(approvalMs === undefined ? {} : { approvalMs }),
+          ...(refusal === undefined
+            ? {}
+            : {
+                refusal: refusal.code,
+                refusalReason: refusal.text,
+                ...(refusal.currentPolicyDigest === undefined
+                  ? {}
+                  : { currentPolicyDigest: refusal.currentPolicyDigest }),
+              }),
+        },
+        this.sessionAttribution(session, policy, decision),
+      ),
+    );
+    this.approvalHistory.push({ ...hold });
+    this.holds.delete(hold.holdId);
+    if (refusal !== undefined)
+      return {
+        allowed: false,
+        refusal: {
+          decision: "hold:refused-after-approval",
+          text: refusal.text,
+        },
+      };
+    return { allowed };
+  }
+  /**
+   * A policy source that is re-read from the operator's file at recheck time.
+   * The profile name is captured when the call starts; the file is read after
+   * the hold resolves, so a change during the hold is observed. Connector
+   * policies are session state and deliberately do not use this.
+   */
+  private livePolicyProfile(name: string): () => Promise<ValidPolicy> {
+    return async () => {
+      const current = resolvePolicyProfile(name, this.env.NOMO_POLICY_PATH);
+      if (!current.ok)
+        throw new Error(
+          `Agent policy profile ${name} is unusable. ${current.reason}.`,
+        );
+      return current.policy;
+    };
+  }
+  /**
+   * The pre-dispatch half of the approval contract, shared by every held
+   * Workbench call. The policy comparison runs only when the caller supplied a
+   * live source; a pinned connector policy has nothing to re-read and does not
+   * pretend otherwise.
+   */
+  private async recheckApprovedHold(
+    session: Session,
+    call: AuthorizedToolCall,
+    decision: PolicyDecision | { kind: "deny" },
+    policy: ValidPolicy,
+    hold: { readonly argsDigest: string; readonly expiresAt: number },
+    currentPolicy?: () => Promise<ValidPolicy>,
+  ): Promise<
+    | {
+        readonly code: string;
+        readonly text: string;
+        readonly currentPolicyDigest?: string;
+      }
+    | undefined
+  > {
+    if (session.controller.signal.aborted)
+      return { code: "revoked", text: "The run was stopped before dispatch; retry is refused." };
+    if (Date.now() >= hold.expiresAt)
+      return { code: "expired", text: "The approved hold expired before dispatch; retry under a fresh hold." };
+    const argsDigest = `sha256:${await sha256Hex(canonicalJson(call.arguments))}`;
+    if (argsDigest !== hold.argsDigest)
+      return { code: "args-changed", text: "The call arguments changed after approval; retry under the current call." };
+    if (!this.agentRunnerGrantIsActive(session))
+      return { code: "grant-revoked", text: "Agent-run grant was revoked before dispatch." };
+    if (currentPolicy !== undefined) {
+      let current: ValidPolicy;
+      try {
+        current = await currentPolicy();
+      } catch {
+        return { code: "policy-unavailable", text: "The policy could not be re-read before dispatch; retry after the policy loads." };
+      }
+      const currentPolicyDigest = policyDigest(current.policy);
+      if (
+        currentPolicyDigest !== policyDigest(policy.policy) ||
+        JSON.stringify(decide(current, call)) !== JSON.stringify(decision)
+      )
+        return {
+          code: "policy-changed",
+          text: "The policy changed while authorization was pending; retry under the current policy.",
+          currentPolicyDigest,
+        };
+    }
+    return undefined;
   }
   /**
    * What this workbench knows about the decision it is about to record: the
@@ -9327,24 +9729,31 @@ export class Workbench {
     }
     this.persist();
     try {
-      if (this.queued.size >= this.harness.maxQueuedRuns)
-        throw new Error(
-          `Background queue is full (${this.harness.maxQueuedRuns} queued runs).`,
+      // Queue admission is the only mutation here shared with start and spawn.
+      // Take the same admission lock after the asynchronous gate and digest
+      // work, then check and insert in one synchronous span. Without this, a
+      // continuation evaluated while a spawn was connecting could consume the
+      // last queue slot before that spawn's own post-commit decision.
+      await this.locked(async () => {
+        if (this.queued.size >= this.harness.maxQueuedRuns)
+          throw new Error(
+            `Background queue is full (${this.harness.maxQueuedRuns} queued runs).`,
+          );
+        const prompt = goalContinuationPrompt(decision.goal, failure!);
+        session.queuedPrompt = prompt;
+        delete session.queuedImages;
+        this.queued.add(session.view.id);
+        session.view = { ...session.view, status: "queued", runId: randomUUID() };
+        this.event(session, "user", prompt, { goalId: decision.goal.id });
+        this.event(
+          session,
+          "tool",
+          "Queued goal continuation.",
+          { status: "queued", goalId: decision.goal.id },
+          "run.status",
         );
-      const prompt = goalContinuationPrompt(decision.goal, failure!);
-      session.queuedPrompt = prompt;
-      delete session.queuedImages;
-      this.queued.add(session.view.id);
-      session.view = { ...session.view, status: "queued", runId: randomUUID() };
-      this.event(session, "user", prompt, { goalId: decision.goal.id });
-      this.event(
-        session,
-        "tool",
-        "Queued goal continuation.",
-        { status: "queued", goalId: decision.goal.id },
-        "run.status",
-      );
-      this.persist();
+        this.persist();
+      });
     } catch (error) {
       const goal: Goal = { ...decision.goal, status: "stalled" };
       session.view = { ...session.view, goal };
@@ -9506,56 +9915,61 @@ export class Workbench {
     }
     try {
       const call = parseAgentSend(args);
-      const mailbox = this.agentMailboxes[call.to] ?? [];
-      const delivery = validateAgentMessageDelivery({
-        callerId: session.view.id,
-        call,
-        sessions: this.familyMembers(),
-        sentByCaller: this.sentMessageCount(session),
-        recipientUnread: mailbox.length,
-        recipientRetained: mailbox.length,
-        knownSecrets: this.knownSecretValues(),
-      });
-      const seq = (mailbox.at(-1)?.seq ?? 0) + 1;
-      await this.commitWorkspace(
-        session,
-        this.workspace(session.view.id),
-        name,
-        args,
-        "execute:completed",
-        undefined,
-        undefined,
-        {
-          from: delivery.from,
-          to: delivery.to,
-          relation: delivery.relation,
-          seq,
-          digest: await sha256Hex(delivery.text),
-          ...(delivery.redacted ? { redacted: true } : {}),
-        },
-      );
-      this.agentMailboxes[delivery.to] = [
-        ...mailbox,
-        {
-          seq,
-          from: delivery.from,
-          to: delivery.to,
-          relation: delivery.relation,
-          text: delivery.text,
-        },
-      ];
-      this.persist();
-      return {
-        content: [{
-          type: "text" as const,
-          text: JSON.stringify({
+      return await this.locked(async () => {
+        // Parallel runs may send to the same recipient. Recompute the mailbox
+        // and sequence inside the mutation lock; otherwise two senders read
+        // the same tail and the later write loses the first message.
+        const mailbox = this.agentMailboxes[call.to] ?? [];
+        const delivery = validateAgentMessageDelivery({
+          callerId: session.view.id,
+          call,
+          sessions: this.familyMembers(),
+          sentByCaller: this.sentMessageCount(session),
+          recipientUnread: mailbox.length,
+          recipientRetained: mailbox.length,
+          knownSecrets: this.knownSecretValues(),
+        });
+        const seq = (mailbox.at(-1)?.seq ?? 0) + 1;
+        await this.commitWorkspace(
+          session,
+          this.workspace(session.view.id),
+          name,
+          args,
+          "execute:completed",
+          undefined,
+          undefined,
+          {
+            from: delivery.from,
             to: delivery.to,
-            seq,
             relation: delivery.relation,
-            redacted: delivery.redacted,
-          }),
-        }],
-      };
+            seq,
+            digest: await sha256Hex(delivery.text),
+            ...(delivery.redacted ? { redacted: true } : {}),
+          },
+        );
+        this.agentMailboxes[delivery.to] = [
+          ...mailbox,
+          {
+            seq,
+            from: delivery.from,
+            to: delivery.to,
+            relation: delivery.relation,
+            text: delivery.text,
+          },
+        ];
+        this.persist();
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              to: delivery.to,
+              seq,
+              relation: delivery.relation,
+              redacted: delivery.redacted,
+            }),
+          }],
+        };
+      });
     } catch (error) {
       return refuse(error);
     }
@@ -9639,6 +10053,14 @@ export class Workbench {
     }
   }
 
+  /**
+   * A stop that arrives after authorization but before dispatch must not let a
+   * side effect through. One implementation for every dispatch path; the
+   * connector path previously carried this check inline.
+   */
+  private assertDispatchNotStopped(session: Session): void {
+    if (session.controller.signal.aborted) throw new Error("Session cancelled.");
+  }
   private async executeTool(
     session: Session,
     tool: McpTool,
@@ -9732,47 +10154,32 @@ export class Workbench {
         // the rule, and an operator who agrees writes it into their own file.
         const policy = profile.policy;
         const decision = decide(policy, call);
-        const allowed = await this.authorizeTool(
+        const authorization = await this.authorizeTool(
           session,
           call,
           decision,
           policy,
+          this.livePolicyProfile(session.agentProfile.policyProfile),
         );
         observed.decision =
-          decision.kind === "hold"
-            ? allowed
+          authorization.refusal?.decision ??
+          (decision.kind === "hold"
+            ? authorization.allowed
               ? "hold:approved"
               : "hold:denied"
-            : decision.kind;
-        if (!allowed)
+            : decision.kind);
+        if (!authorization.allowed)
           return {
             isError: true,
             content: [
               {
                 type: "text",
-                text: denialText(tool.name, call.klass, decision),
+                text:
+                  authorization.refusal?.text ??
+                  denialText(tool.name, call.klass, decision),
               },
             ],
           };
-        const currentProfile = resolvePolicyProfile(
-          session.agentProfile.policyProfile,
-          this.env.NOMO_POLICY_PATH,
-        );
-        if (
-          !currentProfile.ok ||
-          canonicalJson(currentProfile.policy) !== canonicalJson(policy) ||
-          JSON.stringify(decide(currentProfile.policy, call)) !==
-            JSON.stringify(decision)
-        ) {
-          observed.decision = "deny:policy-changed";
-          return {
-            isError: true,
-            content: [{
-              type: "text",
-              text: "Agent policy changed while authorization was pending; retry under the current policy.",
-            }],
-          };
-        }
       }
     }
     if (!this.agentRunnerGrantIsActive(session)) {
@@ -9782,6 +10189,7 @@ export class Workbench {
         content: [{ type: "text", text: "Agent-run grant was revoked before dispatch." }],
       };
     }
+    this.assertDispatchNotStopped(session);
     if (tool.connectorId === "stdio") {
       // The stdio proxy decides upstream and reports its own decision in the
       // ledger; this side records that it delegated rather than inventing one.
@@ -9903,6 +10311,7 @@ export class Workbench {
       observed.decision = "plan-update";
       return this.locked(async () => {
         await this.ledger(session.view.workspace);
+        this.assertDispatchNotStopped(session);
         let plan: PlanItem[];
         try {
           plan = parsePlanUpdate(args);
@@ -9999,26 +10408,31 @@ export class Workbench {
           arguments: args,
         };
         const decision = decide(profile.policy, call);
-        const allowed = await this.authorizeTool(
+        const authorization = await this.authorizeTool(
           session,
           call,
           decision,
           profile.policy,
+          this.livePolicyProfile(DEFAULT_POLICY_PROFILE),
         );
         observed.decision =
-          decision.kind === "hold"
-            ? allowed
+          authorization.refusal?.decision ??
+          (decision.kind === "hold"
+            ? authorization.allowed
               ? "hold:approved"
               : "hold:denied"
-            : decision.kind;
-        if (!allowed)
+            : decision.kind);
+        if (!authorization.allowed)
           return {
             isError: true,
             content: [{
               type: "text",
-              text: denialText(tool.name, call.klass, decision),
+              text:
+                authorization.refusal?.text ??
+                denialText(tool.name, call.klass, decision),
             }],
           };
+        this.assertDispatchNotStopped(session);
       }
       observed.decision =
         tool.name === WEB_FETCH_TOOL.name ? "web-fetch" : "web-search";
@@ -10051,26 +10465,31 @@ export class Workbench {
           arguments: args,
         };
         const decision = decide(profile.policy, call);
-        const allowed = await this.authorizeTool(
+        const authorization = await this.authorizeTool(
           session,
           call,
           decision,
           profile.policy,
+          this.livePolicyProfile(DEFAULT_POLICY_PROFILE),
         );
         observed.decision =
-          decision.kind === "hold"
-            ? allowed
+          authorization.refusal?.decision ??
+          (decision.kind === "hold"
+            ? authorization.allowed
               ? "hold:approved"
               : "hold:denied"
-            : decision.kind;
-        if (!allowed)
+            : decision.kind);
+        if (!authorization.allowed)
           return {
             isError: true,
             content: [{
               type: "text",
-              text: denialText(tool.name, call.klass, decision),
+              text:
+                authorization.refusal?.text ??
+                denialText(tool.name, call.klass, decision),
             }],
           };
+        this.assertDispatchNotStopped(session);
       }
       observed.decision = "agent-send";
       return this.executeAgentTool(session, tool.name, args);
@@ -10094,22 +10513,31 @@ export class Workbench {
           arguments: args,
         };
         const decision = decide(profile.policy, call);
-        const allowed = await this.authorizeTool(
+        const authorization = await this.authorizeTool(
           session,
           call,
           decision,
           profile.policy,
+          this.livePolicyProfile(DEFAULT_POLICY_PROFILE),
         );
-        observed.decision = decision.kind === "hold"
-          ? allowed
-            ? "hold:approved"
-            : "hold:denied"
-          : decision.kind;
-        if (!allowed)
+        observed.decision =
+          authorization.refusal?.decision ??
+          (decision.kind === "hold"
+            ? authorization.allowed
+              ? "hold:approved"
+              : "hold:denied"
+            : decision.kind);
+        if (!authorization.allowed)
           return {
             isError: true,
-            content: [{ type: "text", text: denialText(tool.name, call.klass, decision) }],
+            content: [{
+              type: "text",
+              text:
+                authorization.refusal?.text ??
+                denialText(tool.name, call.klass, decision),
+            }],
           };
+        this.assertDispatchNotStopped(session);
       }
       try {
         const parsed = parseDelegateCall(args, this.harness.maxPromptCharacters);
@@ -10138,9 +10566,13 @@ export class Workbench {
       observed.decision = "subagent-result";
       return this.locked(async () => {
         await this.ledger(session.view.workspace);
+        this.assertDispatchNotStopped(session);
         try {
           const { childId } = parseSubagentResultCall(args);
           const settled = await this.subagentResult(session.view.id, childId);
+          // The read can take time and the stop may arrive during it; the
+          // commit below is the side effect that must not happen then.
+          this.assertDispatchNotStopped(session);
           const payload = settled
             ? {
                 childId,
@@ -10162,6 +10594,9 @@ export class Workbench {
           );
           return result;
         } catch (error) {
+          // A stop during the read is not a tool failure to record: rethrow so
+          // neither a completed nor a failed outcome is committed after it.
+          if (session.controller.signal.aborted) throw error;
           const result = {
             isError: true as const,
             content: [{
@@ -10187,8 +10622,10 @@ export class Workbench {
         if (
           tool.name === "void_workspace_write" ||
           tool.name === "void_workspace_delete"
-        )
+        ) {
+          this.assertDispatchNotStopped(session);
           return this.mutateDocument(session, id, tool.name, args);
+        }
         const transition = executeWorkspaceTool(
           this.workspace(session.view.id),
           { id, name: tool.name, arguments: args },
@@ -10241,22 +10678,30 @@ export class Workbench {
       classification.outcome === "classified"
         ? decide(policy, call)
         : { kind: "deny" as const };
-    const allowed = await this.authorizeTool(session, call, decision, policy);
+    // `config.policy` is session state loaded at connection time: there is no
+    // live source to re-read during a hold, so no `currentPolicy` is passed.
+    // The recheck still binds stop, expiry, arguments and the agent-run grant.
+    const authorization = await this.authorizeTool(session, call, decision, policy);
     observed.decision =
-      decision.kind === "hold"
-        ? allowed
+      authorization.refusal?.decision ??
+      (decision.kind === "hold"
+        ? authorization.allowed
           ? "hold:approved"
           : "hold:denied"
-        : decision.kind;
-    if (!allowed)
+        : decision.kind);
+    if (!authorization.allowed)
       return {
         isError: true,
         content: [
-          { type: "text", text: denialText(name, call.klass, decision) },
+          {
+            type: "text",
+            text:
+              authorization.refusal?.text ??
+              denialText(name, call.klass, decision),
+          },
         ],
       };
-    if (session.controller.signal.aborted)
-      throw new Error("Session cancelled.");
+    this.assertDispatchNotStopped(session);
     let result: Awaited<ReturnType<typeof rpc>>;
     try {
       result = await rpc(
@@ -10569,7 +11014,30 @@ export class Workbench {
             typeof message.content !== "string" ||
             !message.content.startsWith("NOMO context summary."),
           );
-          if (!hasNewHistory) {
+          const lastUserIndex = session.messages.reduce(
+            (last, message, index) => message.role === "user" ? index : last,
+            -1,
+          );
+          const activeSignedChain = session.messages
+            .slice(lastUserIndex + 1)
+            .some((message) =>
+              message.role === "assistant" &&
+              (message.providerContent?.anthropicMessages ?? []).some((block) => {
+                if (typeof block !== "object" || block === null) return false;
+                const type = (block as { type?: unknown }).type;
+                return type === "thinking" || type === "redacted_thinking";
+              })
+            );
+          if (hasNewHistory && activeSignedChain) {
+            // A signed thinking block is bound to every message before it.
+            // Compacting that prefix mid-tool-chain would make the required
+            // replay invalid, so compaction must wait for a user boundary even
+            // when the soft threshold is already behind us.
+            if (activeMarker) session.messages.push(activeMarker);
+            this.checkContextBudget(session, tools);
+            if (session.messages.length >= 200)
+              throw new Error("Session context limit reached. Start a new session.");
+          } else if (!hasNewHistory) {
             // A retained tail can still be longer than the threshold. Without
             // new omitted history, compacting again would only summarize the
             // previous summary and pay for no new information.
@@ -10815,6 +11283,7 @@ export class Workbench {
                 persistFlush();
               } else scheduleFlush();
             },
+            { reasoning: session.view.reasoning },
           ),
           // Raced rather than relied on through the signal alone: a transport
           // that never settles would otherwise keep the run alive past its

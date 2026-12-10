@@ -1,10 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Workbench } from "./index.ts";
-import { DEFAULT_LOCAL_PERMISSION_MODE, DEFAULT_HTTP_PERMISSION_MODE, serverPermissionMode } from "./gui.ts";
+import {
+  DEFAULT_LOCAL_PERMISSION_MODE,
+  DEFAULT_HTTP_PERMISSION_MODE,
+  PermissionModeBlockedError,
+  serverPermissionMode,
+} from "./gui.ts";
 import { assertIsolated, isolatedWorkbench } from "./test-fixture.ts";
 import type { FixtureContext } from "./test-fixture.ts";
 
@@ -44,6 +50,36 @@ test("read-only and plan modes block direct document mutation", async (t) => {
     assert.deepEqual(app.workspace(session.id).files, {});
   }
 });
+test("restricted modes refuse project mutations but still allow revoke", async (t) => {
+  for (const mode of ["read-only", "plan"] as const) {
+    const app = await isolated(t, { NOMO_PERMISSION_MODE: mode });
+    const root = await mkdtemp(join(tmpdir(), "nomo-permission-project-"));
+    execFileSync("git", ["init", "--quiet"], { cwd: root, stdio: "ignore" });
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    await assert.rejects(
+      app.confirmProjectAccess(root, []),
+      (error: unknown) =>
+        error instanceof PermissionModeBlockedError &&
+        error.code === "permission_mode_blocks_mutation",
+      "confirming project access copies and writes state",
+    );
+    await assert.rejects(
+      app.applyProjectWorkspaceChange("note.txt", "0".repeat(64)),
+      PermissionModeBlockedError,
+      "apply writes the source repository",
+    );
+    await assert.rejects(
+      app.deleteProjectWorkspace(`sha256:${"0".repeat(64)}`),
+      PermissionModeBlockedError,
+      "deleting a saved copy is durable state",
+    );
+    // Revocation is the operator's way out and must not be blocked by the
+    // same restriction that blocks starting work.
+    await app.revokeProjectAccess();
+  }
+});
+
 test("read-only tool catalog exposes only read tools for plan and read-only modes", async (t) => {
   for (const mode of ["plan", "read-only"] as const) {
     const app = await isolated(t, { NOMO_PERMISSION_MODE: mode }, undefined, "nomo-permission-catalog-");

@@ -8,6 +8,8 @@ import type {
   ProviderClient,
 } from "./types.ts";
 import { signBedrockRequest, type AwsCredentials } from "./aws-sigv4.ts";
+import { assertNoReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 const MAX_FRAME_BYTES = 2_000_000;
 type StreamEvent = { type: string; payload: Record<string, unknown>; exceptionType?: string };
@@ -140,7 +142,9 @@ export class BedrockConverseStreamAdapter implements ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
+    options?: { readonly reasoning?: ReasoningControl },
   ): Promise<ModelReply> {
+    assertNoReasoningControl("bedrock-converse-stream", options?.reasoning);
     if (!model || model.length > 2048) throw new Error("Bedrock model ID is invalid.");
     const request = this.requestBody(messages, tools);
     const body = JSON.stringify(request);

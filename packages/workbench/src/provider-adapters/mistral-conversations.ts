@@ -3,6 +3,8 @@ import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
 import type { ProviderAdapterConfig, ProviderClient } from "./types.ts";
 import { isLoopbackHostname, isRecord } from "./guards.ts";
+import { assertNoReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl } from "./reasoning-control.ts";
 
 type MistralInput =
   | { role: "system" | "user" | "assistant"; content: string }
@@ -45,7 +47,8 @@ export class MistralConversationsAdapter implements ProviderClient {
     });
   }
 
-  async complete(model: string, messages: readonly ModelMessage[], tools: readonly unknown[], signal: AbortSignal, onDelta?: (text: string) => void | Promise<void>): Promise<ModelReply> {
+  async complete(model: string, messages: readonly ModelMessage[], tools: readonly unknown[], signal: AbortSignal, onDelta?: (text: string) => void | Promise<void>, _onReasoning?: (text: string) => void | Promise<void>, options?: { readonly reasoning?: ReasoningControl }): Promise<ModelReply> {
+    assertNoReasoningControl("mistral-conversations", options?.reasoning);
     const body = {
       model,
       inputs: inputsFrom(messages),

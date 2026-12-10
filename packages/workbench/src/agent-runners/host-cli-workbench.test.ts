@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { HOST_RUN_PROFILE_ID } from "../index.ts";
 import { isolatedWorkbench } from "../test-fixture.ts";
 import { HOST_RUN_SYSTEM_PROMPT, HostCliRunner } from "./host-cli.ts";
@@ -650,5 +651,107 @@ test("a pre-start failure is recorded as failed, not unknown", async (t) => {
   assert.equal(terminal.status, "failed");
   assert.equal(terminal.ambiguous, false);
   assert.equal(existsSync(f.runMarker), false);
+});
+
+test("capacity counts a settling provider job and a host-run startup as distinct holders", async (t) => {
+  const f = await fixture(t);
+  await successHost(f);
+  let releaseProvider!: () => void;
+  const providerBlocked = new Promise<void>((resolve) => {
+    releaseProvider = resolve;
+  });
+  let providerCalls = 0;
+  const fetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith("/models"))
+      return Response.json({ data: [{ id: "fixture" }] });
+    providerCalls++;
+    await providerBlocked;
+    return Response.json({
+      choices: [{ message: { role: "assistant", content: "late" }, finish_reason: "stop" }],
+    });
+  };
+  const fixtureApp = await isolatedWorkbench(
+    t,
+    fetcher,
+    { NOMO_PERMISSION_MODE: "normal" },
+    { prefix: "nomo-host-capacity-", beforeShutdown: releaseProvider },
+  );
+  const app = fixtureApp.app;
+  await app.patchHarnessSettings({ maxConcurrentRuns: 2 });
+
+  const settling = await app.start("Settling", "fixture");
+  for (let poll = 0; poll < 200 && providerCalls === 0; poll++) await delay(5);
+  assert.equal(providerCalls, 1, "the settling provider request is in flight");
+  app.cancel(settling.id);
+  assert.equal(app.get(settling.id)?.status, "cancelled");
+
+  app.registerHostRunner(
+    new HostCliRunner({
+      host: HOST,
+      env: { ...f.env, NOMO_WORKSPACE_KEY: "fixture-nomo-key" },
+      cwd: f.cwd,
+    }),
+  );
+  const preview = await app.prepareHostRun({
+    sourceId: SOURCE_ID,
+    host: HOST,
+    task: "Say hello",
+    cwdDigest: digestOf(f.cwd),
+  });
+
+  // The startup window is real but only microseconds wide. Hold only the
+  // host_runner.start ledger commit so the test can observe the state the
+  // capacity rule is written for: a running session before its job exists.
+  type CommitWorkspace = (...args: unknown[]) => Promise<unknown>;
+  const internal = app as unknown as {
+    commitWorkspace: CommitWorkspace;
+    jobs: Map<string, Promise<void>>;
+  };
+  const originalCommit = internal.commitWorkspace.bind(app);
+  let openCommit!: () => void;
+  let markCommit!: () => void;
+  const commitGate = new Promise<void>((resolve) => {
+    openCommit = resolve;
+  });
+  const commitStarted = new Promise<void>((resolve) => {
+    markCommit = resolve;
+  });
+  internal.commitWorkspace = async (...args: unknown[]) => {
+    if (args[2] === "host_runner.start") {
+      markCommit();
+      await commitGate;
+    }
+    return originalCommit(...args);
+  };
+
+  const hostStart = app.startHostRun({
+    consentId: preview.id,
+    consentDigest: preview.consentDigest,
+  });
+  try {
+    await commitStarted;
+    const hostView = app.list().find((session) => session.hostOnly);
+    assert.ok(hostView, "the host session exists before its runner job");
+    assert.equal(hostView.status, "running");
+    assert.equal(
+      internal.jobs.has(hostView.id),
+      false,
+      "the test must observe the pre-job startup window",
+    );
+    await assert.rejects(
+      app.start("One too many", "fixture"),
+      /Concurrent run limit reached/,
+    );
+  } finally {
+    openCommit();
+    internal.commitWorkspace = originalCommit;
+  }
+
+  const started = await hostStart;
+  assert.equal(started.status, "running");
+  releaseProvider();
+  await app.settled();
+  assert.equal(app.get(started.id)?.status, "idle");
+  assert.equal(app.get(settling.id)?.status, "cancelled");
 });
 

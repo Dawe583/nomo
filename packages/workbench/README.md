@@ -41,7 +41,10 @@ as client-callable tools.
 
 The local API supports project access through `POST /api/project-workspace/access`
 with `{"path":"/absolute/path/to/git-root"}`; it accepts local requests only.
-The current Control Plane GUI does not expose the `/project-workspace` page.
+The local Control Plane GUI exposes the `/project-workspace` page
+(`apps/control-plane/ui/src/project-workspace.tsx`); its routes remain local-only.
+The local capabilities surface reports `projectWorkspace` only for loopback
+requests; a remote-token request does not advertise the page.
 Workbench stores a private filtered copy under `project-workspaces/<rootDigest>`
 in its data directory. Only `source/` is available to the project sandbox; the
 original repository is never mounted. The private `control/baseline/` retains
@@ -67,13 +70,15 @@ skills apply; refusals name the file. Accepted digests form part of the saved
 session binding, so changed project context cannot silently rebind after a
 restart (`project-context-files.test.ts`, `project-access.test.ts`).
 
-Explicitly allowlisted `nomo_project_read` and `nomo_project_search` are R0
-reads over the current `source/`, never the original root or `control/baseline`.
-They reuse the copy's path and regular-file validation, refuse binary or invalid
-UTF-8 input, bound serialized output to 32 KiB and mark truncated results. Search
-is a literal substring scan without a shell. The Workbench serializes access
-under the project lock and records the result digest (`project-read.test.ts`,
-`project-access.test.ts`).
+`nomo_project_read` and `nomo_project_search` are not implemented in the
+current Workbench. They are HP8 future scope described in
+`docs/NOMO-AGENT-HARNESS-SPEC.md` and `docs/HARNESS-LOOP-PLAN.md`; they are
+separate tools, not aliases of `nomo_project_changes`. Current source defines
+only `nomo_project_changes` (`packages/workbench/src/project-workspace.ts`) and
+`nomo_project_exec` (`packages/workbench/src/project-sandbox.ts`). Until HP8
+lands, the approved project tools are read-only `nomo_project_changes`
+(status/diff) and `nomo_project_exec` for a custom profile that explicitly
+allowlists it.
 
 Review changes in the local Control Plane. The UI pages paths by 50, shows one
 file diff and its exact digest, and requires a separate confirmation to apply
@@ -84,7 +89,15 @@ without deleting the copy; deleting a saved copy is a separate confirmed
 action and permanently loses its unapplied changes. An assistant text reply
 alone is not proof that a requested file was created. Verify successful tool
 execution and inspect project status or the file diff before treating a write
-as complete.
+as complete. Project access, apply and saved-copy delete require the server's
+`normal` permission mode and are refused with `403` outside it; revoke remains
+available in every mode. Re-applying the same pending change returns
+`alreadyApplied` and writes nothing again. Apply writes one signed per-root
+metadata record with the relative path, change digest, operation and outcome,
+and no file content, diff or absolute path. It adds no fleet event. If the
+evidence append fails after a source write, the response is `500` and says the
+source may already have changed; do not blind-retry. This does not claim
+production deployment.
 
 ## AgentRunner broker
 
