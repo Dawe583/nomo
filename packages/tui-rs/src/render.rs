@@ -1502,6 +1502,509 @@ pub fn transcript_rich_lines(
     transcript_rich_lines_impl(state, width, symbols, theme, None)
 }
 
+/// Diff body rows for write/edit cards, exactly the TypeScript
+/// toolDiffPreviewRows: removals first, then additions, counts over the
+/// full recorded texts, additions numbered only for a write.
+pub fn diff_preview_rows(
+    path_label: &str,
+    removed: &str,
+    added: &str,
+    added_start_line: Option<u64>,
+    max_rows: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    let removed_lines: Vec<&str> = removed.lines().collect();
+    let added_lines: Vec<&str> = added.lines().collect();
+    rows.push(format!(
+        "{path_label} · +{} -{} lines",
+        added_lines.len(),
+        removed_lines.len()
+    ));
+    rows.push("  \u{250c} code".to_string());
+    let mut spent = 0usize;
+    let mut shown = 0usize;
+    let total_rows = removed_lines.len() + added_lines.len();
+    let mut truncated = false;
+    for line in removed_lines.iter().chain(added_lines.iter()) {
+        if shown + 1 >= max_rows || spent + line.len() + 1 > max_chars {
+            truncated = true;
+            break;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let text: String = if chars.len() > 180 {
+            format!("{}\u{2026}", chars[..179].iter().collect::<String>())
+        } else {
+            line.to_string()
+        };
+        spent += line.len() + 1;
+        shown += 1;
+        let is_removal = removed_lines.iter().any(|l| std::ptr::eq(l, line));
+        rows.push(format!("  {} {text}", if is_removal { "-" } else { "+" }));
+    }
+    rows.push("  \u{2514} code".to_string());
+    if truncated {
+        let hidden = total_rows - shown;
+        if hidden > 0 {
+            rows.push(format!("  \u{2026} {hidden} more lines"));
+        }
+    }
+    rows
+}
+
+/// The body rows of a tool block in details/expanded mode: the specialized
+/// read/write/edit/bash cards first, the generic output card as the honest
+/// fallback, exactly the TypeScript toolCardDetails ladder.
+pub fn tool_block_body(
+    row: &crate::state::TranscriptRow,
+    pairing: &ToolPairing,
+    expanded: bool,
+) -> Vec<String> {
+    let max_chars = if expanded { 16 * 1024 } else { 1200 };
+    let max_lines = if expanded { 24 } else { 6 };
+    let tool = tool_name_of(row);
+    if row.wire_type == "tool.started" {
+        // The arguments card mirrors the detail lines already ported, as
+        // individual rows under the heading.
+        return tool_detail_lines(row, expanded);
+    }
+    if row.wire_type != "tool.result" {
+        return Vec::new();
+    }
+    let Some(payload) = row.payload.as_ref() else {
+        return Vec::new();
+    };
+    let Some(result) = payload.get("result") else {
+        return Vec::new();
+    };
+    if result
+        .get("isError")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        // A failed result renders the output text the tool returned, never
+        // the specialized happy-path cards.
+        let output = tool_output_text(result).join("\n");
+        if output.is_empty() {
+            return vec!["No output returned".to_string()];
+        }
+        return code_preview_rows("Output", &output, max_chars, max_lines, None, None, expanded);
+    }
+    let arguments = paired_arguments(row, pairing);
+    let kind = tool_card_kind(&tool);
+    match kind {
+        ToolCardKind::Read => {
+            let output = tool_output_text(result).join("\n");
+            if output.is_empty() {
+                return generic_output_rows(result, &row.text, max_chars, expanded);
+            }
+            let path = arguments
+                .and_then(|args| string_field(args, &PATH_KEYS))
+                .unwrap_or_else(|| "read".to_string());
+            let start_line = numeric_field(result, &START_LINE_KEYS).unwrap_or(1);
+            let total = numeric_field(result, &TOTAL_LINE_KEYS).filter(|total| {
+                let lines = output.lines().count() as u64;
+                *total >= start_line + lines as u64 - 1
+            });
+            code_preview_rows(&path, &output, max_chars, max_lines, Some(start_line), total, expanded)
+        }
+        ToolCardKind::Write => {
+            let content = arguments.and_then(|args| string_field(args, &WRITE_CONTENT_KEYS));
+            match content {
+                Some(content) if !content.is_empty() => {
+                    let path = arguments
+                        .and_then(|args| string_field(args, &PATH_KEYS))
+                        .unwrap_or_else(|| "write".to_string());
+                    diff_preview_rows(&path, "", &content, Some(1), 8, 900)
+                }
+                _ => generic_output_rows(result, &row.text, max_chars, expanded),
+            }
+        }
+        ToolCardKind::Edit => {
+            let removed = arguments.and_then(|args| string_field(args, &REMOVED_KEYS));
+            let added = arguments.and_then(|args| string_field(args, &ADDED_KEYS));
+            match (removed, added) {
+                (removed, added) if !removed.as_deref().unwrap_or("").is_empty()
+                    || !added.as_deref().unwrap_or("").is_empty() =>
+                {
+                    let path = arguments
+                        .and_then(|args| string_field(args, &PATH_KEYS))
+                        .unwrap_or_else(|| "edit".to_string());
+                    diff_preview_rows(
+                        &path,
+                        removed.as_deref().unwrap_or(""),
+                        added.as_deref().unwrap_or(""),
+                        None,
+                        8,
+                        900,
+                    )
+                }
+                _ => generic_output_rows(result, &row.text, max_chars, expanded),
+            }
+        }
+        ToolCardKind::Bash => {
+            let output = tool_output_text(result).join("\n");
+            if output.is_empty() {
+                return generic_output_rows(result, &row.text, max_chars, expanded);
+            }
+            let mut rows = Vec::new();
+            if let Some(command) = arguments.and_then(|args| string_field(args, &COMMAND_KEYS)) {
+                let mut lines = command.lines();
+                if let Some(first) = lines.next() {
+                    let rest = lines.count();
+                    if rest > 0 {
+                        rows.push(format!("command: {first} · {rest} more lines"));
+                    } else {
+                        rows.push(format!("command: {first}"));
+                    }
+                }
+            }
+            rows.extend(code_preview_rows(
+                "Output", &output, max_chars, max_lines, Some(1), None, expanded,
+            ));
+            if let Some(exit) = result
+                .get("exit_code")
+                .or_else(|| result.get("exitCode"))
+                .and_then(|v| v.as_i64())
+            {
+                rows.push(format!("exit code: {exit}"));
+            }
+            rows
+        }
+        ToolCardKind::Generic => generic_output_rows(result, &row.text, max_chars, expanded),
+    }
+}
+
+/// The generic output card: unnumbered fence, the event text when no output,
+/// `No output returned` when nothing at all - exactly the TS fallback.
+fn generic_output_rows(
+    result: &serde_json::Value,
+    event_text: &str,
+    max_chars: usize,
+    expanded: bool,
+) -> Vec<String> {
+    let output = tool_output_text(result).join("\n");
+    if !output.is_empty() {
+        return code_preview_rows("Output", &output, max_chars, 6, None, None, expanded);
+    }
+    if !event_text.trim().is_empty() {
+        return vec![event_text.trim().to_string()];
+    }
+    vec!["No output returned".to_string()]
+}
+
+// ---------------------------------------------------------------------------
+// Tool lifecycle blocks: pairing, cards, fences and durations, ported from
+// the TypeScript workspace.ts chatRows + blocks.ts exactly.
+
+/// Epoch milliseconds for the server's `new Date().toISOString()` shape:
+/// exactly `YYYY-MM-DDTHH:MM:SS[.sss]Z`. Anything else is absent, never a
+/// guess - the duration footer simply does not render.
+pub fn iso_millis(at: &str) -> Option<i64> {
+    let bytes = at.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    let digits = |start: usize, len: usize| -> Option<i64> {
+        let slice = bytes.get(start..start + len)?;
+        if slice.iter().all(|b| b.is_ascii_digit()) {
+            slice.iter().fold(Some(0i64), |acc, b| acc.map(|v| v * 10 + (b - b'0') as i64))
+        } else {
+            None
+        }
+    };
+    let year = digits(0, 4)?;
+    let month = digits(5, 2)?;
+    let day = digits(8, 2)?;
+    let hour = digits(11, 2)?;
+    let minute = digits(14, 2)?;
+    let second = digits(17, 2)?;
+    let milli = if bytes.get(19) == Some(&b'.') {
+        digits(20, 3)?
+    } else {
+        0
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days-from-civil (Howard Hinnant), exact for every valid date.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1000 + milli)
+}
+
+/// `1.2s elapsed` at one decimal at or above a second, `450ms elapsed` below,
+/// exactly the TypeScript footerPlain.
+pub fn duration_label(ms: i64) -> String {
+    if ms < 1000 {
+        format!("{}ms elapsed", ms)
+    } else {
+        format!("{:.1}s elapsed", ms as f64 / 1000.0)
+    }
+}
+
+/// Per-render pairing scan, exactly the TypeScript chatRows pass: the newest
+/// start wins for a duplicate callId, a result pairs only forward in time.
+pub struct ToolPairing {
+    pub started_at_ms: std::collections::HashMap<String, i64>,
+    pub started_arguments: std::collections::HashMap<String, serde_json::Value>,
+}
+
+pub fn scan_tool_pairing(rows: &[crate::state::TranscriptRow]) -> ToolPairing {
+    let mut pairing = ToolPairing {
+        started_at_ms: std::collections::HashMap::new(),
+        started_arguments: std::collections::HashMap::new(),
+    };
+    for row in rows {
+        if row.kind != "tool" || row.wire_type != "tool.started" {
+            continue;
+        }
+        let Some(payload) = row.payload.as_ref() else {
+            continue;
+        };
+        let Some(call_id) = payload.get("callId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(at) = iso_millis(&row.at) {
+            pairing.started_at_ms.insert(call_id.to_string(), at);
+        }
+        if let Some(arguments) = payload.get("arguments") {
+            if arguments.is_object() {
+                pairing
+                    .started_arguments
+                    .insert(call_id.to_string(), arguments.clone());
+            }
+        }
+    }
+    pairing
+}
+
+/// The paired duration of a tool result in whole milliseconds, or None when
+/// either timestamp is missing or time ran backwards - exactly the TS rule.
+pub fn paired_duration_ms(row: &crate::state::TranscriptRow, pairing: &ToolPairing) -> Option<i64> {
+    if row.wire_type != "tool.result" {
+        return None;
+    }
+    let call_id = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("callId"))
+        .and_then(|v| v.as_str())?;
+    let started = pairing.started_at_ms.get(call_id)?;
+    let completed = iso_millis(&row.at)?;
+    if completed >= *started {
+        Some(completed - started)
+    } else {
+        None
+    }
+}
+
+/// The arguments the start event carried for this row's callId, exactly how
+/// the TypeScript result card inherits them.
+pub fn paired_arguments<'a>(
+    row: &crate::state::TranscriptRow,
+    pairing: &'a ToolPairing,
+) -> Option<&'a serde_json::Value> {
+    let call_id = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("callId"))
+        .and_then(|v| v.as_str())?;
+    pairing.started_arguments.get(call_id)
+}
+
+/// The lifecycle status word for the heading: requested while in flight,
+/// failed when the result carries isError, completed otherwise.
+pub fn tool_status_word(row: &crate::state::TranscriptRow) -> &'static str {
+    if row.wire_type == "tool.started" {
+        return "requested";
+    }
+    // TypeScript fails on `result.isError === true`; the honest superset also
+    // fails on a nonzero exit code, because a crashed command is a failure
+    // even when the producer forgot the flag.
+    let failed = row
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("result"))
+        .is_some_and(|result| {
+            result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false)
+                || result
+                    .get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|code| code != 0)
+        });
+    if failed {
+        "failed"
+    } else {
+        "completed"
+    }
+}
+
+/// The tool name from the payload, falling back to a bare `tool`, exactly
+/// the TypeScript sanitize fallback.
+pub fn tool_name_of(row: &crate::state::TranscriptRow) -> String {
+    row.payload
+        .as_ref()
+        .and_then(|payload| payload.get("tool"))
+        .and_then(|v| v.as_str())
+        .map(|name| sanitize_text_owned(name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "tool".to_string())
+}
+
+fn sanitize_text_owned(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
+        .collect()
+}
+
+/// Card families exactly the TypeScript toolCardKind lookup.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ToolCardKind {
+    Read,
+    Write,
+    Edit,
+    Bash,
+    Generic,
+}
+
+pub fn tool_card_kind(tool: &str) -> ToolCardKind {
+    let name = tool.to_lowercase();
+    if matches!(
+        name.as_str(),
+        "read" | "read_file" | "readfile" | "view_file" | "open_file"
+    ) {
+        ToolCardKind::Read
+    } else if matches!(name.as_str(), "write" | "write_file" | "create_file") {
+        ToolCardKind::Write
+    } else if matches!(
+        name.as_str(),
+        "edit" | "edit_file" | "replace_in_file" | "str_replace" | "apply_patch"
+    ) {
+        ToolCardKind::Edit
+    } else if matches!(
+        name.as_str(),
+        "bash" | "shell" | "run_bash" | "run_command" | "terminal"
+    ) {
+        ToolCardKind::Bash
+    } else {
+        ToolCardKind::Generic
+    }
+}
+
+/// The numbered/numbered-less code fence block, exactly the TypeScript
+/// toolCodePreview row formats. `numbered_from` = Some(start) paints the
+/// `NN │ line` gutter; None paints the bare `│ line` gutter.
+pub fn code_preview_rows(
+    label: &str,
+    value: &str,
+    max_chars: usize,
+    max_lines: usize,
+    numbered_from: Option<u64>,
+    total_lines: Option<u64>,
+    expanded: bool,
+) -> Vec<String> {
+    let mut rows = Vec::new();
+    let capped: String = value.chars().take(max_chars).collect();
+    let char_capped = value.chars().count() > max_chars;
+    let all_lines: Vec<&str> = capped.lines().collect();
+    let budget = if expanded { all_lines.len() } else { max_lines.min(all_lines.len()) };
+    let preview: Vec<&&str> = all_lines.iter().take(budget).collect();
+    let header = if let (Some(start), Some(total)) = (numbered_from, total_lines) {
+        let end = start + preview.len() as u64 - 1;
+        format!("{label} · lines {start}-{end} of {total}")
+    } else {
+        format!("{label} · {} lines · {} chars", all_lines.len(), value.len())
+    };
+    rows.push(header);
+    rows.push("  \u{250c} code".to_string());
+    for (index, line) in preview.iter().enumerate() {
+        let truncated: String = if expanded {
+            line.chars().collect()
+        } else {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.len() > 180 {
+                format!("{}\u{2026}", chars[..179].iter().collect::<String>())
+            } else {
+                line.to_string()
+            }
+        };
+        if let Some(start) = numbered_from {
+            let number = start + index as u64;
+            rows.push(format!("  {number:2} \u{2502} {truncated}"));
+        } else {
+            rows.push(format!("  \u{2502} {truncated}"));
+        }
+    }
+    rows.push("  \u{2514} code".to_string());
+    let hidden = if let (Some(start), Some(total)) = (numbered_from, total_lines) {
+        let end = start + preview.len() as u64 - 1;
+        (total as i64 - end as i64).max(0) as u64
+    } else if expanded {
+        0
+    } else {
+        (all_lines.len() as i64 - preview.len() as i64).max(0) as u64
+    };
+    if hidden > 0 {
+        rows.push(format!("\u{2026} {hidden} more lines"));
+    }
+    if char_capped {
+        rows.push(format!("\u{2026} {} characters omitted", value.len() - capped.len()));
+    }
+    rows
+}
+
+/// Read a possibly-numeric JSON field across the server's casing families,
+/// exactly the TypeScript key families.
+pub fn numeric_field(record: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        if let Some(value) = record.get(*key) {
+            if let Some(number) = value.as_u64() {
+                return Some(number);
+            }
+            if let Some(number) = value.as_f64() {
+                if number >= 0.0 {
+                    return Some(number as u64);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// First string across the argument key families, exactly the TypeScript
+/// lookup lists.
+pub fn string_field(record: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(value) = record.get(*key).and_then(|v| v.as_str()) {
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub const PATH_KEYS: [&str; 6] = ["path", "file_path", "filename", "file", "uri", "target_file"];
+pub const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
+pub const REMOVED_KEYS: [&str; 8] = [
+    "old_str", "old_string", "oldText", "old_text", "old", "search", "find", "before",
+];
+pub const ADDED_KEYS: [&str; 8] = [
+    "new_str", "new_string", "newText", "new_text", "new", "replace", "replacement", "after",
+];
+pub const WRITE_CONTENT_KEYS: [&str; 6] = ["content", "text", "body", "source", "code", "data"];
+pub const START_LINE_KEYS: [&str; 4] = ["start_line", "startLine", "line_start", "lineStart"];
+pub const TOTAL_LINE_KEYS: [&str; 8] = [
+    "total_lines", "totalLines", "line_count", "lineCount", "num_lines", "numLines", "lineCountTotal", "total",
+];
+
 fn transcript_rich_lines_impl(
     state: &ClientState,
     width: usize,
@@ -1510,6 +2013,10 @@ fn transcript_rich_lines_impl(
     mut cache: Option<&mut MarkdownCache>,
 ) -> Vec<FrameRow> {
     let mut rows = Vec::new();
+    // Pairing scans the transcript once per render, exactly the TypeScript
+    // chatRows pass: durations and start-event arguments flow into the
+    // result cards without any persistent bookkeeping.
+    let pairing = scan_tool_pairing(&state.transcript);
     for event in state
         .transcript
         .iter()
@@ -1582,6 +2089,55 @@ fn transcript_rich_lines_impl(
         // the activity strip's own catalog, so the transcript and the strip
         // speak one visual language. User rows indent continuation chunks
         // under the text, never under the marker.
+        // Tool rows in details/expanded render as lifecycle blocks, ported
+        // from the TypeScript chatRows: a `glyph name · status` heading, the
+        // specialized card body, and the paired duration footer. Compact
+        // mode keeps the single-line treatment below.
+        if event.kind == "tool" && state.activity_mode != crate::state::ToolActivityMode::Compact {
+            let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
+            let tool_glyph = activity_mark("tool", true, symbols.ascii);
+            let heading = format!("{tool_glyph} {} · {}", tool_name_of(event), tool_status_word(event));
+            let mut block: Vec<(String, Tone)> = vec![(heading, Tone::Warning)];
+            for line in tool_block_body(event, &pairing, expanded) {
+                block.push((line, Tone::Fg));
+            }
+            if let Some(ms) = paired_duration_ms(event, &pairing) {
+                block.push((duration_label(ms), Tone::Muted));
+            }
+            // Block rows fit-to-width rather than wrap: the fence gutters,
+            // diff signs and numbered lines are positional structure that
+            // rewrapping would destroy, exactly why TypeScript fits them.
+            let total_width = width.max(1);
+            for (text, tone) in block {
+                for piece in [fit(&text, total_width, symbols)] {
+                    let mut row = FrameRow::plain(piece.clone());
+                    row.source = Some(event.seq);
+                    let style = if tone == Tone::Fg {
+                        // Positional styling exactly the TypeScript paint
+                        // ladder: diff signs, fence rows and omission notes
+                        // read by content, everything else body-colored.
+                        let trimmed = piece.trim_start();
+                        if trimmed.starts_with("+ ") || trimmed.starts_with("+") && trimmed[1..].trim_start().chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                            theme.style(Tone::Success)
+                        } else if trimmed.starts_with("- ") {
+                            theme.style(Tone::Error)
+                        } else if trimmed.starts_with('\u{250c}') || trimmed.starts_with('\u{2514}') || trimmed.starts_with('\u{2026}') {
+                            theme.style(Tone::Muted)
+                        } else {
+                            theme.style(Tone::Fg)
+                        }
+                    } else {
+                        theme.style(tone)
+                    };
+                    if style != Style::default() {
+                        row.spans.push((0, row.text.len(), style));
+                    }
+                    rows.push(row);
+                }
+            }
+            rows.push(FrameRow::plain(String::new()));
+            continue;
+        }
         let glyph = match event.kind.as_str() {
             kind @ ("user" | "tool" | "error") => {
                 Some(activity_mark(kind, true, symbols.ascii))

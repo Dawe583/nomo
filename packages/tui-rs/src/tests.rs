@@ -1260,6 +1260,75 @@ fn status_strip_content_is_honest() {
 
 #[test]
 #[test]
+fn tool_lifecycle_card_pairs_start_and_result() {
+    // A write tool start+result pair renders the TypeScript lifecycle card:
+    // glyph heading with the status word, the diff body with sign-colored
+    // rows, and the paired duration footer.
+    let mut state = fixture_state();
+    for line in [
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"tool","type":"tool.started","text":"write started","at":"2026-01-01T00:00:00.000Z","payload":{"tool":"write","callId":"c1","arguments":{"file_path":"/tmp/a.rs","content":"fn main() {}"}}}}}"#,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":2,"kind":"tool","type":"tool.result","text":"write done","at":"2026-01-01T00:00:01.250Z","payload":{"tool":"write","callId":"c1","result":{"path":"/tmp/a.rs","diff":"--- a\n+++ b\n-fn old()\n+fn main() {}"}}}}}"#,
+    ] {
+        apply_line(&mut state, line);
+    }
+    state.activity_mode = crate::state::ToolActivityMode::Details;
+    let frame = frame_of(&state, 100, 30, 0);
+    let joined = frame.join("\n");
+    assert!(joined.contains("write"), "tool name in heading: {joined}");
+    assert!(joined.contains("completed"), "status word in heading: {joined}");
+    assert!(joined.contains("+fn main() {}") || joined.contains("fn main()"), "diff body visible: {joined}");
+    assert!(joined.contains("elapsed"), "duration footer visible: {joined}");
+}
+
+#[test]
+fn tool_card_exit_code_marks_failure() {
+    let mut state = fixture_state();
+    for line in [
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"tool","type":"tool.started","text":"bash started","at":"2026-01-01T00:00:00.000Z","payload":{"tool":"bash","callId":"c2","arguments":{"command":"false"}}}}}"#,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":2,"kind":"tool","type":"tool.result","text":"bash done","at":"2026-01-01T00:00:00.400Z","payload":{"tool":"bash","callId":"c2","result":{"exit_code":1,"output":"boom"}}}}}"#,
+    ] {
+        apply_line(&mut state, line);
+    }
+    state.activity_mode = crate::state::ToolActivityMode::Details;
+    let frame = frame_of(&state, 100, 30, 0);
+    let joined = frame.join("\n");
+    assert!(joined.contains("failed"), "failure status word: {joined}");
+    assert!(joined.contains("boom"), "output body visible: {joined}");
+}
+
+#[test]
+fn tool_card_fence_bounds_long_output_honestly() {
+    let long_output = (1..=40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let payload = serde_json::json!({
+        "version": 1,
+        "event": {
+            "type": "transcript.appended",
+            "sessionId": "sess-1",
+            "event": {
+                "seq": 2,
+                "kind": "tool",
+                "type": "tool.result",
+                "text": "bash done",
+                "at": "2026-01-01T00:00:00.400Z",
+                "payload": {
+                    "tool": "bash",
+                    "callId": "c3",
+                    "result": {"exit_code": 0, "output": long_output},
+                },
+            },
+        },
+    })
+    .to_string();
+    let mut state = fixture_state();
+    apply_line(&mut state, &payload);
+    state.activity_mode = crate::state::ToolActivityMode::Details;
+    let frame = frame_of(&state, 100, 40, 0);
+    let joined = frame.join("\n");
+    assert!(joined.contains("line 1"), "first fence line visible: {joined}");
+    assert!(joined.contains("more lines") || joined.contains('\u{2026}'), "hidden remainder named: {joined}");
+}
+
+#[test]
 fn status_strip_context_percentage_is_honest_about_absence() {
     // The percentage appears only when the wire reports BOTH the last prompt
     // size and the model catalog carries a context window - never fabricated.
@@ -11613,3 +11682,4 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
         .collect();
     assert_eq!(bars, vec![0, 25, 93], "three borders, none duplicated");
 }
+
