@@ -10845,3 +10845,29 @@ TUI polish wave started (operator goal: visual masterpiece, unified rounded-chro
 The visual polish wave closed with five atomic commits on main. The frame now opens with the TS `brandHeader` tile lattice at terminals with room (height >= 22, width >= 64): six rows of tile grid with the coral second tile, cyan fifth tile and the bold accent `NOMO  Chat` title, and the facts-row wordmark yields to it instead of repeating. Chrome geometry migrated to `body_top(columns, rows)` so paint, scroll math and hit-tests share one truth. The composer rides a three-row rounded box (top rail with mode label and width-tiered key hints, one content row, bottom rail) exactly the TS draft frame shape; below sixteen rows it collapses to its single content line so small terminals keep a monotone body budget, and zero-facts idle content (`0 tokens · seq 0`) no longer paints noise inside the box. The transcript carries TS role glyphs now: user rows print the `▸` marker with continuation chunks inset, the assistant voice is bare markdown without the redundant label column, tool and error rows are glyph-headed, and the legend row in the activity strip reads the same catalog. The minimap viewport marks read bucket/range intersection instead of center sampling, so a small viewport can no longer fall between bucket centers and vanish; the glyph sampling itself keeps the exact TS positional math. Earlier in the wave the picker overlay span ordering was fixed (byte-sorted spans, borders painted last) and the slash menu gained dynamic command-column alignment.
 
 Verification observed: cargo test 406/406 after every step; r48_visual_verify 59/59 PASS, r49 approval driver PASS, r50 models driver PASS against the production chain; visual_matrix after-captures 21/21 written with 40-48 changed lines per scenario against the pre-polish baseline under scripts/rust-tui-pty/evidence/. The release binary at packages/tui-rs/target/release/nomo-tui was rebuilt (19:43) and smoke-verified to render the lattice and the rounded box through the production resolution chain, so the operator `nomo` command picks it up as the newest artifact. Live provider generation, physical device evidence and the remaining TS-parity gaps (inset chat panel margins, multi-row draft area) stay outside this wave by scope decision.
+
+## 2026-12-10 — TUI wave 2+3: inset panel, multi-row draft, palette preview
+Three visual waves landed on main, all verified and pushed:
+
+**Wave 2a — inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
+TS workspace (2 cells at width 56+, 1 at 40+, edge-to-edge below), top margin
+2 rows at height 24+ / 1 at 16+. Every geometry function (body_top, body_band,
+body_budget, minimap hit/drag) is margin-aware and reads terminal size itself,
+so paint, scroll math and hit-tests share one truth. Minimap rail rides the
+inner panel edge at columns-1-marginX.
+
+**Wave 2b — multi-row draft composer (55bf0ea)**: word-preferred wrap ported
+from TS workspace.ts:12445 verbatim. Draft rows follow targetChatComposerRows:
+minimum 3, odd only, capped by the 123px/24px pixel limit (5 rows) and frame
+budget. Caret travels inside the text through the wrap; caret line centered in
+the viewport with blank document-edge padding. Draft rows steal body rows;
+main.rs scroll math reads the same draft-aware budget.
+
+**Wave 3 — slash palette preview (5b99f331)**: at width 100+ the menu splits
+into list + preview pane (max 40 cells, ~34% inner width), narrating the
+selected command's group, id and hint - exactly paletteWithPreview. Menu rows
+honor the panel inset.
+
+Verification: cargo test 406/406 green throughout; r48 59 PASS, r49 20 PASS,
+r50 47 PASS after each wave; live PTY captures confirm every visual claim.
+Release binary rebuilt (21:17) - `nomo` shows all three waves.
