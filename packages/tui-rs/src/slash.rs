@@ -251,7 +251,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 )
             } else {
                 SlashAction::Notice(format!(
-                    "unknown model '{argument}', /model opens the catalog browser"
+                    "unknown model '{argument}', /models opens the catalog browser"
                 ))
             }
         }
@@ -310,7 +310,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                     // is the inspection surface itself.
                     SlashAction::ShowQueue
                 }
-                Some(_) => SlashAction::Notice("/queue, inspects the queued prompt".to_string()),
+                Some(_) => SlashAction::Notice("/queue inspects the queued prompt".to_string()),
             }
         }
         "cancel" => SlashAction::CancelQueue,
@@ -4178,8 +4178,8 @@ pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
 /// A unit test pins every id here against interpret() so the table cannot
 /// drift from the dispatch.
 pub const COMMAND_ROWS: &[(&str, &str)] = &[
-    ("/new", "Arm a fresh start for the next prompt"),
-    ("/clear", "Arm a fresh start for the next prompt"),
+    ("/new", "Next prompt starts a fresh session"),
+    ("/clear", "Alias of /new: the transcript itself stays"),
     ("/chat", "Return to chat"),
     ("/bottom", "Follow latest messages"),
     ("/find", "Search conversation text"),
@@ -4192,41 +4192,41 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/queue", "Inspect the queued prompt"),
     ("/cancel", "Cancel the queued prompt"),
     ("/documents", "Documents and operations"),
-    ("/context", "Session context surface"),
+    ("/context", "Open the session context panel"),
     ("/learned", "Learned rules mined from this workspace"),
     ("/harness scores", "Harness scoring detail over the learned wire"),
     ("/ledger", "Signed workspace evidence chains"),
     ("/approvals", "Pending decisions"),
-    ("/models", "Available models"),
+    ("/models", "Open the model picker"),
     ("/status", "Workspace status"),
     ("/health", "Subsystem verdicts"),
     ("/discover", "Commands grouped by the task you arrived with"),
     ("/cost", "Token usage and cost"),
-    ("/usage", "Token usage and cost"),
-    ("/compact", "Review context compaction"),
+    ("/usage", "Alias of /cost: token usage and cost"),
+    ("/compact", "Compact the session context, with confirmation"),
     ("/todos", "Checklist from agent output"),
     ("/project", "Client-local project selection for new sessions"),
     ("/projects", "Workspace projects"),
     ("/agent", "Client-local agent selection for new sessions"),
     ("/settings", "Harness settings, or /settings key value to write"),
-    ("/memory", "Workspace memory surface"),
+    ("/memory", "Open the workspace memory panel"),
     ("/model", "Set the model for new sessions"),
-    ("/share", "Previewed redacted export of this conversation"),
+    ("/share", "Redacted share preview of this conversation"),
     ("/plan", "Switch to plan mode"),
     ("/diff", "Outstanding document changes"),
-    ("/diff-next", "Next outstanding change"),
+    ("/diff-next", "Jump to the next outstanding change"),
     ("/theme", "Theme (color and symbols) for this session"),
     ("/pet", "The pet display decoration (unimplemented here)"),
     ("/keybindings", "Keyboard shortcut reference"),
     ("/exit", "Quit"),
-    ("/quit", "Quit"),
+    ("/quit", "Alias of /exit: quit the client"),
     ("/export", "Save ledger, chat or document"),
     ("/verify", "Re-open the ledger evidence panel"),
-    ("/undo", "Preview Undo over the documents panel"),
+    ("/undo", "Preview undo over the documents panel"),
     ("/edit", "Open the document editor"),
     ("/history", "Document operation history"),
-    ("/branch", "Create a branch"),
-    ("/retry", "Retry with confirmation"),
+    ("/branch", "Branch the session at a message seq"),
+    ("/retry", "Retry a prompt with confirmation"),
     ("/tools", "Search tools and inspect schemas"),
     ("/expand", "Expand tool output"),
     ("/filter", "Filter panel rows"),
@@ -4236,7 +4236,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/deny", "Deny a pending hold"),
     ("/stop", "Stop the active run"),
     ("/revoke-agent", "Review local agent revocation"),
-    ("/help", "Help"),
+    ("/help", "Open the help panel"),
     ("/rename", "Rename the active session"),
     ("/archive", "Archive the active session"),
     ("/vim", "Refused: no NOMO equivalent"),
