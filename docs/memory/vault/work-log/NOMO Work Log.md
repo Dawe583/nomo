@@ -10874,3 +10874,34 @@ Release binary rebuilt (21:17) - `nomo` shows all three waves.
 
 ## 2026-12-10 - wave-4 audit uzavřena kompletně (8/8)
 Tool lifecycle blocks (pairing, diff/fence cards, durations - 05977f4ec2), motion framework (braille spinner+phase+elapsed - e971d289ca), hide-activity Ctrl+Shift+O, context meter bar, scroll position History a-b/c, streaming rail cell (69e1b9c897), expiring notices 4s TTL (e9222180a0), footer location ~/cwd branch* (92be6604af). Vše pushnuto na main, release binárka čerstvá pro `nomo`. Verifikace: cargo test 410/410, r43 ALL PASS, r48 59 PASS, r49 20 PASS, live PTY captures. Zdokumentované divergence: toast stack nemá 3-row stacking ani life bar (jen expirace), tok/s chybí i v TS bez provider reportu, failed-run zůstává holé slovo v strip.
+
+## 2026-12-11 - TUI wave r52: tematicky registr ikon, assistant gutter, code block boxy
+Tri commity na main, vse pushnuto a release binarka cerstva pro `nomo`:
+
+**Icon registry (ad334a20b5)**: `packages/tui-rs/src/icons.rs` - unikatni
+tematicky glyf pro kazdy slash prikaz, panel, nastroj, stav a typ dokumentu.
+Unikatnost v ramci tabulek pins registry test, zadne dva prikazy/panely
+nesdileji tvar. Slash paleta, /discover katalog, hlavicky tool karet a
+stavovy pruh je nesou; slash menu preslo z opakovanych skupinovych glyphu
+(7 pro vsechno) na unikatni per-command ikony. Stale absence opraveny: pet
+surface existuje od r51.
+
+**Assistant gutter + strip + gates (d5a1109ed9)**: assistant hlas nese ● glyph
+na prvnim radku a pokracovani zarovnaná pod text - jedna skenovaci osa
+transcriptu (user ▸, assistant ●). Zamerna divergence od holeho TS layoutu.
+Strip dedup opraven (no-session ikona + separator vypadaly jako `· ·`),
+queued/approval ikony na single-cell geometricke tvary (hourglass/hand jsou
+dvoucelove v realnych fontech). Ledger evidence: certifikace counts na vlastni
+radce - panel cap 72 celku inline parenthetical orezaval uprostred slova.
+Gate opravy: r19 znovu zeleny (20 PASS), css-budget doladeno s odůvodnenim.
+
+**Code block boxy (fe92ef4fbc + evidence 046f3c7d)**: fenced code se nikdy
+netiskne jako literalni backtickse - cap radek s jazykem, gutter pruh na
+obsahu i zalomenych pokracovani, close cap uzavira box; ascii tier +/-/|.
+Kompaktni tool radky nesou per-tool ikony misto generickeho diamantu.
+Visual matrix evidence regenerovana (21 scenarii).
+
+Verifikace: cargo test 429/429 vcetne noveho collision contractu a prepisanych
+fence pinu, r19 20/20, css-budget 7/7, zive PTY captures CODEBLOCK/SLOWRUN
+scenarii, barvy overeny (32 truecolor SGR v boot frame, NO_COLOR ciste).
+Harness gate r42-r51 + battery bez zmeny chovani mimo zdokumentovane divergence.

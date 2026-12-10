@@ -72,6 +72,20 @@ caption řádek nese stavové slovo. `/pet` cykluje zapnuto/vypnuto, Alt+N takt�
 volba se ukládá vedle stavu TUI jako client-local preference a přežije restart.
 Integrace je ověřená PTY driverem r51 (10/10) proti debug i release binárce.
 
+Vizuální sjednocení (vlna r52, 2026-12-11): tematický registr ikon
+`packages/tui-rs/src/icons.rs` přiřazuje každému slash příkazu, panelu,
+nástroji, stavu a typu dokumentu unikátní glyf; unikátnost v rámci tabulek je
+písnutá testem, takže žádné dva příkazy nebo panely nemohou sdílet tvar.
+Slash paleta, /discover katalog, hlavičky tool karet, kompaktní tool řádky
+a stavový pruh je nesou; slash menu přešlo z opakovaných skupinových glyphů
+na unikátní per-command ikony, tónové barvy kategorií zůstávají. Assistant
+hlas nese role glyph na prvním řádku a pokračování se zarovnává pod text -
+jedna skenovací osa pro celý transcript (user ▸, assistant ●, tool karty
+vlastní ikony); jde o záměrnou divergenci od holého TS layoutu. Fenced code
+bloky se nikdy netisknou jako literální backtickse: blok otevírá cap řádek
+s názvem jazyka, obsah nese levý gutter pruh i na zalomených pokračováních
+a close cap blok uzavírá; ascii tier degraduje na +/-/|.
+
 Klient je nativní binárka (`packages/tui-rs`) připojená na stejný lokální
 Workbench přes verzovaný NDJSON protokol na stdio; serverová strana žije
 v `packages/workbench/src/tui-transport-server.ts`. Operátorská parita vln
