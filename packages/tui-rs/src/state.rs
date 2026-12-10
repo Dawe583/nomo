@@ -362,6 +362,10 @@ pub struct ClientState {
     /// rendering derives from it and every caller already threads state.
     /// Never on the wire, never persisted in this wave.
     pub activity_mode: ToolActivityMode,
+    /// Ctrl+Shift+O hides every tool row, the TypeScript hideToolActivity
+    /// toggle exactly. Session-local like the activity mode itself: the
+    /// wire carries no such preference and inventing one would diverge.
+    pub hide_tool_activity: bool,
     /// Client-local TUI mode (r43): plan mode prefixes prompts at send time,
     /// accept mode is presentation only. The wire never sees an unprefixed
     /// plan prompt, and the prefix never becomes part of the composer draft.

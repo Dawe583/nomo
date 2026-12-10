@@ -6301,6 +6301,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // the rust client cycles unconditionally, divergence
                     // recorded, because a mode the operator cannot reach
                     // while idle is a mode they discover too late.
+                    KeyCode::Char('o')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && key.modifiers.contains(KeyModifiers::SHIFT) =>
+                    {
+                        // Ctrl+Shift+O exactly the TypeScript hideToolActivity
+                        // toggle: tool rows leave the narrative, the notice
+                        // names the state change, nothing else is filtered.
+                        app.hide_tool_activity = !app.hide_tool_activity;
+                        notice = Some(if app.hide_tool_activity {
+                            "Tool activity hidden - Ctrl+Shift+O shows it again.".to_string()
+                        } else {
+                            "Tool activity visible.".to_string()
+                        });
+                        redraw = true;
+                    }
                     KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         app.activity_mode = app.activity_mode.next();
                         notice = Some(format!("Agent activity: {}.", app.activity_mode.word()));

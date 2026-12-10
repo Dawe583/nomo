@@ -1309,7 +1309,18 @@ pub fn status_strip(
         if let Some(window) = window {
             if window > 0 {
                 let pct = ((prompt as f64 / window as f64) * 100.0).round() as u64;
-                parts.push(format!("{}% of {}", pct.min(100), humanize_context(window)));
+                // The five-cell meter exactly the TypeScript composerContextChip:
+                // one block per twenty percent, empty cells stay visible so the
+                // meter reads as a gauge rather than a growing bar.
+                let filled = ((pct.min(100) as usize) + 19) / 20;
+                let meter: String = (0..5)
+                    .map(|cell| if cell < filled { '\u{25b0}' } else { '\u{25b1}' })
+                    .collect();
+                parts.push(format!(
+                    "{meter} {}% of {}",
+                    pct.min(100),
+                    humanize_context(window)
+                ));
             }
         }
     }
@@ -2456,6 +2467,9 @@ fn composer_box_rows(
     rail_style: Style,
     content_rows: &[Vec<(String, Style)>],
     symbols: &Symbols,
+    motion_frame: u64,
+    streaming: bool,
+    accent_style: Style,
 ) -> Vec<FrameRow> {
     let glyphs = border_glyphs(symbols);
     let v = glyphs.vertical;
@@ -2559,6 +2573,16 @@ fn composer_box_rows(
         glyphs.bottom_right
     ));
     paint_whole(&mut bottom, rail_style);
+    if streaming {
+        // One lit cell travels the bottom rail while the answer streams,
+        // exactly the TypeScript composerBottomRail: position derives from
+        // the motion tick, the glyph itself never changes shape.
+        let span = columns.saturating_sub(2);
+        if span > 0 {
+            let pos = 1 + (motion_frame as usize % span);
+            bottom.spans.push((pos, pos + 1, accent_style));
+        }
+    }
 
     let mut out_rows = vec![rail];
     out_rows.append(&mut rows_out);
@@ -2847,6 +2871,7 @@ fn frame_lines_impl(
         composer: composer.is_some(),
         editing: options.editing,
         search: options.search.is_some(),
+        activity_hidden: state.hide_tool_activity,
     };
     let (hints, hint_spans) =
         global_hints_styled(columns, hint_context, options.theme);
@@ -3094,6 +3119,9 @@ fn frame_lines_impl(
             options.theme.style(rail_tone),
             &content_rows,
             symbols,
+            options.motion_frame,
+            run_active(state),
+            options.theme.style(Tone::Accent),
         ));
     } else {
         // Small-terminal tier: the box would eat the transcript, so the
@@ -3116,8 +3144,21 @@ fn frame_lines_impl(
 
     // The status strip keeps its dim modifier in draw_lines; the theme adds
     // the muted foreground on top when color is on.
+    // Scrolled-up position joins the strip exactly the TypeScript
+    // `History a-b/c` way: present only off-bottom, gone when following.
+    let strip_text = if clamped_scroll > 0 && !lines.is_empty() {
+        format!(
+            "{} · History {}-{}/{}",
+            status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs),
+            start + 1,
+            end,
+            lines.len()
+        )
+    } else {
+        status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs)
+    };
     let mut status_cell = FrameRow::plain(pad(
-        &format!(" {}", status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs)),
+        &format!(" {strip_text}"),
         columns,
         symbols,
     ));
@@ -3405,7 +3446,10 @@ pub struct HintContext {
     /// The composer is editing a document, where Enter inserts a newline.
     pub editing: bool,
     /// The transcript search input owns input.
-    pub search: bool,
+    pub search: bool,    /// Ctrl+Shift+O hides tool rows; the chip row names the way back,
+    /// exactly the TypeScript `Activity hidden` affordance.
+    pub activity_hidden: bool,
+
 }
 
 /// Short, truthful hint chips in priority order. The essentials (`?`,
@@ -3447,6 +3491,9 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     chips.push(("/", "search"));
     chips.push(("o", "sessions"));
     chips.push(("Ctrl+O", "activity"));
+    if context.activity_hidden {
+        chips.push(("Ctrl+Shift+O", "show tools"));
+    }
     chips.push(("Up/Down", "scroll"));
     chips.push(("g/G", "ends"));
     chips
