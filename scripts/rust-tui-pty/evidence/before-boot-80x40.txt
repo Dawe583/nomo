@@ -1,28 +1,28 @@
 # nomo-tui visual capture — before-boot-80x40
 # scenario: boot   size: 80x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-09T00:20:34.772927+00:00
-# git HEAD: fd5eb9a3e4d3dba8b92028f2af9655c764db1970
-# captured: 2026-12-10T00:42:35.699300+00:00   status: ok
+# binary mtime: 2026-12-10T21:23:49.925845+00:00
+# git HEAD: 3cde6237329b12955cd34417fd2ecbae78f7a1a0
+# captured: 2026-12-10T21:36:07.675608+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     00000000001111111111222222222233333333334444444444555555555566666666667777777777
     01234567890123456789012345678901234567890123456789012345678901234567890123456789
     +--------------------------------------------------------------------------------+
-  0| NOMO live · NORMAL · no-session · no active session · theme default · no model|
-  1| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search|
-  2|  no activity yet|
-  3|  no activity yet|
-  4|  ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
-  5|  no active session, press i and Enter to create one|
-  6||
-  7||
-  8||
-  9||
+  0||
+  1||
+  2|  ██ ██ ██ ██ ██ ██|
+  3|  █████ ██ ██ ██ ██|
+  4|  █████ ██ ██ ██ ██  NOMO  Chat|
+  5|  █████ ██ ██ ██ ██|
+  6|  ██ ██ ██ ██ ██ ██|
+  7|  ██ ██ ██ ██ ██ ██|
+  8|   NORMAL · no active session · theme default · no model|
+  9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search|
  10||
- 11||
- 12||
- 13||
+ 11|    no activity yet|
+ 12|    ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
+ 13|    no active session, press i and Enter to create one|
  14||
  15||
  16||
@@ -44,9 +44,9 @@
  32||
  33||
  34||
- 35||
- 36||
- 37| ──────────────────────────────────────────────────────────────────────────────|
- 38| 0 tokens · seq 0|
- 39| no-session|
+ 35|   ──────────────────────────────────────────────────────────────────────────|
+ 36|  ╭─ Draft i prompt ────────────────────────────────────────────────────────╮|
+ 37|  │                                                                          │|
+ 38|  ╰──────────────────────────────────────────────────────────────────────────╯|
+ 39|   no-session  · /Users/dawe/Developer/Claude-Projects/NOMO main*|
     +--------------------------------------------------------------------------------+

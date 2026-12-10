@@ -1200,7 +1200,25 @@ pub fn motion_dots(frame: u64) -> &'static str {
 
 /// True while the session reports an active run.
 pub fn run_active(state: &ClientState) -> bool {
-    matches!(state.status.as_str(), "running" | "queued")
+    matches!(state.status.as_str(), "running" | "queued" | "awaiting-approval")
+}
+
+/// A run waiting on a human decision, exactly the TypeScript derivation:
+/// the wire reports pending holds for the session, so the marker can say
+/// the next thing that happens will be a decision, not output.
+pub fn waiting_on_approval(state: &ClientState) -> bool {
+    run_active(state) && !state.pending_approvals().is_empty()
+}
+
+/// The caution spinner frames exactly the TypeScript HEAVY_SPINNER: heavier
+/// glyphs at half the running cadence, because the run is blocked on a
+/// decision rather than progressing.
+pub fn caution_spinner_glyph(frame: u64, ascii: bool) -> char {
+    if ascii {
+        return '!';
+    }
+    const HEAVY: [char; 4] = ['\u{25d0}', '\u{25d3}', '\u{25d1}', '\u{25d2}'];
+    HEAVY[((frame / 2) as usize) % HEAVY.len()]
 }
 
 /// The live run phase label, derived from the newest transcript event exactly
@@ -1364,8 +1382,17 @@ pub fn status_strip(
     // the TypeScript status row: `⠋ ● phase... 12s / Esc stop`. The phase
     // text needs no animation to be useful; the spinner and dots move.
     let lead = if run_active(state) {
-        let spinner = spinner_glyph(motion_frame, symbols.ascii);
-        let phase = run_phase(state).unwrap_or_else(|| state.status.clone());
+        let waiting = waiting_on_approval(state);
+        let spinner = if waiting {
+            caution_spinner_glyph(motion_frame, symbols.ascii)
+        } else {
+            spinner_glyph(motion_frame, symbols.ascii)
+        };
+        let phase = if waiting {
+            "Waiting for approval".to_string()
+        } else {
+            run_phase(state).unwrap_or_else(|| state.status.clone())
+        };
         let elapsed = run_elapsed_secs
             .map(|secs| format!(" {secs}s"))
             .unwrap_or_default();

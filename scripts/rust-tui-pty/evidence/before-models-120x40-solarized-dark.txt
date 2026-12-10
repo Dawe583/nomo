@@ -1,35 +1,35 @@
 # nomo-tui visual capture — before-models-120x40-solarized-dark
 # scenario: models   size: 120x40   theme: solarized-dark   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
-# binary mtime: 2026-12-09T00:20:34.772927+00:00
-# git HEAD: fd5eb9a3e4d3dba8b92028f2af9655c764db1970
-# captured: 2026-12-10T00:43:22.451758+00:00   status: ok
+# binary mtime: 2026-12-10T21:23:49.925845+00:00
+# git HEAD: 3cde6237329b12955cd34417fd2ecbae78f7a1a0
+# captured: 2026-12-10T21:36:56.725364+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color NOMO_TUI_THEME=solarized-dark
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111
     012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
     +------------------------------------------------------------------------------------------------------------------------+
-  0| NOMO live · NORMAL · no-session · no active session · theme solarized-dark · no model|
-  1| ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
-  2|  no activity yet|
-  3|  no activity yet|
-  4|  ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
-  5|  no active session, press i and Enter to create one|
-  6||
-  7||
-  8||
-  9||
+  0||
+  1||
+  2|  ██ ██ ██ ██ ██ ██|
+  3|  █████ ██ ██ ██ ██|
+  4|  █████ ██ ██ ██ ██  NOMO  Chat|
+  5|  █████ ██ ██ ██ ██|
+  6|  ██ ██ ██ ██ ██ ██|
+  7|  ██ ██ ██ ██ ██ ██|
+  8|   NORMAL · no active session · theme solarized-dark · no model|
+  9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll|
  10||
- 11||
- 12||
- 13|             ╭─ ◈ model (new sessions) ───────────────────────────────────────────────────────────────────╮|
+ 11|    no activity yet|
+ 12|    ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
+ 13|    no active╭─ ◈ model (new sessions) ───────────────────────────────────────────────────────────────────╮|
  14|             │ provider [OpenCode Zen] · 2/3 attached · 3 models                                          │|
  15|             │ ⌕ /type to filter▏                                                                     3/3 │|
  16|             ├────────────────────────────────────────────────────────────────────────────────────────────┤|
- 17|             │ providers (3)          │ models (3)│                                                        │|
- 18|             │ ▸ ● OpenCode Zen (3)   │ ▸ ✓ fixture-model  128k ⚡ ◉ ⚒  3.00│                              │|
- 19|             │   ● Anthropic (1)      │     fixture-large  1M ◉ ⚒  5.00│                                   │|
- 20|             │   ○ Ollama (0)         │     fixture-small  32k ⚒  1.00│                                    │|
+ 17|             │ providers (3)          │ models (3)                                                        │|
+ 18|             │ ▸ ● OpenCode Zen (3)   │ ▸ ✓ fixture-model  128k ⚡ ◉ ⚒  3.00                              │|
+ 19|             │   ● Anthropic (1)      │     fixture-large  1M ◉ ⚒  5.00                                   │|
+ 20|             │   ○ Ollama (0)         │     fixture-small  32k ⚒  1.00                                    │|
  21|             ├────────────────────────┴───────────────────────────────────────────────────────────────────┤|
  22|             │ fixture-model · OpenCode Zen                                                               │|
  23|             │ 128k ctx · 8k out · 3.00 in / 15.00 out · reasoning vision tools                           │|
@@ -43,10 +43,10 @@
  31||
  32||
  33||
- 34||
- 35||
- 36| ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
- 37| 0 tokens · seq 0|
- 38| no-session  · next: fixture-model|
- 39| next sessions will use model fixture-model|
+ 34|   ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────|
+ 35|  ╭─ Draft i prompt ────────────────────────────────────────────────────────────────────────────────────────────────╮|
+ 36|  │                                                                                                                  │|
+ 37|  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
+ 38|   no-session  · next: fixture-model · /Users/dawe/Developer/Claude-Projects/NOMO main*|
+ 39|   next sessions will use model fixture-model|
     +------------------------------------------------------------------------------------------------------------------------+

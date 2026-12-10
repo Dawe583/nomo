@@ -2366,7 +2366,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Run-clock bookkeeping: the clock starts at the first frame the
         // session reports active and stops when it settles, so the elapsed
         // readout is honest even if the wire reconnects mid-run.
-        if matches!(app.status.as_str(), "running" | "queued") {
+        if render::run_active(&app) {
             if run_started.is_none() {
                 run_started = Some(std::time::Instant::now());
             }
@@ -2380,7 +2380,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // expiry lands on time even in an idle session, exactly the
             // TypeScript toast timer's job. An idle noticeless session costs
             // zero wakeups beyond the poll itself and the frame stays frozen.
-            if matches!(app.status.as_str(), "running" | "queued") {
+            if render::run_active(&app) {
                 motion_frame = motion_frame.wrapping_add(1);
                 redraw = true;
             } else if notice.is_some() {
