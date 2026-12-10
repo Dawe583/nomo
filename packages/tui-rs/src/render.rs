@@ -1990,7 +1990,15 @@ pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], theme: UiTheme, muted_r
                 spans = styled_line(&row.text, theme).spans;
             } else {
                 let mut cursor = 0usize;
-                for (start, end, style) in &row.spans {
+                // Iterate spans in byte order regardless of producer order:
+                // rows assembled from nested pieces (two-pane chrome, spliced
+                // overlays) can carry spans pushed after the content they
+                // precede, and a forward-only cursor would otherwise duplicate
+                // their glyphs at the write head.
+                let mut ordered: Vec<&(usize, usize, Style)> = row.spans.iter().collect();
+                ordered.sort_by_key(|(start, _, _)| *start);
+
+                for (start, end, style) in ordered {
                     let (start, end) = ((*start).min(row.text.len()), (*end).min(row.text.len()));
                     if start > cursor {
                         spans.push(Span::raw(row.text[cursor..start].to_string()));
@@ -2879,12 +2887,17 @@ impl<'a> PanelChrome<'a> {
         row.text.push(g.vertical);
         let border = self.border_style();
         if border != Style::default() {
-            row.spans
-                .insert(0, (0, g.vertical.len_utf8(), border));
+            // Spans must stay sorted by byte offset: `draw_lines` walks them
+            // in vector order with a forward-only cursor, so an out-of-order
+            // span re-emits its glyph at the wrong cell. The middle and tail
+            // borders are only known after the panes are appended, so the row
+            // is sorted once here instead of interleaving pushes by hand.
+            row.spans.push((0, g.vertical.len_utf8(), border));
             row.spans
                 .push((middle, middle + g.vertical.len_utf8(), border));
             row.spans
                 .push((tail, tail + g.vertical.len_utf8(), border));
+            row.spans.sort_by_key(|(start, _, _)| *start);
         }
         row
     }

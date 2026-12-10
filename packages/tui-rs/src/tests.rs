@@ -11491,3 +11491,40 @@ fn model_panel_search_bar_keeps_the_typed_needle_visible() {
     );
     assert!(narrow.contains("model (new sessions)"), "{narrow}");
 }
+
+
+#[test]
+fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
+    // Regression: two_pane_frames pushes the middle and tail border spans
+    // after the content spans, so an unsorted walk duplicated the border
+    // glyph right behind the right-pane content and shifted the tail border
+    // one cell out. The terminal-visible buffer must match the logical row
+    // exactly, borders at their designed cells.
+    let symbols = &UNICODE_SYMBOLS;
+    let theme = crate::theme::UiTheme::default();
+    let chrome = crate::render::PanelChrome::new(92, symbols, theme);
+    let row = chrome.two_pane_row(
+        &[(" providers (3)", theme.style(crate::theme::Tone::Muted))],
+        24,
+        &[(" models (3)", theme.style(crate::theme::Tone::Accent))],
+    );
+    let width = crate::render::visible_len(&row.text);
+    let backend = TestBackend::new(width as u16, 1);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let lines = vec![row.clone()];
+    terminal
+        .draw(|frame| draw_lines(frame, &lines, theme, None))
+        .expect("draw two-pane row");
+    let buffer = terminal.backend().buffer();
+    let text = (0..width)
+        .map(|x| buffer[(x as u16, 0)].symbol())
+        .collect::<String>();
+    assert_eq!(text, row.text, "buffer text matches the logical row exactly");
+    let bars: Vec<usize> = row
+        .text
+        .char_indices()
+        .filter(|(_, c)| *c == '│')
+        .map(|(b, _)| row.text[..b].chars().count())
+        .collect();
+    assert_eq!(bars, vec![0, 25, 93], "three borders, none duplicated");
+}
