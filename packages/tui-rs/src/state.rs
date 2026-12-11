@@ -22,6 +22,9 @@ use crate::protocol::{
 use std::collections::{HashMap, HashSet};
 
 pub const TRANSCRIPT_CAP: usize = 2000;
+/// Retained run-receipt events cap: four hundred status/usage events cover
+/// even a long run with margin, and the receipt only ever scans the newest.
+pub const RUN_EVENTS_CAP: usize = 400;
 
 #[derive(Clone, Debug)]
 pub struct TranscriptRow {
@@ -268,6 +271,15 @@ pub struct ClientState {
     /// wire maximum); /compact uses this as its drift anchor.
     pub latest_wire_seq: u64,
     pub transcript: Vec<TranscriptRow>,
+    /// Retained `run.status` and `usage` wire events for the run receipt,
+    /// fed before the transcript skip filter exactly as the rail module's
+    /// integration contract requires: the receipt can never prove an
+    /// outcome or a token count from transcript rows alone, because those
+    /// events carry no chat content and are skipped there. Capped ring,
+    /// newest by seq; a snapshot rebuilds it authoritatively exactly like
+    /// the transcript itself. Four hundred events cover even a long run
+    /// with margin, and the receipt only ever scans the newest one.
+    pub run_events: Vec<crate::protocol::WireTranscriptEvent>,
     /// Streamed answer fragments for the completion still in flight. Never
     /// a persistent row: the renderer paints it as one transient tail row
     /// and `message.completed` clears it exactly like TS `partial`.
@@ -570,6 +582,17 @@ impl ClientState {
                 if event.kind == "assistant" {
                     self.partial_answer.clear();
                 }
+                // The receipt buffer reads the same events the transcript
+                // skip filter drops, exactly the rail module integration
+                // contract: appended events arrive in seq order, so a plain
+                // push keeps the ring sorted.
+                self.note_run_event(&event);
+                // Appends are always the newest events in the ring, so the
+                // front drop is the correct eviction right here.
+                if self.run_events.len() > RUN_EVENTS_CAP {
+                    let drop = self.run_events.len() - RUN_EVENTS_CAP;
+                    self.run_events.drain(..drop);
+                }
                 if is_skipped_event(&event.kind, &wire_type) {
                     return false;
                 }
@@ -598,6 +621,21 @@ impl ClientState {
                     fresh.sort_by_key(|row| row.seq);
                     self.transcript = fresh;
                     self.cap_transcript();
+                }
+                // Pages carry older events than the live tail, so after a
+                // merge the ring is re-sorted once rather than trusting
+                // arrival order; dedup inside note_run_event keeps replays
+                // out exactly like the transcript merge above.
+                for event in &page.events {
+                    self.note_run_event(event);
+                }
+                self.run_events.sort_by_key(|event| event.seq);
+                // The cap lands only after the re-sort: dropping the front
+                // before it would sacrifice newer live events in favour of
+                // the older page rows that are exactly what must go first.
+                if self.run_events.len() > RUN_EVENTS_CAP {
+                    let drop = self.run_events.len() - RUN_EVENTS_CAP;
+                    self.run_events.drain(..drop);
                 }
                 self.has_more = page.has_more;
                 self.next_before_seq = page.next_before_seq;
@@ -696,6 +734,25 @@ impl ClientState {
         }
     }
 
+
+    /// Retain one run-receipt event (`run.status` or `usage`), deduped by
+    /// seq and capped from the front exactly like the transcript itself.
+    /// Everything else passes through untouched: the receipt never reads
+    /// chat content, and chat content never lands here.
+    fn note_run_event(&mut self, event: &crate::protocol::WireTranscriptEvent) {
+        let wire_type = event.event_type.as_deref().unwrap_or("");
+        if wire_type != "run.status" && event.kind != "usage" {
+            return;
+        }
+        if self
+            .run_events
+            .iter()
+            .any(|existing| existing.seq == event.seq)
+        {
+            return;
+        }
+        self.run_events.push(event.clone());
+    }
     /// Append one persistent row and keep every derived view in step:
     /// sorted order, retention cap, tail anchoring and latest seq.
     fn push_row(&mut self, row: TranscriptRow) {
@@ -832,6 +889,21 @@ impl ClientState {
             rows.sort_by_key(|row| row.seq);
             self.transcript = rows;
             self.cap_transcript();
+            // The receipt ring rebuilds from the same authoritative page:
+            // run.status/usage events arrive interleaved with the chat rows
+            // and the snapshot replaces both in one step.
+            self.run_events = page
+                .events
+                .iter()
+                .filter(|event| {
+                    event.event_type.as_deref() == Some("run.status") || event.kind == "usage"
+                })
+                .cloned()
+                .collect();
+            if self.run_events.len() > RUN_EVENTS_CAP {
+                let drop = self.run_events.len() - RUN_EVENTS_CAP;
+                self.run_events.drain(..drop);
+            }
             // A snapshot is authoritative for what has streamed so far: the
             // trailing delta fragments rebuild the transient answer row, and
             // no live reasoning block survives the replacement.
@@ -843,6 +915,7 @@ impl ClientState {
             self.latest_seq = 0;
             self.latest_wire_seq = 0;
             self.transcript = Vec::new();
+            self.run_events = Vec::new();
             self.has_more = false;
             self.next_before_seq = None;
             self.partial_answer.clear();
