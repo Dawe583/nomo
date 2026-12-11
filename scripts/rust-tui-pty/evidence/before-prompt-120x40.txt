@@ -2,8 +2,8 @@
 # scenario: prompt   size: 120x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T23:14:40.456273+00:00
-# git HEAD: d5a1109ed99f74a892ad0ce5ae644417fabfe43d
-# captured: 2026-12-10T23:22:55.792356+00:00   status: ok
+# git HEAD: e43daaa55d350f04441326941ef6a4dcdd01f567
+# captured: 2026-12-11T00:07:58.634138+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111

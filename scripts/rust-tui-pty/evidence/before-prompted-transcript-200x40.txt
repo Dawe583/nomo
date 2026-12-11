@@ -2,8 +2,8 @@
 # scenario: prompted-transcript   size: 200x40   theme: default   label: before
 # binary: /Users/dawe/Developer/Claude-Projects/NOMO/packages/tui-rs/target/debug/nomo-tui
 # binary mtime: 2026-12-10T23:14:40.456273+00:00
-# git HEAD: d5a1109ed99f74a892ad0ce5ae644417fabfe43d
-# captured: 2026-12-10T23:23:56.367994+00:00   status: ok
+# git HEAD: e43daaa55d350f04441326941ef6a4dcdd01f567
+# captured: 2026-12-11T00:08:59.581910+00:00   status: ok
 # env: NOMO_TUI_MOTION=0 TERM=xterm-256color
 
     00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999
@@ -17,10 +17,10 @@
   5|  █████ ██ ██ ██ ██                                                                                                                                                                           ╰─────╯|
   6|  ██ ██ ██ ██ ██ ██                                                                                                                                                                            ─────|
   7|  ██ ██ ██ ██ ██ ██                                                                                                                                                                           NIB done|
-  8|   NORMAL · ○ idle · session what is the ledger sync status 1/1 · theme default · ◆ model fixture-model|
+  8|   NORMAL · ○ idle · session what is the ledger sync status 1/1 · theme default · ◆ fixture-model|
   9|   ? help  Ctrl+P cmds  i prompt  q quit  m models  A approvals  / search  o sessions  Ctrl+O activity  Up/Down scroll  g/G ends|
  10|    ▸●|
- 11|    2 events over 19ms, last an assistant reply|
+ 11|    2 events over 27ms, last an assistant reply|
  12|    ▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+|
  13|    ▸ what is the ledger sync status                                                                                                                                                                 ▸|
  14|                                                                                                                                                                                                     ▸|
