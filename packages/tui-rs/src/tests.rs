@@ -960,43 +960,330 @@ fn tail_appended_rows_are_tracked_for_anchoring() {
 // Composer: word movement, kill, history
 // ---------------------------------------------------------------------------
 
-#[test]
-fn composer_word_movement_whitespace_delimited() {
+fn composer_at(text: &str, cursor: usize) -> Composer {
     let mut composer = Composer::new();
-    composer.insert_str("hello world  žlutý test");
-    composer.cursor = composer.text.len();
+    composer.set(text);
+    composer.cursor = cursor;
+    composer
+}
+
+#[test]
+fn composer_word_movement_is_punctuation_aware() {
+    let mut composer = composer_at("foo--bar baz", "foo--bar baz".len());
     composer.word_left();
-    assert_eq!(&composer.text[composer.cursor..], "test");
+    assert_eq!(composer.cursor, "foo--bar ".len());
     composer.word_left();
-    assert_eq!(&composer.text[composer.cursor..], "žlutý test");
+    assert_eq!(composer.cursor, "foo--".len());
     composer.word_left();
-    assert_eq!(&composer.text[composer.cursor..], "world  žlutý test");
-    composer.word_left();
-    assert_eq!(&composer.text[composer.cursor..], "hello world  žlutý test");
+    assert_eq!(composer.cursor, "foo".len());
     composer.word_left();
     assert_eq!(composer.cursor, 0);
     composer.word_right();
-    assert_eq!(composer.cursor, "hello ".len());
+    assert_eq!(composer.cursor, "foo".len());
     composer.word_right();
-    assert_eq!(composer.cursor, "hello world  ".len());
+    assert_eq!(composer.cursor, "foo--".len());
     composer.word_right();
-    assert_eq!(composer.cursor, "hello world  žlutý ".len());
+    assert_eq!(composer.cursor, "foo--bar".len());
     composer.word_right();
     assert_eq!(composer.cursor, composer.text.len());
     composer.word_right();
+    assert_eq!(composer.cursor, composer.text.len());
+
+    let mut lines = composer_at("hello, world\nnext", 8);
+    lines.word_left();
+    assert_eq!(lines.cursor, 7, "word-back stops at the word start");
+    lines.cursor = 13;
+    lines.word_left();
+    assert_eq!(lines.cursor, 12, "word-back at line start lands on the newline");
+    lines.cursor = 12;
+    lines.word_right();
+    assert_eq!(lines.cursor, 13, "word-forward at a newline lands on the next line");
+}
+
+#[test]
+fn composer_input_normalizes_newlines_and_terminal_controls() {
+    let mut composer = Composer::new();
+    composer.set("first\rsecond\x00\x1b[31mred\u{9b}\u{80}last\nline");
+    assert_eq!(composer.text, "first\nsecondredlast\nline");
+    composer.set("");
+    composer.insert_str("paste\r\n\x1b]8;;https://example\x07link\x1b]8;;\x07");
+    assert_eq!(composer.text, "paste\nlink");
+    composer.set("");
+    composer.insert_str("\u{9b}\x1b[31m0m");
+    assert_eq!(composer.text, "", "the C1 pass runs after escape stripping");
+}
+
+#[test]
+fn composer_backward_word_rubout_uses_whitespace_not_punctuation() {
+    let mut composer = composer_at("foo--bar", "foo--bar".len());
+    assert!(composer.kill_word_backward());
+    assert_eq!(composer.text, "");
+    assert_eq!(composer.cursor, 0);
+
+    let mut spaced = composer_at("foo bar  ", "foo bar  ".len());
+    assert!(spaced.kill_word_backward());
+    assert_eq!(spaced.text, "foo ");
+    assert_eq!(spaced.cursor, spaced.text.len());
+}
+
+#[test]
+fn composer_alt_d_forward_kill_skips_non_word_then_takes_ascii_word() {
+    let mut composer = composer_at("--abc def", 0);
+    assert!(composer.kill_word_forward());
+    assert_eq!(composer.text, " def");
+    assert_eq!(composer.cursor, 0);
+    composer.cursor = composer.text.len();
+    assert!(!composer.kill_word_forward(), "end of buffer is an honest no-op");
+}
+
+#[test]
+fn composer_backward_kills_concatenate_for_the_next_yank() {
+    let mut composer = composer_at("alpha beta gamma", "alpha beta gamma".len());
+    assert!(composer.kill_word_backward());
+    assert!(composer.kill_word_backward());
+    assert_eq!(composer.text, "alpha ");
+    composer.yank();
+    assert_eq!(composer.text, "alpha beta gamma");
+}
+
+#[test]
+fn composer_forward_kills_concatenate_for_the_next_yank() {
+    let mut composer = composer_at("alpha beta gamma", 0);
+    assert!(composer.kill_word_forward());
+    assert!(composer.kill_word_forward());
+    assert_eq!(composer.text, " gamma");
+    composer.yank();
+    assert_eq!(composer.text, "alpha beta gamma");
+}
+
+#[test]
+fn composer_kill_ring_evicts_the_oldest_entry_after_sixteen() {
+    let mut composer = Composer::new();
+    for index in 0..17 {
+        composer.set(&format!("entry-{index}"));
+        assert!(composer.kill_to_start());
+    }
+    composer.set("");
+    composer.yank();
+    assert_eq!(composer.text, "entry-16");
+    for _ in 0..15 {
+        composer.yank_pop();
+    }
+    assert_eq!(composer.text, "entry-1", "the oldest retained entry survives");
+    composer.yank_pop();
+    assert_eq!(composer.text, "entry-16", "yank-pop wraps to the newest entry");
+}
+
+#[test]
+fn composer_yank_pop_rotates_and_requires_the_yank_end_cursor() {
+    let mut composer = composer_at("nomo beta", "nomo beta".len());
+    assert!(composer.kill_word_backward());
+    composer.cursor = 0;
+    assert!(composer.kill_to_end());
+    composer.set("");
+    composer.yank();
+    assert_eq!(composer.text, "nomo ");
+    composer.yank_pop();
+    assert_eq!(composer.text, "beta");
+    composer.yank_pop();
+    assert_eq!(composer.text, "nomo ");
+    composer.left();
+    composer.yank_pop();
+    assert_eq!(composer.text, "nomo ", "a moved cursor makes yank-pop a no-op");
+}
+
+#[test]
+fn composer_kill_to_end_is_line_aware_and_joins_at_the_newline() {
+    let mut composer = composer_at("abc\ndef", 1);
+    assert!(composer.kill_to_end());
+    assert_eq!(composer.text, "a\ndef");
+    assert_eq!(composer.cursor, 1);
+    assert!(composer.kill_to_end(), "at line end only the newline is killed");
+    assert_eq!(composer.text, "adef");
+    assert_eq!(composer.cursor, 1);
+    composer.yank();
+    assert_eq!(composer.text, "abc\ndef", "consecutive forward kills concatenate");
+    composer.cursor = composer.text.len();
+    assert!(!composer.kill_to_end(), "buffer end is an honest no-op");
+}
+
+#[test]
+fn composer_ctrl_u_matches_the_typescript_prompt_start_kill() {
+    let mut composer = composer_at("alpha\nbeta", 8);
+    assert!(composer.kill_to_start());
+    assert_eq!(composer.text, "ta");
+    assert_eq!(composer.cursor, 0);
+}
+
+#[test]
+fn composer_transpose_is_line_aware() {
+    let mut composer = composer_at("nomo", 3);
+    assert!(composer.transpose());
+    assert_eq!(composer.text, "noom");
+    assert_eq!(composer.cursor, 4);
+
+    let mut start = composer_at("nomo", 0);
+    assert!(start.transpose());
+    assert_eq!(start.text, "onmo", "line start transposes the first pair");
+
+    let mut end = composer_at("nomo", 4);
+    assert!(end.transpose());
+    assert_eq!(end.text, "noom", "line end transposes the last pair");
+
+    let mut multiline = composer_at("no\nmo", 2);
+    assert!(multiline.transpose());
+    assert_eq!(multiline.text, "on\nmo", "transpose never crosses the newline");
+
+    let mut single = composer_at("a\nbc", 1);
+    assert!(!single.transpose(), "a one-character line is a no-op");
+    assert_eq!(single.text, "a\nbc");
+}
+
+#[test]
+fn composer_undo_redo_single_slot_swap_roundtrip() {
+    let mut composer = composer_at("hello", 5);
+    composer.insert_char('!');
+    assert_eq!(composer.text, "hello!");
+    assert!(composer.undo_edit());
+    assert_eq!(composer.text, "hello");
+    assert_eq!(composer.cursor, 5);
+    assert!(composer.redo_edit());
+    assert_eq!(composer.text, "hello!");
+    assert_eq!(composer.cursor, 6);
+    assert!(composer.undo_edit());
+    composer.insert_char('?');
+    assert_eq!(composer.text, "hello?");
+    assert!(!composer.redo_edit(), "a new edit clears the redo slot");
+}
+
+#[test]
+fn composer_noop_kill_preserves_the_redo_slot() {
+    let mut composer = composer_at("hello", 5);
+    composer.insert_char('!');
+    assert!(composer.undo_edit());
+    composer.cursor = composer.text.len();
+    assert!(!composer.kill_to_end());
+    assert!(composer.redo_edit());
+    assert_eq!(composer.text, "hello!");
+}
+
+#[test]
+fn composer_noop_ctrl_u_still_clears_the_redo_slot() {
+    let mut composer = composer_at("hello", 5);
+    composer.insert_char('!');
+    assert!(composer.undo_edit());
+    composer.cursor = 0;
+    assert!(!composer.kill_to_start());
+    assert!(!composer.redo_edit(), "Ctrl+U snapshots even when it cannot kill");
+}
+
+#[test]
+fn composer_vertical_movement_preserves_columns_and_utf8_boundaries() {
+    let mut composer = composer_at("abcd\nxy\nlast", 1);
+    composer.line_down();
+    assert_eq!(composer.cursor, 6);
+    composer.line_down();
+    assert_eq!(composer.cursor, 9);
+    composer.line_up();
+    assert_eq!(composer.cursor, 6);
+    composer.line_up();
+    assert_eq!(composer.cursor, 1);
+
+    composer.cursor = 3;
+    composer.line_down();
+    assert_eq!(composer.cursor, 7, "a long column clamps to the shorter line end");
+
+    let mut unicode = composer_at("a😀\nbc", 1);
+    unicode.line_down();
+    assert_eq!(unicode.cursor, 7, "the column never splits the emoji bytes");
+    unicode.line_up();
+    assert_eq!(unicode.cursor, 1);
+}
+
+#[test]
+fn composer_ctrl_up_down_move_between_blank_line_paragraphs() {
+    let mut composer = composer_at("one\nline\n\ntwo\nend", 1);
+    composer.paragraph_up();
+    assert_eq!(composer.cursor, 0);
+    composer.paragraph_down();
+    assert_eq!(composer.cursor, 8);
+    composer.paragraph_down();
+    assert_eq!(composer.cursor, 17);
+    composer.paragraph_up();
+    assert_eq!(composer.cursor, 10);
+}
+
+#[test]
+fn composer_home_end_cover_the_whole_buffer() {
+    let mut composer = composer_at("first\nsecond\nthird", 10);
+    composer.home();
+    assert_eq!(composer.cursor, 0);
+    composer.end();
     assert_eq!(composer.cursor, composer.text.len());
 }
 
 #[test]
-fn composer_kill_to_end() {
+fn composer_character_jump_searches_forward_backward_and_cancels() {
+    use crate::render::CharacterJumpDirection;
+
+    let mut composer = composer_at("abcabc", 0);
+    composer.begin_character_jump(CharacterJumpDirection::Forward);
+    composer.character_jump('b');
+    assert_eq!(composer.cursor, 1);
+    assert!(composer.pending_character_jump().is_none());
+    composer.begin_character_jump(CharacterJumpDirection::Forward);
+    composer.character_jump('b');
+    assert_eq!(composer.cursor, 4);
+    composer.begin_character_jump(CharacterJumpDirection::Backward);
+    composer.character_jump('a');
+    assert_eq!(composer.cursor, 3);
+    composer.begin_character_jump(CharacterJumpDirection::Forward);
+    composer.character_jump('z');
+    assert_eq!(composer.cursor, 3, "a missing character consumes the jump without motion");
+    composer.begin_character_jump(CharacterJumpDirection::Forward);
+    composer.cancel_character_jump();
+    assert!(composer.pending_character_jump().is_none());
+}
+
+#[test]
+fn composer_yank_respects_the_utf16_unit_budget() {
     let mut composer = Composer::new();
-    composer.insert_str("abcdef");
-    composer.cursor = 2;
-    composer.kill_to_end();
-    assert_eq!(composer.text, "ab");
+    composer.set(&"😀".repeat(16000));
+    assert!(composer.kill_to_start());
+    composer.set(&"x".repeat(31998));
+    composer.yank();
+    assert_eq!(composer.text.encode_utf16().count(), 32000);
+    assert!(composer.text.ends_with('😀'));
+    assert_eq!(composer.cursor, composer.text.len());
+}
+
+#[test]
+fn composer_mid_buffer_insertion_displaces_the_tail_at_the_unit_cap() {
+    let mut composer = Composer::new();
+    composer.set(&format!("{}{}", "x".repeat(31990), "abcdefghij"));
+    composer.cursor = 0;
+    composer.insert_str("yy");
+    assert_eq!(composer.text.encode_utf16().count(), 32000);
+    assert!(composer.text.starts_with("yy"));
+    assert!(composer.text.ends_with('h'), "the cap evicts buffer tail units");
+    assert!(!composer.text.ends_with('j'));
     assert_eq!(composer.cursor, 2);
-    composer.kill_to_end();
-    assert_eq!(composer.text, "ab");
+}
+
+#[test]
+fn composer_yank_pop_cycles_within_the_utf16_unit_budget() {
+    let mut composer = Composer::new();
+    for value in ["first", "second"] {
+        composer.set(value);
+        assert!(composer.kill_to_start());
+    }
+    composer.set(&"x".repeat(31998));
+    composer.yank();
+    assert_eq!(composer.text, format!("{}se", "x".repeat(31998)));
+    assert!(composer.yank_pop());
+    assert_eq!(composer.text, format!("{}fi", "x".repeat(31998)));
+    assert!(composer.yank_pop());
+    assert_eq!(composer.text, format!("{}se", "x".repeat(31998)));
 }
 
 #[test]
@@ -1658,7 +1945,7 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
     assert!(lines.iter().any(|row| row.contains("APPROVALS")));
     assert!(lines
         .iter()
-        .any(|row| row.contains("whitespace-delimited words")));
+        .any(|row| row.contains("punctuation-aware words")));
     let frame = frame_of(&state, 80, 24, 0);
     let mut rich: Vec<crate::render::FrameRow> = frame
         .iter()

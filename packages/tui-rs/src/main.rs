@@ -78,16 +78,26 @@
 //!   Enter           submit: prompt.submit when a session exists,
 //!                   session.create otherwise, always with a fresh
 //!                   idempotency key; empty prompts never emit
-//!   Alt+Enter       insert a newline
+//!   Ctrl+J / Alt+Enter / Shift+Enter / Ctrl+Enter
+//!                   insert a newline; backslash+Enter continues at buffer end
 //!   Esc / Ctrl+C    close the composer without submitting
-//!   Left/Right/Home/End, Backspace/Delete, Ctrl+U  editing
-//!   Alt+Left/Right  move by whitespace-delimited words
-//!   Ctrl+K          kill from cursor to end of line
-//!   Up/Down         prompt history, only while the buffer is empty or
-//!                   still holds the unedited recalled entry; typing or
-//!                   horizontal cursor movement ends history navigation
+//!   Left/Right/Home/End, Backspace/Delete, Ctrl+A/E  editing
+//!   Alt+Left/Right or Ctrl+Left/Right, Alt+B/F
+//!                   move by punctuation-aware words
+//!   Ctrl+W / Alt+D  backward rubout to whitespace / forward word kill
+//!   Ctrl+U / Ctrl+K kill to prompt start / line end; repeated same-direction
+//!                   kills accumulate in the 16-entry ring
+//!   Ctrl+Y / Alt+Y  yank the newest kill / rotate the last yank older
+//!   Ctrl+_ or Ctrl+- / Ctrl+Shift+Z
+//!                   undo / redo the single-slot edit snapshot
+//!   Ctrl+T          transpose characters within the current line
+//!   Ctrl+] / Ctrl+Alt+] then a printable key
+//!                   jump forward / backward to that character
+//!   Up/Down         vertical movement; prompt history while empty or
+//!                   still holding the unedited recalled entry
+//!   Ctrl+Up/Down    previous / next blank-line-separated paragraph
 //!   bracketed paste inserts at the cursor
-//!   Ctrl+Y          copy the draft: OS clipboard first, OSC52 terminal
+//!   Alt+Shift+C     copy the draft: OS clipboard first, OSC52 terminal
 //!                   fallback; the outcome notice rides the notice band
 //!   Ctrl+Q          queue the draft while a run is active, one maximum
 //!
@@ -191,9 +201,13 @@
 //!   NO_COLOR                 no foreground color unless FORCE_COLOR is set
 //!                            (role emphasis degrades to bold/dim modifiers)
 
+mod charts;
 mod clipboard;
+mod draft_store;
 mod icons;
 mod markdown;
+pub mod mouse_selection;
+mod motion;
 mod pet;
 mod protocol;
 mod render;
@@ -202,13 +216,15 @@ mod share;
 mod slash;
 mod state;
 mod theme;
+pub mod toast;
 #[cfg(test)]
 mod tests;
 
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+        Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEventKind,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -368,6 +384,7 @@ impl Drop for TerminalGuard {
                 out,
                 DisableBracketedPaste,
                 DisableMouseCapture,
+                PopKeyboardEnhancementFlags,
                 LeaveAlternateScreen
             );
         }
@@ -767,7 +784,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ui_out,
         EnterAlternateScreen,
         EnableBracketedPaste,
-        EnableMouseCapture
+        EnableMouseCapture,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )?;
     let backend = CrosstermBackend::new(&mut ui_out);
     let mut terminal = Terminal::new(backend)?;
@@ -1125,8 +1143,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         result.revision.clone(),
                                     ));
                                     let mut buffer = Composer::new();
-                                    buffer.text = result.content.clone();
-                                    buffer.cursor = buffer.text.len();
+                                    buffer.set(&result.content);
                                     composer = Some(buffer);
                                     notice = Some(format!(
                                         "editing {} - Enter adds a newline, Ctrl+S saves, Esc cancels",
@@ -3278,7 +3295,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     let mut buffer = Composer::new();
                                     // Pre-filled with the current value: the operator
                                     // edits what the harness resolved, never a blank.
-                                    buffer.insert_str(&row.value);
+                                    buffer.set(&row.value);
                                     settings_edit = Some((
                                         row.key.clone(),
                                         row.label.clone(),
@@ -4085,7 +4102,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // never execute blind. The composer submit
                                 // path applies slash interception from there.
                                 let mut buffer = Composer::new();
-                                buffer.insert_str(&format!("/{}", command.command));
+                                buffer.set(&format!("/{}", command.command));
                                 composer = Some(buffer);
                             }
                             palette_panel = None;
@@ -4442,6 +4459,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     let selected =
                         suggestion_selection.min(suggestion_cache.len().saturating_sub(1));
+                    // Ctrl+] / Ctrl+Alt+] arm a one-shot character jump. A
+                    // plain printable key consumes it; any other key cancels
+                    // the jump and then keeps its normal composer behavior,
+                    // exactly the TypeScript editor state machine. Crossterm
+                    // reports legacy Ctrl+] as Ctrl+5, so both spellings are
+                    // accepted here.
+                    let control_bracket = key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char(']') | KeyCode::Char('5'));
+                    if buffer.pending_character_jump().is_some() {
+                        if control_bracket {
+                            buffer.cancel_character_jump();
+                            redraw = true;
+                            continue;
+                        }
+                        if let KeyCode::Char(ch) = key.code {
+                            if key.modifiers == KeyModifiers::NONE {
+                                buffer.character_jump(ch);
+                                redraw = true;
+                                continue;
+                            }
+                        }
+                        buffer.cancel_character_jump();
+                    }
+                    // The kill ring concatenates only consecutive kill keys.
+                    // Every other composer key breaks the direction chain;
+                    // every key except Alt+Y invalidates the yank-pop range.
+                    let kill_key = (key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('u') | KeyCode::Char('k')))
+                        || (key.modifiers.contains(KeyModifiers::ALT)
+                            && matches!(key.code, KeyCode::Char('d')));
+                    if !kill_key {
+                        buffer.break_kill_chain();
+                    }
+                    let yank_pop_key = key.modifiers.contains(KeyModifiers::ALT)
+                        && matches!(key.code, KeyCode::Char('y'));
+                    if !yank_pop_key {
+                        buffer.invalidate_yank();
+                    }
                     match key.code {
                         KeyCode::Esc if menu_open => {
                             suggestions_dismissed = true;
@@ -4455,8 +4510,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Tab if menu_open => {
                             if let Some((command, _)) = suggestion_cache.get(selected) {
-                                buffer.text = (*command).to_string();
-                                buffer.cursor = buffer.text.len();
+                                buffer.set(command);
                             }
                             suggestions_dismissed = true;
                             suggestion_selection = 0;
@@ -4476,7 +4530,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestions_dismissed = false;
                             suggestion_selection = 0;
                         }
-                        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                        KeyCode::Char('j') | KeyCode::Char('\n')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            let before = buffer.text.len();
+                            buffer.insert_char('\n');
+                            if buffer.text.len() != before {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Enter
+                            if key
+                                .modifiers
+                                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                        {
                             let before = buffer.text.len();
                             buffer.insert_char('\n');
                             if buffer.text.len() != before {
@@ -4494,6 +4562,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 suggestion_selection = 0;
                             }
                         }
+                        KeyCode::Enter
+                            if key.modifiers.is_empty()
+                                && buffer.cursor == buffer.text.len()
+                                && buffer.text.ends_with('\\') =>
+                        {
+                            // Readline's universal continuation fallback: a
+                            // trailing backslash plus Enter removes the
+                            // backslash and inserts the newline instead of
+                            // submitting. Backspace and insertion are two
+                            // editor mutations, matching WorkspaceInput.
+                            buffer.backspace();
+                            buffer.insert_char('\n');
+                            suggestions_dismissed = false;
+                            suggestion_selection = 0;
+                        }
                         KeyCode::Enter => {
                             // Enter runs the selected suggestion when the
                             // menu is open, then submits through the normal
@@ -4501,8 +4584,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // command executor.
                             if menu_open {
                                 if let Some((command, _)) = suggestion_cache.get(selected) {
-                                    buffer.text = (*command).to_string();
-                                    buffer.cursor = buffer.text.len();
+                                    buffer.set(command);
                                 }
                             }
                             suggestions_dismissed = false;
@@ -4605,8 +4687,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     // the validation ran. Hand
                                                     // the draft back instead.
                                                     let mut restored = Composer::new();
-                                                    restored.text = prompt.clone();
-                                                    restored.cursor = restored.text.len();
+                                                    restored.set(&prompt);
                                                     composer = Some(restored);
                                                     notice = Some(
                                                         "the prompt exceeds 32000 characters and stays in the composer - shorten it or cancel with Esc"
@@ -6224,30 +6305,74 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // composer would never reach here. Nothing queued is
                         // the TS no-op: the key is consumed, nothing changes.
                         KeyCode::Up
-                            if key
-                                .modifiers
-                                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+                            if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT)
+                                && !key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
                             if let Some(queued) = queued_prompt.take() {
-                                buffer.text =
+                                let merged =
                                     crate::state::queue_restore_merge(&queued, &buffer.text);
-                                buffer.cursor = buffer.text.len();
+                                buffer.set(&merged);
                                 notice =
                                     Some("Queued prompt restored to the composer.".to_string());
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
                             }
                         }
-                        KeyCode::Up if buffer.text.is_empty() || nav_active => {
+                        KeyCode::Up if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.paragraph_up()
+                        }
+                        KeyCode::Down if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.paragraph_down()
+                        }
+                        KeyCode::Up
+                            if (buffer.text.is_empty() || nav_active)
+                                && !key
+                                    .modifiers
+                                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                        {
                             if !history.is_empty() {
                                 history_up(buffer, &history);
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
                             }
                         }
-                        KeyCode::Down if nav_active => {
+                        KeyCode::Down
+                            if nav_active
+                                && !key
+                                    .modifiers
+                                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                        {
                             if buffer.history_index.is_some() {
                                 history_down(buffer, &history);
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Up => buffer.line_up(),
+                        KeyCode::Down => buffer.line_down(),
+                        KeyCode::Backspace
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                || key.modifiers.contains(KeyModifiers::ALT) =>
+                        {
+                            if buffer.kill_word_backward() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Delete if key.modifiers.contains(KeyModifiers::ALT) => {
+                            if buffer.kill_word_forward() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if buffer.kill_word_backward() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            if buffer.kill_word_forward() {
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
                             }
@@ -6268,10 +6393,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 suggestion_selection = 0;
                             }
                         }
-                        KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+                        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let edited = buffer.cursor < buffer.text.len();
+                            buffer.delete();
+                            if edited {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Left
+                            if key.modifiers.contains(KeyModifiers::ALT)
+                                || key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
                             buffer.word_left()
                         }
-                        KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+                        KeyCode::Right
+                            if key.modifiers.contains(KeyModifiers::ALT)
+                                || key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
                             buffer.word_right()
                         }
                         KeyCode::Char('b') if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -6282,20 +6421,72 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Left => buffer.left(),
                         KeyCode::Right => buffer.right(),
-                        KeyCode::Home => buffer.cursor = 0,
-                        KeyCode::End => buffer.cursor = buffer.text.len(),
+                        KeyCode::Home => buffer.home(),
+                        KeyCode::End => buffer.end(),
+                        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.home()
+                        }
+                        KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buffer.end()
+                        }
                         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            let edited = !buffer.text.is_empty();
-                            buffer.clear();
-                            if edited {
+                            if buffer.kill_to_start() {
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
                             }
                         }
                         KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            let edited = buffer.cursor < buffer.text.len();
-                            buffer.kill_to_end();
-                            if edited {
+                            if buffer.kill_to_end() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if buffer.transpose() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char(ch)
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                && key.modifiers.contains(KeyModifiers::SHIFT)
+                                && matches!(ch, 'z' | 'Z') =>
+                        {
+                            if buffer.redo_edit() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char(ch)
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                && matches!(ch, '_' | '-' | '7') =>
+                        {
+                            // Enhanced terminals can report Ctrl+_ or Ctrl+-
+                            // directly; in legacy bytes Ctrl+_ arrives as
+                            // Ctrl+7 (0x1f) through crossterm.
+                            if buffer.undo_edit() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char(']') | KeyCode::Char('5')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            let direction = if key.modifiers.contains(KeyModifiers::ALT) {
+                                render::CharacterJumpDirection::Backward
+                            } else {
+                                render::CharacterJumpDirection::Forward
+                            };
+                            buffer.begin_character_jump(direction);
+                        }
+                        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::ALT) => {
+                            if buffer.yank_pop() {
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
+                        }
+                        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if buffer.yank() {
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
                             }
@@ -6317,14 +6508,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 edit_confirmation = Some((path, original, edited, revision));
                             }
                         }
-                        // Ctrl+Y copies the composer buffer, the TS "copy the
-                        // prompt" surface exactly. The ladder runs on a
-                        // detached thread: the spawn must never freeze the UI
-                        // loop, and the outcome arrives through copy_rx above.
-                        // Free key evidence: plain keys taken are
-                        // a/d/u/l/m/o/P/p/q/i/g/G/n/N///?/[/] and Ctrl+C/D/U/K/
-                        // P/Q/S; Ctrl+Y is unbound everywhere in the client.
-                        KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // Alt+Shift+C copies the composer buffer, the TS
+                        // copy-prompt binding. Ctrl+Y stays readline yank.
+                        // The clipboard ladder runs on a detached thread: the
+                        // spawn must never freeze the UI loop, and the outcome
+                        // arrives through copy_rx above.
+                        KeyCode::Char('C') | KeyCode::Char('c')
+                            if key.modifiers.contains(KeyModifiers::ALT)
+                                && key.modifiers.contains(KeyModifiers::SHIFT)
+                                && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
                             if buffer.text.is_empty() {
                                 notice = Some(clipboard::NOTICE_EMPTY.to_string());
                             } else {

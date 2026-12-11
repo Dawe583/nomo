@@ -195,13 +195,45 @@ pub fn wrap_words(value: &str, width: usize, symbols: &Symbols) -> Vec<String> {
 // Composer
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct ComposerSnapshot {
+    text: String,
+    cursor: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KillDirection {
+    Backward,
+    Forward,
+}
+
+#[derive(Clone, Copy)]
+struct LastYank {
+    start: usize,
+    length: usize,
+    ring_index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterJumpDirection {
+    Forward,
+    Backward,
+}
+
 pub struct Composer {
     pub text: String,
+    /// Byte index into `text`, always on a UTF-8 character boundary.
     pub cursor: usize,
     /// Some(index) while the buffer holds an unedited prompt-history entry.
     /// Editing keys do not reset it; navigation validity is re-derived from
     /// the buffer contents on every keypress (see the event loop).
     pub history_index: Option<usize>,
+    kill_ring: Vec<String>,
+    last_kill_kind: Option<KillDirection>,
+    last_yank: Option<LastYank>,
+    undo_state: Option<ComposerSnapshot>,
+    redo_state: Option<ComposerSnapshot>,
+    pending_character_jump: Option<CharacterJumpDirection>,
 }
 
 // The wire validates prompts in UTF-16 units (JavaScript string length
@@ -210,6 +242,136 @@ pub struct Composer {
 // codepoint cap would let astral characters (two UTF-16 units each) slip a
 // buffer the server then refuses.
 const COMPOSER_MAX_UNITS: usize = 32000;
+const KILL_RING_CAP: usize = 16;
+
+fn composer_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+}
+
+fn composer_punctuation_char(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+}
+
+fn composer_whitespace_char(ch: char) -> bool {
+    // JavaScript's `\s`/`trim` set exactly: Unicode White_Space plus FEFF,
+    // but not NEL (U+0085), which Rust's char::is_whitespace would include.
+    matches!(
+        ch,
+        '\t'
+            | '\n'
+            | '\u{b}'
+            | '\u{c}'
+            | '\r'
+            | ' '
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
+}
+
+fn composer_normalize_input(value: &str) -> String {
+    // WorkspaceInput normalizes at the same boundary for paste, insertion
+    // and programmatic drafts: terminal escape sequences vanish, carriage
+    // returns become newlines, and every other C0/C1 control except LF is
+    // removed. The passes are deliberately sequential, exactly like
+    // normalizePastedPrompt: stripping an ESC sequence can expose a C1
+    // sequence that a single combined scan would never re-examine.
+    static ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\u{1b}(?:\[[0-?]*[ -/]*[@-~]|\][^\u{7}]*(?:\u{7}|\u{1b}\\)|[@-Z\\-_])",
+        )
+        .expect("static ANSI regex")
+    });
+    static C1: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\u{9b}[0-?]*[ -/]*[@-~]|\u{9d}[^\u{7}\u{9c}]*(?:\u{7}|\u{9c}|$)",
+        )
+        .expect("static C1 regex")
+    });
+    let stripped = ESCAPE.replace_all(value, "");
+    let stripped = C1.replace_all(&stripped, "");
+    let lines = stripped.replace("\r\n", "\n").replace('\r', "\n");
+    lines
+        .chars()
+        .filter(|ch| {
+            !matches!(
+                ch,
+                '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}'
+            )
+        })
+        .collect()
+}
+
+fn composer_char_index_at_byte(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+fn composer_byte_index_at_char(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(index, _)| index)
+}
+
+fn composer_byte_index_at_column(text: &str, line_start: usize, column: usize) -> usize {
+    let line = &text[line_start..];
+    line_start
+        + line
+            .char_indices()
+            .nth(column)
+            .map_or(line.len(), |(index, _)| index)
+}
+
+fn composer_line_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (newline, _) in text.match_indices('\n') {
+        spans.push((start, newline));
+        start = newline + 1;
+    }
+    spans.push((start, text.len()));
+    spans
+}
+
+fn composer_blank_line(text: &str, span: (usize, usize)) -> bool {
+    text[span.0..span.1].chars().all(composer_whitespace_char)
+}
+
+fn composer_utf16_boundary_at_units(text: &str, units: usize) -> usize {
+    let mut used = 0usize;
+    for (index, ch) in text.char_indices() {
+        if used + ch.len_utf16() > units {
+            return index;
+        }
+        used += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn composer_paragraph_start(text: &str, spans: &[(usize, usize)], mut line: usize) -> usize {
+    while line > 0 && composer_blank_line(text, spans[line - 1]) {
+        line -= 1;
+    }
+    while line > 0 && !composer_blank_line(text, spans[line - 1]) {
+        line -= 1;
+    }
+    line
+}
+
+fn composer_paragraph_end(text: &str, spans: &[(usize, usize)], mut line: usize) -> usize {
+    while line + 1 < spans.len() && composer_blank_line(text, spans[line + 1]) {
+        line += 1;
+    }
+    while line + 1 < spans.len() && !composer_blank_line(text, spans[line + 1]) {
+        line += 1;
+    }
+    line
+}
 
 impl Composer {
     pub fn new() -> Self {
@@ -217,105 +379,602 @@ impl Composer {
             text: String::new(),
             cursor: 0,
             history_index: None,
+            kill_ring: Vec::new(),
+            last_kill_kind: None,
+            last_yank: None,
+            undo_state: None,
+            redo_state: None,
+            pending_character_jump: None,
         }
+    }
+
+    /// Replace the whole buffer programmatically. Like the TypeScript
+    /// WorkspaceInput.set boundary, this preserves the kill ring but drops
+    /// the transient yank range, kill direction, undo/redo snapshots and any
+    /// pending character jump.
+    pub fn set(&mut self, value: &str) {
+        let normalized = composer_normalize_input(value);
+        self.text.clear();
+        self.text.push_str(&normalized);
+        self.cursor = self.text.len();
+        self.pending_character_jump = None;
+        self.last_kill_kind = None;
+        self.last_yank = None;
+        self.undo_state = None;
+        self.redo_state = None;
+    }
+
+    fn remember(&mut self) {
+        self.undo_state = Some(ComposerSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+        });
+        self.redo_state = None;
+    }
+
+    pub fn undo_edit(&mut self) -> bool {
+        let Some(state) = self.undo_state.take() else {
+            return false;
+        };
+        self.redo_state = Some(ComposerSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+        });
+        self.text = state.text;
+        self.cursor = state.cursor.min(self.text.len());
+        self.last_kill_kind = None;
+        self.last_yank = None;
+        true
+    }
+
+    pub fn redo_edit(&mut self) -> bool {
+        let Some(state) = self.redo_state.take() else {
+            return false;
+        };
+        self.undo_state = Some(ComposerSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+        });
+        self.text = state.text;
+        self.cursor = state.cursor.min(self.text.len());
+        self.last_kill_kind = None;
+        self.last_yank = None;
+        true
+    }
+
+    fn note_inserted_or_removed(&mut self) {
+        self.last_yank = None;
+        self.last_kill_kind = None;
+    }
+
+    fn note_motion(&mut self) {
+        self.last_yank = None;
+        self.last_kill_kind = None;
+    }
+
+    pub(crate) fn break_kill_chain(&mut self) {
+        self.last_kill_kind = None;
+    }
+
+    pub(crate) fn invalidate_yank(&mut self) {
+        self.last_yank = None;
     }
 
     pub fn insert_char(&mut self, ch: char) {
-        // The count recomputes per insertion: typing is interactive, the
-        // scan is 32k units worst case, and a cached count drifting one
-        // unit off would either leak or strangle input silently.
-        let units: usize = self.text.encode_utf16().count() + ch.len_utf16();
-        if units > COMPOSER_MAX_UNITS {
-            return;
-        }
-        self.text.insert(self.cursor, ch);
-        self.cursor += ch.len_utf8();
+        let mut encoded = [0; 4];
+        self.insert_str(ch.encode_utf8(&mut encoded));
     }
 
     pub fn insert_str(&mut self, value: &str) {
-        // Paste path: one budget computation for the whole string instead
-        // of the per-char rescans insert_char pays. The semantics are the
-        // same all-or-nothing-per-character insertion order: units are
-        // counted once, then characters insert until the budget runs out.
-        let mut units: usize = self.text.encode_utf16().count();
-        for ch in value.chars() {
-            units += ch.len_utf16();
-            if units > COMPOSER_MAX_UNITS {
-                return;
-            }
-            self.text.insert(self.cursor, ch);
-            self.cursor += ch.len_utf8();
-        }
+        // One undo snapshot per insertion call, exactly the TypeScript
+        // replaceRange boundary. The inserted text displaces the tail when a
+        // mid-buffer insertion crosses the wire budget: TypeScript splices
+        // first and only then truncates the buffer, so preserving the tail by
+        // shortening the insertion would be a different editor semantics.
+        self.remember();
+        let start = self.cursor;
+        let normalized = composer_normalize_input(value);
+        self.text.insert_str(start, &normalized);
+        let cutoff = composer_utf16_boundary_at_units(&self.text, COMPOSER_MAX_UNITS);
+        self.text.truncate(cutoff);
+        self.cursor = (start + normalized.len()).min(self.text.len());
+        self.note_inserted_or_removed();
     }
 
     pub fn backspace(&mut self) {
         if self.cursor == 0 {
             return;
         }
+        self.remember();
         let previous = self.text[..self.cursor]
             .char_indices()
-            .last()
+            .next_back()
             .map_or(0, |(index, _)| index);
         self.text.replace_range(previous..self.cursor, "");
         self.cursor = previous;
+        self.note_inserted_or_removed();
     }
 
     pub fn delete(&mut self) {
         if self.cursor >= self.text.len() {
             return;
         }
+        self.remember();
         if let Some(ch) = self.text[self.cursor..].chars().next() {
             self.text
                 .replace_range(self.cursor..self.cursor + ch.len_utf8(), "");
         }
+        self.note_inserted_or_removed();
     }
 
     pub fn left(&mut self) {
+        self.note_motion();
         if self.cursor == 0 {
             return;
         }
         self.cursor = self.text[..self.cursor]
             .char_indices()
-            .last()
+            .next_back()
             .map_or(0, |(index, _)| index);
     }
 
     pub fn right(&mut self) {
+        self.note_motion();
         if let Some(ch) = self.text[self.cursor..].chars().next() {
             self.cursor += ch.len_utf8();
         }
     }
 
-    pub fn clear(&mut self) {
-        self.text.clear();
+    pub fn home(&mut self) {
+        self.note_motion();
         self.cursor = 0;
     }
 
-    /// Kill from the cursor to the end of the buffer (Ctrl+K).
-    pub fn kill_to_end(&mut self) {
-        self.text.truncate(self.cursor);
+    pub fn end(&mut self) {
+        self.note_motion();
+        self.cursor = self.text.len();
     }
 
-    /// Word-aware movement. Boundary choice: whitespace-delimited words ,
-    /// documented, simple and predictable; unicode segmentation is out of
-    /// scope for a single-line composer.
+    pub fn clear(&mut self) {
+        if self.text.is_empty() && self.cursor == 0 {
+            return;
+        }
+        self.remember();
+        self.text.clear();
+        self.cursor = 0;
+        self.note_inserted_or_removed();
+    }
+
+    fn kill_text(&mut self, text: &str, direction: KillDirection) {
+        if text.is_empty() {
+            return;
+        }
+        let concatenate = self.last_kill_kind == Some(direction) && self.kill_ring.last().is_some();
+        if concatenate {
+            let previous = self.kill_ring.last_mut().expect("checked");
+            if direction == KillDirection::Backward {
+                previous.insert_str(0, text);
+            } else {
+                previous.push_str(text);
+            }
+        } else {
+            self.kill_ring.push(text.to_string());
+            let overflow = self.kill_ring.len().saturating_sub(KILL_RING_CAP);
+            if overflow > 0 {
+                self.kill_ring.drain(..overflow);
+            }
+        }
+        self.last_kill_kind = Some(direction);
+        self.last_yank = None;
+    }
+
+    /// Kill from the cursor to the end of the current line. At line end only
+    /// the newline itself is killed, so the next line joins; the first press
+    /// never crosses past that break.
+    pub fn kill_to_end(&mut self) -> bool {
+        let newline = self.text[self.cursor..]
+            .find('\n')
+            .map(|offset| self.cursor + offset);
+        let line_end = newline.unwrap_or(self.text.len());
+        let mut end = line_end;
+        if end == self.cursor && newline.is_some() {
+            end += 1;
+        }
+        if end == self.cursor {
+            return false;
+        }
+        self.remember();
+        let killed = self.text[self.cursor..end].to_string();
+        self.kill_text(&killed, KillDirection::Forward);
+        self.text.replace_range(self.cursor..end, "");
+        true
+    }
+
+    /// Kill backward to the start of the prompt. This is the verified
+    /// TypeScript WorkspaceInput Ctrl+U behavior: across a multiline buffer it
+    /// is prompt-start, not merely line-start.
+    pub fn kill_to_start(&mut self) -> bool {
+        // Unlike the other kills, TypeScript Ctrl+U snapshots even at prompt
+        // start: the no-op still invalidates a pending redo slot.
+        self.remember();
+        if self.cursor == 0 {
+            return false;
+        }
+        let killed = self.text[..self.cursor].to_string();
+        self.kill_text(&killed, KillDirection::Backward);
+        self.text.replace_range(..self.cursor, "");
+        self.cursor = 0;
+        true
+    }
+
+    /// Ctrl+W readline rubout: skip whitespace backward, then delete the
+    /// non-whitespace run. Unlike word motion, punctuation is ordinary text.
+    pub fn kill_word_backward(&mut self) -> bool {
+        let mut start = self.cursor;
+        while start > 0 {
+            let (index, ch) = self.text[..start]
+                .char_indices()
+                .next_back()
+                .expect("nonempty prefix");
+            if !composer_whitespace_char(ch) {
+                break;
+            }
+            start = index;
+        }
+        while start > 0 {
+            let (index, ch) = self.text[..start]
+                .char_indices()
+                .next_back()
+                .expect("nonempty prefix");
+            if composer_whitespace_char(ch) {
+                break;
+            }
+            start = index;
+        }
+        if start == self.cursor {
+            return false;
+        }
+        self.remember();
+        let killed = self.text[start..self.cursor].to_string();
+        self.kill_text(&killed, KillDirection::Backward);
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        true
+    }
+
+    /// Alt+D: skip every non-word byte-class forward, then kill the ASCII
+    /// alphanumeric word run. The killed range starts at the original cursor,
+    /// separators included.
+    pub fn kill_word_forward(&mut self) -> bool {
+        let mut end = self.cursor;
+        while end < self.text.len() {
+            let ch = self.text[end..].chars().next().expect("in bounds");
+            if composer_word_char(ch) {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        while end < self.text.len() {
+            let ch = self.text[end..].chars().next().expect("in bounds");
+            if !composer_word_char(ch) {
+                break;
+            }
+            end += ch.len_utf8();
+        }
+        if end == self.cursor {
+            return false;
+        }
+        self.remember();
+        let killed = self.text[self.cursor..end].to_string();
+        self.kill_text(&killed, KillDirection::Forward);
+        self.text.replace_range(self.cursor..end, "");
+        true
+    }
+
+    pub fn yank(&mut self) -> bool {
+        let Some((ring_index, text)) = self
+            .kill_ring
+            .last()
+            .map(|text| (self.kill_ring.len() - 1, text.clone()))
+        else {
+            return false;
+        };
+        let start = self.cursor;
+        self.insert_str(&text);
+        self.last_yank = Some(LastYank {
+            start,
+            length: self.cursor - start,
+            ring_index,
+        });
+        true
+    }
+
+    pub fn yank_pop(&mut self) -> bool {
+        let Some(yank) = self.last_yank else {
+            return false;
+        };
+        if self.kill_ring.len() < 2 || self.cursor != yank.start + yank.length {
+            return false;
+        }
+        self.last_kill_kind = None;
+        self.remember();
+        self.text
+            .replace_range(yank.start..yank.start + yank.length, "");
+        let ring_index = (yank.ring_index + self.kill_ring.len() - 1) % self.kill_ring.len();
+        let replacement = self.kill_ring[ring_index].clone();
+        let available = COMPOSER_MAX_UNITS.saturating_sub(self.text.encode_utf16().count());
+        let mut inserted = String::new();
+        let mut units = 0usize;
+        for ch in replacement.chars() {
+            if units + ch.len_utf16() > available {
+                break;
+            }
+            units += ch.len_utf16();
+            inserted.push(ch);
+        }
+        self.text.insert_str(yank.start, &inserted);
+        self.cursor = yank.start + inserted.len();
+        self.last_yank = Some(LastYank {
+            start: yank.start,
+            length: inserted.len(),
+            ring_index,
+        });
+        true
+    }
+
+    /// Transpose the two characters around the cursor within the current
+    /// line. At line start the first pair swaps; at line end the last pair.
+    pub fn transpose(&mut self) -> bool {
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let line_end = self.text[self.cursor..]
+            .find('\n')
+            .map_or(self.text.len(), |offset| self.cursor + offset);
+        let start_units = composer_char_index_at_byte(&self.text, line_start);
+        let end_units = composer_char_index_at_byte(&self.text, line_end);
+        if end_units - start_units < 2 {
+            return false;
+        }
+        let cursor_units = composer_char_index_at_byte(&self.text, self.cursor);
+        let position = cursor_units
+            .min(end_units.saturating_sub(1))
+            .max(start_units + 1);
+        let first_index = composer_byte_index_at_char(&self.text, position - 1);
+        let second_index = composer_byte_index_at_char(&self.text, position);
+        let first = self.text[first_index..].chars().next().expect("in bounds");
+        let second = self.text[second_index..].chars().next().expect("in bounds");
+        let second_end = second_index + second.len_utf8();
+        self.remember();
+        let mut pair = String::with_capacity(first.len_utf8() + second.len_utf8());
+        pair.push(second);
+        pair.push(first);
+        self.text.replace_range(first_index..second_end, &pair);
+        self.cursor = composer_byte_index_at_char(&self.text, position + 1);
+        self.note_inserted_or_removed();
+        true
+    }
+
+    /// TypeScript two-class word motion: skip whitespace, then consume either
+    /// an ASCII punctuation run or an ASCII alphanumeric word run. A newline
+    /// exactly beside the cursor is crossed one cell first.
     pub fn word_left(&mut self) {
-        let before = &self.text[..self.cursor];
-        let trimmed = &before[..before.trim_end().len()];
-        self.cursor = trimmed
+        self.note_motion();
+        let mut pos = self.cursor;
+        if pos == 0 || self.text.as_bytes()[pos - 1] == b'\n' {
+            self.cursor = pos.saturating_sub(1);
+            return;
+        }
+        while pos > 0 {
+            let (index, ch) = self.text[..pos]
+                .char_indices()
+                .next_back()
+                .expect("nonempty prefix");
+            if !composer_whitespace_char(ch) {
+                break;
+            }
+            pos = index;
+        }
+        if pos == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let (_, previous) = self.text[..pos]
             .char_indices()
-            .rev()
-            .find(|(_, ch)| ch.is_whitespace())
-            .map_or(0, |(index, ch)| index + ch.len_utf8());
+            .next_back()
+            .expect("nonempty prefix");
+        if composer_punctuation_char(previous) {
+            while pos > 0 {
+                let (index, ch) = self.text[..pos]
+                    .char_indices()
+                    .next_back()
+                    .expect("nonempty prefix");
+                if !composer_punctuation_char(ch) {
+                    break;
+                }
+                pos = index;
+            }
+        } else {
+            while pos > 0 {
+                let (index, ch) = self.text[..pos]
+                    .char_indices()
+                    .next_back()
+                    .expect("nonempty prefix");
+                if !composer_word_char(ch) {
+                    break;
+                }
+                pos = index;
+            }
+        }
+        self.cursor = pos;
     }
 
-    /// Move one whitespace-delimited word to the right.
+    /// Move one punctuation-aware word to the right, using the same ASCII
+    /// word/punctuation classes as the TypeScript composer.
     pub fn word_right(&mut self) {
-        let after = &self.text[self.cursor..];
-        let word_len = after.find(char::is_whitespace).unwrap_or(after.len());
-        let rest = &after[word_len..];
-        let ws_len = rest.len() - rest.trim_start().len();
-        self.cursor += word_len + ws_len;
+        self.note_motion();
+        let mut pos = self.cursor;
+        if pos >= self.text.len() || self.text.as_bytes()[pos] == b'\n' {
+            self.cursor = (pos + 1).min(self.text.len());
+            return;
+        }
+        while pos < self.text.len() {
+            let ch = self.text[pos..].chars().next().expect("in bounds");
+            if !composer_whitespace_char(ch) {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        if pos >= self.text.len() {
+            self.cursor = pos;
+            return;
+        }
+        let current = self.text[pos..].chars().next().expect("in bounds");
+        if composer_punctuation_char(current) {
+            while pos < self.text.len() {
+                let ch = self.text[pos..].chars().next().expect("in bounds");
+                if !composer_punctuation_char(ch) {
+                    break;
+                }
+                pos += ch.len_utf8();
+            }
+        } else {
+            while pos < self.text.len() {
+                let ch = self.text[pos..].chars().next().expect("in bounds");
+                if !composer_word_char(ch) {
+                    break;
+                }
+                pos += ch.len_utf8();
+            }
+        }
+        self.cursor = pos;
+    }
+
+    /// Line-aware Up movement, preserving the character column where the
+    /// target line is long enough and clamping to its end otherwise.
+    pub fn line_up(&mut self) {
+        self.note_motion();
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        if line_start == 0 {
+            return;
+        }
+        let column = composer_char_index_at_byte(&self.text, self.cursor)
+            - composer_char_index_at_byte(&self.text, line_start);
+        let previous_end = line_start - 1;
+        let previous_start = self.text[..previous_end]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let previous_len = self.text[previous_start..previous_end].chars().count();
+        self.cursor = composer_byte_index_at_column(
+            &self.text,
+            previous_start,
+            column.min(previous_len),
+        );
+    }
+
+    /// Line-aware Down movement, preserving the character column where the
+    /// target line is long enough and clamping to its end otherwise.
+    pub fn line_down(&mut self) {
+        self.note_motion();
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let Some(line_end) = self.text[self.cursor..]
+            .find('\n')
+            .map(|offset| self.cursor + offset)
+        else {
+            return;
+        };
+        let column = composer_char_index_at_byte(&self.text, self.cursor)
+            - composer_char_index_at_byte(&self.text, line_start);
+        let next_start = line_end + 1;
+        let next_end = self.text[next_start..]
+            .find('\n')
+            .map_or(self.text.len(), |offset| next_start + offset);
+        let next_len = self.text[next_start..next_end].chars().count();
+        self.cursor = composer_byte_index_at_column(
+            &self.text,
+            next_start,
+            column.min(next_len),
+        );
+    }
+
+    pub fn paragraph_up(&mut self) {
+        self.note_motion();
+        let spans = composer_line_spans(&self.text);
+        let mut line = spans
+            .iter()
+            .position(|(start, end)| self.cursor >= *start && self.cursor <= *end)
+            .unwrap_or(0);
+        let start = composer_paragraph_start(&self.text, &spans, line);
+        line = if line == start && start > 0 {
+            composer_paragraph_start(&self.text, &spans, start - 1)
+        } else {
+            start
+        };
+        self.cursor = spans[line].0;
+    }
+
+    pub fn paragraph_down(&mut self) {
+        self.note_motion();
+        let spans = composer_line_spans(&self.text);
+        let mut line = spans
+            .iter()
+            .position(|(start, end)| self.cursor >= *start && self.cursor <= *end)
+            .unwrap_or(0);
+        let end = composer_paragraph_end(&self.text, &spans, line);
+        line = if line == end && end + 1 < spans.len() {
+            composer_paragraph_end(&self.text, &spans, end + 1)
+        } else {
+            end
+        };
+        self.cursor = spans[line].1;
+    }
+
+    pub fn begin_character_jump(&mut self, direction: CharacterJumpDirection) {
+        self.pending_character_jump = Some(direction);
+        self.note_motion();
+    }
+
+    pub fn pending_character_jump(&self) -> Option<CharacterJumpDirection> {
+        self.pending_character_jump
+    }
+
+    pub fn cancel_character_jump(&mut self) {
+        self.pending_character_jump = None;
+    }
+
+    /// Consume the pending jump with one printable character. The cursor
+    /// lands on the character's next occurrence after the cursor (or previous
+    /// occurrence before it); no match consumes the jump without motion.
+    pub fn character_jump(&mut self, target: char) {
+        let Some(direction) = self.pending_character_jump.take() else {
+            return;
+        };
+        self.note_motion();
+        let needle = target.to_string();
+        let needle = needle.as_str();
+        match direction {
+            CharacterJumpDirection::Forward => {
+                if self.cursor < self.text.len() {
+                    let first = self.text[self.cursor..]
+                        .chars()
+                        .next()
+                        .expect("in bounds");
+                    let search_start = self.cursor + first.len_utf8();
+                    if let Some(offset) = self.text[search_start..].find(needle) {
+                        self.cursor = search_start + offset;
+                    }
+                }
+            }
+            CharacterJumpDirection::Backward => {
+                if let Some(index) = self.text[..self.cursor].rfind(needle) {
+                    self.cursor = index;
+                }
+            }
+        }
     }
 
     /// Display form with an explicit insertion marker and control-safe
@@ -359,9 +1018,8 @@ pub fn history_up(buffer: &mut Composer, history: &[String]) {
         Some(index) => index.saturating_sub(1),
         None => history.len() - 1,
     };
+    buffer.set(&history[next]);
     buffer.history_index = Some(next);
-    buffer.text = history[next].clone();
-    buffer.cursor = buffer.text.len();
 }
 
 /// Recall the next newer entry; past the newest, the buffer empties and
@@ -371,13 +1029,11 @@ pub fn history_down(buffer: &mut Composer, history: &[String]) {
         return;
     };
     if index + 1 < history.len() {
+        buffer.set(&history[index + 1]);
         buffer.history_index = Some(index + 1);
-        buffer.text = history[index + 1].clone();
-        buffer.cursor = buffer.text.len();
     } else {
+        buffer.set("");
         buffer.history_index = None;
-        buffer.text.clear();
-        buffer.cursor = 0;
     }
 }
 
@@ -3750,15 +4406,16 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
     KeyHelp { context: "composer", keys: "Tab", action: "complete the selected slash command suggestion" },
     KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited" },
-    KeyHelp { context: "composer", keys: "Alt+Enter", action: "insert a newline" },
+    KeyHelp { context: "composer", keys: "Ctrl+J / Alt+Enter", action: "insert a newline (Shift/Ctrl+Enter too)" },
     KeyHelp { context: "composer", keys: "Esc / Ctrl+C", action: "close without submitting" },
     KeyHelp { context: "composer", keys: "Left/Right/Home/End", action: "move the cursor" },
-    KeyHelp { context: "composer", keys: "Alt+Left/Right", action: "move by whitespace-delimited words" },
-    KeyHelp { context: "composer", keys: "Backspace/Delete", action: "edit at the cursor" },
-    KeyHelp { context: "composer", keys: "Ctrl+U / Ctrl+K", action: "clear buffer / kill to end of line" },
-    KeyHelp { context: "composer", keys: "Up/Down", action: "prompt history (while the buffer is empty or unedited)" },
+    KeyHelp { context: "composer", keys: "Alt+Left/Right Ctrl+Left/Right", action: "move by punctuation-aware words" },
+    KeyHelp { context: "composer", keys: "Backspace/Delete Ctrl+W Alt+D", action: "edit at the cursor; rub out or kill words" },
+    KeyHelp { context: "composer", keys: "Ctrl+U / Ctrl+K", action: "kill to prompt start / line end; Ctrl+Y yanks, Alt+Y rotates" },
+    KeyHelp { context: "composer", keys: "Ctrl+_ / Ctrl+Shift+Z / Ctrl+T", action: "undo / redo / transpose characters" },
+    KeyHelp { context: "composer", keys: "Up/Down Ctrl+Up/Down", action: "move vertically or by paragraph; history while empty or recalled" },
     KeyHelp { context: "composer", keys: "bracketed paste", action: "insert at the cursor" },
-    KeyHelp { context: "composer", keys: "Ctrl+Y", action: "copy the draft to the clipboard (OS first, OSC52 fallback)" },
+    KeyHelp { context: "composer", keys: "Alt+Shift+C", action: "copy the draft to the clipboard (OS first, OSC52 fallback)" },
     KeyHelp { context: "composer", keys: "Ctrl+Q", action: "queue the draft while a run is active" },
     KeyHelp { context: "sessions", keys: "Up/Down Ctrl+P/N", action: "move the cursor, clamped, never wrapping" },
     KeyHelp { context: "sessions", keys: "type", action: "printable characters narrow the list, the TS type-to-filter" },
