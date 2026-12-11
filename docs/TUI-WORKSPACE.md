@@ -116,10 +116,23 @@ a zůstala by v klientovi.
 
 Přejmenování konverzace umí oba klienti (`/rename`; `/mcp rename` je
 samostatné přejmenování MCP konektoru a patří TS fallbacku). Clipboard copy je
-hotový: `Ctrl+Y` v Rust klientovi zkopíruje draft přes OS clipboard s OSC52
-záložkou; výběr myší v Rust klientovi zůstává na nativním mechanismu terminálu,
-protože klient zapíná mouse capture, a je dostupný jen přes override modifikátor
-terminálu.
+hotový: `Alt+Shift+C` v Rust klientovi zkopíruje draft přes OS clipboard s OSC52
+záložkou (vazba převzatá z TS `copy-prompt`; dřívější `Ctrl+Y` se vrátilo
+readline semantice, viz dál). Výběr myší v Rust klientovi zůstává na nativním
+mechanismu terminálu, protože klient zapíná mouse capture, a je dostupný jen
+přes override modifikátor terminálu.
+
+Composer v Rust klientovi je readline-grade editor (kontrakt přenesený z TS
+`WorkspaceInput`): `Ctrl+K` zabije do konce řádku, `Ctrl+U` do začátku,
+`Ctrl+W`/`Ctrl+Backspace`/`Alt+Backspace` zabije slovo zpět, `Alt+D` zabije
+slovo vpřed; kill jde do kill-ringu (16 položek, probublávání prázdným slotem),
+`Ctrl+Y` vloží poslední yank a `Alt+Y` rotuje ring po yanku; `Ctrl+T`
+transponuje znaky, `Ctrl+_` undo a `Ctrl+Shift+Z` redo (legacy terminály
+hlásí `Ctrl+_` jako `Ctrl+7`/`Ctrl+-`, klient je chápe stejně), `Alt+B`/`Alt+F`
+a `Alt+Left/Right`/`Ctrl+Left/Right` skoky po slovech s hranicemi citlivými
+na interpunkci. Kill operace jsou punctuation-aware slovo-ops; yank-pop
+vyžaduje kurzor na konci posledního yanku. Prázdné `Ctrl+T`/`Ctrl+_`/`Ctrl+K`
+na prázdném bufferu jsou no-op bez hlášky, stejně jako v TS.
 
 Chování při pádu serveru je poctivé ukončení: transport server je stdio
 vrstva nad workbenchem v jednom procesu, jeho smrt znamená smrt stavu

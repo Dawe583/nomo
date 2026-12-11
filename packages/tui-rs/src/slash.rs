@@ -4249,7 +4249,7 @@ pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
         rows.push(String::new());
     }
     rows.push(
-        "No rust equivalent: mouse input beyond the scroll wheel, session tabs, background tasks, Vim editing, the pet."
+        "No rust equivalent: mouse input beyond the scroll wheel, session tabs, background tasks, Vim editing."
             .to_string(),
     );
     rows.push("/keybindings TEXT filters these bindings.".to_string());
