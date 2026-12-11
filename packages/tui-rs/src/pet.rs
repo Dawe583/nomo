@@ -14,13 +14,16 @@
 //! then returns to the settled frame.
 //!
 //! Scope split from the TypeScript file: this port covers the pure pet model,
-//! sprite atlas, caption, perch rows, mini row and reaction line. Terminal
-//! image escapes, workspace preference persistence, splash/card helpers and
-//! header/dock/bubble placement are integration or persistence concerns and
-//! are deliberately not reproduced here. Width accounting mirrors the small
-//! range table in TypeScript `layout.ts`, because exact TypeScript parity is
-//! the contract for this module; it does not use the wider `unicode-width`
-//! table used by `render.rs`.
+//! sprite atlas, caption, perch rows, mini row, dock row, reaction line,
+//! speech bubble, startup splash, accessible card lines and the
+//! dock/perch/mini layout decisions. Terminal image escapes and workspace
+//! preference persistence remain integration concerns and are deliberately
+//! not reproduced here: the Rust port has no raster graphics, so wherever
+//! TypeScript branches to its Kitty image form the port keeps the text form,
+//! and the on/off preference file is the integrator's IO, not this module's.
+//! Width accounting mirrors the small range table in TypeScript `layout.ts`,
+//! because exact TypeScript parity is the contract for this module; it does
+//! not use the wider `unicode-width` table used by `render.rs`.
 
 // ---------------------------------------------------------------------------
 // Public constants and state types
@@ -51,6 +54,53 @@ pub const PET_APPROVAL_BREATHE_MS: u64 = 1200;
 /// The longest reaction line, in cells. Exactly the TypeScript
 /// `PET_REACTION_MAX_WIDTH`; longer facts are truncated by `pet_reaction`.
 pub const PET_REACTION_MAX_WIDTH: usize = 40;
+
+/// The dock mark. Exactly the TypeScript `PET_DOCK_MARK`: U+25A6 is one cell
+/// wide and reads without colour.
+pub const PET_DOCK_MARK: char = '\u{25a6}';
+
+/// The ASCII-tier dock mark. TypeScript uses U+25A6 in every preset; the Rust
+/// port degrades it to `#`, the closest ASCII crosshatch, because this
+/// module's contract requires an honest ASCII form for every visual.
+pub const PET_DOCK_MARK_ASCII: char = '#';
+
+/// Cells the dock needs at its narrowest: the mark, a gap and "approve".
+/// Exactly the TypeScript `PET_DOCK_MIN_WIDTH`.
+pub const PET_DOCK_MIN_WIDTH: usize = 1 + 1 + 7;
+
+/// The narrowest column count that still holds the three-row splash card.
+/// Exactly the TypeScript `PET_SPLASH_MIN_WIDTH`.
+pub const PET_SPLASH_MIN_WIDTH: usize = 30;
+
+/// Rows the splash card occupies. Exactly the TypeScript `PET_SPLASH_ROWS`.
+pub const PET_SPLASH_ROWS: usize = 3;
+
+/// The narrowest column count that still holds a speech bubble. Exactly the
+/// TypeScript `PET_BUBBLE_MIN_WIDTH`.
+pub const PET_BUBBLE_MIN_WIDTH: usize = 20;
+
+/// Rows a speech bubble can occupy: the line, then its wrapped tail. Exactly
+/// the TypeScript `PET_BUBBLE_ROWS`.
+pub const PET_BUBBLE_ROWS: usize = 2;
+
+/// The narrowest terminal height at which the composer bubble may draw.
+/// Exactly `COMPOSER_PET_BUBBLE_MIN_HEIGHT` in TypeScript `workspace.ts`:
+/// below sixteen rows the composer, the transcript and the review keys come
+/// first.
+pub const COMPOSER_PET_BUBBLE_MIN_HEIGHT: usize = 16;
+
+/// The dock caption's cell budget. Exactly `COMPOSER_PET_DOCK_MAX` in
+/// TypeScript `workspace.ts`: capped so a long provider name cannot crowd
+/// the hint or the status chips beside it.
+pub const COMPOSER_PET_DOCK_MAX: usize = 24;
+
+/// The narrowest terminal that may dock the pet in the composer. Exactly the
+/// `terminalWidth >= 56` gate in TypeScript `workspace.ts`.
+pub const PET_DOCK_ELIGIBLE_WIDTH: usize = 56;
+
+/// The shortest terminal that may dock the pet in the composer. Exactly the
+/// `terminalHeight >= 18` gate in TypeScript `workspace.ts`.
+pub const PET_DOCK_ELIGIBLE_HEIGHT: usize = 18;
 
 /// Ticks per approval breathe step: twelve ticks are the 1200 ms cadence.
 const BREATHE_TICKS: u64 = PET_APPROVAL_BREATHE_MS / MOTION_TICK_MS;
@@ -235,81 +285,91 @@ pub enum PetSymbolPreset {
 /// session status, so this module deliberately does not define a duplicate
 /// signal type. There is no clock here on purpose.
 
-/// Map the existing run signals to one pet state.
+/// A state plus the signal that decided it, exactly the TypeScript
+/// `PetDecision` interface. The accessible card prints the evidence verbatim;
+/// every evidence string is a fixed description of an observed signal, never
+/// a clock reading.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PetDecision {
+    state: PetState,
+    evidence: &'static str,
+}
+
+/// Map the existing run signals to one pet state and the evidence for it.
 ///
 /// Exactly the TypeScript `petDecision` precedence: approval, tool, streaming,
 /// thinking, waiting, terminal, idle. In particular a still-running session
 /// waits before terminal error/cancelled/failed status is considered. The
-/// TypeScript decision also carries a human-readable evidence string for its
-/// accessible card helper; that card is outside this port's scope, so the
-/// evidence field is not duplicated as dead data. The TypeScript has a later
-/// unreachable `tool.result -> done` arm because an earlier arm always claims
-/// `tool.result` as `tool`; that precedence quirk is preserved rather than
-/// repaired, because the TypeScript file is the parity specification.
-fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetState {
+/// TypeScript has a later unreachable `tool.result -> done` arm because an
+/// earlier arm always claims `tool.result` as `tool`; that precedence quirk
+/// is preserved rather than repaired, because the TypeScript file is the
+/// parity specification.
+fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetDecision {
     let event_type = signal.last_event_type;
     let kind_user = signal.last_event_kind_user;
     let running = status == "running";
 
+    let decided = |state: PetState, evidence: &'static str| PetDecision { state, evidence };
+
     if signal.approval {
-        return PetState::Approval;
+        return decided(PetState::Approval, "approval pending");
     }
     if event_type == Some("tool.started") {
-        return PetState::Tool;
+        return decided(PetState::Tool, "event=tool.started");
     }
     if event_type == Some("tool.result") {
-        return PetState::Tool;
+        return decided(PetState::Tool, "event=tool.result");
     }
     if event_type == Some("message.completed") && signal.tool_calls_present {
-        return PetState::Tool;
+        return decided(PetState::Tool, "event=message.completed asked for tools");
     }
     if event_type == Some("message.delta") {
-        return PetState::Streaming;
+        return decided(PetState::Streaming, "event=message.delta");
     }
     if running && event_type.is_none() {
-        return PetState::Thinking;
+        return decided(PetState::Thinking, "status=running before any output");
     }
     if running && event_type == Some("run.status") {
-        return PetState::Thinking;
+        return decided(PetState::Thinking, "status=running at run start");
     }
     if running && kind_user {
-        return PetState::Thinking;
+        return decided(PetState::Thinking, "status=running after the prompt");
     }
     if status == "queued" {
-        return PetState::Waiting;
+        return decided(PetState::Waiting, "status=queued");
     }
     if status == "paused" {
-        return PetState::Waiting;
+        return decided(PetState::Waiting, "status=paused");
     }
     // A run that is still active but whose last visible step is already
     // settled has nothing in flight to report, so it waits rather than
     // looking busy.
     if running {
-        return PetState::Waiting;
+        return decided(PetState::Waiting, "status=running with nothing in flight");
     }
     if signal.error {
-        return PetState::Error;
+        return decided(PetState::Error, "the last event reported an error");
     }
     if event_type == Some("run.error") {
-        return PetState::Error;
+        return decided(PetState::Error, "event=run.error");
     }
     if status == "failed" {
-        return PetState::Error;
+        return decided(PetState::Error, "status=failed");
     }
     if status == "cancelled" {
-        return PetState::Cancelled;
+        return decided(PetState::Cancelled, "status=cancelled");
     }
     // An unconfirmed outcome is never reported as done.
     if status == "unknown" {
-        return PetState::Idle;
+        return decided(PetState::Idle, "status=unknown");
     }
     if event_type == Some("message.completed") {
-        return PetState::Done;
+        return decided(PetState::Done, "event=message.completed");
     }
     if event_type == Some("tool.result") {
-        return PetState::Done;
+        return decided(PetState::Done, "event=tool.result");
     }
-    PetState::Idle
+    decided(PetState::Idle, "no run signal")
 }
 
 /// Derive the pet state from observed run signals.
@@ -321,7 +381,7 @@ fn pet_decision(signal: &crate::render::PetSignal, status: &str) -> PetState {
 /// thinking, waiting, terminal, idle. No timestamp, duration, heartbeat or
 /// inference from elapsed time is used.
 pub fn pet_state_from(signal: &crate::render::PetSignal, status: &str) -> PetState {
-    pet_decision(signal, status)
+    pet_decision(signal, status).state
 }
 
 // ---------------------------------------------------------------------------
@@ -1222,6 +1282,510 @@ pub fn pet_reaction(state: PetState, context: PetContext<'_>) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Dock forms and the dock eligibility decision
+// ---------------------------------------------------------------------------
+
+/// The dock mark for one symbol tier. Unicode tiers use the TypeScript
+/// `PET_DOCK_MARK` U+25A6 exactly; the ASCII tier degrades to `#` because
+/// this module's contract requires an honest ASCII form. TypeScript uses
+/// U+25A6 in every preset, which is the one deliberate divergence, and it is
+/// confined to the ASCII tier.
+fn dock_mark(ascii: bool) -> char {
+    if ascii {
+        PET_DOCK_MARK_ASCII
+    } else {
+        PET_DOCK_MARK
+    }
+}
+
+/// The one-line dock form: the dock mark and the state word, right aligned.
+///
+/// Exactly the TypeScript `renderPetDock`: one row and never more, the same
+/// word the caption prints, and `None` rather than a clipped line when the
+/// width cannot hold the mark, a gap and the shortest word for the state.
+/// `frame` is accepted only for the shared integration contract and is
+/// intentionally unused, exactly like the TypeScript `_motion` parameter: a
+/// single line sharing a row with real status text must not flicker. `ascii`
+/// selects the degraded mark documented at [`dock_mark`].
+pub fn render_pet_dock(state: PetState, width: usize, frame: u64, ascii: bool) -> Option<String> {
+    let _ = frame;
+    if width < PET_DOCK_MIN_WIDTH {
+        return None;
+    }
+    let mark = dock_mark(ascii);
+    let long = format!("{} {}", mark, pet_word(state));
+    let text = if visible_length(&long) <= width {
+        long
+    } else {
+        format!("{} {}", mark, pet_short(state))
+    };
+    if visible_length(&text) > width {
+        return None;
+    }
+    Some(right_align(&text, width))
+}
+
+/// The dock caption: the pet's real reaction, or its state word when idle.
+///
+/// Exactly the TypeScript `composerPetDockCaption` in `workspace.ts`: the
+/// reaction is derived from the drawn state and the real tool and provider
+/// names, the `NIB:` prefix is stripped, and the text is capped so a long
+/// provider name cannot crowd the hint or the status chips beside it. The
+/// TypeScript default width of [`COMPOSER_PET_DOCK_MAX`] is explicit in Rust.
+/// Pass `width` below the mark's width and the output exceeds it, exactly
+/// like TypeScript; the caller never does because the dock is gated on
+/// [`pet_dock_eligible`]. `ascii` degrades the mark like [`render_pet_dock`],
+/// the same deliberate divergence from the fixed TypeScript glyph.
+pub fn composer_pet_dock_caption(
+    state: PetState,
+    context: PetContext<'_>,
+    width: usize,
+    ascii: bool,
+) -> String {
+    let prefix = format!("{} ", dock_mark(ascii));
+    let reaction = pet_reaction(state, context);
+    let stripped = reaction
+        .strip_prefix("NIB:")
+        .map(str::trim_start)
+        .unwrap_or(reaction.as_str());
+    let room = width.saturating_sub(visible_length(&prefix)).max(1);
+    format!("{}{}", prefix, fit(stripped, room))
+}
+
+/// Whether the terminal may dock the pet in the composer.
+///
+/// Exactly the `terminalWidth >= 56 && terminalHeight >= 18` gate in
+/// TypeScript `workspace.ts`.
+pub fn pet_dock_eligible(width: usize, height: usize) -> bool {
+    width >= PET_DOCK_ELIGIBLE_WIDTH && height >= PET_DOCK_ELIGIBLE_HEIGHT
+}
+
+/// Where NIB is asked to live, exactly the TypeScript `PetPlacement` union.
+///
+/// `Auto` picks the composer dock where it fits and the header otherwise, so
+/// a terminal never spends a row on the pet. `Dock` and `Perch` are explicit
+/// requests that still fall back when the requested surface is too small;
+/// `Off` is the same display toggle as `NOMO_TUI_PET=0`. The persisted
+/// preference file and its normalization are the integrator's IO and stay
+/// out of this module; callers pass an already normalized placement, where
+/// an enabled pet never carries `Off` semantics it did not ask for.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum PetPlacement {
+    /// The product default: dock where it fits, header otherwise.
+    #[default]
+    Auto,
+    /// Explicitly the composer dock.
+    Dock,
+    /// Explicitly the header perch.
+    Perch,
+    /// The pet is not drawn anywhere.
+    Off,
+}
+
+/// Whether the pet lives in the composer dock this frame.
+///
+/// Exactly the `petDocked` derivation in TypeScript `workspace.ts`: the chat
+/// base must be visible, the placement must not be `Off` or an explicit
+/// `Perch`, and the terminal must pass [`pet_dock_eligible`].
+pub fn pet_docked(placement: PetPlacement, width: usize, height: usize, chat_visible: bool) -> bool {
+    chat_visible
+        && placement != PetPlacement::Off
+        && placement != PetPlacement::Perch
+        && pet_dock_eligible(width, height)
+}
+
+// ---------------------------------------------------------------------------
+// The speech bubble
+// ---------------------------------------------------------------------------
+
+/// Split a reaction into at most two lines that each fit `width` cells,
+/// exactly the TypeScript `wrapBubble`.
+///
+/// Words are kept whole until the first line is full; the remainder is fitted
+/// to the same width, so a very long tool name is truncated rather than
+/// allowed to widen the bubble or push the composer off the frame.
+fn wrap_bubble(text: &str, width: usize) -> Vec<String> {
+    if visible_length(text) <= width {
+        return vec![text.to_string()];
+    }
+    let words: Vec<&str> = text.split(' ').filter(|word| !word.is_empty()).collect();
+    let mut first = String::new();
+    let mut count = 0usize;
+    let mut index = 0usize;
+    while index < words.len() {
+        let candidate = if count == 0 {
+            words[index].to_string()
+        } else {
+            format!("{} {}", first, words[index])
+        };
+        if visible_length(&candidate) > width {
+            break;
+        }
+        first = candidate;
+        count += 1;
+        index += 1;
+    }
+    if count == 0 {
+        return vec![fit(text, width)];
+    }
+    let rest = words[index..].join(" ");
+    if rest.is_empty() {
+        return vec![first];
+    }
+    vec![first, fit(&rest, width)]
+}
+
+/// The speech bubble: the reaction wrapped in parentheses, one or two rows.
+///
+/// Exactly the TypeScript `renderPetBubble`. Each row is exactly `width`
+/// cells so the caller can reserve it without the bubble ever reflowing the
+/// composer. Below [`PET_BUBBLE_MIN_WIDTH`] the bubble returns `None`
+/// instead of squeezing the line or borrowing a row from the input. The
+/// bubble is static text in TypeScript as well, so there is no motion input:
+/// parentheses and words, nothing that could flicker. Every glyph is already
+/// ASCII, so the ASCII tier is identical by construction.
+pub fn render_pet_bubble(
+    state: PetState,
+    context: PetContext<'_>,
+    width: usize,
+) -> Option<Vec<String>> {
+    if width < PET_BUBBLE_MIN_WIDTH {
+        return None;
+    }
+    let inner = width - 4;
+    let lines = wrap_bubble(&pet_reaction(state, context), inner);
+    Some(
+        lines
+            .iter()
+            .map(|line| right_align(&format!("( {} )", line), width))
+            .collect(),
+    )
+}
+
+/// The inputs the composer bubble decision reads, exactly the TypeScript
+/// `ComposerPetBubbleInput` in `workspace.ts`.
+///
+/// In the TypeScript frame the `enabled` flag is computed as
+/// `chatVisible && petEnabled && (petDocked || petPlace.kind === "mini")`:
+/// the bubble is drawn above the composer only where the pet itself is on
+/// screen. `approval` and `confirmation` are the human-held states whose
+/// banners keep their rows ahead of the bubble.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ComposerPetBubbleInput<'a> {
+    /// The drawn pet state.
+    pub state: PetState,
+    /// The observed tool and provider facts.
+    pub context: PetContext<'a>,
+    /// The composer width in cells.
+    pub width: usize,
+    /// The terminal height in rows.
+    pub height: usize,
+    /// False when the pet is off or not on screen; the bubble never draws.
+    pub enabled: bool,
+    /// True while a hold is waiting on this session.
+    pub approval: bool,
+    /// True while a review owns the keyboard.
+    pub confirmation: bool,
+}
+
+/// The NIB bubble above the composer, or no rows at all.
+///
+/// Exactly the TypeScript `composerPetBubble` in `workspace.ts`: drawn only
+/// where the frame can afford the two rows and nothing is waiting on a
+/// human. An approval banner and its decision keys keep their rows, below
+/// [`COMPOSER_PET_BUBBLE_MIN_HEIGHT`] rows the composer, the transcript and
+/// the review keys come first, and an idle pet draws none, so the bubble is
+/// never a permanent row of furniture.
+pub fn composer_pet_bubble(input: ComposerPetBubbleInput<'_>) -> Vec<String> {
+    if !input.enabled {
+        return Vec::new();
+    }
+    if input.approval || input.confirmation {
+        return Vec::new();
+    }
+    if input.width < PET_BUBBLE_MIN_WIDTH {
+        return Vec::new();
+    }
+    if input.height < COMPOSER_PET_BUBBLE_MIN_HEIGHT {
+        return Vec::new();
+    }
+    if input.state == PetState::Idle {
+        return Vec::new();
+    }
+    render_pet_bubble(input.state, input.context, input.width).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// The startup splash
+// ---------------------------------------------------------------------------
+
+/// The keys the splash names, exactly the TypeScript `PET_SPLASH_KEYS`.
+/// Every one of them exists in the workspace help, so the card cannot
+/// promise a binding the product does not have.
+const PET_SPLASH_KEYS: &str = "/help  /pet  /exit";
+
+/// The ASCII brand mark, exactly the TypeScript `PET_SPLASH_MARK`: the ascii
+/// preset's halfBottom+full+halfBottom, so the splash carries an identity
+/// without colour.
+const PET_SPLASH_MARK: &str = ",#,";
+
+/// TypeScript `rule` from `layout.ts`: the glyph repeated to fill exactly
+/// `width` cells, trailing spaces when the width is not a multiple. The
+/// glyphs this module passes are fixed one-cell ASCII characters, so the
+/// TypeScript sanitizing step is unnecessary here.
+fn rule(width: usize, glyph: &str) -> String {
+    let glyph_width = visible_length(glyph);
+    if glyph_width == 0 {
+        return " ".repeat(width);
+    }
+    let repeats = width / glyph_width;
+    let mut out = glyph.repeat(repeats);
+    out.push_str(&" ".repeat(width - repeats * glyph_width));
+    out
+}
+
+/// TypeScript `box` from `layout.ts` with the ASCII frame, the only frame
+/// either pet call site ever passes: the splash passes it explicitly and the
+/// card overlay in `workspace.ts` relies on the same default. Plus corners,
+/// dash edges and vertical-bar sides in every tier, which is why neither the
+/// splash nor the card needs an ASCII degradation path.
+fn ascii_box(title: &str, content: &[String], width: usize) -> Vec<String> {
+    if width < 3 {
+        let mut rows = Vec::with_capacity(content.len() + 2);
+        rows.push(rule(width, "+"));
+        for _ in content {
+            rows.push(rule(width, "|"));
+        }
+        rows.push(rule(width, "+"));
+        return rows;
+    }
+    let inner = width - 2;
+    let title_text = if title.is_empty() || inner < 3 {
+        String::new()
+    } else {
+        format!(" {} ", fit(title, inner - 2))
+    };
+    let mut rows = Vec::with_capacity(content.len() + 2);
+    rows.push(format!(
+        "+{}{}+",
+        title_text,
+        rule(inner.saturating_sub(visible_length(&title_text)), "-")
+    ));
+    for line in content {
+        rows.push(format!("|{}|", pad(line, inner)));
+    }
+    rows.push(format!("+{}+", rule(inner, "-")));
+    rows
+}
+
+/// The startup splash: a static three-row ASCII card naming the pet, its
+/// mark and the keys that reach it.
+///
+/// Exactly the TypeScript `renderPetSplash`. The card carries no telemetry:
+/// no clock, no counters, no usage figures and no version numbers. It is
+/// drawn with the ASCII frame and mark so it renders identically under every
+/// symbol preset, and it returns `None` below the width where the title and
+/// the keys still fit on one line each. There is no motion input because
+/// nothing in the card moves, in either implementation.
+pub fn render_pet_splash(width: usize) -> Option<Vec<String>> {
+    if width < PET_SPLASH_MIN_WIDTH {
+        return None;
+    }
+    Some(ascii_box(
+        "NIB is awake",
+        &[format!("{}  {}", PET_SPLASH_MARK, PET_SPLASH_KEYS)],
+        width,
+    ))
+}
+
+/// The startup splash frame: the three-row NIB card, centred on the
+/// terminal.
+///
+/// Exactly the geometry of TypeScript `renderPetSplashFrame` in
+/// `workspace.ts`. Returns `None` below the width the card needs, and the
+/// caller then draws the normal frame rather than a clipped card. The frame
+/// is blank outside the card: a splash that painted the workspace behind
+/// itself would have to be redrawn row by row, and the point of this one is
+/// that it costs nothing.
+///
+/// Two deliberate Rust adaptations. The TypeScript joins the rows with
+/// newlines into one string; the port returns the rows themselves because
+/// the crate's frame lifecycle is row based. And a zero-row terminal yields
+/// an empty frame rather than the TypeScript minimum of one row, because an
+/// integer row count of zero is honest geometry, not input noise.
+pub fn render_pet_splash_frame(columns: usize, rows: usize) -> Option<Vec<String>> {
+    let card = render_pet_splash(columns)?;
+    let top = rows.saturating_sub(card.len()) / 2;
+    Some(
+        (0..rows)
+            .map(|row| match row.checked_sub(top).and_then(|index| card.get(index)) {
+                None => " ".repeat(columns),
+                Some(line) => {
+                    let lead = columns.saturating_sub(visible_length(line)) / 2;
+                    pad(&format!("{}{}", " ".repeat(lead), line), columns)
+                }
+            })
+            .collect(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The accessible card
+// ---------------------------------------------------------------------------
+
+/// One `key=value` per signal field, exactly the shape of the TypeScript
+/// `signalLine`.
+///
+/// The TypeScript interface carries optional fields and prints only the ones
+/// present; the Rust integration signal resolves the three booleans from
+/// real client state every frame, so they are never missing here and always
+/// print, which is exactly what the TypeScript card prints when every field
+/// is observed. Two compressions are documented rather than repaired:
+/// `kind=user` prints only when the last event's kind actually was `user`,
+/// because the compact signal cannot distinguish "no event" from "non-user
+/// kind", and the card omits rather than fabricates; `event` prints only
+/// when the compact signal carried a type at all.
+fn signal_line(signal: &crate::render::PetSignal, status: &str) -> String {
+    let yes_no = |flag: bool| if flag { "yes" } else { "no" };
+    let mut parts: Vec<String> = vec![
+        format!("approval={}", yes_no(signal.approval)),
+        format!("status={}", sanitize_text(status)),
+    ];
+    if let Some(event_type) = signal.last_event_type {
+        parts.push(format!("event={}", sanitize_text(event_type)));
+    }
+    if signal.last_event_kind_user {
+        parts.push("kind=user".to_string());
+    }
+    parts.push(format!("tools={}", yes_no(signal.tool_calls_present)));
+    parts.push(format!("error={}", yes_no(signal.error)));
+    format!("signal: {}", parts.join(" "))
+}
+
+/// The accessible text card for the pet.
+///
+/// Exactly the TypeScript `petCardLines`: two lines. The first lists the
+/// signals, the second names the drawn state and the signal that decided it.
+/// Neither line carries a clock, a heartbeat, an elapsed time or a made up
+/// figure: the card reports what the run said, and nothing else. `status` is
+/// the session status string the TypeScript interface carried as
+/// `signal.status`, split out by the same integration contract as
+/// [`pet_state_from`].
+pub fn pet_card_lines(
+    state: PetState,
+    signal: &crate::render::PetSignal,
+    status: &str,
+) -> [String; 2] {
+    let decision = pet_decision(signal, status);
+    let shown = pet_word(state);
+    let reads = if decision.state == state {
+        format!("reads: NIB {} from {}", shown, decision.evidence)
+    } else {
+        format!(
+            "reads: NIB {} shown, signals read {} from {}",
+            shown,
+            pet_word(decision.state),
+            decision.evidence
+        )
+    };
+    [signal_line(signal, status), reads]
+}
+
+// ---------------------------------------------------------------------------
+// The perch/mini/hidden layout decision and row attachment
+// ---------------------------------------------------------------------------
+
+/// The surfaces the header can offer the pet, exactly the `kind` union of
+/// the TypeScript `PetLayout` interface.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PetLayoutKind {
+    /// The pet is not drawn; no columns are reserved.
+    Hidden,
+    /// The one-line mini form shares an existing header row.
+    Mini,
+    /// The full sprite plus caption perch at the header's right edge.
+    Perch,
+}
+
+/// Where the pet can live without costing a row, exactly the TypeScript
+/// `PetLayout` interface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PetLayout {
+    /// The surface the decision picked.
+    pub kind: PetLayoutKind,
+    /// Columns reserved at the right edge of the header. Zero when hidden.
+    pub width: usize,
+}
+
+impl PetLayout {
+    /// The hidden answer, exactly the TypeScript `HIDDEN` constant.
+    pub const HIDDEN: Self = Self {
+        kind: PetLayoutKind::Hidden,
+        width: 0,
+    };
+}
+
+/// Where the pet can live without costing a row.
+///
+/// Exactly the TypeScript `petLayout`. A perch needs six header rows, so it
+/// only exists where the brand header already draws six (the `height >= 22`
+/// gate). The mini form needs one existing row. Either form is dropped
+/// rather than allowed to overwrite the identity it shares a row with,
+/// which is what keeps the logo, composer, transcript and the review keys
+/// visible on a 40x12 terminal. `header_width` is the widest already drawn
+/// header row; the pet never borrows the column beside it.
+///
+/// The TypeScript image-mode branch is deliberately absent: the Rust port
+/// has no raster graphics, so a perch is always the text sprite from
+/// [`render_pet_rows`]. TypeScript substitutes Kitty image rows only when
+/// the user opted in and the terminal passed every probe; every other frame
+/// drew these same text rows, so the port loses nothing the product
+/// guarantees.
+pub fn pet_layout(
+    width: usize,
+    height: usize,
+    header_width: usize,
+    state: PetState,
+    enabled: bool,
+) -> PetLayout {
+    if !enabled {
+        return PetLayout::HIDDEN;
+    }
+    let room = width.saturating_sub(header_width).saturating_sub(1);
+    if height >= 22 && width >= 64 {
+        let block = room.min(PET_WIDTH.max(pet_caption_width(state, room)));
+        if block >= PET_WIDTH {
+            return PetLayout {
+                kind: PetLayoutKind::Perch,
+                width: block,
+            };
+        }
+    }
+    if room >= PET_MINI_WIDTH {
+        return PetLayout {
+            kind: PetLayoutKind::Mini,
+            width: PET_MINI_WIDTH,
+        };
+    }
+    PetLayout::HIDDEN
+}
+
+/// Put the pet at the right edge of a header row.
+///
+/// Exactly the TypeScript `attachPetRow` geometry on plain text: the header
+/// row keeps its left edge and is padded to the remaining columns, so the
+/// pet can never truncate the brand, the tab or the key hints beside it.
+/// `render.rs` carries the styled integration variant used by the frame;
+/// this pure form exists so the exact TypeScript width arithmetic is pinned
+/// and reusable outside the styled pipeline.
+pub fn attach_pet_row(row: &str, pet: &str, width: usize) -> String {
+    let pet_width = visible_length(pet);
+    let left_width = width.saturating_sub(pet_width).saturating_sub(1);
+    let left = pad(row, left_width);
+    pad(&format!("{} {}", left, pet), width)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -1684,5 +2248,400 @@ mod tests {
         .rows;
         assert_eq!(rows[0], " +-----+ ");
         assert_eq!(rows[1], " | / . | ");
+    }
+
+    #[test]
+    fn splash_card_is_exact_at_minimum_width() {
+        let rows = render_pet_splash(PET_SPLASH_MIN_WIDTH).expect("width 30 holds the card");
+        assert_eq!(rows.len(), PET_SPLASH_ROWS);
+        assert_eq!(rows[0], "+ NIB is awake --------------+");
+        assert_eq!(rows[1], "|,#,  /help  /pet  /exit     |");
+        assert_eq!(rows[2], "+----------------------------+");
+    }
+
+    #[test]
+    fn splash_rows_have_exact_width_at_every_size() {
+        for width in [30, 31, 40, 80, 132] {
+            let rows = render_pet_splash(width).expect("wide enough");
+            assert_eq!(rows.len(), PET_SPLASH_ROWS);
+            for row in rows {
+                assert_eq!(visible_length(&row), width, "width {width}: {row:?}");
+                assert!(row.chars().all(|point| point.is_ascii()), "ascii in any tier: {row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn splash_returns_none_below_minimum_width() {
+        for width in [0, 1, 2, 19, PET_SPLASH_MIN_WIDTH - 1] {
+            assert_eq!(render_pet_splash(width), None, "width {width}");
+        }
+    }
+
+    #[test]
+    fn splash_frame_centers_the_card_on_blank_rows() {
+        let rows = render_pet_splash_frame(30, 10).expect("width 30 holds the card");
+        assert_eq!(rows.len(), 10);
+        for row in rows.iter() {
+            assert_eq!(visible_length(row), 30);
+        }
+        // top = floor((10 - 3) / 2) = 3: three blank rows, the card, then blank.
+        assert!(rows[0].trim().is_empty());
+        assert!(rows[1].trim().is_empty());
+        assert!(rows[2].trim().is_empty());
+        assert_eq!(rows[3], "+ NIB is awake --------------+");
+        assert_eq!(rows[4], "|,#,  /help  /pet  /exit     |");
+        assert_eq!(rows[5], "+----------------------------+");
+        assert!(rows[6].trim().is_empty());
+        assert!(rows[9].trim().is_empty());
+    }
+
+    #[test]
+    fn splash_frame_clips_to_tiny_heights_and_refuses_narrow_widths() {
+        let two = render_pet_splash_frame(30, 2).expect("width fits");
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0], "+ NIB is awake --------------+");
+        assert_eq!(two[1], "|,#,  /help  /pet  /exit     |");
+        let one = render_pet_splash_frame(30, 1).expect("width fits");
+        assert_eq!(one.len(), 1);
+        assert_eq!(render_pet_splash_frame(30, 0), Some(Vec::new()));
+        assert_eq!(render_pet_splash_frame(29, 10), None);
+        assert_eq!(render_pet_splash_frame(0, 10), None);
+    }
+
+    #[test]
+    fn bubble_pins_exact_rows_for_short_reactions() {
+        let rows = render_pet_bubble(PetState::Idle, PetContext::default(), 30).expect("fits");
+        assert_eq!(rows, vec![format!("{}( NIB: idle )", " ".repeat(17))]);
+        assert_eq!(visible_length(&rows[0]), 30);
+    }
+
+    #[test]
+    fn bubble_wraps_long_reactions_to_two_exact_rows() {
+        let rows = render_pet_bubble(
+            PetState::Thinking,
+            PetContext {
+                provider: Some("anthropic"),
+                tool: None,
+            },
+            PET_BUBBLE_MIN_WIDTH,
+        )
+        .expect("width 20 holds a bubble");
+        assert_eq!(rows.len(), PET_BUBBLE_ROWS);
+        assert_eq!(rows[0], "( NIB: waiting for )");
+        assert_eq!(rows[1], format!("{}( anthropic )", " ".repeat(7)));
+        for row in rows {
+            assert_eq!(visible_length(&row), 20);
+        }
+    }
+
+    #[test]
+    fn bubble_truncates_long_facts_inside_the_width_cap() {
+        let rows = render_pet_bubble(
+            PetState::Tool,
+            PetContext {
+                tool: Some("supercalifragilisticexpialidocious"),
+                provider: None,
+            },
+            24,
+        )
+        .expect("fits");
+        assert!(rows.len() <= PET_BUBBLE_ROWS);
+        for row in rows {
+            assert_eq!(visible_length(&row), 24, "{row:?}");
+        }
+    }
+
+    #[test]
+    fn bubble_returns_none_below_minimum_width() {
+        for width in [0, 1, 8, PET_BUBBLE_MIN_WIDTH - 1] {
+            assert_eq!(
+                render_pet_bubble(PetState::Streaming, PetContext::default(), width),
+                None,
+                "width {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn bubble_content_is_ascii_in_any_tier() {
+        let rows = render_pet_bubble(PetState::Approval, PetContext::default(), 30).expect("fits");
+        for row in rows {
+            assert!(row.chars().all(|point| point.is_ascii()), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn wrap_bubble_falls_back_to_fit_when_no_word_fits() {
+        assert_eq!(wrap_bubble("superlongword", 5), vec!["supe.".to_string()]);
+        assert_eq!(wrap_bubble("short", 5), vec!["short".to_string()]);
+        assert_eq!(wrap_bubble("aa bb cc", 5), vec!["aa bb".to_string(), "cc".to_string()]);
+    }
+
+    #[test]
+    fn composer_bubble_gates_on_state_geometry_and_humans() {
+        let base = ComposerPetBubbleInput {
+            state: PetState::Streaming,
+            context: PetContext::default(),
+            width: 40,
+            height: 24,
+            enabled: true,
+            approval: false,
+            confirmation: false,
+        };
+        assert!(!composer_pet_bubble(base).is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput { enabled: false, ..base }).is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput { approval: true, ..base }).is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput { confirmation: true, ..base }).is_empty());
+        assert!(
+            composer_pet_bubble(ComposerPetBubbleInput { state: PetState::Idle, ..base }).is_empty()
+        );
+        assert!(
+            composer_pet_bubble(ComposerPetBubbleInput { width: PET_BUBBLE_MIN_WIDTH - 1, ..base })
+                .is_empty()
+        );
+        assert!(
+            composer_pet_bubble(ComposerPetBubbleInput {
+                height: COMPOSER_PET_BUBBLE_MIN_HEIGHT - 1,
+                ..base
+            })
+            .is_empty()
+        );
+        // The exact boundary rows still draw.
+        assert!(
+            !composer_pet_bubble(ComposerPetBubbleInput {
+                width: PET_BUBBLE_MIN_WIDTH,
+                height: COMPOSER_PET_BUBBLE_MIN_HEIGHT,
+                ..base
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn dock_pins_exact_strings_in_both_tiers() {
+        assert_eq!(
+            render_pet_dock(PetState::Approval, 12, 0, false),
+            Some("  \u{25a6} approval".to_string())
+        );
+        assert_eq!(
+            render_pet_dock(PetState::Approval, 12, 0, true),
+            Some("  # approval".to_string())
+        );
+        // The long word falls back to the short one at the flat minimum.
+        assert_eq!(
+            render_pet_dock(PetState::Approval, 9, 0, false),
+            Some("\u{25a6} approve".to_string())
+        );
+        assert_eq!(
+            render_pet_dock(PetState::Cancelled, 9, 0, false),
+            Some("   \u{25a6} stop".to_string())
+        );
+        // The flat minimum wins even where a short word would fit.
+        assert_eq!(render_pet_dock(PetState::Idle, 8, 0, false), None);
+        assert_eq!(render_pet_dock(PetState::Idle, 0, 0, false), None);
+    }
+
+    #[test]
+    fn dock_mark_is_one_cell_in_the_width_table() {
+        assert_eq!(visible_length("\u{25a6}"), 1);
+        assert_eq!(visible_length(&format!("{}", PET_DOCK_MARK)), 1);
+    }
+
+    #[test]
+    fn dock_caption_strips_prefix_caps_and_degrades() {
+        assert_eq!(
+            composer_pet_dock_caption(PetState::Idle, PetContext::default(), COMPOSER_PET_DOCK_MAX, false),
+            "\u{25a6} idle"
+        );
+        assert_eq!(
+            composer_pet_dock_caption(PetState::Idle, PetContext::default(), COMPOSER_PET_DOCK_MAX, true),
+            "# idle"
+        );
+        assert_eq!(
+            composer_pet_dock_caption(
+                PetState::Thinking,
+                PetContext {
+                    provider: Some("anthropic"),
+                    tool: None,
+                },
+                COMPOSER_PET_DOCK_MAX,
+                false
+            ),
+            "\u{25a6} waiting for anthropic"
+        );
+        let long = composer_pet_dock_caption(
+            PetState::Thinking,
+            PetContext {
+                provider: Some("a-provider-name-far-too-long-for-the-dock"),
+                tool: None,
+            },
+            COMPOSER_PET_DOCK_MAX,
+            false,
+        );
+        assert_eq!(visible_length(&long), COMPOSER_PET_DOCK_MAX, "{long:?}");
+        assert!(long.ends_with('.'));
+        assert!(!long.contains("NIB:"));
+    }
+
+    #[test]
+    fn dock_eligibility_matches_the_workspace_gate() {
+        assert!(pet_dock_eligible(56, 18));
+        assert!(!pet_dock_eligible(55, 18));
+        assert!(!pet_dock_eligible(56, 17));
+        assert!(!pet_dock_eligible(0, 0));
+    }
+
+    #[test]
+    fn pet_docked_follows_placement_geometry_and_visibility() {
+        assert!(pet_docked(PetPlacement::Auto, 56, 18, true));
+        assert!(pet_docked(PetPlacement::Dock, 56, 18, true));
+        assert!(!pet_docked(PetPlacement::Perch, 80, 24, true));
+        assert!(!pet_docked(PetPlacement::Off, 80, 24, true));
+        assert!(!pet_docked(PetPlacement::Auto, 56, 18, false));
+        assert!(!pet_docked(PetPlacement::Auto, 55, 18, true));
+        assert!(!pet_docked(PetPlacement::Auto, 56, 17, true));
+    }
+
+    #[test]
+    fn card_lines_report_observed_signals_and_evidence() {
+        let lines = pet_card_lines(
+            PetState::Approval,
+            &crate::render::PetSignal {
+                approval: true,
+                ..crate::render::PetSignal::default()
+            },
+            "running",
+        );
+        assert_eq!(lines[0], "signal: approval=yes status=running tools=no error=no");
+        assert_eq!(lines[1], "reads: NIB approval from approval pending");
+    }
+
+    #[test]
+    fn card_lines_name_events_kind_and_drawn_state_mismatch() {
+        let lines = pet_card_lines(
+            PetState::Done,
+            &crate::render::PetSignal {
+                last_event_type: Some("tool.started"),
+                last_event_kind_user: true,
+                tool_calls_present: true,
+                error: true,
+                ..crate::render::PetSignal::default()
+            },
+            "running",
+        );
+        assert_eq!(
+            lines[0],
+            "signal: approval=no status=running event=tool.started kind=user tools=yes error=yes"
+        );
+        // The drawn state disagrees with the derived one, so the card says so.
+        assert_eq!(lines[1], "reads: NIB done shown, signals read tool from event=tool.started");
+    }
+
+    #[test]
+    fn card_evidence_tracks_state_transitions() {
+        let default = crate::render::PetSignal::default();
+        let cases: [(crate::render::PetSignal, &str, PetState, &str); 4] = [
+            (default, "running", PetState::Thinking, "status=running before any output"),
+            (
+                crate::render::PetSignal {
+                    last_event_type: Some("message.delta"),
+                    ..crate::render::PetSignal::default()
+                },
+                "running",
+                PetState::Streaming,
+                "event=message.delta",
+            ),
+            (
+                crate::render::PetSignal {
+                    last_event_type: Some("tool.started"),
+                    ..crate::render::PetSignal::default()
+                },
+                "running",
+                PetState::Tool,
+                "event=tool.started",
+            ),
+            (
+                crate::render::PetSignal {
+                    last_event_type: Some("message.completed"),
+                    ..crate::render::PetSignal::default()
+                },
+                "idle",
+                PetState::Done,
+                "event=message.completed",
+            ),
+        ];
+        for (signal, status, state, evidence) in cases {
+            assert_eq!(pet_state_from(&signal, status), state);
+            let lines = pet_card_lines(state, &signal, status);
+            assert_eq!(
+                lines[1],
+                format!("reads: NIB {} from {}", pet_word(state), evidence),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_decisions_match_geometry_exactly() {
+        // The wide terminal perches; the block is the sprite width when the
+        // caption is shorter than the sprite.
+        let perch = pet_layout(64, 22, 0, PetState::Done, true);
+        assert_eq!(perch.kind, PetLayoutKind::Perch);
+        assert_eq!(perch.width, PET_WIDTH);
+        // A longer caption widens the block up to the caption width.
+        let wide = pet_layout(80, 24, 20, PetState::Approval, true);
+        assert_eq!(wide.kind, PetLayoutKind::Perch);
+        assert_eq!(wide.width, 12);
+        // One row or one column short of the perch gates drops to the mini.
+        assert_eq!(pet_layout(64, 21, 0, PetState::Done, true).kind, PetLayoutKind::Mini);
+        assert_eq!(pet_layout(63, 22, 0, PetState::Done, true).kind, PetLayoutKind::Mini);
+        let mini = pet_layout(63, 22, 0, PetState::Done, true);
+        assert_eq!(mini.width, PET_MINI_WIDTH);
+        // A wide header eats the room either form needs.
+        assert_eq!(pet_layout(64, 22, 60, PetState::Done, true), PetLayout::HIDDEN);
+        // The 40x12 terminal keeps every row for the product.
+        assert_eq!(pet_layout(40, 12, 30, PetState::Done, true), PetLayout::HIDDEN);
+        // Disabled is always hidden, however wide.
+        assert_eq!(pet_layout(132, 40, 0, PetState::Done, false), PetLayout::HIDDEN);
+    }
+
+    #[test]
+    fn layout_never_exceeds_available_room() {
+        for width in [0, 1, 10, 30, 63, 64, 65, 80, 200] {
+            for height in [0, 11, 21, 22, 23, 40] {
+                for occupied in [0, 20, 63, 300] {
+                    let layout = pet_layout(width, height, occupied, PetState::Approval, true);
+                    if layout.kind != PetLayoutKind::Hidden {
+                        let room = width.saturating_sub(occupied).saturating_sub(1);
+                        assert!(
+                            layout.width <= room,
+                            "{width}x{height} occupied {occupied}: {:?}",
+                            layout
+                        );
+                    } else {
+                        assert_eq!(layout.width, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn attach_pet_row_keeps_left_edge_and_exact_width() {
+        assert_eq!(attach_pet_row("tab", "mini", 12), "tab     mini");
+        // A row too long for the remaining columns is truncated, never the pet.
+        assert_eq!(attach_pet_row("averylongheaderrow", "mini", 12), "averyl. mini");
+        for row in ["", "x", "tab", "a very long header row indeed"] {
+            for width in [0, 1, 5, 12, 40] {
+                let attached = attach_pet_row(row, ",#, idle", width);
+                assert_eq!(
+                    visible_length(&attached),
+                    width,
+                    "{row:?} at {width}: {attached:?}"
+                );
+            }
+        }
+        assert_eq!(attach_pet_row("tab", "mini", 0), "");
     }
 }

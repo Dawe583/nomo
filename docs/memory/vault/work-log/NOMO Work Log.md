@@ -10905,3 +10905,71 @@ Verifikace: cargo test 429/429 vcetne noveho collision contractu a prepisanych
 fence pinu, r19 20/20, css-budget 7/7, zive PTY captures CODEBLOCK/SLOWRUN
 scenarii, barvy overeny (32 truecolor SGR v boot frame, NO_COLOR ciste).
 Harness gate r42-r51 + battery bez zmeny chovani mimo zdokumentovane divergence.
+
+## 2026-12-11 - wave r53 rozpracovana: paralelni moduly + integrace ceka
+Stav pro pripadne navazani v dalsi session - orchestrator delegoval pet
+disjunktnich slices soubezne, kazdy single-file ownership:
+
+**Hotovo a ceka na integraci (moduly v repozitari, nezapojeno):**
+- `packages/tui-rs/src/motion.rs` (860 radku, 36 testu zelenych): kompletni
+  port TS motion.ts - running_indicator, approval_pulse, caution_spinner,
+  idle_breath, type_cursor, animated_bar, completion_ring, indeterminate_bar,
+  level_meter, phase_wave, tab_underline, sweep_row, separator, pill, stepper,
+  marquee. Integracni navod v agent reportu: spinner sites v render.rs:1485,
+  streaming rail render.rs:2868-2890, draft rail phase label, composer caret,
+  context meter. Motion plumbing existuje: motion_frame v main.rs:1039,
+  tick main.rs:2432.
+
+**V prubehu (agenti vlastni soubory, nezasahovat):**
+- ComposerReadline: render.rs + main.rs + tests.rs - readline composer
+  (kill ring 16 s concatenation, yank/yank-pop Ctrl+Y/Alt+Y, undo/redo
+  single-slot Ctrl+_/Ctrl+Shift+Z, transpose Ctrl+T, punctuation word jumps,
+  paragraph movement, char jump Ctrl+], newline Ctrl+J/backslash+Enter).
+  Fixuje Ctrl+Y mismatch: copy-prompt patri na Alt+Shift+C.
+- PetExperiences: pet.rs - splash/card/bubble/dock z pet.ts:900-1250.
+- ToastPort: toast.rs (novy) - stack max 3, right-aligned, life bar 4 cells,
+  sticky danger/pending, TS konstanty 60x18/24-48 width.
+- MouseSelection: mouse_selection.rs (novy) - selection state machine,
+  extraction, double-click word, release-to-copy.
+
+**Po integraci ceka (dalsi vlny, scout priority):**
+- interactive settings panel (TS workspace.ts:5848-6758, Rust je read-only)
+- persistent per-session drafts (workspace-runner.ts:1459-1573)
+- cheap shortcuts: Ctrl+L redraw, Ctrl+R history search, Ctrl+T todos,
+  Ctrl+B toast dismiss, Ctrl+D empty quit, F5/Alt+R retry, Ctrl+G editor
+- chat rail operational content (todo gauge, subagent rows, run receipt)
+- nerd/classic symbol presets, kitty raster (conditional)
+- usage panel title fix: overlay_usage_panel predava "panel" misto "usage"
+  (render.rs:7189); approvals panel icon by mel byt command glyph ne generic
+- keybindings rows po composer integraci: r43 driver muze potrebovat update
+
+## 2026-12-11 - wave r54 stav: moduly doruceny, integrace ceka na ComposerReadline
+Gate (pnpm test, 38 min, exit 1): 26 suites / 5021 testu; r44-r51 vsechny PASS,
+typecheck/web-build/deploy-artifact/work-graph/package-staging zelene. Dve cervene:
+1. r43_verify FAIL `/keybindings carries the derived rows` - pravdepodobne
+   in-flight artefakt ComposerReadline editu (keybindings derivace), retest
+   az po dokonceni a integraci.
+2. tests::usage_record_rows_newest_last - moje regrese z usage composition
+   vkladani (per-model legenda pred tabulkou rusila poradi jmen). Opraveno
+   presunem per-model bloku za tabulku, 15/15 usage testu zeleno, commit 4e3fc820.
+
+Dorucene moduly (vsechny single-file, cekaji na integraci do render.rs/main.rs):
+- motion.rs (860 radku, 36 testu) - spinner/pulse/bars/ring/meter/wave/sweep/marquee/pill/stepper
+- toast.rs (870 radku, 25 testu) - stack max 3, fronta 4, safety evictions, life bar, ttl
+- mouse_selection.rs (858 radku, 18 testu) - press/drag/release, extraction, reverse highlight
+- charts.rs (792 radku, 22 testu) - sparkline/bar_chart/stacked_bar/gauge/delta_label
+- pet.rs (+994, 39 testu) - splash/card/bubble/dock/layout
+
+Integracni plan (serial, orchestrator, po ComposerReadline):
+1. motion: strip spinner -> running_indicator, approvals -> approval_pulse,
+   streaming rail zustava, composer caret -> type_cursor, ctx meter -> gauge
+2. toast: ToastStack vedle notice, push na notice sites, Ctrl+B dismiss,
+   click-dismiss pres mouse hit-test, render nad composerem (60x18 gate)
+3. mouse: press/drag/release v main.rs mouse vetvi, clipboard ladder,
+   reverse highlight compositing pred terminal.draw
+4. charts: usage panel composition HOTOVO (4e3fc820); ctx gauge v stripu
+5. pet: splash frame pri bootu, dock caption v composeru, perch layout refactor
+
+Scout (TuiGapScout) gap report priorita: mouse > composer > motion > settings
+interaktivita > toast > rail obsah > pet > draft persistence > shortcuts.
+Settings editace je FUNKCNI (klavesa 'e', overlay s prefill) - scout podcenil.
