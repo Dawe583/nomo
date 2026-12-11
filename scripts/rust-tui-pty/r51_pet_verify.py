@@ -171,7 +171,10 @@ def main():
     # --- wide terminal: the perch form, toggled twice ----------------------
     tui = ForkTui(100, 30)
     try:
-        tui.pump(1.2)
+        # The boot splash card owns the frame for its first 900 ms exactly
+        # like the TypeScript startup splash, and the chain boot itself eats
+        # into the pump window: two full seconds lands past both.
+        tui.pump(2.2)
         rows = tui.screen.lines()
         check("no frame overflow at boot", not tui.screen.overflow,
               "%d overflows" % tui.screen.overflow)

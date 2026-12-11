@@ -111,6 +111,18 @@ class Tui:
                 return True
         return False
 
+    def settle_splash(self, seconds=6):
+        """The boot splash card owns the frame for its first 900 ms exactly
+        like the TypeScript startup splash, so a frame read right after boot
+        can miss the brand and the hint row entirely. Pump until real chrome
+        appears; the deadline only bounds a genuinely broken frame."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.pump(0.3)
+            if "? help" in self.screen.text():
+                return True
+        return False
+
     def text(self):
         return self.screen.text()
 
@@ -169,8 +181,8 @@ def header_hints(columns, rows):
         check("client booted at %dx%d" % (columns, rows), booted)
         if not booted:
             return ""
-        # Let the first frame settle.
-        tui.pump(0.6)
+        # Let the first frame settle past the boot splash card.
+        tui.settle_splash()
         lines = tui.lines()
         check(
             "frame keeps %d rows at %dx%d" % (rows, columns, rows),
@@ -295,7 +307,8 @@ tui = Tui(80, 24, color=True)
 try:
     booted = tui.boot()
     check("color client booted", booted)
-    tui.pump(0.6)
+    tui.settle_splash()
+    tui.pump(0.3)
     raw = bytes(tui.output)
     # Default palette accent (0xcf,0x6b,0x3e) is painted on the brand and
     # the hint keys; without theme reach this sequence would be absent.
