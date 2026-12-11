@@ -10906,6 +10906,32 @@ fence pinu, r19 20/20, css-budget 7/7, zive PTY captures CODEBLOCK/SLOWRUN
 scenarii, barvy overeny (32 truecolor SGR v boot frame, NO_COLOR ciste).
 Harness gate r42-r51 + battery bez zmeny chovani mimo zdokumentovane divergence.
 
+## 2026-12-10 — TUI wave 2+3: inset panel, multi-row draft, palette preview
+Three visual waves landed on main, all verified and pushed:
+
+**Wave 2a — inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
+TS workspace (2 cells at width 56+, 1 at 40+, edge-to-edge below), top margin
+2 rows at height 24+ / 1 at 16+. Every geometry function (body_top, body_band,
+body_budget, minimap hit/drag) is margin-aware and reads terminal size itself,
+so paint, scroll math and hit-tests share one truth. Minimap rail rides the
+inner panel edge at columns-1-marginX.
+
+**Wave 2b — multi-row draft composer (55bf0ea)**: word-preferred wrap ported
+from TS workspace.ts:12445 verbatim. Draft rows follow targetChatComposerRows:
+minimum 3, odd only, capped by the 123px/24px pixel limit (5 rows) and frame
+budget. Caret travels inside the text through the wrap; caret line centered in
+the viewport with blank document-edge padding. Draft rows steal body rows;
+main.rs scroll math reads the same draft-aware budget.
+
+**Wave 3 — slash palette preview (5b99f331)**: at width 100+ the menu splits
+into list + preview pane (max 40 cells, ~34% inner width), narrating the
+selected command's group, id and hint - exactly paletteWithPreview. Menu rows
+honor the panel inset.
+
+Verification: cargo test 406/406 green throughout; r48 59 PASS, r49 20 PASS,
+r50 47 PASS after each wave; live PTY captures confirm every visual claim.
+Release binary rebuilt (21:17) - `nomo` shows all three waves.
+
 ## 2026-12-11 - wave r53 rozpracovana: paralelni moduly + integrace ceka
 Stav pro pripadne navazani v dalsi session - orchestrator delegoval pet
 disjunktnich slices soubezne, kazdy single-file ownership:
@@ -10973,3 +10999,121 @@ Integracni plan (serial, orchestrator, po ComposerReadline):
 Scout (TuiGapScout) gap report priorita: mouse > composer > motion > settings
 interaktivita > toast > rail obsah > pet > draft persistence > shortcuts.
 Settings editace je FUNKCNI (klavesa 'e', overlay s prefill) - scout podcenil.
+
+## 2026-12-11 - wave r54 integrace: motion/toast/mouse/pet/rail zapojeny, 631/631 zeleno
+Serialni integrace hotova (orchestrator, jeden worker, zadne subagenti -
+render.rs a main.rs jsou sdilene soubory). Poradi podle planu, rail navic
+protoze rail.rs (2305 radku) uz byl doportovan jako soucast vlny.
+
+**1. motion** - strip spinner pres crate::motion (caution/running indicator),
+approval_pulse v approvals, type_cursor v composer caret, gauge v ctx meteru.
+Ctx meter ve stripu zustava TS-exakt petibunkovy composerContextChip -
+fidelity k TS ma prednost pred charts::gauge, ktery zije v usage panelu.
+
+**2. toast** - ToastStack vedle notice, toast_rows v FrameOptions, band-aware
+body budget (notice + toasty zere transcript budget presne jako TS
+chatOverlays), Ctrl+B dismiss, click-dismiss pres toast hit-test, render nad
+composerem s 60x18 branou. Lifetime drainuje na repaint ticku.
+
+**3. mouse selection** - MouseSelection state machine v main.rs mouse vetvi:
+press/Drag/Up lifecycle, shift+press obchazi minimap intercepci (TS poradi),
+minimap press clearnuje selection bez kopie, release spousti detached copy.
+Clipboard ladder nese CopyKind::Prompt|Selection, takze notice u selection
+riky "Selection copied/sent to clipboard" presne jako TS. Reverse highlight
+compositing pred draw: selection rows se klonuji z lines, apply_reverse_
+highlight na presne rozmezene spany. Selection limit a scroll math ctou
+rail-aware sirku.
+
+**4. pet** - splash frame vlastni cely frame prvnich 900 ms po bootu
+(pet_splash_until, repaint gate, dismiss jakoukoli klavesou bez spolknuti),
+dock caption v composer top railu jako slot po hintu (TS ladder poradi,
+cele nebo vubec), perch potlacen kdyz je pet docknuty - zadna dvojita vizual.
+
+**5. rail** - chat rail obsah zapojen:
+- state.rs: run_events ring buffer (RUN_EVENTS_CAP 400) zachycuje run.status
+  a usage eventy PRED transcript skip filtrem, dedup podle seq, cap az po
+  re-sortu v paged merge (jinak by se zahazovaly novejsi live eventy),
+  snapshot rebuild z autoritativni stranky.
+- main.rs loop head: todos_from_transcript + child_subagents +
+  run_summary_from_events (merge transcript+run_events serazeny podle at),
+  rail gate 100x20 terminal + neprazdny obsah, sirka min(34,max(24,floor(
+  inner*0.28))) presne jako TS chatRailWidth.
+- render.rs: body_width = transcript_width - rail_width, rail tile compositing
+  v body paint loop - transcript zuzene, rail text fixed-right, heading rows
+  (TODO|SUBAGENTS|RUN) accent+bold, zbytek muted, minimap/scrollbar pozice
+  beze zmeny (rail konci 3 bunky pred nimi).
+- approval expiry watch v loop head: sticky toast per hold, countdown
+  "closes in Ns" pod 60 s, "EXPIRED" po deadline - TS watchHoldsForExpiry.
+- 7 scroll/selection/minimap sita v main.rs cte .saturating_sub(rail_width),
+  takze scroll math, minimap hit a selection limit sdili jednu pravdu.
+
+**Verifikace:** cargo test 631/631 zeleno (628 predtim + 3 nove:
+chat_rail_tiles_right_of_narrowed_transcript, chat_rail_absent_keeps_full_
+transcript_width, run_receipt_events_are_retained_before_the_skip_filter).
+PTY drivery r49 PASS (approval chain), r51 PASS (pet splash/perch toggle),
+r52 PASS (composer readline). cargo check --all-targets bez erroru.
+
+**Zname dluzky / hranice:** rail se pocita jednou za loop iteraci (scan
+2000+400 eventu, LazyLock regexe) - akceptovatelne pro event-driven loop,
+profilovat az pri zpomaleni. Pet bubble/card/layout zustavaji nepouzite
+(dalsi vlna, spolu s rail width caching). Ctx gauge ve stripu je vedome
+TS-exakt chip, ne charts::gauge. Worktree zustava dirty podle ustaveného
+vzorce - zadny commit bez explicitniho rozhodnuti.
+
+## 2026-12-11 - wave r54 pet dokonceni: bubble, card, layout unifikace, Alt+N klavesy
+Pet vlna dokoncena podle TS kontraktu (pet.ts + workspace.ts):
+- **bubble**: composer_pet_bubble zapojen - 2 radky nad composerem, gates
+  enabled/approval/width/height/idle presne jako TS. Budget: bubble radky
+  jako composer chrome zere transcript budget, frame total invariantni.
+  Restrukturalizace frame_lines_impl: budget/viewport blok presunut ZA
+  header assembly, protoze placement decision potrebuje header occupancy
+  a bubble count potrebuje placement. Poradi radku v `out` beze zmeny.
+- **layout unifikace**: pet placement se pocita jednou za frame pred
+  budgetem pres ported pet_layout() (mrtvy kod ozyvl), perch/mini paint,
+  dock caption i bubble ctou stejne rozhodnuti - zadna dvojita derivace,
+  zadny inline approximation. pet_tool_name sdileny mezi dock a bubble.
+- **card**: Alt+Shift+N toggluje NIB signal card (ASCII box "NIB
+  Alt+Shift+N close" + pet_card_lines pres top body rows, frame height
+  se nehybe), Escape zavre card jako topmost overlay pred vsemi captures,
+  Alt+N/Alt+K toggluje pet (stejna akce jako /pet, vcetne preference write).
+  KEY_CATALOG doplnen o obe klavesy.
+- **confirmation gate**: Rust overlaye nahradi frame misto row-sharingu,
+  takze confirmation:false s dokumentovanou divergenci.
+
+**Verifikace:** cargo test 633/631+2 zeleno (nove: pet_card_overlay_
+replaces_top_body_rows_without_moving_chrome, pet_card_closed_paints_no_
+card). PTY r48 visual matrix ALL PASS, r51 pet PASS (perch toggle prezil
+layout refactor), r52 composer readline PASS.
+
+**Scout (TuiGapScan2) gap report dorucen** - composer rail slot ladder
+(queue/attachment/model/context chybi v railu, jsou ve stripu), contextual
+hints (6 stavu vs 4 fixni), rail gradient, focus sweep, 20+ shortcuts
+(Esc cancel run JE NEPOCTIVY - strip slibuje, klavesa neexistuje),
+draft persistence (draft_store.rs hotovy mrtvy port, Esc/Ctrl+C draft
+ZAHODI, zadna per-session persistence), settings activation keys.
+Priorita dalsi vlny: preziti draftu + poctive destruktivni klavesy.
+
+## 2026-12-11 — vlna r55: draft persistence + poctivé destruktivní klávesy + pet perch oprava (serial, orchestrator, jeden worker, zadni subagenti)
+
+**Draft persistence (draft_store.rs zapojen do main.rs, TS kontrakt workspace-runner.ts:1558-1870):**
+- per-session mapa: klic `sessionId ?? "new"` presne jako TS `ui.sessionId ?? "new"`, `composer_draft_key` pinnuje otevreny composer na jeho session — prepnuti nikdy neprelije text jedne konverzace do druhe
+- sync jednou za iteraci smycky (jedno misto misto kazde mutacni vetve), psani na disk atomicky (tmp+rename+fsync) v kadenci 500 ms jako TS debounce; `/`-draft se nikdy nezapise (starsi non-slash polozka prezije), document editor se store netyka
+- restore: `i` prefills `drafts[session] ?? ""` s cursorem za textem; prepnuti session adoptuje draft nove session; submit cisti na `""` (ne delete), slash submit store nemeni; quit flushuje pres `drop(guard)`, chyba save na stderr po restoru, nikdy ne mlcky
+- **r53_draft_verify.py (novy PTY driver, produkcni chain): 12/12 PASS** — draft landuje v drafts.json, slash-draft se nezapise, quit flushuje, restart obnovuje do composeru na prvni `i`, ctrl+c cisti text a composer zustava otevreny, prvni globalni ctrl+c armuje exit, double ctrl+c exity ciste
+
+**Poctive destruktivni klavesy (TS shouldCancelActiveRun + signalQuitAction):**
+- Esc v composeru: menu-dismiss ma guard-arm nad, editing cancel zustava, jinak **cancel active run** (run.stop, composer i text preziji) — drive esc vzdy zavrel composer, vyvojar pri cancel run ztratil focus
+- Ctrl+C vsude preferuje cancel run pred textem/exitem (TS poradi); s textem clear-first bez notice (draft save jedna pres sync); prazdny composer se zavre (modalni analogie)
+- globalni Ctrl+C: cancel run, jinak double-press quit v 800 ms okne s noticí "Press Ctrl+C again to exit." — drive ctrl+c okamzite zabijel klienta bez potvrzeni
+- globalni Ctrl+D: double-press quit na zavrenem composeru (uvnitr composeru zustava readline delete-char-forward z r52); TS quit shortcut
+- globalni Esc bez vlastnika overlaye canceluje aktivni run — TS `!hasEscapeOwner` vetev
+- KEY_CATALOG + crate docs aktualizovany, pinning test presunut na nove retezce
+- divergence zaznamenane: sticky pending toast "Run stopped…" je jen notice (toast infra sticky zatim nepouziva); cancel cilene jen selected session (TS rozlisuje app.running globalne); exit-code-1 pri save selhani vynechano, stderr radeji
+
+**Pet perch oprava (regrese restrukturalizace odhalena az po rebuildu):**
+- Rust nema placement system (`/pet dock|perch|auto` neexistuji), takze TS-faithful "docked pod auto" logika by pixel-peta schovala navzdy — perch je jeho jediny domov, presne jak r51 pinnuje; caption v composeru jede vedle jako vlastni chrome
+- r51/r48 drivery: splash frame (900 ms, TS startup splash) zakryva boot frame — timing driveru byl zastaraly, ne aserce; r51 pump 2,2 s, r48 settle_splash poll na "? help"
+- varovani `render_pet_dock`/`pet_docked` zustavaji — portovske artefakty pro budouci placement vlnu, scope zachovan
+
+**Verifikace (finalni binarka 23:20+):** cargo test 633/633 zelenych · r48 visual matrix ALL PASS · r51 pet 0/10 selhani · r52 readline PASS · r53 draft persistence PASS
+**Poučeni:** PTY drivery testuji `target/debug/nomo-tui` — `cargo check` binarku neprodukuje; vlna bez `cargo build` overuje STARY build. Od této vlny je rebuild povinna soucast verifikace pred PTY behy.
