@@ -1683,10 +1683,10 @@ pub struct BodyBand {
     pub rows: usize,
 }
 
-pub fn body_band(columns: usize, rows: usize, notice_present: bool) -> BodyBand {
+pub fn body_band(columns: usize, rows: usize, band_rows: usize, draft_rows: usize) -> BodyBand {
     BodyBand {
         top: body_top(columns, rows),
-        rows: body_budget_with_notice(columns, rows, notice_present),
+        rows: body_budget_with_bands_and_draft(columns, rows, band_rows, draft_rows),
     }
 }
 
@@ -1699,7 +1699,8 @@ pub fn body_band(columns: usize, rows: usize, notice_present: bool) -> BodyBand 
 pub fn minimap_hit(
     columns: usize,
     rows: usize,
-    notice_present: bool,
+    band_rows: usize,
+    draft_rows: usize,
     transcript_empty: bool,
     mouse_row: usize,
     mouse_column: usize,
@@ -1707,7 +1708,7 @@ pub fn minimap_hit(
     if columns < MINIMAP_MIN_WIDTH || transcript_empty {
         return None;
     }
-    let band = body_band(columns, rows, notice_present);
+    let band = body_band(columns, rows, band_rows, draft_rows);
     if band.rows == 0 || mouse_column + 1 + chat_panel_margin_x(columns) != columns {
         return None;
     }
@@ -1725,7 +1726,8 @@ pub fn minimap_hit(
 pub fn minimap_drag_row(
     columns: usize,
     rows: usize,
-    notice_present: bool,
+    band_rows: usize,
+    draft_rows: usize,
     transcript_empty: bool,
     mouse_row: usize,
     mouse_column: usize,
@@ -1734,7 +1736,8 @@ pub fn minimap_drag_row(
     if let Some(row) = minimap_hit(
         columns,
         rows,
-        notice_present,
+        band_rows,
+        draft_rows,
         transcript_empty,
         mouse_row,
         mouse_column,
@@ -1747,12 +1750,53 @@ pub fn minimap_drag_row(
     if mouse_column + 1 + chat_panel_margin_x(columns) != columns {
         return None;
     }
-    let band = body_band(columns, rows, notice_present);
+    let band = body_band(columns, rows, band_rows, draft_rows);
     if band.rows == 0 {
         return None;
     }
     let clamped = mouse_row.clamp(band.top, band.top + band.rows - 1);
     Some(clamped - band.top)
+}
+
+/// Hit-test the transient toast stack against the rows it actually paints,
+/// for the click-to-dismiss accelerator (the queue already ages out on its
+/// own, exactly the TypeScript reading). Returns the visible row index -
+/// 0 is the newest toast because the rows compose newest-first - or None
+/// when the point is outside the stack: wrong row, left of the
+/// right-aligned row span, or no visible toast. The geometry is the
+/// assembly's own: the stack starts where the band-aware body budget ends
+/// and runs one row per visible toast.
+pub fn toast_hit(
+    columns: usize,
+    rows: usize,
+    band_rows: usize,
+    draft_rows: usize,
+    toast_count: usize,
+    mouse_row: usize,
+    mouse_column: usize,
+) -> Option<usize> {
+    if toast_count == 0 {
+        return None;
+    }
+    let toast_width = crate::toast::toast_stack_width(columns);
+    if toast_width == 0 {
+        return None;
+    }
+    let band = body_band(columns, rows, band_rows, draft_rows);
+    let top = band.top + band.rows;
+    if mouse_row < top || mouse_row >= top + toast_count {
+        return None;
+    }
+    // Rows are right-aligned inside the inner panel: the clickable span
+    // starts at the leading pad, exactly the TypeScript hit target, and
+    // runs to the panel's right edge.
+    let margin_x = chat_panel_margin_x(columns);
+    let inner = columns.saturating_sub(2 * margin_x);
+    let lead = margin_x + inner.saturating_sub(toast_width);
+    if mouse_column < lead {
+        return None;
+    }
+    Some(mouse_row - top)
 }
 
 /// Height tier of the composer chrome: at sixteen rows and up the draft
@@ -2176,8 +2220,19 @@ pub fn status_strip(
     }
     let pending = state.pending_approvals().len();
     if pending > 0 {
+        // The pulse prefix rides the count chip exactly the way the
+        // TypeScript strip badge carries approvalPulse for the oldest
+        // hold: an approval is the one state whose next event is a human
+        // decision, so it breathes. Divergence documented honestly: TS
+        // prints the oldest hold's tool and hold id and no count, the
+        // rust strip keeps its established count chip and the pulse only
+        // marks it - the composer band already names the first tool.
         parts.push(format!(
-            "{} approval{}",
+            "{} {} approval{}",
+            crate::motion::approval_pulse(
+                crate::motion::Motion::new(motion_frame, true, false),
+                symbols,
+            ),
             pending,
             if pending == 1 { "" } else { "s" }
         ));
@@ -3262,6 +3317,29 @@ pub struct FrameOptions<'a> {
     /// One-line notice shown in the composer row after slash interception;
     /// takes precedence over the approval prompt row and clears on read.
     pub notice: Option<&'a str>,
+    /// The visible toast rows, pre-composed by the loop at the terminal
+    /// width (toast.rs `toast_stack_rows`). They cost transcript budget
+    /// exactly like the TypeScript chatOverlays accounting and paint
+    /// right-aligned directly above the composer separator. Empty below
+    /// the 60x18 stack gate and whenever the queue is empty.
+    pub toast_rows: &'a [crate::toast::ToastRow],
+    /// The chat rail rows for this frame, pre-composed by the loop
+    /// (`rail.rs chat_rail_lines`) at `rail_width` cells for exactly the
+    /// body budget height. They paint in the fixed right column the
+    /// transcript text width already paid for, row-aligned with the body,
+    /// exactly the TypeScript tiling where transcript, rail and minimap
+    /// add up to the panel width. Empty whenever the rail is not
+    /// requested, and then `rail_width` is zero.
+    pub rail_rows: &'a [String],
+    /// Cells the rail column occupies, subtracted from the transcript text
+    /// width so wrapping, scroll math and paint share one truth. Exactly
+    /// the TypeScript `chatRailWidth`: zero when the rail is absent.
+    pub rail_width: usize,
+    /// The NIB signal card is open: an ASCII box naming the drawn state
+    /// and the signals that decided it replaces the top body rows exactly
+    /// like the TypeScript `ui.petCard` overlay, so the composer, the dock
+    /// and the frame height never move while it is up.
+    pub pet_card_open: bool,
     /// Open transcript-search input, rendered in the footer with its own
     /// `find>` prompt distinct from the composer.
     pub search: Option<&'a Composer>,
@@ -3404,6 +3482,7 @@ fn composer_box_rows(
     columns: usize,
     label: &str,
     hint: &str,
+    dock: &str,
     rail_style: Style,
     content_rows: &[Vec<(String, Style)>],
     symbols: &Symbols,
@@ -3453,6 +3532,16 @@ fn composer_box_rows(
     }
     if rail_label.is_empty() {
         rail_label = fit(label, columns.saturating_sub(head_cells + 3), symbols);
+    }
+    // The pet dock caption joins the rail exactly the TypeScript slot-ladder
+    // way: appended whole after the hint when it fits, dropped whole when it
+    // does not - a clipped caption would read as a broken reaction, so the
+    // slot never fits partially.
+    if !dock.is_empty() {
+        let candidate = format!("{rail_label} {dock}");
+        if head_cells + visible_len(&candidate) + 3 <= columns {
+            rail_label = candidate;
+        }
     }
     let fill_cells = columns
         .saturating_sub(head_cells + visible_len(&rail_label) + 1 + 1);
@@ -3657,51 +3746,14 @@ fn frame_lines_impl(
     // the minimap rail costs exactly one column at wide terminals, and a
     // frame wrapped wider than the scroll math expects mis-measures every
     // viewport jump, anchor and clamp downstream.
-    let body_width = transcript_width(terminal_columns);
+    // The chat rail column comes out of the transcript text width exactly
+    // like the TypeScript bodyTextWidth subtraction: transcript, rail and
+    // minimap tile the panel width without overlap, and the rail content
+    // never scrolls with the transcript it sits beside.
+    let body_width = transcript_width(terminal_columns)
+        .saturating_sub(options.rail_width)
+        .max(1);
     let composer = options.composer;
-    // The composer draft content rows beyond the first steal transcript
-    // rows, so the budget accounts for them before the viewport is cut.
-    let draft_rows = composer.map_or(1, |buffer| {
-        composer_draft_rows(&buffer.text, terminal_columns, rows)
-    });
-    let budget = body_budget_with_notice_and_draft(
-        terminal_columns,
-        rows,
-        options.notice.is_some(),
-        draft_rows,
-    );
-
-    // Body viewport over the wrapped transcript. Rich lines carry markdown
-    // and role spans; scroll math uses the same rows the renderer draws, so
-    // viewport geometry can never disagree with what is painted.
-    let lines = match cache {
-        Some(cache) => {
-            transcript_rich_lines_cached(state, body_width, symbols, options.theme, cache)
-        }
-        None => transcript_rich_lines(state, body_width, symbols, options.theme),
-    };
-    let max_scroll = lines.len().saturating_sub(budget);
-    let clamped_scroll = options.scroll.min(max_scroll);
-    let scrollbar = scrollbar_window(lines.len(), budget, clamped_scroll);
-    let start = lines.len().saturating_sub(budget + clamped_scroll);
-    let end = (start + budget).min(lines.len());
-    let mut body: Vec<FrameRow> = if lines.is_empty() {
-        let mut empty = vec![FrameRow::plain(if state.connected {
-            if state.has_active_session() {
-                "no transcript rows yet".to_string()
-            } else {
-                "no active session, press i and Enter to create one".to_string()
-            }
-        } else {
-            "waiting for server snapshot on stdin".to_string()
-        })];
-        empty.resize(budget, FrameRow::plain(String::new()));
-        empty
-    } else {
-        let mut viewport = lines[start..end].to_vec();
-        viewport.resize(budget, FrameRow::plain(String::new()));
-        viewport
-    };
 
     // Header.
     let (current, total) = state.session_position();
@@ -3879,8 +3931,125 @@ fn frame_lines_impl(
     paint_whole(&mut legend, options.theme.style(Tone::Muted));
     out.push(legend);
 
+    // The pet placement is decided once per frame, before the budget: the
+    // bubble's row count feeds the same composer chrome accounting the
+    // TypeScript frame uses, so the decision has to precede the viewport
+    // cut. The header rows sit in `out` padded already, so the occupancy
+    // measure reads content, never padding - exactly the TypeScript measure
+    // of the unpadded header strings.
+    let header_occupancy = out
+        .iter()
+        .take(6)
+        .map(|row| UnicodeWidthStr::width(row.text.trim_end()))
+        .max()
+        .unwrap_or(0);
+    let signal = pet_signal(state);
+    let pet_state = crate::pet::pet_state_from(&signal, state.status.as_str());
+    // The Rust client never ported the TypeScript placement system (`/pet
+    // dock`, `/pet perch`, `/pet auto` are not wire commands here), so the
+    // pet can never be composer-docked away from the header: under TS `auto`
+    // an eligible terminal would dock it and the perch would never render,
+    // leaving no surface the pixel pet could ever appear on. The port
+    // therefore keeps the pre-refactor semantic - the header perch is the
+    // pet's home whenever the geometry fits, exactly what r51 pins - and the
+    // composer dock caption rides alongside as the composer's own chrome.
+    let pet_dock_caption_visible =
+        state.pet_enabled && crate::pet::pet_dock_eligible(columns, rows);
+    let pet_place = crate::pet::pet_layout(
+        columns,
+        rows,
+        header_occupancy,
+        pet_state,
+        state.pet_enabled,
+    );
+    // The newest visible tool event names the reaction verb, exactly the
+    // TypeScript petToolName read; the provider stays empty because the wire
+    // carries no preset name, documented honestly at the dock caption.
+    let pet_tool_name = state.transcript.iter().rev().find_map(|event| {
+        if event.wire_type.starts_with("tool.") {
+            event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("tool"))
+                .and_then(|value| value.as_str())
+        } else {
+            None
+        }
+    });
+    let pet_bubble_rows = crate::pet::composer_pet_bubble(
+        crate::pet::ComposerPetBubbleInput {
+            state: pet_state,
+            context: crate::pet::PetContext {
+                tool: pet_tool_name,
+                provider: None,
+            },
+            width: columns,
+            height: rows,
+            enabled: state.pet_enabled
+                && (pet_dock_caption_visible || pet_place.kind == crate::pet::PetLayoutKind::Mini),
+            approval: !state.pending_approvals().is_empty(),
+            // The Rust overlays replace the frame rather than row-sharing
+            // with it, so a review never needs the bubble rows held back
+            // here the way the TypeScript confirmation gate does.
+            confirmation: false,
+        },
+    );
 
-    for line in body.drain(..) {
+    // The composer draft content rows beyond the first steal transcript
+    // rows, so the budget accounts for them before the viewport is cut.
+    let draft_rows = composer.map_or(1, |buffer| {
+        composer_draft_rows(&buffer.text, terminal_columns, rows)
+    });
+    // Every overlay band row - the notice band plus each visible toast row -
+    // costs exactly one transcript row, exactly the TypeScript chatOverlays
+    // accounting where shownToastRows and the notice band both come out of
+    // availableBodyRows.
+    let band_rows = usize::from(options.notice.is_some()) + options.toast_rows.len();
+    let budget = body_budget_with_bands_and_draft(
+        terminal_columns,
+        rows,
+        band_rows,
+        draft_rows,
+    )
+    // The pet bubble rows are composer chrome exactly like the TypeScript
+    // accounting, so they cost transcript rows here and the frame total
+    // stays invariant. The bubble's own height gate keeps this positive.
+    .saturating_sub(pet_bubble_rows.len())
+    .max(1);
+
+    // Body viewport over the wrapped transcript. Rich lines carry markdown
+    // and role spans; scroll math uses the same rows the renderer draws, so
+    // viewport geometry can never disagree with what is painted.
+    let lines = match cache {
+        Some(cache) => {
+            transcript_rich_lines_cached(state, body_width, symbols, options.theme, cache)
+        }
+        None => transcript_rich_lines(state, body_width, symbols, options.theme),
+    };
+    let max_scroll = lines.len().saturating_sub(budget);
+    let clamped_scroll = options.scroll.min(max_scroll);
+    let scrollbar = scrollbar_window(lines.len(), budget, clamped_scroll);
+    let start = lines.len().saturating_sub(budget + clamped_scroll);
+    let end = (start + budget).min(lines.len());
+    let mut body: Vec<FrameRow> = if lines.is_empty() {
+        let mut empty = vec![FrameRow::plain(if state.connected {
+            if state.has_active_session() {
+                "no transcript rows yet".to_string()
+            } else {
+                "no active session, press i and Enter to create one".to_string()
+            }
+        } else {
+            "waiting for server snapshot on stdin".to_string()
+        })];
+        empty.resize(budget, FrameRow::plain(String::new()));
+        empty
+    } else {
+        let mut viewport = lines[start..end].to_vec();
+        viewport.resize(budget, FrameRow::plain(String::new()));
+        viewport
+    };
+
+    for (body_row_index, line) in body.drain(..).enumerate() {
         // Search-hit rows get a visible gutter marker in place of the blank
         // indent, glyph meaning, never color-only.
         let hit = match (line.source, options.search_hits) {
@@ -3893,8 +4062,58 @@ fn frame_lines_impl(
             "  ".to_string()
         };
         let indented = prefix_rich(&gutter, line);
-        out.push(pad_rich(&indented, columns, symbols));
+        if options.rail_width > 0 {
+            // The rail tiles immediately after the transcript text zone,
+            // exactly the TypeScript concatenation order
+            // `row + railRow + minimapCell`: the text was wrapped for the
+            // narrower pane, so the two never overlap, and the rail content
+            // is the fixed operational column that never scrolls with the
+            // transcript beneath it. Section headings carry the accent so
+            // the rail's structure scans without colour, the word itself
+            // stays printed either way.
+            let zone_end = 2 + body_width;
+            let mut tiled = pad_rich(&indented, zone_end, symbols);
+            if let Some(rail_text) = options.rail_rows.get(body_row_index) {
+                let fitted = fit(rail_text, options.rail_width, symbols);
+                let padding = options.rail_width.saturating_sub(visible_len(&fitted));
+                let segment = format!("{}{}", fitted, " ".repeat(padding));
+                let heading = segment.starts_with("TODO")
+                    || segment.starts_with("SUBAGENTS")
+                    || segment.starts_with("RUN");
+                let style = if heading {
+                    options.theme.styled(Tone::Accent, Modifier::BOLD)
+                } else {
+                    options.theme.style(Tone::Muted)
+                };
+                let start = tiled.text.len();
+                tiled.text.push_str(&segment);
+                tiled.spans.push((start, tiled.text.len(), style));
+            }
+            out.push(pad_rich(&tiled, columns, symbols));
+        } else {
+            out.push(pad_rich(&indented, columns, symbols));
+        }
     }
+    // The NIB signal card overlays the top body rows exactly like the
+    // TypeScript ui.petCard surface: an ASCII box titled with the key that
+    // closes it, replacing rows rather than inserting them, so the composer,
+    // the dock and the frame height never move while it is open. The box
+    // width is the narrowed transcript text width exactly like the TS
+    // bodyTextWidth, and the content is the two-line honest signal report -
+    // what the wire said, never a clock or a made-up figure.
+    if options.pet_card_open {
+        let card_content = crate::pet::pet_card_lines(pet_state, &signal, state.status.as_str());
+        let card = crate::pet::ascii_box("NIB  Alt+Shift+N close", &card_content, body_width);
+        let body_start = body_top(terminal_columns, rows) - chat_panel_margin_y(rows);
+        for (index, card_row) in card.iter().enumerate() {
+            let out_index = body_start + index;
+            if out_index >= out.len() {
+                break;
+            }
+            out[out_index] = FrameRow::plain(pad(card_row, columns, symbols));
+        }
+    }
+
     // Two edge rails share the body's right side at wide terminals: the
     // scrollback bar at the second-to-last cell and the minimap outermost,
     // so both stay visible. Below MINIMAP_MIN_WIDTH the minimap yields its
@@ -3960,6 +4179,37 @@ fn frame_lines_impl(
         }
     }
 
+    // The transient toast stack: right-aligned rows directly above the
+    // composer separator, exactly the TypeScript placement ("a right
+    // aligned stack just above the composer, where the operator is already
+    // looking"). The rows arrive pre-composed from the loop at exactly
+    // toast_stack_width cells; right-aligning them inside the panel is the
+    // renderer's job (the toast.rs divergence note). Each row paints in
+    // its own tone, foreground only - the bracketed [INFO] word already
+    // carries the meaning, color is decoration. The budget already paid
+    // for every one of these rows, so the frame total stays invariant.
+    for toast in options.toast_rows {
+        let lead = columns.saturating_sub(visible_len(&toast.text));
+        let mut row = FrameRow::plain(pad(
+            &format!("{}{}", " ".repeat(lead), toast.text),
+            columns,
+            symbols,
+        ));
+        paint_whole(&mut row, options.theme.style(toast.tone));
+        out.push(row);
+    }
+    // The NIB bubble rows sit inside the composer chrome directly above it,
+    // exactly the TypeScript ordering where the bubble is the last chrome
+    // before the draft frame: below the toast overlay rows, above the
+    // separator. They arrive pre-wrapped and right-aligned from the pet
+    // module at the panel width, the budget already paid for every row,
+    // and an idle pet never prints one, so the rows are never furniture.
+    for bubble in &pet_bubble_rows {
+        let mut row = FrameRow::plain(pad(bubble, columns, symbols));
+        paint_whole(&mut row, options.theme.style(Tone::Muted));
+        out.push(row);
+    }
+
     // Separator: the rule tone, never a background.
     let mut separator = FrameRow::plain(pad(
         &format!(" {}", "─".repeat(columns.saturating_sub(2))),
@@ -4001,8 +4251,16 @@ fn frame_lines_impl(
                         "a approve \u{b7} d deny",
                         Tone::Warning,
                         format!(
+                            // The leading marker is the TS approvalPulse
+                            // (workspace.ts:15752 replaces the banner's [!]
+                            // with it): pulse, never blink, because blink
+                            // reads as an alarm. One cell in every frame,
+                            // so the band never rewraps as it breathes.
                             "{} approval pending: {} ({}/{}) · a approve · d deny",
-                            symbols.pending,
+                            crate::motion::approval_pulse(
+                                crate::motion::Motion::new(options.motion_frame, true, false),
+                                symbols,
+                            ),
                             first.tool,
                             pending.len(),
                             state.approvals.len().max(pending.len())
@@ -4048,9 +4306,21 @@ fn frame_lines_impl(
             // The caret travels inside the text through the wrap, exactly
             // like the TypeScript composer cursor marker, so wrapping
             // cannot desynchronize it from the logical cursor position.
+            // The glyph itself is the TS typeCursor blink (workspace.ts
+            // :15174, `typeCursor(editing, motion)`): both frames are one
+            // cell wide, so - exactly like TypeScript - the animation can
+            // never alter the wrap. Editing is true here because this
+            // branch only runs with an open composer, and the rust frame
+            // counter is already gated upstream by NOMO_TUI_MOTION=0, so
+            // Motion::enabled stays true exactly like the status strip.
+            let caret_motion = crate::motion::Motion::new(options.motion_frame, true, false);
+            let caret_glyph = crate::motion::type_cursor(true, caret_motion, symbols)
+                .chars()
+                .next()
+                .unwrap_or(symbols.cursor);
             let mut marked = buffer.text.clone();
-            marked.insert(buffer.cursor.min(marked.len()), symbols.cursor);
-            let (lines, cursor_line) = wrap_draft_lines(&marked, text_width, symbols.cursor);
+            marked.insert(buffer.cursor.min(marked.len()), caret_glyph);
+            let (lines, cursor_line) = wrap_draft_lines(&marked, text_width, caret_glyph);
             // The box always occupies exactly `draft_rows` content rows:
             // the budget already paid for them, short drafts pad with
             // blank rows around the caret line exactly like the TypeScript
@@ -4070,7 +4340,7 @@ fn frame_lines_impl(
                 };
                 let line_text: String = line_text
                     .chars()
-                    .map(|ch| if ch == symbols.cursor { ch } else { sanitize(ch, symbols) })
+                    .map(|ch| if ch == caret_glyph { ch } else { sanitize(ch, symbols) })
                     .collect();
                 content_rows.push(vec![(line_text, content_style)]);
             }
@@ -4080,10 +4350,33 @@ fn frame_lines_impl(
         content_rows.push(vec![(content_text.clone(), content_style)]);
     }
     if composer_chrome_rows(rows) == 3 {
+        // The pet docks in the composer rail exactly the TypeScript default
+        // (`placement` auto): an eligible terminal hosts the dock caption
+        // here and the header perch stays empty, a small terminal keeps the
+        // perch or the mini instead. The tool name comes from the newest
+        // real tool event, never invented; the provider chip stays empty
+        // because the wire carries no preset name, documented honestly.
+        // The dock caption reads the one pet derivation every surface
+        // shares, computed once before the budget: same state, same tool
+        // fact, same docked decision as the bubble and the perch.
+        let dock_caption = if pet_dock_caption_visible {
+            crate::pet::composer_pet_dock_caption(
+                pet_state,
+                crate::pet::PetContext {
+                    tool: pet_tool_name,
+                    provider: None,
+                },
+                (columns / 3).max(12),
+                symbols.ascii,
+            )
+        } else {
+            String::new()
+        };
         out.extend(composer_box_rows(
             columns,
             label,
             hint,
+            &dock_caption,
             options.theme.style(rail_tone),
             &content_rows,
             symbols,
@@ -4163,46 +4456,31 @@ fn frame_lines_impl(
 
     // The pet perches at the right edge of the header rows exactly the
     // TypeScript petLayout: the full silhouette where the terminal has the
-    // room (22 rows and 64 columns, narrowed by the header occupancy), the
-    // one-line mini where only that fits, hidden everywhere else. The state
-    // derivation reads only signals the wire actually carries.
-    if state.pet_enabled {
-        // The header rows are padded to the full width by the time they sit
-        // in `out`, so the occupancy measure reads the content, not the
-        // padding - exactly the TypeScript measure of the unpadded header
-        // strings. Trailing whitespace is never content here.
-        let header_occupancy = out
-            .iter()
-            .take(6)
-            .map(|row| UnicodeWidthStr::width(row.text.trim_end()))
-            .max()
-            .unwrap_or(0);
-        let room = columns.saturating_sub(header_occupancy).saturating_sub(1);
-        let signal = pet_signal(state);
-        let pet_state = crate::pet::pet_state_from(
-            &signal,
-            state.status.as_str(),
-        );
-        let accent = options.theme.style(Tone::Accent);
-        if rows >= 22 && columns >= 64 && room >= crate::pet::PET_WIDTH {
-            let width = room
-                .min(crate::pet::PET_WIDTH.max(
-                    crate::pet::pet_caption_width(pet_state, room),
-                ))
-                .max(crate::pet::PET_WIDTH);
-            let pet_rows =
-                crate::pet::render_pet_rows(pet_state, width, options.motion_frame, symbols.ascii);
+    // room, the one-line mini where only that fits, hidden everywhere else.
+    // The placement was decided once before the budget, so the perch, the
+    // dock caption and the bubble can never disagree about where NIB is.
+    let accent = options.theme.style(Tone::Accent);
+    match pet_place.kind {
+        crate::pet::PetLayoutKind::Perch => {
+            let pet_rows = crate::pet::render_pet_rows(
+                pet_state,
+                pet_place.width,
+                options.motion_frame,
+                symbols.ascii,
+            );
             for (index, pet_line) in pet_rows.iter().enumerate() {
                 if let Some(row) = out.get_mut(index) {
                     attach_pet_row(row, pet_line, columns, symbols, accent);
                 }
             }
-        } else if room >= crate::pet::PET_MINI_WIDTH {
+        }
+        crate::pet::PetLayoutKind::Mini => {
             let mini = crate::pet::render_pet_mini(pet_state, options.motion_frame, symbols.ascii);
             if let Some(row) = out.get_mut(0) {
                 attach_pet_row(row, &mini, columns, symbols, accent);
             }
         }
+        crate::pet::PetLayoutKind::Hidden => {}
     }
 
     let mut frame: Vec<FrameRow> = (0..margin_y)
@@ -4366,7 +4644,9 @@ pub struct KeyHelp {
 }
 
 pub const KEY_CATALOG: &[KeyHelp] = &[
-    KeyHelp { context: "global", keys: "q / Ctrl+C", action: "quit" },
+    KeyHelp { context: "global", keys: "q", action: "quit" },
+    KeyHelp { context: "global", keys: "Ctrl+C / Ctrl+D x2", action: "cancel the active run; with no run, press twice within 800 ms to exit" },
+    KeyHelp { context: "global", keys: "Esc", action: "cancel the active run when no overlay owns it" },
     KeyHelp { context: "global", keys: "i", action: "open the prompt composer" },
     KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
@@ -4380,6 +4660,8 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+Shift+O", action: "hide or show tool rows in the transcript" },
     KeyHelp { context: "global", keys: "Alt+P", action: "choose a model for the current conversation, provider stays fixed" },
     KeyHelp { context: "global", keys: "Alt+Shift+P", action: "toggle plan mode; prompts ask for a plan before any tool runs" },
+    KeyHelp { context: "global", keys: "Alt+N / Alt+K", action: "toggle NIB the pet; the same display choice as /pet" },
+    KeyHelp { context: "global", keys: "Alt+Shift+N", action: "open the NIB signal card; what the wire said, never a clock" },
     KeyHelp { context: "global", keys: "Shift+Tab", action: "cycle mode: normal, accept, plan" },
     KeyHelp { context: "global", keys: "R", action: "runs panel, workspace-scoped run states; j/k select, Enter inspects the run, R or Esc closes" },
     KeyHelp { context: "global", keys: "h", action: "health panel, workspace-scoped subsystem verdicts (h or Esc closes)" },
@@ -5343,11 +5625,11 @@ pub const SLASH_MENU_ROWS: usize = 5;
 /// row visible: on a 12-row terminal the body is 4 rows and the menu gets 3.
 /// A notice band already shrank the body, so it is accounted for here, and
 /// the empty body (the honest placeholder row) is preserved the same way.
-pub fn slash_menu_budget(columns: usize, rows: usize, notice_present: bool) -> usize {
+pub fn slash_menu_budget(columns: usize, rows: usize, band_rows: usize, draft_rows: usize) -> usize {
     if columns < 24 || rows < 12 {
         return 0;
     }
-    let body = body_budget_with_notice(columns, rows, notice_present);
+    let body = body_budget_with_bands_and_draft(columns, rows, band_rows, draft_rows);
     SLASH_MENU_ROWS.min(body.saturating_sub(1))
 }
 
@@ -5358,7 +5640,8 @@ pub fn slash_menu_budget(columns: usize, rows: usize, notice_present: bool) -> u
 pub fn slash_menu_visible(
     columns: usize,
     rows: usize,
-    notice_present: bool,
+    band_rows: usize,
+    draft_rows: usize,
     editing: bool,
     search: bool,
     dismissed: bool,
@@ -5368,7 +5651,7 @@ pub fn slash_menu_visible(
         && !search
         && !dismissed
         && !candidates_empty
-        && slash_menu_budget(columns, rows, notice_present) > 0
+        && slash_menu_budget(columns, rows, band_rows, draft_rows) > 0
 }
 
 /// The visible slice of candidates: keeps the selection inside the window
@@ -5398,23 +5681,30 @@ pub fn overlay_slash_menu(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
-    notice_present: bool,
+    band_rows: usize,
+    draft_rows: usize,
     candidates: &[(&str, &str)],
     selection: usize,
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    let budget = slash_menu_budget(columns, rows_count, notice_present);
+    let budget = slash_menu_budget(columns, rows_count, band_rows, draft_rows);
     if candidates.is_empty() || budget == 0 {
         return;
     }
-    let separator = body_top(columns, rows_count) + body_budget_with_notice(columns, rows_count, notice_present);
-    if separator >= frame.len() {
+    // The menu bottoms against the last transcript body row, never the
+    // separator: the toast strip paints between the body and the
+    // separator, so anchoring there would paint the menu over the toasts.
+    // Body geometry is the band-aware budget the frame assembly itself
+    // uses, so the menu can never spill into the composer either.
+    let body_end = body_top(columns, rows_count)
+        + body_budget_with_bands_and_draft(columns, rows_count, band_rows, draft_rows);
+    if body_end == 0 || body_end > frame.len() {
         return;
     }
     let selection = selection.min(candidates.len() - 1);
     let (start, end) = slash_menu_window(candidates.len(), selection, budget);
-    let first = separator - (end - start);
+    let first = body_end - (end - start);
     let command_width = candidates[start..end]
         .iter()
         .map(|(command, _)| command.len())

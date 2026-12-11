@@ -6,7 +6,10 @@
 //! stdout, so the protocol stream stays clean NDJSON.
 //!
 //! Keys (outside the composer):
-//!   q / Ctrl+C      quit
+//!   q               quit
+//!   Ctrl+C / Ctrl+D cancel the active run; with no run, press twice
+//!                   within 800 ms to exit (the TypeScript signalQuitAction)
+//!   Esc             cancel the active run when no overlay owns it
 //!   i               open the prompt composer
 //!   s               stop the active run (run.stop)
 //!   [ / ]           cycle sessions (session.select)
@@ -223,7 +226,8 @@ mod tests;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEventKind,
+        Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton,
+        MouseEventKind,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
@@ -243,7 +247,7 @@ use protocol::{
     transcript_page_intent, undo_intent, undo_preview_intent, ServerLine,
 };
 use render::{
-    anchored_scroll, body_budget_with_notice, body_budget_with_notice_and_draft, draw_lines, help_rows, history_active,
+    anchored_scroll, body_budget_with_bands_and_draft, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
@@ -576,6 +580,36 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// One operator-visible outcome with two homes, exactly the TypeScript
+/// `announce` (workspace.ts:4473-4494): the one-line notice band, which the
+/// next event overwrites, plus the transient toast stack, so an event that
+/// matters after the operator looks away is not lost. The id is stable per
+/// event kind, so repeating the event updates the existing toast rather
+/// than stacking a new one. Tone decides the lifetime exactly like TS:
+/// danger and pending are sticky (ttl 0) because an event the operator has
+/// to act on must not time out while they look at something else; every
+/// other tone lives the default four seconds.
+///
+/// Which outcomes earn the second home follows the five TS production
+/// precedents (saved, undo-done, run-stopped, cancel-failed,
+/// refresh-failed): consequential ASYNCHRONOUS operational outcomes -
+/// completions, acceptances and refusals that arrive over the wire after
+/// the operator's keystroke, plus stale or impossible async answers. Pure
+/// keystroke feedback (validation, cancellations by the operator, mode
+/// guidance) stays notice-only exactly like the TS `ui.notice` sites.
+macro_rules! announce {
+    ($notice:ident, $toasts:ident, $id:expr, $kind:expr, $message:expr) => {{
+        let message: String = $message;
+        let kind = $kind;
+        let ttl: i64 = match kind {
+            crate::toast::ToastKind::Danger | crate::toast::ToastKind::Pending => 0,
+            _ => -1,
+        };
+        $toasts.push($id, kind, message.clone(), now_millis(), ttl);
+        $notice = Some(message);
+    }};
+}
+
 fn emit(stdout: &mut impl Write, line: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(line) = line {
         stdout.write_all(line.as_bytes())?;
@@ -645,6 +679,29 @@ fn draft_rows_for(composer: &Option<Composer>, columns: usize, rows: usize) -> u
         .map_or(1, |buffer| render::composer_draft_rows(&buffer.text, columns, rows))
 }
 
+/// The key the open composer's text belongs to in the draft store, exactly
+/// the TypeScript `ui.sessionId ?? "new"` rule: the pre-session composer
+/// uses the literal `new`, every real session its own id, so one
+/// conversation's words can never leak into another.
+fn draft_key_for(app: &ClientState) -> String {
+    if app.has_active_session() {
+        app.session_id.clone()
+    } else {
+        crate::draft_store::NEW_SESSION_KEY.to_string()
+    }
+}
+
+/// Write one keyed draft entry through the session-oriented store API: the
+/// key round-trips because `key_for` is the identity on real session ids
+/// and collapses only the pre-session composer to `new`.
+fn draft_set_keyed(store: &mut crate::draft_store::DraftStore, key: &str, value: String) {
+    if key == crate::draft_store::NEW_SESSION_KEY {
+        store.set(None, value);
+    } else {
+        store.set(Some(key), value);
+    }
+}
+
 fn jump_to_match(
     app: &ClientState,
     search: &search::Search,
@@ -654,13 +711,13 @@ fn jump_to_match(
     theme: theme::UiTheme,
     cache: &mut render::MarkdownCache,
     rows_count: usize,
-    notice_present: bool,
+    band_rows: usize,
 ) -> usize {
     let lines = render::transcript_rich_lines_cached(app, width, symbols, theme, cache);
     match line_index_of_seq(&lines, search.target_seq()) {
         Some(line) => search::scroll_to_line(
             lines.len(),
-            render::body_budget_with_notice(columns, rows_count, notice_present),
+            render::body_budget_with_bands(columns, rows_count, band_rows),
             line,
         ),
         None => 0,
@@ -1033,6 +1090,52 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the 159 raise sites keep their one-line shape instead of each
     // restamping the clock by hand.
     let mut notice_shadow: Option<String> = None;
+    // The transient toast stack beside the notice band, exactly the
+    // TypeScript pairing: the band is the one line the next event
+    // overwrites, the stack is what an operator who looked away catches
+    // up on. Only consequential asynchronous outcomes land here (see the
+    // announce macro); keystroke feedback stays in the band alone.
+    let mut toasts = crate::toast::ToastStack::new();
+    // Mouse text selection: the drag state machine is the exact TypeScript
+    // lifecycle - press anchors on passive text, drag extends, a moved
+    // release keeps the highlight painted and copies, a motionless click
+    // clears. The painted rows are cloned per frame while a selection
+    // lives, so the copy reads exactly the cells the operator saw.
+    let mut selection = crate::mouse_selection::MouseSelection::default();
+    // The startup splash owns the whole frame for its first 900 ms, once
+    // per process exactly the TypeScript petSplashUntil contract: any key
+    // takes it down early (the key keeps its normal meaning), the loop
+    // clock takes it down on time even when no key arrives, and it never
+    // shows when the pet is off.
+    let mut pet_splash_until: Option<std::time::Instant> = if app.pet_enabled {
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(900))
+    } else {
+        None
+    };
+    // The NIB signal card: Alt+Shift+N toggles it, Escape closes it first
+    // among the chat overlays, and the frame paints it over the top body
+    // rows exactly like the TypeScript ui.petCard surface.
+    let mut pet_card_open = false;
+    // Per-session composer drafts, exactly the TypeScript drafts map: the
+    // store is the in-memory truth synced once per loop iteration, the
+    // atomic drafts.json write rides the same 500 ms cadence the TS
+    // debounce uses, and every lifecycle edge - quit, switch, submit -
+    // flushes whatever is still dirty. `composer_draft_key` pins the open
+    // composer's text to the session it was written for, so a switch can
+    // never pour one conversation's words into another.
+    let mut draft_store = crate::draft_store::DraftStore::load_default();
+    let mut composer_draft_key = crate::draft_store::NEW_SESSION_KEY.to_string();
+    let mut draft_dirty = false;
+    let mut draft_last_save = std::time::Instant::now();
+    // The Ctrl+C double-press quit window, exactly the TypeScript
+    // signalQuitAction 800 ms: the first press on an empty composer arms
+    // the exit with a notice, the second inside the window stops.
+    let mut last_ctrl_c: Option<std::time::Instant> = None;
+    // The Ctrl+D double-press quit window on the closed composer, exactly
+    // the TypeScript quit-shortcut twin of Ctrl+C; inside the composer
+    // Ctrl+D stays readline delete-char-forward (r52), so no conflict.
+    let mut last_ctrl_d: Option<std::time::Instant> = None;
+    let mut painted_rows: Vec<render::FrameRow> = Vec::new();
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
@@ -1065,8 +1168,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut protocol_out = std::io::stdout();
     // Clipboard copy outcomes arrive here from detached copy threads: the
     // spawn must never block the UI loop, and the OSC52 write itself happens
-    // on this thread, serialized with frame rendering by construction.
-    let (copy_tx, copy_rx) = mpsc::channel::<clipboard::CopyOutcome>();
+    // on this thread, serialized with frame rendering by construction. The
+    // kind label selects the outcome notice: the prompt copy and the
+    // selection copy share the ladder but speak different text, exactly
+    // like the TypeScript pair of copy paths.
+    #[derive(Clone, Copy)]
+    enum CopyKind {
+        Prompt,
+        Selection,
+    }
+    let (copy_tx, copy_rx) = mpsc::channel::<(clipboard::CopyOutcome, CopyKind)>();
 
     loop {
         // Notice lifecycle: the clock restarts on every content change
@@ -1088,6 +1199,139 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 redraw = true;
             }
         }
+        // Toast expiry pass, exactly the TypeScript toast timer's job: age
+        // out positive-ttl entries on the loop clock. Sticky danger/pending
+        // entries carry open obligations, so the timer never clears them -
+        // Ctrl+B or a click does. The pass runs before row composition so
+        // an expired toast never paints one frame past its deadline.
+        toasts.expire(now_millis());
+        // The visible toast rows, composed once per iteration exactly like
+        // the notice band computation upstream: the frame, the scroll math
+        // and every hit-test then share one truth for the whole iteration.
+        // Fresh pushes inside this iteration's drain paint next iteration -
+        // the exact frame-lag semantics the notice band already has. Below
+        // the 60x18 gate the composer and the review keys own every row,
+        // exactly the TypeScript suppression.
+        let toast_rows = if crate::toast::toast_stack_visible(size.0 as usize, size.1 as usize) {
+            crate::toast::toast_stack_rows(
+                &toasts,
+                size.0 as usize,
+                now_millis(),
+                None,
+                crate::toast::ToastGlyphs::from_symbols(&symbols),
+                &symbols,
+            )
+        } else {
+            Vec::new()
+        };
+        // Every overlay band row - the notice band plus each visible toast
+        // row - costs exactly one transcript row, the TypeScript
+        // chatOverlays accounting. One number feeds the frame budget, the
+        // scroll math, the minimap hit band and the slash menu budget.
+        let band_rows = usize::from(notice.is_some()) + toast_rows.len();
+        // Approval expiry watch, exactly the TypeScript watchHoldsForExpiry:
+        // a hold inside its last minute warns once per second on a sticky
+        // toast (the stable id updates in place instead of stacking), and a
+        // hold past its deadline reports the loss the same way, because an
+        // expired approval can no longer release the tool. Both are sticky
+        // precisely so the operator afk during the expiry still finds the
+        // fact on screen, the TS reasoning verbatim.
+        {
+            let now_ms = now_millis();
+            for hold in app.pending_approvals() {
+                let Some(expires_at) = hold.expires_at else {
+                    continue;
+                };
+                let id = format!("expiry:{}", hold.hold_id);
+                if expires_at <= now_ms {
+                    toasts.push(
+                        &id,
+                        crate::toast::ToastKind::Danger,
+                        format!(
+                            "Approval for {} expired. It can no longer release the tool.",
+                            hold.tool
+                        ),
+                        now_ms,
+                        0,
+                    );
+                } else {
+                    let left = (expires_at - now_ms) / 1000;
+                    if left <= 60 {
+                        toasts.push(
+                            &id,
+                            crate::toast::ToastKind::Warning,
+                            format!("Approval for {} closes in {}s.", hold.tool, left),
+                            now_ms,
+                            0,
+                        );
+                    }
+                }
+            }
+        }
+        // Chat rail composition, exactly the TypeScript workspace ordering:
+        // scan the inputs once per iteration, derive width and rows from the
+        // same scan, and hand both to the frame so wrapping, scroll math and
+        // paint can never disagree about how wide the transcript pane is.
+        // The rail is requested only when the terminal itself clears the
+        // size gate and at least one block has something to say.
+        let rail_todos = crate::rail::todos_from_transcript(&app.transcript);
+        let rail_subagents = crate::rail::child_subagents(&app.sessions, &app.session_id);
+        let rail_summary = if app.run_events.is_empty() {
+            None
+        } else {
+            let latest_run_id = app
+                .run_events
+                .iter()
+                .rev()
+                .find_map(|event| event.run_id.as_deref());
+            latest_run_id.and_then(|run_id| {
+                let mut scan: Vec<crate::rail::RailEvent> =
+                    Vec::with_capacity(app.transcript.len() + app.run_events.len());
+                scan.extend(app.transcript.iter().map(crate::rail::RailEvent::from));
+                scan.extend(app.run_events.iter().map(crate::rail::RailEvent::from));
+                // Both inputs arrive seq-sorted; the receipt timing reads the
+                // window ends, so the merged scan orders by the wire clock.
+                scan.sort_by(|left, right| left.at.cmp(right.at));
+                crate::rail::run_summary_from_events(&scan, Some(run_id))
+            })
+        };
+        let rail_requested = size.0 as usize >= crate::rail::CHAT_RAIL_MIN_WIDTH
+            && size.1 as usize >= crate::rail::CHAT_RAIL_MIN_HEIGHT
+            && (!rail_todos.is_empty() || !rail_subagents.is_empty() || rail_summary.is_some());
+        let rail_width = if rail_requested {
+            // Exactly the TypeScript chatRailWidth: 28% of the margin-free
+            // chat width, clamped into the readable 24..34 cell band.
+            let inner = (size.0 as usize)
+                .saturating_sub(2 * render::chat_panel_margin_x(size.0 as usize))
+                .max(1);
+            ((inner as f64 * 0.28).floor() as usize).clamp(24, 34)
+        } else {
+            0
+        };
+        let rail_rows: Vec<String> = if rail_width > 0 {
+            let rail_height = render::body_budget_with_bands_and_draft(
+                size.0 as usize,
+                size.1 as usize,
+                band_rows,
+                draft_rows_for(&composer, size.0 as usize, size.1 as usize),
+            );
+            let indicator =
+                crate::motion::running_indicator(crate::motion::Motion::new(motion_frame, true, false), &symbols);
+            crate::rail::chat_rail_lines(
+                &crate::rail::ChatRailInput {
+                    todos: &rail_todos,
+                    subagents: &rail_subagents,
+                    run_summary: rail_summary.as_ref(),
+                    width: rail_width,
+                    height: rail_height,
+                    now_ms: Some(now_millis() as i64),
+                    indicator: Some(indicator.as_str()),
+                },
+                &symbols,
+            )
+        } else {
+            Vec::new()
+        };
         // The strip chip mirrors the queue uniformly instead of editing
         // every mutation site: the loop head is the one place the mirror
         // cannot drift.
@@ -1103,9 +1347,42 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_default();
             render::attachment_chip(&buffer.text, &paths)
         });
+        // Draft sync, exactly the TypeScript saveDraft semantics in one
+        // place instead of at every mutation site: the open composer's text
+        // lands in the in-memory per-session map once per iteration, a `/`
+        // draft is never written (the earlier non-slash entry survives),
+        // and the document editor never touches the store because its text
+        // is a file, not a prompt. The atomic write rides the TS 500 ms
+        // debounce cadence; a failed save is one notice, never a loop of
+        // them, and the in-memory copy stays correct either way.
+        if let Some(buffer) = composer.as_ref() {
+            if editing.is_none() && !buffer.text.starts_with('/') {
+                let current = draft_store
+                    .drafts()
+                    .get(&composer_draft_key)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                if current != buffer.text {
+                    draft_set_keyed(&mut draft_store, &composer_draft_key, buffer.text.clone());
+                    draft_dirty = true;
+                }
+            }
+        }
+        if draft_dirty && draft_last_save.elapsed() >= std::time::Duration::from_millis(500) {
+            match draft_store.save() {
+                Ok(()) => {
+                    draft_dirty = false;
+                    draft_last_save = std::time::Instant::now();
+                }
+                Err(error) => {
+                    notice = Some(format!("draft save failed: {error}"));
+                    draft_dirty = false;
+                }
+            }
+        }
         // Drain every queued protocol input before painting.
-        let body_width = render::transcript_width(size.0 as usize);
-        let budget = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
+        let body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+        let budget = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
         let mut updated = false;
         let mut session_changed = false;
         while let Ok(input) = rx.try_recv() {
@@ -1130,10 +1407,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // after the composer closes starts a fresh
                                     // read - the document is never stale here
                                     // because nothing was applied.
-                                    notice = Some(format!(
-                                        "edit of {} skipped - finish or close the composer first, then re-issue /edit",
-                                        result.path
-                                    ));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "edit",
+                                        crate::toast::ToastKind::Warning,
+                                        format!(
+                                            "edit of {} skipped - finish or close the composer first, then re-issue /edit",
+                                            result.path
+                                        )
+                                    );
                                 } else {
                                     // The editing surface opens with the REAL
                                     // content - the composer carries it verbatim.
@@ -1192,9 +1475,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         send_key: crate::protocol::retry_send_key(&_key),
                                     });
                                 } else {
-                                    notice = Some(
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "branch",
+                                        crate::toast::ToastKind::Success,
                                         "Branch created. Historical tools are not replayed."
-                                            .to_string(),
+                                            .to_string()
                                     );
                                 }
                             }
@@ -1326,7 +1613,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 Some(ShareStep::Refuse(message)) => {
                                     share_state = None;
-                                    notice = Some(message);
+                                    announce!(notice, toasts, "share", crate::toast::ToastKind::Danger, message);
                                 }
                                 None => {}
                             }
@@ -1359,20 +1646,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // The answer belongs to no operation the
                                 // panel renders, a session switch or a stale
                                 // wire order. No fabricated overlay.
-                                notice = Some(
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "undo",
+                                    crate::toast::ToastKind::Warning,
                                     "undo preview arrived for an operation no longer in the panel"
-                                        .to_string(),
+                                        .to_string()
                                 );
                             } else if result.can_apply {
                                 undo_overlay = Some(UndoConfirmation::new(result.clone()));
                             } else {
-                                notice = Some(format!(
-                                    "cannot undo: {}",
-                                    result
-                                        .reason
-                                        .clone()
-                                        .unwrap_or_else(|| "no reason reported".to_string())
-                                ));
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "undo",
+                                    crate::toast::ToastKind::Danger,
+                                    format!(
+                                        "cannot undo: {}",
+                                        result
+                                            .reason
+                                            .clone()
+                                            .unwrap_or_else(|| "no reason reported".to_string())
+                                    )
+                                );
                             }
                         }
                         protocol::ServerEvent::IntentAccepted(key) => {
@@ -1385,8 +1682,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 undo_overlay = None;
                                 recovery_overlay = None;
                                 undo_accept_key = None;
-                                notice = Some(
-                                    "undo completed and signed, history is preserved".to_string(),
+                                // TS parity: the exact announce id and the
+                                // success outcome of the most consequential
+                                // thing the TUI does on its own.
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "undo-done",
+                                    crate::toast::ToastKind::Success,
+                                    "undo completed and signed, history is preserved".to_string()
                                 );
                             }
                             if settings_patches_pending.remove(key.as_str()) {
@@ -1394,18 +1698,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // republished settings panel, the operator
                                 // sees what the harness actually resolved,
                                 // which is the honesty loop closing.
-                                notice = Some(
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "settings-patch",
+                                    crate::toast::ToastKind::Success,
                                     "settings patch applied, the panel echoes the resolved value"
-                                        .to_string(),
+                                        .to_string()
                                 );
                             }
                             if let Some(model_id) = model_select_pending.remove(key.as_str()) {
                                 // The session row echoes the new model on the
                                 // republished snapshot; the notice names what
                                 // the operator asked for, never a guess.
-                                notice = Some(format!(
-                                    "this conversation now uses model {model_id}"
-                                ));
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "model-select",
+                                    crate::toast::ToastKind::Success,
+                                    format!(
+                                        "this conversation now uses model {model_id}"
+                                    )
+                                );
                             }
                             if revoke_pending.as_deref() == Some(key.as_str()) {
                                 revoke_pending = None;
@@ -1416,18 +1730,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // wire: the health surface fail row is the
                                 // revocation evidence exactly like the TS
                                 // republish, and the notice says so honestly.
-                                notice = Some(
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "revoke",
+                                    crate::toast::ToastKind::Success,
                                     "revocation accepted, the health panel fail row carries the verdict"
-                                        .to_string(),
+                                        .to_string()
                                 );
                             }
                             if edit_pending.as_deref() == Some(key.as_str()) {
                                 edit_pending = None;
-                                // TS parity: the announcement copy verbatim -
-                                // the signed change is the ledger truth.
-                                notice = Some(
+                                // TS parity: the exact announce id "saved"
+                                // and the announcement copy verbatim - the
+                                // signed change is the ledger truth.
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "saved",
+                                    crate::toast::ToastKind::Success,
                                     "Saved. The signed change and Undo are in the ledger."
-                                        .to_string(),
+                                        .to_string()
                                 );
                             }
                             if let Some(job) = recovery_pending.remove(key.as_str()) {
@@ -1454,15 +1777,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             Some(count) => format!(" · {} entries", count),
                                             None => String::new(),
                                         };
-                                        notice = Some(format!(
-                                            "Export: {} · {} bytes{detail}",
-                                            result.path, result.bytes
-                                        ));
+                                        announce!(
+                                            notice,
+                                            toasts,
+                                            "export",
+                                            crate::toast::ToastKind::Success,
+                                            format!(
+                                                "Export: {} · {} bytes{detail}",
+                                                result.path, result.bytes
+                                            )
+                                        );
                                     }
                                     None => {
-                                        notice = Some(
+                                        announce!(
+                                            notice,
+                                            toasts,
+                                            "export",
+                                            crate::toast::ToastKind::Info,
                                             "export accepted, the result event is still in flight"
-                                                .to_string(),
+                                                .to_string()
                                         );
                                     }
                                 }
@@ -1470,9 +1803,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(kind) = session_patches_pending.remove(key.as_str()) {
                                 match kind {
                                     SessionPatchKind::Rename => {
-                                        notice = Some(
+                                        announce!(
+                                            notice,
+                                            toasts,
+                                            "session-rename",
+                                            crate::toast::ToastKind::Success,
                                             "session renamed, the label echoes on republish"
-                                                .to_string(),
+                                                .to_string()
                                         );
                                     }
                                     SessionPatchKind::Archive => {
@@ -1481,7 +1818,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // semantic as the TS view switch,
                                         // honestly mirrored, no friction.
                                         browser = Some(slash::SessionBrowser::new(&app));
-                                        notice = Some("session archived".to_string());
+                                        announce!(
+                                            notice,
+                                            toasts,
+                                            "session-archive",
+                                            crate::toast::ToastKind::Success,
+                                            "session archived".to_string()
+                                        );
                                     }
                                 }
                             }
@@ -1504,19 +1847,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 undo_overlay = None;
                                 recovery_overlay = None;
                                 undo_accept_key = None;
-                                notice = Some(format!("undo refused: {message}"));
+                                announce!(notice, toasts, "undo", crate::toast::ToastKind::Danger, format!("undo refused: {message}"));
                             }
                             if let Some(key) = idempotency_key.as_deref() {
                                 if settings_patches_pending.remove(key) {
                                     // The validation message is the server
                                     // truth, bounds and key names included.
-                                    notice = Some(format!("settings patch refused: {message}"));
+                                    announce!(notice, toasts, "settings-patch", crate::toast::ToastKind::Danger, format!("settings patch refused: {message}"));
                                 }
                                 if model_select_pending.remove(key).is_some() {
                                     // The server owns the refusal reason
                                     // verbatim: settle state, provider
                                     // identity or catalog membership.
-                                    notice = Some(message.clone());
+                                    announce!(notice, toasts, "model-select", crate::toast::ToastKind::Danger, message.clone());
                                 }
                                 if revoke_pending.as_deref() == Some(key) {
                                     revoke_pending = None;
@@ -1524,30 +1867,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // The server owns the refusal reason
                                     // verbatim: unknown agent, already
                                     // revoked or a mutation-path absence.
-                                    notice = Some(message.clone());
+                                    announce!(notice, toasts, "revoke", crate::toast::ToastKind::Danger, message.clone());
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
                                     let what = match kind {
                                         SessionPatchKind::Rename => "rename",
                                         SessionPatchKind::Archive => "archive",
                                     };
-                                    notice = Some(format!("{what} refused: {message}"));
+                                    announce!(notice, toasts, format!("session-{what}"), crate::toast::ToastKind::Danger, format!("{what} refused: {message}"));
                                 }
                                 if edit_pending.as_deref() == Some(key) {
                                     edit_pending = None;
-                                    notice = Some(format!("edit refused: {message}"));
+                                    announce!(notice, toasts, "saved", crate::toast::ToastKind::Danger, format!("edit refused: {message}"));
                                 } else if branch_pending
                                     .as_ref()
                                     .is_some_and(|(pending, _)| pending == key)
                                 {
                                     branch_pending = None;
                                     retry_overlay = None;
-                                    notice = Some(format!("branch refused: {message}"));
+                                    announce!(notice, toasts, "branch", crate::toast::ToastKind::Danger, format!("branch refused: {message}"));
                                 } else if let Some(_job) = recovery_pending.remove(key) {
                                     if let Some(overlay) = recovery_overlay.as_mut() {
                                         overlay.in_flight = false;
                                     }
-                                    notice = Some(format!("recovery refused: {message}"));
+                                    announce!(notice, toasts, "recovery", crate::toast::ToastKind::Danger, format!("recovery refused: {message}"));
                                 }
                                 if export_pending.as_deref() == Some(key) {
                                     export_pending = None;
@@ -1558,7 +1901,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     ) {
                                         share_state = None;
                                     }
-                                    notice = Some(format!("export refused: {message}"));
+                                    announce!(notice, toasts, "export", crate::toast::ToastKind::Danger, format!("export refused: {message}"));
                                 }
                                 if compact_overlay
                                     .as_ref()
@@ -1568,7 +1911,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // Drift or refusal, the confirmation
                                     // closes; the operator must re-check.
                                     compact_overlay = None;
-                                    notice = Some(format!("compact refused: {message}"));
+                                    announce!(notice, toasts, "compact", crate::toast::ToastKind::Danger, format!("compact refused: {message}"));
                                 }
                 if idempotency_key.is_none() && diff_pending.is_some() {
                     // Keyless refusal correlation: documents.diff
@@ -1582,7 +1925,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(viewer) = diff_viewer.as_mut() {
                         viewer.view = None;
                     }
-                    notice = Some(format!("diff refused: {message}"));
+                    announce!(notice, toasts, "diff", crate::toast::ToastKind::Danger, format!("diff refused: {message}"));
                 } else if idempotency_key.is_none()
                     && matches!(
                         share_state.as_ref().map(|state| &state.phase),
@@ -1593,7 +1936,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // page is an honest refusal, never a partial transcript
                     // presented as complete.
                     share_state = None;
-                    notice = Some(format!("share cancelled: transcript paging refused: {message}"));
+                    announce!(notice, toasts, "share", crate::toast::ToastKind::Danger, format!("share cancelled: transcript paging refused: {message}"));
                 }
                             }
                         }
@@ -1645,10 +1988,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // ratatui's draw is synchronous and the terminal backend owns the
         // same /dev/tty handle, so a write outside draw is the serialization
         // discipline the crate already has - there is no second writer.
-        while let Ok(outcome) = copy_rx.try_recv() {
+        while let Ok((outcome, copy_kind)) = copy_rx.try_recv() {
             match outcome {
                 clipboard::CopyOutcome::System => {
-                    notice = Some(clipboard::NOTICE_SYSTEM.to_string());
+                    notice = Some(
+                        match copy_kind {
+                            CopyKind::Prompt => clipboard::NOTICE_SYSTEM,
+                            CopyKind::Selection => "Selection copied to clipboard.",
+                        }
+                        .to_string(),
+                    );
                 }
                 clipboard::CopyOutcome::Osc52(sequence) => {
                     use std::io::Write as _;
@@ -1659,7 +2008,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .is_ok();
                     notice = Some(
                         if wrote {
-                            clipboard::NOTICE_TERMINAL
+                            match copy_kind {
+                                CopyKind::Prompt => clipboard::NOTICE_TERMINAL,
+                                CopyKind::Selection => "Selection sent to terminal clipboard.",
+                            }
                         } else {
                             clipboard::NOTICE_UNAVAILABLE
                         }
@@ -1772,6 +2124,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut max_scroll = total.saturating_sub(budget);
         if session_changed {
             scroll = 0;
+            // The composer draft is session-scoped exactly like the
+            // TypeScript restore-on-switch: the previous session's text is
+            // already safe in the store because the sync ran before the
+            // drain, so the open composer adopts the incoming session's
+            // draft verbatim and the key follows.
+            if let Some(buffer) = composer.as_mut() {
+                if editing.is_none() {
+                    let key = draft_key_for(&app);
+                    let restored = draft_store
+                        .drafts()
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    buffer.set(&restored);
+                    composer_draft_key = key;
+                }
+            }
+            if draft_dirty {
+                if let Err(error) = draft_store.save() {
+                    notice = Some(format!("draft save failed: {error}"));
+                }
+                draft_dirty = false;
+                draft_last_save = std::time::Instant::now();
+            }
             // The usage panel is session-scoped on the wire: switching
             // sessions closes it and drops its scroll position.
             usage_panel_scroll = None;
@@ -1839,6 +2215,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+
         if redraw || updated {
             let mut lines = render::frame_lines_cached(
                 size.0 as usize,
@@ -1850,6 +2227,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     composer: composer.as_ref(),
                     theme: ui_theme,
                     notice: notice.as_deref(),
+                    toast_rows: &toast_rows,
+                    rail_rows: &rail_rows,
+                    rail_width,
+                    pet_card_open,
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
                     editing: editing.is_some(),
@@ -1869,7 +2250,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if render::slash_menu_visible(
                     size.0 as usize,
                     size.1 as usize,
-                    notice.is_some(),
+                    band_rows,
+                    draft_rows_for(&composer, size.0 as usize, size.1 as usize),
                     editing.is_some(),
                     search_input.is_some(),
                     suggestions_dismissed,
@@ -1879,7 +2261,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &mut lines,
                         size.0 as usize,
                         size.1 as usize,
-                        notice.is_some(),
+                        band_rows,
+                        draft_rows_for(&composer, size.0 as usize, size.1 as usize),
                         &suggestion_cache,
                         suggestion_selection,
                         &symbols,
@@ -2416,6 +2799,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
+            // The live selection composites reverse video into the painted
+            // rows at cell precision, after every overlay: the highlight
+            // covers exactly what the operator sees, exactly the TypeScript
+            // post-paint pass. Span splitting inside apply_reverse_highlight
+            // keeps the row model overlap-free for draw_lines.
+            let selection_limit = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+            if let Some((select_start, select_end)) = selection.endpoints(selection_limit) {
+                for row_index in select_start.y..=select_end.y {
+                    if let Some(row) = lines.get_mut(row_index) {
+                        if let Some((from, to)) = crate::mouse_selection::row_range(
+                            row_index,
+                            select_start,
+                            select_end,
+                            selection_limit,
+                        ) {
+                            crate::mouse_selection::apply_reverse_highlight(row, from, to);
+                        }
+                    }
+                }
+            }
+            // The copy-on-release extraction reads this clone: exactly the
+            // frame the operator saw while dragging, never a recompute.
+            // Empty while no selection lives, so idle frames cost nothing.
+            painted_rows = if selection.active.is_some() {
+                lines.clone()
+            } else {
+                Vec::new()
+            };
+            // The splash owns the whole frame for its short life, so it is
+            // decided after every overlay and replaces the assembly whole,
+            // exactly the TypeScript ordering (workspace.ts:13475). The rows
+            // arrive padded to the full width from the pet module already.
+            if pet_splash_until.is_some() {
+                if std::time::Instant::now() < pet_splash_until.expect("checked") {
+                    if let Some(splash) =
+                        crate::pet::render_pet_splash_frame(size.0 as usize, size.1 as usize)
+                    {
+                        lines = splash.into_iter().map(render::FrameRow::plain).collect();
+                    }
+                } else {
+                    pet_splash_until = None;
+                }
+            }
             let strip_row = size.1.saturating_sub(1) as usize;
             terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
             redraw = false;
@@ -2440,20 +2866,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         if !event::poll(Duration::from_millis(100))? {
             // Motion tick: repaint at the TypeScript 10fps cadence while a
-            // run is active, and repaint while a notice is alive so its
-            // expiry lands on time even in an idle session, exactly the
-            // TypeScript toast timer's job. An idle noticeless session costs
-            // zero wakeups beyond the poll itself and the frame stays frozen.
+            // run is active, and repaint while a notice or any toast is
+            // alive so expiry lands on time even in an idle session,
+            // exactly the TypeScript toast timer's job. The toast life bar
+            // drains on the same clock. An idle noticeless session costs
+            // zero wakeups beyond the poll itself and the frame stays
+            // frozen.
             if render::run_active(&app) {
                 motion_frame = motion_frame.wrapping_add(1);
                 redraw = true;
-            } else if notice.is_some() {
+            } else if notice.is_some() || !toasts.is_empty() || pet_splash_until.is_some() {
                 redraw = true;
             }
             continue;
         }
         match event::read()? {
             Event::Mouse(mouse) => {
+                // A click anywhere on a painted toast row dismisses that
+                // toast, exactly the TypeScript accelerator (runner.ts:3330):
+                // the queue already ages out on its own, so this is never
+                // the only way to clear it - Ctrl+B is the keyboard exit.
+                // The hit region is the assembly's own geometry (right
+                // aligned rows directly above the separator), never a
+                // guessed strip. The test runs before the minimap's because
+                // the regions cannot overlap: the rail owns body rows, the
+                // stack owns the strip beneath them.
+                if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                    if let Some(toast_index) = render::toast_hit(
+                        size.0 as usize,
+                        size.1 as usize,
+                        band_rows,
+                        draft_rows_for(&composer, size.0 as usize, size.1 as usize),
+                        toast_rows.len(),
+                        mouse.row as usize,
+                        mouse.column as usize,
+                    ) {
+                        if let Some(row) = toast_rows.get(toast_index) {
+                            let id = row.id.clone();
+                            toasts.dismiss(&id);
+                            redraw = true;
+                            continue;
+                        }
+                    }
+                }
                 // The minimap rail owns its painted column over the body
                 // rows: clicks and drags jump the viewport proportionally,
                 // the wheel scrolls exactly as over the transcript, and the
@@ -2466,18 +2921,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // notice-aware body budget), never an independently guessed
                 // row range: the activity strip and separator are chrome,
                 // and every painted rail row is reachable.
+                // Shift+press selects through even interactive hit targets,
+                // exactly the TypeScript ordering where the shift branch
+                // runs before the minimap ownership test: a shift press on
+                // the rail column selects text instead of navigating.
+                let shift_select_press = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                    && mouse.modifiers.contains(KeyModifiers::SHIFT);
                 if matches!(mouse.kind, MouseEventKind::Up(_)) {
                     minimap_dragging = false;
                 }
-                let minimap_row = render::minimap_drag_row(
-                    size.0 as usize,
-                    size.1 as usize,
-                    notice.is_some(),
-                    app.transcript.is_empty(),
-                    mouse.row as usize,
-                    mouse.column as usize,
-                    minimap_dragging,
-                );
+                let minimap_row = if shift_select_press {
+                    None
+                } else {
+                    render::minimap_drag_row(
+                        size.0 as usize,
+                        size.1 as usize,
+                        band_rows,
+                        draft_rows_for(&composer, size.0 as usize, size.1 as usize),
+                        app.transcript.is_empty(),
+                        mouse.row as usize,
+                        mouse.column as usize,
+                        minimap_dragging,
+                    )
+                };
                 if let Some(row_index) = minimap_row {
                     if matches!(
                         mouse.kind,
@@ -2485,12 +2951,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ) {
                         if matches!(mouse.kind, MouseEventKind::Down(_)) {
                             minimap_dragging = true;
+                            // A minimap press drops the selection without
+                            // copying, exactly the TypeScript branch.
+                            selection.clear();
                         }
-                        let width = render::transcript_width(size.0 as usize);
+                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                         let total =
                             transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
                         let budget =
-                            render::body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize));
+                            render::body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
                         scroll =
                             render::minimap_scroll_at_row(row_index, budget, total, budget)
                                 .min(max_scroll);
@@ -2499,6 +2968,60 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 match mouse.kind {
+                    // Text selection, the exact TypeScript lifecycle. The
+                    // press anchors on any point the minimap and the toast
+                    // strip did not claim above: the Rust transcript carries
+                    // no interactive row hit targets, so every other cell is
+                    // passive text - exactly the TS fallback branch. Shift
+                    // selects through even the minimap column (tested there).
+                    // Extraction reads the rows clone of the frame the
+                    // operator actually saw, never a recomputed guess, and
+                    // copying stops at the transcript text edge so a drag
+                    // ending over the rail column pastes no status text.
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        selection.press(crate::mouse_selection::MousePoint::new(
+                            mouse.column as usize,
+                            mouse.row as usize,
+                        ));
+                        redraw = true;
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        if selection.dragging {
+                            selection.drag(crate::mouse_selection::MousePoint::new(
+                                mouse.column as usize,
+                                mouse.row as usize,
+                            ));
+                            redraw = true;
+                        }
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        if let crate::mouse_selection::Release::Copy { anchor, focus } =
+                            selection.release(crate::mouse_selection::MousePoint::new(
+                                mouse.column as usize,
+                                mouse.row as usize,
+                            ))
+                        {
+                            let limit = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+                            let copied = crate::mouse_selection::selected_text(
+                                &painted_rows,
+                                anchor,
+                                focus,
+                                limit,
+                            );
+                            if !copied.is_empty() {
+                                let sender = copy_tx.clone();
+                                std::thread::spawn(move || {
+                                    // A dead receiver means the UI is gone;
+                                    // the copy itself already happened.
+                                    let _ = sender.send((
+                                        clipboard::copy_detached(copied),
+                                        CopyKind::Selection,
+                                    ));
+                                });
+                            }
+                        }
+                        redraw = true;
+                    }
                     // Panels with scrollable content consume the wheel;
                     // the transcript scrolls otherwise, including while the
                     // composer or search input is open.
@@ -2593,6 +3116,83 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // The splash is dismissed by any key. The key keeps its
+                // normal meaning, so the dismissal is one redraw rather
+                // than a swallowed keystroke, exactly the TypeScript
+                // dismissPetSplash contract.
+                if pet_splash_until.is_some() {
+                    pet_splash_until = None;
+                    redraw = true;
+                }
+                // The NIB signal card is the topmost chat overlay, so its
+                // Escape close lands before every capture below, exactly the
+                // TypeScript ordering (runner.ts:1893).
+                if pet_card_open && matches!(key.code, KeyCode::Esc) {
+                    pet_card_open = false;
+                    notice = Some("NIB card closed.".to_string());
+                    redraw = true;
+                    continue;
+                }
+                // Alt+Shift+N toggles the NIB signal card, Alt+N/Alt+K the
+                // pet itself - exactly the TypeScript isPetCardKey and
+                // isPetToggleKey chords, both handled ahead of the composer
+                // so neither ever inserts text into the draft. The toggle
+                // is the same display choice as /pet, preference write and
+                // all, so the key and the slash action never diverge.
+                if key.modifiers.contains(KeyModifiers::ALT)
+                    && !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(
+                        key.code,
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('k') | KeyCode::Char('K')
+                    )
+                {
+                    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+                    let is_n = matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N'));
+                    if shift && is_n {
+                        pet_card_open = !pet_card_open;
+                        notice = Some(
+                            if pet_card_open {
+                                "NIB card open. Alt+Shift+N closes it."
+                            } else {
+                                "NIB card closed."
+                            }
+                            .to_string(),
+                        );
+                        redraw = true;
+                        continue;
+                    }
+                    if !shift {
+                        app.pet_enabled = !app.pet_enabled;
+                        let saved = pet_preference_write(app.pet_enabled);
+                        notice = Some(format!(
+                            "pet {}{}",
+                            if app.pet_enabled { "on" } else { "off" },
+                            if saved { "" } else { " (choice not saved)" },
+                        ));
+                        redraw = true;
+                        continue;
+                    }
+                }
+                // Ctrl+B dismisses the newest toast, exactly the TypeScript
+                // chord (runner.ts isDismissNoticeKey): a sticky toast has
+                // no deadline, so a mouse click was its only exit and a
+                // keyboard-only operator could not clear one at all. The
+                // action is display-only: it never moves a selection, runs
+                // a command or touches an open decision surface, so it is
+                // safe ahead of every capture below - and the composer
+                // key table leaves the chord unbound exactly like the TS
+                // one does.
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::SHIFT)
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && matches!(key.code, KeyCode::Char('b') | KeyCode::Char('B'))
+                {
+                    if !toasts.is_empty() {
+                        toasts.dismiss_newest();
+                    }
+                    redraw = true;
+                    continue;
+                }
                 // The compaction result overlay: read-only, Esc or q closes.
                 if compact_result_overlay.is_some() {
                     match key.code {
@@ -3907,7 +4507,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // wave for the small informational panels, and dropping it
                 // would strand operators inside /status.
                 if detail_panel.is_some() {
-                    let page = body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
+                    let page = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
                     let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
                     if close {
                         detail_panel = None;
@@ -4399,7 +4999,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 search::Search::run(&app.transcript, &query);
                             if let Some(active) = state_out {
                                 search_hits = active.matches.iter().copied().collect();
-                                let width = render::transcript_width(size.0 as usize);
+                                let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                                 scroll = jump_to_match(
                                     &app,
                                     &active,
@@ -4409,7 +5009,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     ui_theme,
                                     &mut markdown_cache,
                                     size.1 as usize,
-                                    notice.is_some(),
+                                    band_rows,
                                 );
                                 search_state = Some(active);
                             } else {
@@ -4451,7 +5051,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let menu_open = render::slash_menu_visible(
                         size.0 as usize,
                         size.1 as usize,
-                        notice.is_some(),
+                        band_rows,
+                        render::composer_draft_rows(&buffer.text, size.0 as usize, size.1 as usize),
                         editing.is_some(),
                         false,
                         suggestions_dismissed,
@@ -4520,15 +5121,47 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 editing = None;
                                 notice =
                                     Some("edit cancelled - the document is unchanged".to_string());
+                                composer = None;
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            } else if app.has_active_session() && app.status == "running" {
+                                // Escape cancels the active run exactly the
+                                // TypeScript shouldCancelActiveRun cascade:
+                                // the composer keeps the text, cancelling
+                                // never costs the draft.
+                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                                notice = Some(
+                                    "Run stopped. A dispatched tool may still complete."
+                                        .to_string(),
+                                );
+                            } else {
+                                composer = None;
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
                             }
-                            composer = None;
-                            suggestions_dismissed = false;
-                            suggestion_selection = 0;
                         }
                         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            composer = None;
-                            suggestions_dismissed = false;
-                            suggestion_selection = 0;
+                            if app.has_active_session() && app.status == "running" {
+                                // Ctrl+C prefers the run over the text,
+                                // exactly the TypeScript order: cancel first,
+                                // the composer keeps everything.
+                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                                notice = Some(
+                                    "Run stopped. A dispatched tool may still complete."
+                                        .to_string(),
+                                );
+                            } else if !buffer.text.is_empty() {
+                                // Clear-first exactly like TS: the text
+                                // drops, the draft save rides the loop sync,
+                                // no success notice.
+                                buffer.set("");
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            } else {
+                                composer = None;
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                            }
                         }
                         KeyCode::Char('j') | KeyCode::Char('\n')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -4591,6 +5224,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestion_selection = 0;
                             let prompt = buffer.text.trim().to_string();
                             composer = None;
+                            // Submission clears the draft to the empty
+                            // string rather than deleting the entry,
+                            // exactly the TypeScript `drafts[session] = ""`;
+                            // a `/` command never touched the store, so it
+                            // never clears it either.
+                            if !prompt.starts_with('/') {
+                                draft_set_keyed(
+                                    &mut draft_store,
+                                    &composer_draft_key,
+                                    String::new(),
+                                );
+                                draft_dirty = true;
+                            }
                             if !prompt.is_empty() {
                                 match slash::interpret(&prompt, &app, fresh_start_armed) {
                                     SlashAction::Passthrough => {
@@ -6527,7 +7173,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     let outcome = clipboard::copy_detached(text);
                                     // A dead receiver means the UI is gone;
                                     // the copy itself already happened.
-                                    let _ = sender.send(outcome);
+                                    let _ = sender.send((outcome, CopyKind::Prompt));
                                 });
                                 // No intermediate notice: TS shows none either.
                                 // The outcome notice arrives within the 2s
@@ -6590,7 +7236,47 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 match key.code {
                     KeyCode::Char('q') => break,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        if app.has_active_session() && app.status == "running" {
+                            // Ctrl+C prefers cancelling the active run over
+                            // quitting, exactly the TypeScript
+                            // shouldCancelActiveRun order.
+                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                            notice = Some(
+                                "Run stopped. A dispatched tool may still complete.".to_string(),
+                            );
+                        } else {
+                            // Empty hands: the first press arms the exit,
+                            // the second inside 800 ms quits, exactly the
+                            // TypeScript signalQuitAction double-press.
+                            let now = std::time::Instant::now();
+                            let double = last_ctrl_c.is_some_and(|at| {
+                                now.duration_since(at) <= Duration::from_millis(800)
+                            });
+                            if double {
+                                break;
+                            }
+                            last_ctrl_c = Some(now);
+                            notice = Some("Press Ctrl+C again to exit.".to_string());
+                            redraw = true;
+                        }
+                    }
+                    KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // The composer is closed here, so Ctrl+D is free of
+                        // the readline delete-char-forward binding: empty
+                        // input exits on the second press within 800 ms,
+                        // exactly the TypeScript quit shortcut.
+                        let now = std::time::Instant::now();
+                        let double = last_ctrl_d.is_some_and(|at| {
+                            now.duration_since(at) <= Duration::from_millis(800)
+                        });
+                        if double {
+                            break;
+                        }
+                        last_ctrl_d = Some(now);
+                        notice = Some("Press Ctrl+D again to exit.".to_string());
+                        redraw = true;
+                    }
                     // r41: Ctrl+O cycles the tool-activity mode exactly like
                     // TS nextToolActivityMode (compact, details, expanded,
                     // wrapping). TS gates the cycle on a run being active;
@@ -6635,7 +7321,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('n') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize);
+                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                         if let Some(active) = search_state.as_mut() {
                             active.next();
                             scroll = jump_to_match(
@@ -6647,14 +7333,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 ui_theme,
                                 &mut markdown_cache,
                                 size.1 as usize,
-                                notice.is_some(),
+                                band_rows,
                             );
                             notice = Some(active.describe());
                         }
                         redraw = true;
                     }
                     KeyCode::Char('N') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize);
+                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                         if let Some(active) = search_state.as_mut() {
                             active.previous();
                             scroll = jump_to_match(
@@ -6666,7 +7352,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 ui_theme,
                                 &mut markdown_cache,
                                 size.1 as usize,
-                                notice.is_some(),
+                                band_rows,
                             );
                             notice = Some(active.describe());
                         }
@@ -6679,7 +7365,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('i') => {
-                        composer = Some(Composer::new());
+                        // Opening the composer restores this session's draft
+                        // exactly like the TypeScript boot/switch restore:
+                        // `drafts[sessionId ?? "new"] ?? ""`, cursor behind
+                        // the inserted text.
+                        let key = draft_key_for(&app);
+                        let mut buffer = Composer::new();
+                        let restored = draft_store
+                            .drafts()
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_default();
+                        if !restored.is_empty() {
+                            buffer.insert_str(&restored);
+                        }
+                        composer_draft_key = key;
+                        composer = Some(buffer);
                         suggestions_dismissed = false;
                         suggestion_selection = 0;
                         redraw = true;
@@ -7110,15 +7811,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::PageUp => {
                         scroll = (scroll
-                            + body_budget_with_notice_and_draft(size.0 as usize, size.1 as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, size.1 as usize)))
+                            + body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)))
                         .min(max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
-                        scroll = scroll.saturating_sub(body_budget_with_notice_and_draft(
+                        scroll = scroll.saturating_sub(body_budget_with_bands_and_draft(
                             size.0 as usize,
                             size.1 as usize,
-                            notice.is_some(),
+                            band_rows,
                             draft_rows_for(&composer, size.0 as usize, size.1 as usize),
                         ));
                         redraw = true;
@@ -7131,6 +7832,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         scroll = 0;
                         redraw = true;
                     }
+                    KeyCode::Esc => {
+                        // Every overlay above already consumed the escape it
+                        // owns; reaching the global match means nothing owns
+                        // it, exactly the TypeScript !hasEscapeOwner case:
+                        // escape cancels the active run.
+                        if app.has_active_session() && app.status == "running" {
+                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                            notice = Some(
+                                "Run stopped. A dispatched tool may still complete.".to_string(),
+                            );
+                            redraw = true;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -7138,7 +7852,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 size = (columns, rows);
                 let width = render::transcript_width(columns as usize);
                 max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
-                    .saturating_sub(body_budget_with_notice_and_draft(size.0 as usize, rows as usize, notice.is_some(), draft_rows_for(&composer, size.0 as usize, rows as usize)));
+                    .saturating_sub(body_budget_with_bands_and_draft(size.0 as usize, rows as usize, band_rows, draft_rows_for(&composer, size.0 as usize, rows as usize)));
                 scroll = scroll.min(max_scroll);
                 redraw = true;
             }
@@ -7146,8 +7860,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // The final draft flush, exactly the TypeScript beforeExit save: the
+    // 500 ms cadence already wrote most edits through, this catches the
+    // tail so a quit never loses the last keystrokes. The failure surfaces
+    // on stderr after the restore, never silently.
+    let draft_save_error = if draft_dirty {
+        draft_store.save().err()
+    } else {
+        None
+    };
     // Restore the terminal before printing anything: the guard owns restore.
     drop(guard);
+    if let Some(error) = draft_save_error {
+        eprintln!("nomo-tui: draft save failed on exit: {error}");
+    }
 
     for line in exit_stderr_lines(server_gone, exit_error.as_deref()) {
         eprintln!("{line}");

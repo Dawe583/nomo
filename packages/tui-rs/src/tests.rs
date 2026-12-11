@@ -100,6 +100,10 @@ fn frame_rows_of(
             composer: None,
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: None,
             editing: false,
@@ -167,6 +171,10 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
                 composer: None,
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
+                toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
                 search: None,
                 search_hits: None,
                 editing: false,
@@ -631,6 +639,10 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 composer: None,
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
+                toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
                 search: None,
                 search_hits: None,
                 editing: false,
@@ -689,6 +701,10 @@ fn composer_row_and_pending_indicator_are_visible() {
             composer: Some(&composer),
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: None,
             editing: false,
@@ -702,7 +718,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             .any(|row| row.text.contains("Draft") && row.text.contains("Enter send")),
         "composer rail names the draft mode"
     );
-    assert!(frame.iter().any(|row| row.text.contains("\u{258f}")));
+    assert!(frame.iter().any(|row| row.text.contains("\u{258c}")));
 
     let pending = r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"bash","status":"pending"}}}"#;
     apply_line(&mut state, pending);
@@ -1802,7 +1818,7 @@ fn key_catalog_is_complete_and_generated() {
         assert!(!entry.context.is_empty());
     }
     // every key documented in the crate-level docs exists in the catalog
-    for required in ["q / Ctrl+C", "i", "s", "[ / ]", "o", "A", "?", "Enter", "r"] {
+    for required in ["q", "Ctrl+C / Ctrl+D x2", "i", "s", "[ / ]", "o", "A", "?", "Enter", "r"] {
         assert!(
             KEY_CATALOG
                 .iter()
@@ -2862,6 +2878,10 @@ fn notice_band_renders_above_the_footer() {
             notice: Some(
                 "/vim is not available in the Rust frontend yet, use nomo tui (TypeScript) for it",
             ),
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: None,
             editing: false,
@@ -2902,6 +2922,10 @@ fn notice_band_coexists_with_the_open_composer() {
             composer: Some(&composer),
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("Prompt copied to clipboard."),
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: None,
             editing: false,
@@ -3081,6 +3105,10 @@ fn search_hit_rows_get_gutter_marker() {
             composer: None,
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: Some(&hits),
             editing: false,
@@ -3114,6 +3142,10 @@ fn search_hit_rows_get_gutter_marker() {
             composer: None,
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: None,
             search_hits: Some(&hits),
             editing: false,
@@ -3155,6 +3187,10 @@ fn search_input_renders_find_prompt() {
             composer: None,
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
             search: Some(&input),
             search_hits: None,
             editing: false,
@@ -11175,6 +11211,10 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         composer: Some(&composer),
         theme,
         notice: Some("a visible notice"),
+        toast_rows: &[],
+        rail_rows: &[],
+        rail_width: 0,
+        pet_card_open: false,
         search: None,
         search_hits: None,
         editing: false,
@@ -11205,7 +11245,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     assert!(!rows[separator].spans.is_empty(), "separator unpainted");
     let composer_row = rows
         .iter()
-        .find(|row| row.text.contains("draft\u{258f}"))
+        .find(|row| row.text.contains("draft\u{258c}"))
         .expect("composer row");
     assert!(!composer_row.spans.is_empty(), "composer row unpainted");
     let notice_row = rows
@@ -11245,7 +11285,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
     }
     let composer_row = rows
         .iter()
-        .find(|row| row.text.contains("draft\u{258f}"))
+        .find(|row| row.text.contains("draft\u{258c}"))
         .expect("composer row");
     assert!(composer_row.spans.is_empty());
     let notice_row = rows
@@ -11326,7 +11366,8 @@ fn slash_menu_overlays_above_the_separator_keeping_selection_visible() {
         &mut rows,
         80,
         24,
-        false,
+        0,
+        1,
         &candidates,
         0,
         &UNICODE_SYMBOLS,
@@ -11374,36 +11415,36 @@ fn slash_menu_overlays_above_the_separator_keeping_selection_visible() {
 fn slash_menu_budget_leaves_a_transcript_row_at_small_heights() {
     use crate::render::{slash_menu_budget, SLASH_MENU_ROWS};
     // Below the honest minimum the menu is not visible at all.
-    assert_eq!(slash_menu_budget(80, 10, false), 0);
-    assert_eq!(slash_menu_budget(80, 11, false), 0);
-    assert_eq!(slash_menu_budget(20, 24, false), 0);
+    assert_eq!(slash_menu_budget(80, 10, 0, 1), 0);
+    assert_eq!(slash_menu_budget(80, 11, 0, 1), 0);
+    assert_eq!(slash_menu_budget(20, 24, 0, 1), 0);
     // 12 rows = 4 body rows: the menu takes 3 and leaves one transcript row.
-    assert_eq!(slash_menu_budget(80, 12, false), 3);
-    assert_eq!(slash_menu_budget(80, 13, false), 4);
-    assert_eq!(slash_menu_budget(80, 14, false), 5);
+    assert_eq!(slash_menu_budget(80, 12, 0, 1), 3);
+    assert_eq!(slash_menu_budget(80, 13, 0, 1), 4);
+    assert_eq!(slash_menu_budget(80, 14, 0, 1), 5);
     // A notice band costs one body row of menu budget.
-    assert_eq!(slash_menu_budget(80, 12, true), 2);
-    assert_eq!(slash_menu_budget(80, 13, true), 3);
+    assert_eq!(slash_menu_budget(80, 12, 1, 1), 2);
+    assert_eq!(slash_menu_budget(80, 13, 1, 1), 3);
     // Wide/tall terminals cap at the TS row budget.
-    assert_eq!(slash_menu_budget(80, 24, false), SLASH_MENU_ROWS);
-    assert_eq!(slash_menu_budget(80, 24, true), 4);
-    assert_eq!(slash_menu_budget(80, 30, true), SLASH_MENU_ROWS);
+    assert_eq!(slash_menu_budget(80, 24, 0, 1), SLASH_MENU_ROWS);
+    assert_eq!(slash_menu_budget(80, 24, 1, 1), 4);
+    assert_eq!(slash_menu_budget(80, 30, 1, 1), SLASH_MENU_ROWS);
 }
 
 #[test]
 fn slash_menu_visibility_excludes_editing_search_and_invisible_budget() {
     use crate::render::slash_menu_visible;
-    assert!(slash_menu_visible(80, 24, false, false, false, false, false));
+    assert!(slash_menu_visible(80, 24, 0, 1, false, false, false, false));
     // Invisible below the minimum: the input machine must not consume keys.
-    assert!(!slash_menu_visible(80, 10, false, false, false, false, false));
-    assert!(!slash_menu_visible(40, 11, false, false, false, false, false));
-    assert!(!slash_menu_visible(20, 24, false, false, false, false, false));
+    assert!(!slash_menu_visible(80, 10, 0, 1, false, false, false, false));
+    assert!(!slash_menu_visible(40, 11, 0, 1, false, false, false, false));
+    assert!(!slash_menu_visible(20, 24, 0, 1, false, false, false, false));
     // Document editing and the search input own their keys.
-    assert!(!slash_menu_visible(80, 24, false, true, false, false, false));
-    assert!(!slash_menu_visible(80, 24, false, false, true, false, false));
+    assert!(!slash_menu_visible(80, 24, 0, 1, true, false, false, false));
+    assert!(!slash_menu_visible(80, 24, 0, 1, false, true, false, false));
     // Dismissed or no candidates: hidden.
-    assert!(!slash_menu_visible(80, 24, false, false, false, true, false));
-    assert!(!slash_menu_visible(80, 24, false, false, false, false, true));
+    assert!(!slash_menu_visible(80, 24, 0, 1, false, false, true, false));
+    assert!(!slash_menu_visible(80, 24, 0, 1, false, false, false, true));
 }
 
 #[test]
@@ -11416,7 +11457,8 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         &mut rows,
         80,
         12,
-        false,
+        0,
+        1,
         &candidates,
         0,
         &UNICODE_SYMBOLS,
@@ -11444,6 +11486,10 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         composer: Some(&composer),
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: Some("notice"),
+        toast_rows: &[],
+        rail_rows: &[],
+        rail_width: 0,
+        pet_card_open: false,
         search: None,
         search_hits: None,
         editing: false,
@@ -11455,7 +11501,8 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         &mut rows,
         80,
         13,
-        true,
+        1,
+        1,
         &candidates,
         0,
         &UNICODE_SYMBOLS,
@@ -11485,7 +11532,8 @@ fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
         &mut rows,
         80,
         10,
-        false,
+        0,
+        1,
         &candidates,
         0,
         &UNICODE_SYMBOLS,
@@ -11501,7 +11549,8 @@ fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
         &mut rows,
         80,
         24,
-        false,
+        0,
+        1,
         &two,
         99,
         &UNICODE_SYMBOLS,
@@ -11621,13 +11670,13 @@ fn minimap_hit_band_matches_the_painted_band() {
     };
     let columns = 120;
     let rows = 40;
-    let band = body_band(columns, rows, false);
+    let band = body_band(columns, rows, 0, 1);
     assert_eq!(band.top, body_top(columns, rows));
     assert_eq!(band.rows, 22);
     // The top painted rail row maps to rail row 0 (oldest content), not to
     // a row three rows into the transcript.
     assert_eq!(
-        minimap_hit(columns, rows, false, false, band.top, columns - 3),
+        minimap_hit(columns, rows, 0, 1, false, band.top, columns - 3),
         Some(0)
     );
     // The bottom painted rail row is live and maps to the tail row.
@@ -11635,7 +11684,8 @@ fn minimap_hit_band_matches_the_painted_band() {
         minimap_hit(
             columns,
             rows,
-            false,
+            0,
+            1,
             false,
             band.top + band.rows - 1,
             columns - 3
@@ -11647,7 +11697,8 @@ fn minimap_hit_band_matches_the_painted_band() {
         minimap_hit(
             columns,
             rows,
-            false,
+            0,
+            1,
             false,
             band.top + band.rows,
             columns - 3
@@ -11655,16 +11706,16 @@ fn minimap_hit_band_matches_the_painted_band() {
         None
     );
     assert_eq!(
-        minimap_hit(columns, rows, false, false, band.top - 1, columns - 3),
+        minimap_hit(columns, rows, 0, 1, false, band.top - 1, columns - 3),
         None
     );
     assert_eq!(
-        minimap_hit(columns, rows, false, false, 2, columns - 3),
+        minimap_hit(columns, rows, 0, 1, false, 2, columns - 3),
         None
     );
     // The column left of the rail is transcript, not chrome.
     assert_eq!(
-        minimap_hit(columns, rows, false, false, band.top, columns - 4),
+        minimap_hit(columns, rows, 0, 1, false, band.top, columns - 4),
         None
     );
     // Below the minimap width threshold, an empty transcript, or no body
@@ -11673,7 +11724,8 @@ fn minimap_hit_band_matches_the_painted_band() {
         minimap_hit(
             MINIMAP_MIN_WIDTH - 1,
             rows,
-            false,
+            0,
+            1,
             false,
             band.top,
             MINIMAP_MIN_WIDTH - 2
@@ -11681,22 +11733,23 @@ fn minimap_hit_band_matches_the_painted_band() {
         None
     );
     assert_eq!(
-        minimap_hit(columns, rows, false, true, band.top, columns - 3),
+        minimap_hit(columns, rows, 0, 1, true, band.top, columns - 3),
         None
     );
     assert_eq!(
-        minimap_hit(columns, 8, false, false, band.top, columns - 3),
+        minimap_hit(columns, 8, 0, 1, false, band.top, columns - 3),
         None
     );
     // A notice band shrinks the painted band by one row and the hit band
     // follows it exactly.
-    let noticed = body_band(columns, rows, true);
+    let noticed = body_band(columns, rows, 1, 1);
     assert_eq!(noticed.rows, band.rows - 1);
     assert_eq!(
         minimap_hit(
             columns,
             rows,
-            true,
+            1,
+            1,
             false,
             band.top + noticed.rows,
             columns - 3
@@ -11707,7 +11760,8 @@ fn minimap_hit_band_matches_the_painted_band() {
         minimap_hit(
             columns,
             rows,
-            true,
+            1,
+            1,
             false,
             band.top + noticed.rows - 1,
             columns - 3
@@ -11907,28 +11961,29 @@ fn minimap_drag_clamps_into_the_painted_band() {
     use crate::render::{body_band, minimap_drag_row, MINIMAP_MIN_WIDTH};
     let columns = MINIMAP_MIN_WIDTH;
     let rows = 40;
-    let band = body_band(columns, rows, false);
+    let band = body_band(columns, rows, 0, 1);
     assert!(band.rows > 0);
     // A press inside the rail starts a drag at the pressed row.
     assert_eq!(
-        minimap_drag_row(columns, rows, false, false, band.top + 3, columns - 3, false),
+        minimap_drag_row(columns, rows, 0, 1, false, band.top + 3, columns - 3, false),
         Some(3)
     );
     // Not dragging: points outside the band are not the rail.
     assert_eq!(
-        minimap_drag_row(columns, rows, false, false, band.top - 1, columns - 3, false),
+        minimap_drag_row(columns, rows, 0, 1, false, band.top - 1, columns - 3, false),
         None
     );
     // Dragging above or below the band clamps to the ends.
     assert_eq!(
-        minimap_drag_row(columns, rows, false, false, 0, columns - 3, true),
+        minimap_drag_row(columns, rows, 0, 1, false, 0, columns - 3, true),
         Some(0)
     );
     assert_eq!(
         minimap_drag_row(
             columns,
             rows,
-            false,
+            0,
+            1,
             false,
             rows + 20,
             columns - 3,
@@ -11938,11 +11993,11 @@ fn minimap_drag_clamps_into_the_painted_band() {
     );
     // Wrong column or empty transcript never drags.
     assert_eq!(
-        minimap_drag_row(columns, rows, false, false, 0, columns - 4, true),
+        minimap_drag_row(columns, rows, 0, 1, false, 0, columns - 4, true),
         None
     );
     assert_eq!(
-        minimap_drag_row(columns, rows, false, true, 0, columns - 3, true),
+        minimap_drag_row(columns, rows, 0, 1, true, 0, columns - 3, true),
         None
     );
 }
@@ -12140,3 +12195,201 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
 }
 
 
+
+// ---------------------------------------------------------------------------
+// Chat rail integration: tiling beside the narrowed transcript
+// ---------------------------------------------------------------------------
+
+#[test]
+fn chat_rail_tiles_right_of_narrowed_transcript() {
+    let state = state_with_rows(8);
+    let rail_rows: Vec<String> = (0..20)
+        .map(|index| {
+            if index == 0 {
+                "TODO 2/5".to_string()
+            } else {
+                format!("rail row {index}")
+            }
+        })
+        .collect();
+    let rail_width = 24usize;
+    let options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS,
+        scroll: 0,
+        composer: None,
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+        notice: None,
+        toast_rows: &[],
+        rail_rows: &rail_rows,
+        rail_width,
+        pet_card_open: false,
+        search: None,
+        search_hits: None,
+        editing: false,
+        motion_frame: 0,
+        run_elapsed_secs: None,
+    };
+    let rows = frame_lines(120, 24, &state, &options);
+    assert_eq!(rows.len(), 24);
+    for row in &rows {
+        assert_eq!(visible_len(&row.text), 120, "exact width: {:?}", row.text);
+    }
+    // The rail content paints in the fixed right column: the heading row
+    // carries the gauge word and body rows carry their text, all inside the
+    // zone the transcript text width already paid for.
+    let heading_row = rows
+        .iter()
+        .find(|row| row.text.contains("TODO 2/5"))
+        .expect("the rail heading paints");
+    let body_width = crate::render::transcript_width(120).saturating_sub(rail_width);
+    let zone_start = 2 + body_width;
+    let position = heading_row
+        .text
+        .find("TODO 2/5")
+        .expect("the heading text is present");
+    // Row-local coordinates: the gutter is two cells, then the narrowed
+    // transcript zone, then the rail. Whether the outer margin is part of
+    // the painted row or not, the heading must start at or after the zone
+    // start, and never inside the transcript text area.
+    assert!(
+        position >= zone_start,
+        "rail starts at {position}, zone starts at {zone_start}: {:?}",
+        heading_row.text
+    );
+    // Transcript text and rail text never overlap: a row carrying both has
+    // the rail strictly after the transcript content.
+    for row in &rows {
+        if let (Some(text_at), Some(rail_at)) = (row.text.find("row-001"), row.text.find("rail row")) {
+            assert!(
+                rail_at > text_at + "row-001".len(),
+                "overlap: {:?}",
+                row.text
+            );
+        }
+    }
+    // The rail never reaches the minimap column: the outermost cells stay
+    // owned by the scrollbar and minimap exactly like before.
+    for row in &rows {
+        if row.text.contains("rail row") {
+            let rail_end = row.text.find("rail row").unwrap() + "rail row 1".len();
+            assert!(
+                rail_end <= 116,
+                "rail must end before the outermost scroll cells: {:?}",
+                row.text
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_rail_absent_keeps_full_transcript_width() {
+    // The zero-width rail is the exact pre-rail geometry: transcript rows
+    // wrap for the full pane and no tiling compositing runs at all.
+    let state = state_with_rows(8);
+    let rows = frame_of(&state, 120, 24, 0);
+    for row in &rows {
+        assert_eq!(visible_len(row), 120, "exact width: {:?}", row);
+    }
+    assert!(
+        rows.iter().all(|row| !row.contains("rail row")),
+        "no rail content without rail rows"
+    );
+}
+
+#[test]
+fn run_receipt_events_are_retained_before_the_skip_filter() {
+    let mut state = fixture_state();
+    append_typed(&mut state, 1, "usage", "tokens", "");
+    append_typed(&mut state, 2, "assistant", "phase", "run.status");
+    // Skipped from the transcript exactly like before, because status and
+    // usage events carry no chat content.
+    assert!(state.transcript.is_empty(), "bookkeeping is never chat");
+    // The receipt ring keeps both in wire order for the rail run receipt.
+    assert_eq!(state.run_events.len(), 2);
+    assert_eq!(state.run_events[0].seq, 1);
+    assert_eq!(state.run_events[1].seq, 2);
+    // Replays dedup by seq exactly like the transcript merge does.
+    append_typed(&mut state, 2, "assistant", "phase", "run.status");
+    assert_eq!(state.run_events.len(), 2, "replays dedup by seq");
+    // Chat rows never enter the ring: the receipt reads only what the
+    // transcript skip filter drops.
+    append_typed(&mut state, 3, "assistant", "hello", "message.completed");
+    assert_eq!(
+        state.run_events.len(),
+        2,
+        "chat rows never enter the receipt ring"
+    );
+    // Harness noise never enters either, exactly the TS harness-cost rule.
+    append_typed(&mut state, 4, "tool", "noise", "harness.started");
+    assert_eq!(state.run_events.len(), 2, "harness noise stays out");
+}
+
+#[test]
+fn pet_card_overlay_replaces_top_body_rows_without_moving_chrome() {
+    let mut state = state_with_rows(8);
+    state.pet_enabled = true;
+    let rows = frame_rows_of_with_card(&state, 120, 24, true);
+    assert_eq!(rows.len(), 24);
+    for row in &rows {
+        assert_eq!(visible_len(&row.text), 120, "exact width: {:?}", row.text);
+    }
+    // The card title names the key that closes it, exactly the TypeScript
+    // box heading, and the signal lines report what the wire said.
+    let title_row = rows
+        .iter()
+        .find(|row| row.text.contains("NIB  Alt+Shift+N close"))
+        .expect("the card title paints");
+    assert!(
+        title_row.text.starts_with(' ') || title_row.text.trim_start().starts_with('+'),
+        "the card is an ASCII box row: {:?}",
+        title_row.text
+    );
+    assert!(
+        rows.iter().any(|row| row.text.contains("signal:")),
+        "the signal line paints inside the card"
+    );
+    assert!(
+        rows.iter().any(|row| row.text.contains("reads:")),
+        "the decision line paints inside the card"
+    );
+}
+
+#[test]
+fn pet_card_closed_paints_no_card() {
+    let mut state = state_with_rows(8);
+    state.pet_enabled = true;
+    let rows = frame_rows_of_with_card(&state, 120, 24, false);
+    assert!(
+        rows.iter().all(|row| !row.text.contains("NIB  Alt+Shift+N close")),
+        "no card without the toggle"
+    );
+}
+
+fn frame_rows_of_with_card(
+    state: &ClientState,
+    columns: usize,
+    rows: usize,
+    pet_card_open: bool,
+) -> Vec<crate::render::FrameRow> {
+    frame_lines(
+        columns,
+        rows,
+        state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+            notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+            pet_card_open,
+            search: None,
+            search_hits: None,
+            editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
+        },
+    )
+}

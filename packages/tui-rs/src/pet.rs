@@ -1549,7 +1549,7 @@ fn rule(width: usize, glyph: &str) -> String {
 /// card overlay in `workspace.ts` relies on the same default. Plus corners,
 /// dash edges and vertical-bar sides in every tier, which is why neither the
 /// splash nor the card needs an ASCII degradation path.
-fn ascii_box(title: &str, content: &[String], width: usize) -> Vec<String> {
+pub fn ascii_box(title: &str, content: &[String], width: usize) -> Vec<String> {
     if width < 3 {
         let mut rows = Vec::with_capacity(content.len() + 2);
         rows.push(rule(width, "+"));

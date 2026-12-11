@@ -1045,6 +1045,38 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         ));
     }
 
+    // Context pressure as a gauge, but only against a declared ceiling,
+    // exactly the TypeScript usage panel row (workspace.ts:5537-5546): a
+    // gauge drawn against an invented maximum would report pressure where
+    // the only honest answer is that no limit was declared. `used` is the
+    // cumulative total across the session's usage records with unmeasured
+    // records counting as zero, gated on at least one measured total - the
+    // exact TS `contextNumbers` reduction. The label carries the raw
+    // numbers like TS (`12345 / 200000`); the gauge itself appends the
+    // compacted value/max after the bar.
+    let known = panel.records.iter().any(|record| record.total_tokens.is_some());
+    let used: f64 = panel
+        .records
+        .iter()
+        .map(|record| record.total_tokens.unwrap_or(0.0))
+        .sum();
+    let limit = state
+        .context_panel
+        .as_ref()
+        .and_then(|panel| panel.context_limit_tokens);
+    if known {
+        if let Some(limit) = limit.filter(|limit| *limit > 0) {
+            let label = format!("{} / {}", used, limit);
+            let gauge = crate::charts::gauge(
+                used,
+                limit as f64,
+                Some(label.as_str()),
+                None,
+                chart_symbols,
+            );
+            rows.push(format!("context  {gauge}"));
+        }
+    }
     rows.push(String::new());
     rows.push("time   model                input    output   total    cost".to_string());
     rows.push("─────  ───────────────────  ───────  ───────  ───────  ──────────".to_string());
