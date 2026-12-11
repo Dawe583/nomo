@@ -4212,12 +4212,18 @@ pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
         rows.push("/keybindings alone lists every binding.".to_string());
         return rows;
     }
+    // The column width caps at 24 and over-wide key strings truncate with
+    // an ellipsis: composite rows like "Alt+Left/Right Ctrl+Left/Right"
+    // otherwise overflow the padding (the format width is a minimum, never
+    // a maximum) and push the action text past the panel's clip edge, which
+    // is exactly how the r43 battery row check lost "open the prompt
+    // composer" even though the catalog carried it.
     let key_width = matching
         .iter()
         .map(|row| crate::render::visible_len(row.keys))
         .max()
         .unwrap_or(6)
-        .min(28);
+        .min(24);
     for (group, icon, title) in KEYBINDING_GROUPS {
         let group_rows: Vec<&&KeybindingRow> =
             matching.iter().filter(|row| row.group == *group).collect();
@@ -4226,9 +4232,16 @@ pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
         }
         rows.push(format!("  {icon} {title}"));
         for row in group_rows {
+            let keys = if crate::render::visible_len(row.keys) > key_width {
+                let mut cut: String = row.keys.chars().take(key_width - 1).collect();
+                cut.push('\u{2026}');
+                cut
+            } else {
+                row.keys.to_string()
+            };
             rows.push(format!(
                 "  {:<width$}  {}",
-                row.keys,
+                keys,
                 row.action,
                 width = key_width
             ));

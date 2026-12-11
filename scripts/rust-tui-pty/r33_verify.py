@@ -7,7 +7,7 @@ one. The production frontend wire is exercised end to end: fixture workbench,
 loopback provider, rust frontend, nomo-tui binary, real terminal emulation.
 
 Two instances cover both copy paths:
-  A) normal PATH: Ctrl+Y copies through the OS clipboard (pbcopy on macOS).
+  A) normal PATH: Alt+Shift+C copies through the OS clipboard (pbcopy on macOS).
      The operator's clipboard is read first and restored at the end exactly
      as the wave brief requires; the check skips gracefully when pbpaste is
      unavailable.
@@ -15,8 +15,8 @@ Two instances cover both copy paths:
      fallback fires deterministically and the exact sequence bytes are
      asserted on the master fd output, payload decoded and compared.
 
-Checks: no frame overflow; client booted; Ctrl+Y on an empty composer prints
-the empty-buffer notice verbatim; Ctrl+Y with a draft prints the system-copy
+Checks: no frame overflow; client booted; Alt+Shift+C on an empty composer prints
+the empty-buffer notice verbatim; Alt+Shift+C with a draft prints the system-copy
 notice and pbpaste carries the draft; the stripped-PATH instance prints the
 terminal-clipboard notice and the master output carries the exact OSC52
 sequence with the correct base64 payload; the operator's clipboard is
@@ -127,9 +127,11 @@ class ForkTui:
         self.type(draft)
         self.pump(0.2)
 
-    def ctrl_y(self):
-        # 0x19 is Ctrl+Y: crossterm decodes it as Char('y') + CONTROL.
-        self.send(b"\x19")
+    def alt_shift_c(self):
+        # ESC + uppercase C is the legacy-terminal encoding of Alt+Shift+C:
+        # crossterm decodes it as Char('C') with ALT (SHIFT rides the case).
+        # The copy binding moved here when Ctrl+Y became readline yank.
+        self.send(b"\x1bC")
 
     def poll(self):
         done, status = os.waitpid(self.pid, os.WNOHANG)
@@ -219,24 +221,24 @@ try:
     booted = tui.boot()
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # --- Ctrl+Y on an empty composer is the honest empty notice --------------
+    # --- Alt+Shift+C on an empty composer is the honest empty notice -------
     tui.type("i")
     tui.pump(0.3)
-    tui.ctrl_y()
+    tui.alt_shift_c()
     tui.pump(0.8)
     check(
-        "Ctrl+Y on an empty composer prints the empty-buffer notice verbatim",
+        "Alt+Shift+C on an empty composer prints the empty-buffer notice verbatim",
         "There is no prompt to copy." in tui.text(),
         tui.text()[-400:],
     )
 
-    # --- Ctrl+Y with a draft copies through the OS clipboard ------------------
+    # --- Alt+Shift+C with a draft copies through the OS clipboard ------------------
     draft = "clipboard probe draft r33"
     # close the empty composer first: Esc drops it, then reopen and type
     tui.send("\x1b")
     tui.pump(0.3)
     tui.open_composer_with(draft)
-    tui.ctrl_y()
+    tui.alt_shift_c()
     deadline = time.monotonic() + 8
     noticed = False
     while time.monotonic() < deadline:
@@ -251,7 +253,7 @@ try:
             noticed = True
             break
     check(
-        "Ctrl+Y with a draft prints a copy confirmation notice",
+        "Alt+Shift+C with a draft prints a copy confirmation notice",
         noticed,
         tui.text()[-400:],
     )
@@ -299,9 +301,9 @@ try:
     draft_b = "osc52 fallback probe"
     tui_b.open_composer_with(draft_b)
     # drop any bytes the boot+typing produced so the sequence search starts
-    # clean: the OSC52 write happens strictly after Ctrl+Y
+    # clean: the OSC52 write happens strictly after Alt+Shift+C
     marker_before = len(bytes(tui_b.output))
-    tui_b.ctrl_y()
+    tui_b.alt_shift_c()
     deadline = time.monotonic() + 8
     noticed = False
     while time.monotonic() < deadline:
