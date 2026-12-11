@@ -966,6 +966,42 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
             panel.records.len()
         ));
     }
+    // Composition shapes beside the numbers (wave r54, charts.rs): the
+    // input/output mix and the per-model share aggregate exactly the
+    // measured records already summarised above; unmeasured or non-finite
+    // values stay out of the shares, never counted as zero. Width is fixed
+    // exactly like the sparkline because the panel never learns the
+    // terminal width.
+    let chart_symbols = if ascii {
+        &crate::render::ASCII_SYMBOLS
+    } else {
+        &crate::render::UNICODE_SYMBOLS
+    };
+    let chart_width = 36;
+    let input_sum: f64 = panel
+        .records
+        .iter()
+        .filter_map(|record| reported(record.input_tokens))
+        .sum();
+    let output_sum: f64 = panel
+        .records
+        .iter()
+        .filter_map(|record| reported(record.output_tokens))
+        .sum();
+    if input_sum > 0.0 || output_sum > 0.0 {
+        rows.push(String::new());
+        rows.push("token mix".to_string());
+        let mix = crate::charts::stacked_bar(
+            &[
+                crate::charts::Segment { label: "in", value: input_sum },
+                crate::charts::Segment { label: "out", value: output_sum },
+            ],
+            chart_width,
+            None,
+            chart_symbols,
+        );
+        rows.push(format!("  {mix}"));
+    }
     // Token-per-run sparkline (r41, mirroring TS workspace.ts:5491-5516):
     // the last 24 records, finite totals only exactly like the TS filter
     // (typeof number, negative counts ride exactly as the wire reports
@@ -1035,6 +1071,32 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
             total,
             cost
         ));
+    }
+    // Per-model share rides after the records table on purpose: the table
+    // is the first place each model name appears, so the wire ordering the
+    // rows assert stays authoritative; the chart then recaps the shares.
+    let mut per_model: Vec<(String, f64)> = Vec::new();
+    for record in &panel.records {
+        let Some(total) = reported(record.total_tokens) else { continue };
+        let model = record.model.clone().unwrap_or_else(|| "unknown".to_string());
+        if let Some(entry) = per_model.iter_mut().find(|(name, _)| *name == model) {
+            entry.1 += total;
+        } else {
+            per_model.push((model, total));
+        }
+    }
+    if per_model.len() > 1 {
+        rows.push(String::new());
+        rows.push("per model".to_string());
+        let segments: Vec<crate::charts::Segment> = per_model
+            .iter()
+            .map(|(name, value)| crate::charts::Segment {
+                label: name.as_str(),
+                value: *value,
+            })
+            .collect();
+        let share = crate::charts::stacked_bar(&segments, chart_width, None, chart_symbols);
+        rows.push(format!("  {share}"));
     }
     rows
 }
