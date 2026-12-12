@@ -174,9 +174,16 @@ def main():
     try:
         # The boot splash card owns the frame for its first 900 ms exactly
         # like the TypeScript startup splash, and the chain boot itself eats
-        # into the pump window: two full seconds lands past both.
-        tui.pump(2.2)
+        # into the pump window. A loaded machine stretches the wire handshake
+        # past any fixed pump, so the wait keys on the perch itself with a
+        # deadline, exactly like the other drivers key on their first paint.
+        deadline = time.monotonic() + 20
         rows = tui.screen.lines()
+        while time.monotonic() < deadline:
+            tui.pump(0.4)
+            rows = tui.screen.lines()
+            if perch_rows_visible(rows, 100):
+                break
         check("no frame overflow at boot", not tui.screen.overflow,
               "%d overflows" % tui.screen.overflow)
         check("pet perch visible at boot (ships enabled)", perch_rows_visible(rows, 100),

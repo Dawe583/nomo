@@ -135,9 +135,23 @@ class ForkTui:
         """Close any open composer with escape, then q; returns the exit
         code or None when the process never exits."""
         self.send("\x1b")
-        self.pump(0.3)
-        self.type("q")
         deadline = time.monotonic() + timeout
+        # Never type q into a composer that is still editing: under load the
+        # Escape processing lags and the letter lands in the draft as text,
+        # corrupting exactly what this driver measures. The strip names the
+        # composer mode, so q is safe only once NORMAL reads back.
+        normal = False
+        while time.monotonic() < deadline:
+            self.pump(0.3)
+            if self.poll() is not None:
+                return self.poll()
+            text = self.text()
+            if "NORMAL" in text and "INSERT" not in text:
+                normal = True
+                break
+        if not normal:
+            return None
+        self.type("q")
         while time.monotonic() < deadline:
             polled = self.poll()
             if polled is not None:

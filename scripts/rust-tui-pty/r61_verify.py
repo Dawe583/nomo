@@ -149,8 +149,19 @@ def main():
     # --- a failed run raises the composer rail; Escape dismisses it --------
     tui = ForkTui(120, 40)
     try:
-        tui.pump(2.0)
-        check("client booted and painted", not tui.screen.overflow,
+        # Ready means the interactive frame chrome: a loaded machine
+        # stretches the chain boot past any fixed pump, and keystrokes typed
+        # before the first snapshot never reach the composer. The session
+        # itself only exists after the first prompt, so the wait keys on the
+        # hint row the client paints once the wire handshake lands.
+        deadline = time.monotonic() + 25
+        booted = False
+        while time.monotonic() < deadline:
+            tui.pump(0.4)
+            if "q quit" in tui.text():
+                booted = True
+                break
+        check("client booted and painted", booted and not tui.screen.overflow,
               "%d overflows" % tui.screen.overflow)
 
         # provoke the provider failure exactly like an operator: the fixture

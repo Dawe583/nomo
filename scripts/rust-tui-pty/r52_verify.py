@@ -101,10 +101,16 @@ class ForkTui:
         self.pump(0.25)
 
     def boot(self, timeout=25):
+        # Any non-blank frame is not readiness: the startup splash owns the
+        # first 900 ms and keystrokes typed into it never reach the composer,
+        # which a loaded machine turns into lost characters. Ready means the
+        # real frame chrome - the hint row the client always paints once the
+        # first snapshot is in.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.pump(0.2)
-            if "waiting for snapshot" not in self.text() and self.text().strip():
+            text = self.text()
+            if "waiting for snapshot" not in text and "q quit" in text:
                 return True
         return False
 
