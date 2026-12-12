@@ -11291,3 +11291,25 @@ všech 5 call sites převedeno. 4 nové unit testy diff gutter/redakce.
 **Verifikace:** cargo test 649/649, r48 visual matrix 0 FAIL, r21 17/17,
 r61 9/9. Overnight baterie 37/39 s r45+r49 flaky pod zátěží — standalone
 opakovaně zelené (r45 42 PASS, r49 20 PASS), žádná regrese.
+
+## 2026-12-13 — nomo-web recovery + slash parity survey
+
+**Submodule recovery:** nomo-web working tree nesel 33 tracked souboru
+(7373 deletu) - eviction damage ze konce listopadu, ne aktivni prace
+(HEAD intaktni, zadny agent na nem nemakal). Obnoveno `git checkout -- .`
+uvnitr submodule; dukaz integrity: `npm run build` (tsc + vite + prerender)
+prosel cisty, dist kompletni.
+
+**Slash parity survey:** rust klient pokryva operator surface kompletne.
+Jeden skutecny gap: `/stats` - v TS identicky view jako `/cost`
+(choose usage + costLines) - pridan alias. Zbyvajici chybejici prikazy
+(attest, mcp, agents, hooks, subagent, role, doctor, init, sources,
+conformance) jsou deliberate exclusions podle R27 boundary
+(docs/plans/2026-11-26-tui-protocol-boundary.md): rust klient je operator
+surface, nikoli administrace; vyzaduji wire/RPC rozsireni mimo scope.
+
+**Ovcernight baterie r45+r49 flaky pod zatezi:** standalone opakovane zelene
+(r45 42 PASS, r49 20 PASS) - zadna regrese, starvation artifact paralelniho
+behu 39 driveru.
+
+**Verifikace:** cargo test slash 32/32, full suite 653/653.
