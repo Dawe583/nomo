@@ -405,7 +405,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "exit" | "quit" => SlashAction::Quit,
         "status" => SlashAction::OpenStatus,
         "config" => SlashAction::OpenConfig,
-        "cost" | "usage" => SlashAction::OpenUsage,
+        "cost" | "usage" | "stats" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
         "runs" => SlashAction::OpenRuns,
         "health" => SlashAction::OpenHealth,
