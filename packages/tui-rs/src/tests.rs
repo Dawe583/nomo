@@ -5347,7 +5347,7 @@ fn settings_wire_parsing_full_panel() {
 #[test]
 fn settings_absent_states_are_honest() {
     let state = fixture_state();
-    let lines = settings_panel_lines(&state);
+    let lines = settings_panel_lines(&state, "");
     assert!(
         lines
             .iter()
@@ -5359,7 +5359,7 @@ fn settings_absent_states_are_honest() {
         numeric: vec![],
         text: vec![],
     }));
-    let lines = settings_panel_lines(&empty);
+    let lines = settings_panel_lines(&empty, "");
     assert!(
         lines
             .iter()
@@ -5395,7 +5395,7 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
             max_length: 128,
         }],
     };
-    let lines = settings_panel_lines(&settings_state(Some(panel)));
+    let lines = settings_panel_lines(&settings_state(Some(panel)), "");
     let default_row = lines
         .iter()
         .find(|line| line.contains("Turns per run"))
@@ -5428,9 +5428,9 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         "{:?}",
         lines
     );
-    // read-only footer
+    // the TypeScript filter-first footer
     assert!(
-        lines.iter().any(|line| line.contains("e edit value")),
+        lines.iter().any(|line| line.contains("type filter")),
         "{:?}",
         lines
     );
@@ -5472,7 +5472,7 @@ fn settings_panel_scroll_clamps_inside_overlay() {
         text: vec![],
     };
     let state = settings_state(Some(panel));
-    let content = settings_panel_lines(&state);
+    let content = settings_panel_lines(&state, "");
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -5907,8 +5907,8 @@ fn settings_row_infos_unify_numeric_then_text() {
 #[test]
 fn settings_selection_cursor_marks_unified_rows() {
     let state = settings_state_full();
-    let (plain_rows, plain_lines) = settings_panel_render(&state, None);
-    let (marked_rows, marked_lines) = settings_panel_render(&state, Some(1));
+    let (plain_rows, plain_lines) = settings_panel_render(&state, None, "");
+    let (marked_rows, marked_lines) = settings_panel_render(&state, Some(1), "");
     assert_eq!(
         plain_lines.len(),
         2,
@@ -5927,23 +5927,21 @@ fn settings_selection_cursor_marks_unified_rows() {
         "selection never widens the row"
     );
     // Numeric rows mark too.
-    let (numeric_marked, numeric_lines) = settings_panel_render(&state, Some(0));
+    let (numeric_marked, numeric_lines) = settings_panel_render(&state, Some(0), "");
     assert!(numeric_marked[numeric_lines[0]].starts_with('▸'));
 }
 
 #[test]
 fn settings_footer_guides_the_write_flow() {
     let state = settings_state_full();
-    let lines = crate::slash::settings_panel_lines(&state);
+    let lines = crate::slash::settings_panel_lines(&state, "");
     assert!(
-        lines.iter().any(|line| line.contains("e edit value")),
+        lines.iter().any(|line| line.contains("type filter")),
         "{:?}",
         lines
     );
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("/settings key value")),
+        lines.iter().any(|line| line.contains("Enter edit")),
         "{:?}",
         lines
     );
@@ -5951,6 +5949,45 @@ fn settings_footer_guides_the_write_flow() {
         !lines.iter().any(|line| line.contains("read-only")),
         "the read-only claim is gone, this wave is a mutation wave"
     );
+}
+
+#[test]
+fn settings_filter_narrows_rows_and_collapses_sections() {
+    let state = settings_state_full();
+    // A query matching only the text row keeps it and drops every numeric
+    // row with its section header, exactly the TypeScript filter.
+    let lines = crate::slash::settings_panel_lines(&state, "reviewer");
+    assert!(
+        lines.iter().any(|line| line.contains("Reviewer model")),
+        "the matching row survives: {:?}",
+        lines
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("Output tokens per request")),
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("run limits")),
+        "an empty section collapses with its header: {:?}",
+        lines
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("filter: reviewer")),
+        "the query rides the header: {:?}",
+        lines
+    );
+    // A query matching nothing names the outcome instead of a blank list.
+    let empty = crate::slash::settings_panel_lines(&state, "zzzz-no-such-setting");
+    assert!(
+        empty
+            .iter()
+            .any(|line| line.contains("No settings match this filter.")),
+        "{:?}",
+        empty
+    );
+    // The filtered index space drives the selection: the only visible row
+    // is index 0 no matter where it sat in the unfiltered list.
+    let (_, row_lines) = crate::slash::settings_panel_render(&state, None, "reviewer");
+    assert_eq!(row_lines.len(), 1, "one visible row, one line record");
 }
 
 #[test]

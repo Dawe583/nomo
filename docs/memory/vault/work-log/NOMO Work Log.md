@@ -11171,3 +11171,15 @@ r51 pet 0 failed, r53 draft plný PASS.
 feature), Ctrl+G external editor, prompt-history store pro Ctrl+R rotaci,
 rail gradient/focus sweep, nerd/classic symbol presets, click-dismiss
 toastu přes mouse hit-test.
+
+## 2026-12-12 — vlna r58: settings filter query — TS flagship feature (serial, orchestrator)
+
+**Settings filtr 1:1 podle TypeScriptu (workspace.ts settingsQuery/visibleSettingsControls/insertSettingsText):**
+- fuzzyTextScore portovan do slash.rs (matchText + scoreCandidate, exact > prefix > substring > gapped subsequence, tier gap 1000)
+- settings_visible_indexes/settings_row_infos_filtered: kandidati [section, label, key, description], selection indexy jedou ve FILTROVANEM prostoru, sekce bez shody zanikne i s hlavickou
+- prazdna shoda: "No settings match this filter." (TS verbatim), query jede v hlavicce panelu "filter: ..."
+- key routing prepsan na TS semantiku: printable znaky edituji filtr (j/k/e stopgap bindingy zruseny), Backspace/Delete byte-safe na cursoru, Ctrl+U/A a Esc ciste filtr pred zavrenim, Ctrl+Left/Right query cursor nebo group jump, Up/Down/Ctrl+P/N selection, PgUp/PgDn strankuji SELECTION ne scroll, Enter/Space edituji, Left/Right adjustuji
+- selection-follow: posledni radek scrolluje na prave dno vcetne footeru
+- KEY_CATALOG: settings kontext (5 novych radku), global S popisek opraven (Esc closes; typing filters)
+
+**Verifikace:** cargo test 634/634 (novy test settings_filter_narrows_rows_and_collapses_sections); r21 PTY 17/17 vcetne noveho footer pinu; r48 ALL PASS; narrow 9/9; r53 12/12.

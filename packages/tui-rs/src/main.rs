@@ -1137,6 +1137,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // scroll-follow, e opens the edit prompt; scroll keys still scroll.
     // Workbench-scoped like the panel itself: no session-change reset.
     let mut settings_selected: Option<usize> = None;
+    // The settings filter query and its cursor, exactly the TypeScript
+    // settingsQuery surface: printable keys edit the filter, Esc clears it
+    // before the panel itself closes. Workbench-scoped like the selection.
+    let mut settings_query = String::new();
+    let mut settings_query_cursor: usize = 0;
     // The settings edit prompt: (row key, label, numeric flag, composer).
     // The composer is pre-filled with the current value, the shared line
     // editor, never a parallel input.
@@ -2676,13 +2681,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(settings_at) = settings_panel_scroll {
-                let count = slash::settings_row_infos(&app).len();
+                let count = slash::settings_row_infos_filtered(&app, &settings_query).len();
                 let effective = if count == 0 {
                     None
                 } else {
                     Some(settings_selected.unwrap_or(0).min(count - 1))
                 };
-                let (content, _) = slash::settings_panel_render(&app, effective);
+                let (content, _) = slash::settings_panel_render(&app, effective, &settings_query);
                 render::overlay_settings_panel(
                     &mut lines,
                     size.0 as usize,
@@ -3151,7 +3156,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         } else if let Some(at) = settings_panel_scroll {
                             let max_scroll = {
-                                let rows = slash::settings_panel_lines(&app).len();
+                                let rows = slash::settings_panel_lines(&app, &settings_query).len();
                                 let visible = (size.1 as usize).saturating_sub(8).max(1);
                                 rows.saturating_sub(visible)
                             };
@@ -3905,52 +3910,171 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if settings_panel_scroll.is_some() {
-                    // j/k move the unified row cursor with scroll-follow; Up/Down
-                    // and PgUp/PgDn keep plain scrolling semantics. `e` opens the
-                    // edit prompt pre-filled with the row's current value.
+                    // The TypeScript settings surface exactly: printable keys
+                    // edit the filter query, never the selection, so the rust
+                    // stopgap j/k/e bindings are gone - Up/Down (or Ctrl+N/P)
+                    // move the selection, Enter or Space activate the row,
+                    // Left/Right adjust it, and Esc clears the filter before
+                    // it closes the panel.
                     enum SettingsKey {
                         Close,
-                        Scroll(isize),
+                        ClearFilter,
+                        FilterBackspace(bool),
+                        FilterCursor(isize),
+                        FilterInsert(char),
+                        GroupJump(isize),
                         Select(isize),
+                        SelectPage(isize),
                         SelectEdge(bool),
                         Adjust(isize),
                         Edit,
                         Ignored,
                     }
+                    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+                    let alt = key.modifiers.contains(KeyModifiers::ALT);
                     let action = match key.code {
-                        KeyCode::Esc | KeyCode::Char('S') => SettingsKey::Close,
-                        KeyCode::Up => SettingsKey::Scroll(-1),
-                        KeyCode::Down => SettingsKey::Scroll(1),
-                        KeyCode::PageUp => SettingsKey::Scroll(-8),
-                        KeyCode::PageDown => SettingsKey::Scroll(8),
-                        KeyCode::Char('j') => SettingsKey::Select(1),
-                        KeyCode::Char('k') => SettingsKey::Select(-1),
-                        // The TypeScript activation and adjustment surface
-                        // exactly: Home/End jump the selection edges, Enter
-                        // or Space activate the row, Left/Right adjust it.
+                        KeyCode::Esc => {
+                            if settings_query.is_empty() {
+                                SettingsKey::Close
+                            } else {
+                                SettingsKey::ClearFilter
+                            }
+                        }
+                        KeyCode::Char('u') | KeyCode::Char('a') if control => {
+                            SettingsKey::ClearFilter
+                        }
+                        KeyCode::Backspace => SettingsKey::FilterBackspace(true),
+                        KeyCode::Delete => SettingsKey::FilterBackspace(false),
+                        KeyCode::Left if control => {
+                            if settings_query.is_empty() {
+                                SettingsKey::GroupJump(-1)
+                            } else {
+                                SettingsKey::FilterCursor(-1)
+                            }
+                        }
+                        KeyCode::Right if control => {
+                            if settings_query.is_empty() {
+                                SettingsKey::GroupJump(1)
+                            } else {
+                                SettingsKey::FilterCursor(1)
+                            }
+                        }
+                        KeyCode::Char(ch)
+                            if !control
+                                && !alt
+                                && ch != ' '
+                                && !ch.is_control() =>
+                        {
+                            SettingsKey::FilterInsert(ch)
+                        }
+                        KeyCode::Up => SettingsKey::Select(-1),
+                        KeyCode::Char('p') if control => SettingsKey::Select(-1),
+                        KeyCode::Down => SettingsKey::Select(1),
+                        KeyCode::Char('n') if control => SettingsKey::Select(1),
                         KeyCode::Home => SettingsKey::SelectEdge(true),
                         KeyCode::End => SettingsKey::SelectEdge(false),
+                        KeyCode::PageUp => SettingsKey::SelectPage(-1),
+                        KeyCode::PageDown => SettingsKey::SelectPage(1),
                         KeyCode::Left => SettingsKey::Adjust(-1),
                         KeyCode::Right => SettingsKey::Adjust(1),
-                        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('e') => {
-                            SettingsKey::Edit
-                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => SettingsKey::Edit,
                         _ => SettingsKey::Ignored,
                     };
 
-                    let row_count = slash::settings_row_infos(&app).len();
+                    let row_count = slash::settings_row_infos_filtered(&app, &settings_query).len();
                     match action {
                         SettingsKey::Close => {
                             settings_panel_scroll = None;
                             settings_selected = None;
                         }
-                        SettingsKey::Scroll(delta) => {
-                            let rows = slash::settings_panel_lines(&app).len();
-                            let at = settings_panel_scroll.as_mut().expect("checked");
+                        SettingsKey::ClearFilter => {
+                            // TS exactly: clearing the query resets the
+                            // selection and the scroll with it.
+                            settings_query.clear();
+                            settings_query_cursor = 0;
+                            settings_selected = None;
+                            if let Some(at) = settings_panel_scroll.as_mut() {
+                                *at = 0;
+                            }
+                            notice = Some("Settings filter cleared.".to_string());
+                        }
+                        SettingsKey::FilterBackspace(backspace) => {
+                            // Byte-safe editing at the query cursor, exactly
+                            // the TypeScript splice semantics.
+                            if backspace && settings_query_cursor > 0 {
+                                let mut boundary = settings_query_cursor - 1;
+                                while !settings_query.is_char_boundary(boundary) {
+                                    boundary -= 1;
+                                }
+                                settings_query.replace_range(boundary..settings_query_cursor, "");
+                                settings_query_cursor = boundary;
+                            } else if !backspace && settings_query_cursor < settings_query.len() {
+                                let mut end = settings_query_cursor + 1;
+                                while !settings_query.is_char_boundary(end) {
+                                    end += 1;
+                                }
+                                settings_query
+                                    .replace_range(settings_query_cursor..end, "");
+                            }
+                            settings_selected = None;
+                            if let Some(at) = settings_panel_scroll.as_mut() {
+                                *at = 0;
+                            }
+                        }
+                        SettingsKey::FilterCursor(delta) => {
                             if delta < 0 {
-                                *at = at.saturating_sub((-delta) as usize);
-                            } else {
-                                *at = (*at + delta as usize).min(rows.saturating_sub(1));
+                                let mut next = settings_query_cursor.saturating_sub(1);
+                                while !settings_query.is_char_boundary(next) {
+                                    next -= 1;
+                                }
+                                settings_query_cursor = next;
+                            } else if settings_query_cursor < settings_query.len() {
+                                let mut next = settings_query_cursor + 1;
+                                while !settings_query.is_char_boundary(next) {
+                                    next += 1;
+                                }
+                                settings_query_cursor = next;
+                            }
+                        }
+                        SettingsKey::FilterInsert(ch) => {
+                            settings_query.insert(settings_query_cursor, ch);
+                            settings_query_cursor += ch.len_utf8();
+                            settings_selected = None;
+                            if let Some(at) = settings_panel_scroll.as_mut() {
+                                *at = 0;
+                            }
+                        }
+                        SettingsKey::GroupJump(direction) => {
+                            // The two-section rust surface jumps between the
+                            // run limits and the selections exactly like the
+                            // TypeScript group cycling: forward lands on the
+                            // first selection row, backward on the first row.
+                            if row_count > 0 {
+                                let numeric_visible = slash::settings_visible_indexes(
+                                    &app,
+                                    &settings_query,
+                                )
+                                .iter()
+                                .filter(|index| {
+                                    app.settings_panel
+                                        .as_ref()
+                                        .map(|panel| **index < panel.numeric.len())
+                                        .unwrap_or(false)
+                                })
+                                .count();
+                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
+                                let next = if direction > 0 {
+                                    if current < numeric_visible {
+                                        numeric_visible.min(row_count - 1)
+                                    } else {
+                                        0
+                                    }
+                                } else if current >= numeric_visible {
+                                    numeric_visible.saturating_sub(1).min(row_count - 1)
+                                } else {
+                                    row_count - 1
+                                };
+                                settings_selected = Some(next);
                             }
                         }
                         SettingsKey::Select(delta) => {
@@ -3962,12 +4086,63 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     (current + delta as usize).min(row_count - 1)
                                 };
                                 settings_selected = Some(next);
-                                let (_, row_lines) =
-                                    slash::settings_panel_render(&app, settings_selected);
+                                let (_, row_lines) = slash::settings_panel_render(
+                                    &app,
+                                    settings_selected,
+                                    &settings_query,
+                                );
                                 if let Some(start) = row_lines.get(next) {
                                     let visible = (size.1 as usize).saturating_sub(8).max(1);
                                     let at = settings_panel_scroll.as_mut().expect("checked");
-                                    if *start < *at {
+                                    if next + 1 == row_count {
+                                        // The last row selected: land on the
+                                        // true bottom so the trailing footer
+                                        // rows are inside the viewport too.
+                                        let rows = slash::settings_panel_lines(
+                                            &app,
+                                            &settings_query,
+                                        )
+                                        .len();
+                                        *at = rows.saturating_sub(visible);
+                                    } else if *start < *at {
+                                        *at = *start;
+                                    } else if *start >= *at + visible {
+                                        *at = start.saturating_sub(visible - 1);
+                                    }
+                                }
+                            }
+                        }
+                        SettingsKey::SelectPage(direction) => {
+                            // PgUp/PgDn page the SELECTION, exactly the
+                            // TypeScript `selectSetting(Math.min/max ± page)`
+                            // with the same 8-row page the scrolling used.
+                            if row_count > 0 {
+                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
+                                let next = if direction < 0 {
+                                    current.saturating_sub(8)
+                                } else {
+                                    (current + 8).min(row_count - 1)
+                                };
+                                settings_selected = Some(next);
+                                let (_, row_lines) = slash::settings_panel_render(
+                                    &app,
+                                    settings_selected,
+                                    &settings_query,
+                                );
+                                if let Some(start) = row_lines.get(next) {
+                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                    let at = settings_panel_scroll.as_mut().expect("checked");
+                                    if next + 1 == row_count {
+                                        // The last row selected: land on the
+                                        // true bottom so the trailing footer
+                                        // rows are inside the viewport too.
+                                        let rows = slash::settings_panel_lines(
+                                            &app,
+                                            &settings_query,
+                                        )
+                                        .len();
+                                        *at = rows.saturating_sub(visible);
+                                    } else if *start < *at {
                                         *at = *start;
                                     } else if *start >= *at + visible {
                                         *at = start.saturating_sub(visible - 1);
@@ -3979,12 +4154,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if row_count > 0 {
                                 let next = if first { 0 } else { row_count - 1 };
                                 settings_selected = Some(next);
-                                let (_, row_lines) =
-                                    slash::settings_panel_render(&app, settings_selected);
+                                let (_, row_lines) = slash::settings_panel_render(
+                                    &app,
+                                    settings_selected,
+                                    &settings_query,
+                                );
                                 if let Some(start) = row_lines.get(next) {
                                     let visible = (size.1 as usize).saturating_sub(8).max(1);
                                     let at = settings_panel_scroll.as_mut().expect("checked");
-                                    if *start < *at {
+                                    if next + 1 == row_count {
+                                        // The last row selected: land on the
+                                        // true bottom so the trailing footer
+                                        // rows are inside the viewport too.
+                                        let rows = slash::settings_panel_lines(
+                                            &app,
+                                            &settings_query,
+                                        )
+                                        .len();
+                                        *at = rows.saturating_sub(visible);
+                                    } else if *start < *at {
                                         *at = *start;
                                     } else if *start >= *at + visible {
                                         *at = start.saturating_sub(visible - 1);
@@ -3998,7 +4186,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // (1000/100/10/1), a fixed row says so, and a text
                             // row opens its editor instead. The patch rides the
                             // same wire intent the edit overlay applies with.
-                            let rows = slash::settings_row_infos(&app);
+                            let rows = slash::settings_row_infos_filtered(&app, &settings_query);
                             if row_count == 0 {
                                 notice = Some(
                                     "no settings rows to adjust, the wire carries no settings"
@@ -4077,7 +4265,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             } else {
                                 let effective = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let rows = slash::settings_row_infos(&app);
+                                let rows = slash::settings_row_infos_filtered(&app, &settings_query);
                                 if let Some(row) = rows.get(effective) {
                                     let mut buffer = Composer::new();
                                     // Pre-filled with the current value: the operator

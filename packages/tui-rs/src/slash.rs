@@ -2444,6 +2444,79 @@ pub fn documents_panel_lines(state: &ClientState) -> Vec<String> {
 // Settings overlay: harness run limits and selections, read-only. Every row
 // is the server's own view projection, value, compiled default, bounds and
 // honest changed-marking; the client never recomputes or re-derives.
+// ---------------------------------------------------------------------------
+// Fuzzy matching, ported 1:1 from the TypeScript palette.ts scorer: exact
+// match outranks prefix, prefix outranks substring, substring outranks the
+// gapped subsequence, and the 1000-wide tier gaps dwarf every length or
+// position penalty, so the ordering can never invert across tiers.
+/// Lowercase and strip the leading slash, exactly the TypeScript matchText.
+pub fn match_text(value: &str) -> String {
+    let lower = value.to_lowercase();
+    lower.strip_prefix('/').unwrap_or(&lower).to_string()
+}
+
+/// Score one candidate string against the normalised query. The length
+/// penalty uses the item id length for every candidate, so an alias match
+/// scores as if the id itself matched.
+fn score_candidate(
+    candidate: &str,
+    id_length: usize,
+    query: &str,
+    id_bonus: i64,
+) -> Option<i64> {
+    if candidate == query {
+        return Some(5000 + id_bonus - id_length as i64);
+    }
+    if candidate.starts_with(query) {
+        return Some(4000 + id_bonus - id_length as i64);
+    }
+    if let Some(at) = candidate.find(query) {
+        return Some(2000 + id_bonus - at as i64 - id_length as i64);
+    }
+    // Gapped subsequence: every query character in order. The penalty grows
+    // with the span of skipped characters plus the start offset, so a tight
+    // early match outranks a scattered late one within the tier.
+    let mut cursor = 0usize;
+    let mut first: Option<usize> = None;
+    let mut last = 0usize;
+    for point in query.chars() {
+        let found = candidate[cursor..]
+            .find(point)
+            .map(|at| at + cursor);
+        let Some(found) = found else {
+            return None;
+        };
+        if first.is_none() {
+            first = Some(found);
+        }
+        last = found;
+        cursor = found + point.len_utf8();
+    }
+    let first = first?;
+    let gaps = last - first + 1 - query.chars().count();
+    Some(1000 + id_bonus - gaps as i64 * 10 - first as i64 - id_length as i64)
+}
+
+/// The TypeScript fuzzyTextScore exactly: the best candidate score wins,
+/// an empty query matches everything with a flat score.
+pub fn fuzzy_text_score(query: &str, candidates: &[&str]) -> Option<i64> {
+    let normalised = match_text(query.trim());
+    if normalised.is_empty() {
+        return Some(0);
+    }
+    let mut best: Option<i64> = None;
+    for value in candidates {
+        let candidate = match_text(value);
+        if let Some(score) = score_candidate(&candidate, candidate.chars().count(), &normalised, 0)
+        {
+            if best.is_none_or(|current| score > current) {
+                best = Some(score);
+            }
+        }
+    }
+    best
+}
+
 /// One selectable settings row: numeric limits first, then selections ,
 /// the unified order the selection cursor walks. `value` is formatted for
 /// the edit prompt pre-fill: numeric rows bare, text rows raw.
@@ -2480,13 +2553,60 @@ pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
     rows
 }
 
+/// The unified indexes of settings rows matching the filter query, exactly
+/// the TypeScript `visibleSettingsControls` filter: every candidate is the
+/// fuzzy scorer's input over the section, label, key and description, and
+/// an empty or whitespace query matches everything. Selection indexes in
+/// the filtered index space follow this vector's order.
+pub fn settings_visible_indexes(state: &ClientState, query: &str) -> Vec<usize> {
+    let Some(panel) = state.settings_panel.as_ref() else {
+        return Vec::new();
+    };
+    let mut visible = Vec::new();
+    for (index, row) in panel.numeric.iter().enumerate() {
+        if fuzzy_text_score(
+            query,
+            &["run limits", &row.label, &row.key, &row.description],
+        )
+        .is_some()
+        {
+            visible.push(index);
+        }
+    }
+    for (index, row) in panel.text.iter().enumerate() {
+        if fuzzy_text_score(
+            query,
+            &["selections", &row.label, &row.key, &row.description],
+        )
+        .is_some()
+        {
+            visible.push(panel.numeric.len() + index);
+        }
+    }
+    visible
+}
+
+/// The filtered row infos in the selection's index space, exactly the
+/// TypeScript ordering where every navigation index addresses the filtered
+/// controls vector, never the unfiltered backing list.
+pub fn settings_row_infos_filtered(state: &ClientState, query: &str) -> Vec<SettingsRowInfo> {
+    let all = settings_row_infos(state);
+    settings_visible_indexes(state, query)
+        .iter()
+        .filter_map(|index| all.get(*index).cloned())
+        .collect()
+}
+
 /// The full rendering: content rows plus, for every selectable setting,
-/// the content line index where its row starts. `selected` is the unified
-/// selection index into `settings_row_infos`, the row gains the cursor
-/// marker in place of the leading glyph spacing, never widening.
+/// the content line index where its row starts. `selected` is the index
+/// into the FILTERED row space exactly like the TypeScript panel, the row
+/// gains the cursor marker in place of the leading glyph spacing, never
+/// widening. The query filters rows with the fuzzy scorer; a section with
+/// no matching row collapses whole, header included.
 pub fn settings_panel_render(
     state: &ClientState,
     selected: Option<usize>,
+    query: &str,
 ) -> (Vec<String>, Vec<usize>) {
     let mut rows = vec!["HARNESS SETTINGS".to_string(), String::new()];
     let mut row_lines: Vec<usize> = Vec::new();
@@ -2500,10 +2620,45 @@ pub fn settings_panel_render(
         rows.push("The server projected an empty settings table.".to_string());
         return (rows, row_lines);
     }
-    rows.push("run limits".to_string());
-    rows.push("  label                          value     default   bounds".to_string());
-    rows.push("  ─────────────────────────────  ────────  ────────  ─────────────".to_string());
-    for (index, row) in panel.numeric.iter().enumerate() {
+    // The filter query rides the header exactly like the TypeScript panel
+    // title row, so the operator always sees what the list is filtered by.
+    if !query.trim().is_empty() {
+        rows.push(format!("filter: {query}"));
+        rows.push(String::new());
+    }
+    let visible = settings_visible_indexes(state, query);
+    if visible.is_empty() {
+        // TS verbatim: the filtered surface names the empty outcome rather
+        // than rendering a header over nothing.
+        rows.push("No settings match this filter.".to_string());
+        rows.push(String::new());
+        rows.push("type filter · Esc clears the filter".to_string());
+        return (rows, row_lines);
+    }
+    let numeric_len = panel.numeric.len();
+    let numeric_visible: Vec<usize> = visible
+        .iter()
+        .copied()
+        .filter(|index| *index < numeric_len)
+        .collect();
+    let text_visible: Vec<usize> = visible
+        .iter()
+        .copied()
+        .filter(|index| *index >= numeric_len)
+        .collect();
+    if !numeric_visible.is_empty() {
+        rows.push("run limits".to_string());
+        rows.push("  label                          value     default   bounds".to_string());
+        rows.push("  ─────────────────────────────  ────────  ────────  ─────────────".to_string());
+    }
+    for unified in &visible {
+        if *unified >= numeric_len {
+            continue;
+        }
+        let row = &panel.numeric[*unified];
+        // The cursor addresses the filtered vector position, exactly the
+        // TypeScript visibleSettingsControls indexing.
+        let filtered_position = visible.iter().position(|u| u == unified).unwrap_or(0);
         let value = format_number(row.value);
         let default = format_number(row.default);
         let marking = if row.changed { " ·changed" } else { "" };
@@ -2512,7 +2667,11 @@ pub fn settings_panel_render(
         // stays exactly as wide, and the icon still rides after it.
         rows.push(format!(
             "{}{} {:<28} {:>8}  {:>8}  {}-{}{}",
-            if selected == Some(index) { "▸" } else { " " },
+            if selected == Some(filtered_position) {
+                "▸"
+            } else {
+                " "
+            },
             row.icon,
             row.label,
             value,
@@ -2523,41 +2682,51 @@ pub fn settings_panel_render(
         ));
         rows.push(format!("      {} [{}]", row.description, row.consumer));
     }
-    if !panel.text.is_empty() {
+    if !text_visible.is_empty() {
         rows.push(String::new());
         rows.push("selections".to_string());
-        for (index, row) in panel.text.iter().enumerate() {
-            let unified = panel.numeric.len() + index;
-            let display = if row.value.is_empty() {
-                "(unset, the conversation's own model)".to_string()
-            } else {
-                row.value.clone()
-            };
-            let marking = if row.changed { " ·changed" } else { "" };
-            row_lines.push(rows.len());
-            rows.push(format!(
-                "{}{} {:<28} {}{}",
-                if selected == Some(unified) {
-                    "▸"
-                } else {
-                    " "
-                },
-                row.icon,
-                row.label,
-                display,
-                marking
-            ));
-            rows.push(format!("      {} [{}]", row.description, row.consumer));
+    }
+    for unified in &visible {
+        if *unified < numeric_len {
+            continue;
         }
+        let row = &panel.text[*unified - numeric_len];
+        let filtered_position = visible.iter().position(|u| u == unified).unwrap_or(0);
+        let display = if row.value.is_empty() {
+            "(unset, the conversation's own model)".to_string()
+        } else {
+            row.value.clone()
+        };
+        let marking = if row.changed { " ·changed" } else { "" };
+        row_lines.push(rows.len());
+        rows.push(format!(
+            "{}{} {:<28} {}{}",
+            if selected == Some(filtered_position) {
+                "▸"
+            } else {
+                " "
+            },
+            row.icon,
+            row.label,
+            display,
+            marking
+        ));
+        rows.push(format!("      {} [{}]", row.description, row.consumer));
     }
     rows.push(String::new());
-    rows.push("j/k select row · Enter/e edit value · Left/Right adjust · /settings key value writes directly".to_string());
+    // The TypeScript navigation help honestly compressed to one line:
+    // printable keys filter, the arrows move the selection, Enter edits,
+    // Left/Right adjust, Esc clears the filter before it closes the panel.
+    rows.push(
+        "type filter · Up/Down select · Left/Right adjust · Enter edit · Esc clear/close"
+            .to_string(),
+    );
     (rows, row_lines)
 }
 
 /// Content rows without selection tracking, the plain surface.
-pub fn settings_panel_lines(state: &ClientState) -> Vec<String> {
-    settings_panel_render(state, None).0
+pub fn settings_panel_lines(state: &ClientState, query: &str) -> Vec<String> {
+    settings_panel_render(state, None, query).0
 }
 
 fn format_number(value: f64) -> String {
