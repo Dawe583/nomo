@@ -1709,7 +1709,6 @@ fn status_strip_content_is_honest() {
 }
 
 #[test]
-#[test]
 fn tool_lifecycle_card_pairs_start_and_result() {
     // A write tool start+result pair renders the TypeScript lifecycle card:
     // glyph heading with the status word, the diff body with sign-colored
@@ -9989,7 +9988,8 @@ fn expand_details_render_arguments() {
 
 #[test]
 fn expand_redacts_secret_values() {
-    use crate::render::{redact_tool_detail, tool_detail_lines};
+    use crate::rail::redact_tool_detail;
+    use crate::render::tool_detail_lines;
     assert_eq!(
         redact_tool_detail("api_key=fixture-secret-123"),
         "api_key=[redacted]"
@@ -12992,4 +12992,73 @@ fn dismissed_error_rail_returns_to_draft() {
     );
     let text = rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
     assert!(!text.contains("Esc dismiss"), "dismissed rail leaves: {text}");
+}
+
+#[test]
+fn diff_preview_write_numbers_gutter_like_typescript() {
+    // A whole-file write records its own line positions, exactly the
+    // TypeScript toolDiffPreviewRows: the gutter carries `+NN │ ` numbered
+    // from added_start_line, never a bare sign.
+    let rows = crate::render::diff_preview_rows("a.rs", "", "fn main() {}\nfn helper() {}", Some(1), 8, 900);
+    assert!(
+        rows.iter().any(|row| row.contains("+01 \u{2502} fn main() {}")),
+        "numbered first row: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("+02 \u{2502} fn helper() {}")),
+        "numbered second row: {rows:?}"
+    );
+}
+
+#[test]
+fn diff_preview_edit_stays_unnumbered() {
+    // A replacement edit records the text only, so the gutter never guesses
+    // positions: removals and additions print the bare sign exactly like TS.
+    let rows = crate::render::diff_preview_rows("a.rs", "old line", "new line", None, 8, 900);
+    assert!(
+        rows.iter().any(|row| row.contains("  - old line")),
+        "removal row: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("  + new line")),
+        "unnumbered addition row: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("\u{2502}")),
+        "no numbered gutter without positions: {rows:?}"
+    );
+}
+
+#[test]
+fn diff_preview_redacts_secrets_before_rendering() {
+    // A key=value secret inside a diff line redacts exactly like the
+    // TypeScript redactToolDetail: the fragment never reaches the terminal.
+    let rows = crate::render::diff_preview_rows(
+        "a.rs",
+        "",
+        "token=sk-abcdefghijklmnop",
+        Some(1),
+        8,
+        900,
+    );
+    let joined = rows.join("\n");
+    assert!(
+        !joined.contains("sk-abcdefghijklmnop"),
+        "secret never renders: {joined}"
+    );
+    assert!(joined.contains("[redacted]"), "redaction marker: {joined}");
+}
+
+#[test]
+fn diff_preview_reports_omitted_characters() {
+    // Over-budget diffs name both the hidden lines and the omitted
+    // characters, exactly the two TypeScript tail rows.
+    let long: String = (0..20).map(|i| format!("line {i} with some text")).collect::<Vec<_>>().join("\n");
+    let rows = crate::render::diff_preview_rows("a.rs", "", &long, Some(1), 4, 60);
+    let joined = rows.join("\n");
+    assert!(joined.contains("more lines"), "hidden lines row: {joined}");
+    assert!(
+        joined.contains("characters omitted"),
+        "omitted characters row: {joined}"
+    );
 }

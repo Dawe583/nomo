@@ -2637,41 +2637,69 @@ pub fn diff_preview_rows(
     max_rows: usize,
     max_chars: usize,
 ) -> Vec<String> {
-    let mut rows = Vec::new();
-    let removed_lines: Vec<&str> = removed.lines().collect();
-    let added_lines: Vec<&str> = added.lines().collect();
-    rows.push(format!(
-        "{path_label} · +{} -{} lines",
-        added_lines.len(),
-        removed_lines.len()
-    ));
-    rows.push("  \u{250c} code".to_string());
+    // Exactly the TypeScript toolDiffPreviewRows: removals first, then
+    // additions; a whole new file records its own line positions so write
+    // rows number from added_start_line, a replacement edit stays
+    // unnumbered rather than guessing one.
+    let removed_lines: Vec<&str> = if removed.is_empty() { Vec::new() } else { removed.lines().collect() };
+    let added_lines: Vec<&str> = if added.is_empty() { Vec::new() } else { added.lines().collect() };
+    let mut rows = vec![
+        format!(
+            "{path_label} · +{} -{} lines",
+            added_lines.len(),
+            removed_lines.len()
+        ),
+        "  \u{250c} code".to_string(),
+    ];
+    let entries = removed_lines.len() + added_lines.len();
     let mut spent = 0usize;
     let mut shown = 0usize;
-    let total_rows = removed_lines.len() + added_lines.len();
-    let mut truncated = false;
-    for line in removed_lines.iter().chain(added_lines.iter()) {
-        if shown + 1 >= max_rows || spent + line.len() + 1 > max_chars {
-            truncated = true;
+    let total_chars: usize = removed_lines
+        .iter()
+        .chain(added_lines.iter())
+        .map(|line| line.len() + 1)
+        .sum();
+    let mut index = 0usize;
+    for (position, line) in removed_lines
+        .iter()
+        .chain(added_lines.iter())
+        .enumerate()
+    {
+        if index >= max_rows || spent + line.len() + 1 > max_chars {
             break;
         }
-        let chars: Vec<char> = line.chars().collect();
+        let removal = position < removed_lines.len();
+        let addition_index = position.saturating_sub(removed_lines.len()) as u64;
+        // The sign stays explicit in every mode: the tone is an extra cue,
+        // never the only one, so a monochrome terminal reads the diff
+        // correctly. The number rides the gutter exactly like the
+        // TypeScript `+NN │ ` when the write recorded its positions.
+        let gutter = if removal || added_start_line.is_none() {
+            if removal { "- ".to_string() } else { "+ ".to_string() }
+        } else {
+            format!("+{:02} \u{2502} ", added_start_line.unwrap_or(0) + addition_index)
+        };
+        // Secrets redact before the length cap exactly like the TypeScript
+        // row: a key fragment is never the visible part of a diff line.
+        let safe = crate::rail::redact_tool_detail(line);
+        let chars: Vec<char> = safe.chars().collect();
         let text: String = if chars.len() > 180 {
             format!("{}\u{2026}", chars[..179].iter().collect::<String>())
         } else {
-            line.to_string()
+            safe
         };
         spent += line.len() + 1;
         shown += 1;
-        let is_removal = removed_lines.iter().any(|l| std::ptr::eq(l, line));
-        rows.push(format!("  {} {text}", if is_removal { "-" } else { "+" }));
+        index += 1;
+        rows.push(format!("  {gutter}{text}"));
     }
     rows.push("  \u{2514} code".to_string());
-    if truncated {
-        let hidden = total_rows - shown;
-        if hidden > 0 {
-            rows.push(format!("  \u{2026} {hidden} more lines"));
-        }
+    let hidden = entries - shown;
+    if hidden > 0 {
+        rows.push(format!("  \u{2026} {hidden} more lines"));
+    }
+    if total_chars > spent {
+        rows.push(format!("  \u{2026} {} characters omitted", total_chars - spent));
     }
     rows
 }
@@ -2739,7 +2767,8 @@ pub fn tool_block_body(
                     let path = arguments
                         .and_then(|args| string_field(args, &PATH_KEYS))
                         .unwrap_or_else(|| "write".to_string());
-                    diff_preview_rows(&path, "", &content, Some(1), 8, 900)
+                    let (cap_rows, cap_chars) = if expanded { (usize::MAX, 16 * 1024) } else { (8, 900) };
+                    diff_preview_rows(&path, "", &content, Some(1), cap_rows, cap_chars)
                 }
                 _ => generic_output_rows(result, &row.text, max_chars, expanded),
             }
@@ -2754,13 +2783,14 @@ pub fn tool_block_body(
                     let path = arguments
                         .and_then(|args| string_field(args, &PATH_KEYS))
                         .unwrap_or_else(|| "edit".to_string());
+                    let (cap_rows, cap_chars) = if expanded { (usize::MAX, 16 * 1024) } else { (8, 900) };
                     diff_preview_rows(
                         &path,
                         removed.as_deref().unwrap_or(""),
                         added.as_deref().unwrap_or(""),
                         None,
-                        8,
-                        900,
+                        cap_rows,
+                        cap_chars,
                     )
                 }
                 _ => generic_output_rows(result, &row.text, max_chars, expanded),
@@ -9331,31 +9361,6 @@ pub fn diff_detail_lines(
 use regex::Regex;
 use std::sync::LazyLock;
 
-macro_rules! detail_regex {
-    ($name:ident, $source:expr) => {
-        static $name: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new($source).expect("static regex compiles"));
-    };
-}
-
-detail_regex!(
-    DETAIL_TOKEN_SHAPES,
-    r"(?-u:\b)(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})(?-u:\b)"
-);
-detail_regex!(
-    DETAIL_KV_SECRET,
-    r#"(?i)((?:api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|token|credential|secret|password|authorization)(?:\?["'])?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)"#
-);
-detail_regex!(DETAIL_BEARER, r"(?i)(?-u:\b)Bearer\s+[A-Za-z0-9._~+/-]+=*");
-detail_regex!(
-    DETAIL_QUERY_SECRET,
-    r"(?i)([?&](?:api[_-]?key|private[_-]?key|token|secret|password)=)[^&\s]+"
-);
-detail_regex!(
-    DETAIL_PRIVATE_KEY_LINE,
-    r"(?i)^-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----"
-);
-
 /// Private reasoning keys, mirroring TS PRIVATE_TOOL_DETAIL_KEY exactly:
 /// chain-of-thought and private/internal reasoning never render.
 pub fn is_private_tool_detail_key(key: &str) -> bool {
@@ -9364,41 +9369,6 @@ pub fn is_private_tool_detail_key(key: &str) -> bool {
             .expect("static regex compiles")
     });
     PRIVATE.is_match(key)
-}
-
-/// Redact secrets in recorded tool detail, mirroring TS redactToolDetail:
-/// private-key blocks collapse whole, token shapes, key=value secrets,
-/// bearer tokens and query-string secrets all redact. ANSI/control escape
-/// never applies here because the paint path sanitizes control characters
-/// for every transcript row already.
-pub fn redact_tool_detail(value: &str) -> String {
-    let mut out = String::new();
-    let mut lines = value.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        if let Some(caps) = DETAIL_PRIVATE_KEY_LINE.captures(line) {
-            let end_marker = format!("-----END {}-----", &caps[1]);
-            let mut closed = false;
-            for inner in lines.by_ref() {
-                if inner.contains(&end_marker) {
-                    closed = true;
-                    break;
-                }
-            }
-            let _ = closed; // unterminated blocks redact to end exactly like TS
-            out.push_str("[redacted private key block]");
-        } else {
-            out.push_str(line);
-        }
-        if lines.peek().is_some() {
-            out.push('\n');
-        }
-    }
-    let out = DETAIL_TOKEN_SHAPES.replace_all(&out, "[redacted]");
-    let out = DETAIL_KV_SECRET.replace_all(&out, "$1[redacted]");
-    let out = DETAIL_BEARER.replace_all(&out, "Bearer [redacted]");
-    DETAIL_QUERY_SECRET
-        .replace_all(&out, "$1[redacted]")
-        .into_owned()
 }
 
 /// Recorded text output without inventing missing output, mirroring TS
@@ -9462,7 +9432,7 @@ fn tool_detail_value_lines(
     }
     match value {
         serde_json::Value::String(text) => {
-            let safe = redact_tool_detail(text);
+            let safe = crate::rail::redact_tool_detail(text);
             let lines: Vec<&str> = safe.split('\n').collect();
             let code_or_payload = matches!(
                 key.to_ascii_lowercase().as_str(),
@@ -9578,7 +9548,7 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
     };
     if row.wire_type == "tool.started" {
         let Some(args) = payload.get("arguments").and_then(|v| v.as_object()) else {
-            let summary = redact_tool_detail(&row.text).trim().to_string();
+            let summary = crate::rail::redact_tool_detail(&row.text).trim().to_string();
             return if summary.is_empty() {
                 vec!["Arguments unavailable".to_string()]
             } else {
@@ -9610,7 +9580,7 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
     if let Some(result) = payload.get("result") {
         let output = tool_output_text(result).join("\n");
         if !output.trim().is_empty() {
-            let safe = redact_tool_detail(&output);
+            let safe = crate::rail::redact_tool_detail(&output);
             let maximum = if expanded { 16 * 1024 } else { 1200 };
             let chars: Vec<char> = safe.chars().collect();
             let mut out = Vec::new();
@@ -9623,7 +9593,7 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
             }
             return out;
         }
-        let summary = redact_tool_detail(&row.text).trim().to_string();
+        let summary = crate::rail::redact_tool_detail(&row.text).trim().to_string();
         if !summary.is_empty() {
             return vec![summary];
         }
@@ -9669,7 +9639,7 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
                     if value.trim().is_empty() {
                         continue;
                     }
-                    let first_line = redact_tool_detail(value)
+                    let first_line = crate::rail::redact_tool_detail(value)
                         .split('\n')
                         .next()
                         .unwrap_or("")
@@ -9693,7 +9663,7 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
         .unwrap_or_default();
     let output = output.trim();
     if !output.is_empty() {
-        let redacted = redact_tool_detail(output);
+        let redacted = crate::rail::redact_tool_detail(output);
         let lines: Vec<&str> = redacted.split('\n').collect();
         let first_line = lines.first().copied().unwrap_or("").trim();
         let mut omitted: Vec<String> = Vec::new();

@@ -11274,3 +11274,20 @@ prepsany na wire-verne type pole.
 
 **Verifikace:** cargo test 650/650, r61 9/9, r48 visual matrix 0 FAIL,
 r21 17/17, r23b 30/30, r28 18/18.
+
+## 2026-12-13 — diff preview gutter parity + redakce konsolidace
+
+**Opravy portu toolDiffPreviewRows (render.rs):** write dify nově číslují
+gutter `+NN │ ` od added_start_line přesně jako TS, edit zůstává bez čísel,
+každý řádek redactuje secrety před vykreslením (sk-/ghp_/Bearer/key=value
+tvary nikdy nedosáhnou terminálu) a over-budget dify hlásí jak skryté řádky,
+tak omitted characters. Expanded mód zvedá cap na neomezené řádky + 16k
+znaků přesně jako TS mode budget.
+
+**Konsolidace:** smazána duplicitní redact_tool_detail v render.rs — jediná
+implementace je věrnější rail.rs port (strip_ansi + per-line sanitize);
+všech 5 call sites převedeno. 4 nové unit testy diff gutter/redakce.
+
+**Verifikace:** cargo test 649/649, r48 visual matrix 0 FAIL, r21 17/17,
+r61 9/9. Overnight baterie 37/39 s r45+r49 flaky pod zátěží — standalone
+opakovaně zelené (r45 42 PASS, r49 20 PASS), žádná regrese.
