@@ -836,3 +836,19 @@ test("a paired device cannot mint an invitation for a second device", async t =>
   assert.equal((await fetch(`${harness.origin}/api/companion/invitations`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ label: "x" }) })).status, 400);
   assert.equal((await fetch(`${harness.origin}/api/companion/invitations`)).status, 405);
 });
+
+test("pairing refuses an empty scope list instead of poisoning the registry", async t => {
+  // A scopeless device record violates the registry contract on load, so
+  // minting one would fail every later authentication closed. The refusal
+  // must happen at the boundary, before the record exists.
+  const harness = await startHarness();
+  t.after(() => harness.close());
+  const refused = await pairRequest(harness, { invitation: (await mint(harness)).invitation, label: "scopeless", scopes: [] });
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { error: "invalid_pairing" });
+  // The registry stays clean: a well formed pair afterwards still works,
+  // which it could not if a scopeless record had been written.
+  await pair(harness);
+  const registry = await readFile(harness.registry, "utf8");
+  assert.equal(registry.match(/"deviceId"/g)?.length, 1);
+});
