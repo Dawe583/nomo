@@ -218,6 +218,32 @@ pub fn animated_bar(
     theme: &UiTheme,
     symbols: &Symbols,
 ) -> Vec<Span<'static>> {
+    let (fill, _, empty) = if symbols.ascii {
+        ('#', '=', '.')
+    } else {
+        ('\u{2588}', '\u{2593}', '\u{2591}') // █ ▓ ░
+    };
+    animated_bar_text(value, max, width, motion, symbols)
+        .chars()
+        .map(|glyph| {
+            if glyph == empty {
+                return paint(empty.to_string(), Tone::Muted, false, theme);
+            }
+            paint(glyph.to_string(), tone, glyph == fill, theme)
+        })
+        .collect()
+}
+
+/// The glyph sequence of `animated_bar` as plain text, for surfaces like the
+/// status strip that paint a single colour across the whole bar. Same cells,
+/// same travelling wave, never exceeds `width` cells.
+pub fn animated_bar_text(
+    value: f64,
+    max: f64,
+    width: usize,
+    motion: Motion,
+    symbols: &Symbols,
+) -> String {
     let (fill, mid, empty) = if symbols.ascii {
         ('#', '=', '.')
     } else {
@@ -225,10 +251,10 @@ pub fn animated_bar(
     };
     let safe_max = max.max(1.0);
     let cells = ((value / safe_max) * width as f64).round().clamp(0.0, width as f64) as usize;
-    let mut spans = Vec::with_capacity(width);
+    let mut out = String::with_capacity(width);
     for column in 0..width {
         if column >= cells {
-            spans.push(paint(empty.to_string(), Tone::Muted, false, theme));
+            out.push(empty);
             continue;
         }
         let lit = if motion.live() {
@@ -236,14 +262,9 @@ pub fn animated_bar(
         } else {
             column % 2 == 0
         };
-        spans.push(paint(
-            (if lit { fill } else { mid }).to_string(),
-            tone,
-            lit,
-            theme,
-        ));
+        out.push(if lit { fill } else { mid });
     }
-    spans
+    out
 }
 
 /// A completion ring for a verified object, exactly the TypeScript

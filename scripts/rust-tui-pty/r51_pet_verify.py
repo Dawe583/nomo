@@ -130,15 +130,16 @@ class ForkTui:
 
     def close(self):
         try:
-            os.kill(self.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        rc = self.poll()
-        if rc is None:
+            os.killpg(self.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
             try:
-                os.waitpid(self.pid, 0)
-            except ChildProcessError:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
                 pass
+        deadline = time.monotonic() + 5
+        rc = self.poll()
+        while rc is None and time.monotonic() < deadline:
+            time.sleep(0.05)
             rc = self.poll()
         shutil.rmtree(self.directory, ignore_errors=True)
         return 0 if rc is None else rc
@@ -198,9 +199,17 @@ def main():
         rows = tui.screen.lines()
         check("second /pet restores the perch", perch_rows_visible(rows, 100),
               "right edge rows: " + repr([r[-14:] for r in rows[:8]]))
+        tui.type("q")
+        deadline = time.monotonic() + 8
+        q_rc = None
+        while time.monotonic() < deadline:
+            q_rc = tui.poll()
+            if q_rc is not None:
+                break
+            tui.pump(0.2)
     finally:
-        rc = tui.close()
-    check("q exits the client with code 0", rc in (0, None), "rc=%s" % rc)
+        tui.close()
+    check("q exits the client with code 0", q_rc == 0, "rc=%s" % q_rc)
 
     # --- narrow terminal: mini form or honest absence, never overflow ------
     narrow = ForkTui(56, 24)
@@ -208,9 +217,17 @@ def main():
         narrow.pump(1.2)
         check("narrow frame never overflows", not narrow.screen.overflow,
               "%d overflows" % narrow.screen.overflow)
+        narrow.type("q")
+        deadline = time.monotonic() + 8
+        rc2 = None
+        while time.monotonic() < deadline:
+            rc2 = narrow.poll()
+            if rc2 is not None:
+                break
+            narrow.pump(0.2)
     finally:
-        rc2 = narrow.close()
-    check("narrow client exits clean", rc2 in (0, None), "rc=%s" % rc2)
+        narrow.close()
+    check("narrow client exits clean", rc2 == 0, "rc=%s" % rc2)
 
     print("r51 pet verification: %d checks failed" % len(failures), flush=True)
     return 1 if failures else 0

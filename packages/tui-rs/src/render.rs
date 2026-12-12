@@ -2328,6 +2328,25 @@ pub fn status_strip_targeted(
     if state.malformed_lines > 0 {
         parts.push(format!("skipped {}", state.malformed_lines));
     }
+    // The run progress bar exactly the TypeScript strip segment: a run with
+    // no reported progress gets the indeterminate bar rather than a frozen
+    // 0%, because there is no honest fraction to print and a frozen zero
+    // would read as stalled rather than running.
+    if run_active(state) && !waiting_on_approval(state) {
+        let active = state
+            .runs_panel
+            .as_ref()
+            .and_then(|panel| panel.rows.iter().find(|row| row.session_id == state.session_id));
+        if let Some(run) = active {
+            let bar_motion = crate::motion::Motion::new(motion_frame, true, false);
+            parts.push(match run.progress {
+                None => crate::motion::indeterminate_bar(12, bar_motion, symbols),
+                Some(progress) => {
+                    crate::motion::animated_bar_text(progress, 1.0, 12, bar_motion, symbols)
+                }
+            });
+        }
+    }
         if let Some(location) = &state.location {
         // Last on purpose: the row truncates from the right, so the
         // location is the first segment a narrow terminal drops, exactly

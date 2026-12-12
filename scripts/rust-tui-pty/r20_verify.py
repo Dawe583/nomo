@@ -202,7 +202,11 @@ try:
         # recoverable marking: no undoes in the seed, so write rows are recoverable
         check("recoverable marking present", "recoverable" in text, tui.dump()[-1200:])
         check("interactive footer honest", "u undo preview" in text, tui.dump()[-1200:])
-        check("no host paths leak", "/Users/" not in text and "/tmp/" not in text, tui.dump()[-600:])
+        # The leak check covers the panel content, never the status strip:
+        # the strip location is the deliberate cwd display exactly like the
+        # TypeScript footer, present in every frame.
+        panel_text = "\n".join(tui.text().split("\n")[:-2])
+        check("no host paths leak", "/Users/" not in panel_text and "/tmp/" not in panel_text, tui.dump()[-600:])
 
         # scroll keys inside the panel must not corrupt the frame
         tui.send("\x1b[B")

@@ -12711,3 +12711,179 @@ fn settings_row_hit_follows_the_scroll() {
         }
     }
 }
+#[test]
+fn config_entries_resolve_nomo_first_with_legacy_fallback() {
+    // The TypeScript resolveConfig matrix exactly: a present NOMO name
+    // wins even when empty, the legacy spelling only answers when the
+    // current one is absent, and the printed source names the answering
+    // spelling so the operator can never disagree with the resolver.
+    let env: &[(&str, &str)] = &[
+        ("VOID_DATA_DIR", "/legacy/data"),
+        ("NOMO_LEDGER_DIR", "/nomo/ledger"),
+        ("VOID_LEDGER_DIR", "/legacy/ledger"),
+    ];
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_string())
+    };
+    let entries = crate::slash::config_entries_from(&lookup, "/home/op", true, false);
+    let get = |key: &str| {
+        entries
+            .iter()
+            .find(|(name, _, _)| name == key)
+            .expect("entry rides the list")
+    };
+    // data-dir: only the legacy spelling is set, so it answers and the
+    // source names it exactly like the TypeScript output.
+    assert_eq!(get("data-dir").1, "/legacy/data");
+    assert_eq!(get("data-dir").2, "VOID_DATA_DIR");
+    // ledger-dir: both spellings set, the current name wins.
+    assert_eq!(get("ledger-dir").1, "/nomo/ledger");
+    assert_eq!(get("ledger-dir").2, "NOMO_LEDGER_DIR");
+    // approvals-dir: nothing set, the fallback derives from the data dir
+    // that exists (.nomo here) plus the default workspace.
+    assert_eq!(get("approvals-dir").1, "/home/op/.nomo/approvals/default");
+    assert_eq!(get("approvals-dir").2, "default");
+}
+
+#[test]
+fn config_entries_never_print_secret_values() {
+    let env: &[(&str, &str)] = &[("NOMO_VERIFY_KEY", "supersecret-pinned-key")];
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_string())
+    };
+    let entries = crate::slash::config_entries_from(&lookup, "/home/op", false, true);
+    let verify = entries
+        .iter()
+        .find(|(name, _, _)| name == "verify-key")
+        .expect("verify entry rides the list");
+    assert_eq!(verify.1, "set", "only presence prints, never the key");
+    assert_eq!(verify.2, "NOMO_VERIFY_KEY");
+    // The legacy data dir resolution: no .nomo, a .void present.
+    let data = entries
+        .iter()
+        .find(|(name, _, _)| name == "data-dir")
+        .expect("data entry rides the list");
+    assert_eq!(data.1, "/home/op/.void/workbench");
+}
+
+#[test]
+fn config_entries_motion_source_combines_term() {
+    // TERM=dumb forces motion off and the source joins both causes with
+    // the TypeScript `+` exactly.
+    let env: &[(&str, &str)] = &[("TERM", "dumb"), ("NOMO_TUI_MOTION", "1")];
+    let lookup = |key: &str| {
+        env.iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_string())
+    };
+    let entries = crate::slash::config_entries_from(&lookup, "/home/op", false, false);
+    let motion = entries
+        .iter()
+        .find(|(name, _, _)| name == "tui-motion")
+        .expect("motion entry rides the list");
+    assert_eq!(motion.1, "off");
+    assert_eq!(motion.2, "NOMO_TUI_MOTION+TERM");
+    let term = entries
+        .iter()
+        .find(|(name, _, _)| name == "term")
+        .expect("term entry rides the list");
+    assert_eq!(term.1, "dumb");
+    assert_eq!(term.2, "TERM");
+}
+
+#[test]
+fn config_lines_shape_matches_the_typescript_panel() {
+    // The panel shape: the redaction header leads, then one
+    // `key: value [source]` row per entry in the TypeScript order.
+    let rows = crate::slash::config_lines();
+    assert_eq!(rows[0], "CONFIG, secret values never print");
+    assert_eq!(rows[1], "");
+    let keys: Vec<&str> = rows[2..]
+        .iter()
+        .map(|row| row.split(':').next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "data-dir",
+            "ledger-dir",
+            "approvals-dir",
+            "verify-key",
+            "tui-color",
+            "tui-motion",
+            "term",
+        ]
+    );
+    for row in &rows[2..] {
+        assert!(
+            row.contains(" [") && row.ends_with(']'),
+            "every row carries the bracketed source: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn status_strip_progress_bar_for_active_run() {
+    // A running session whose wire run carries measured progress prints the
+    // twelve-cell animated bar in the strip exactly like the TypeScript
+    // segment; the bar cells are the fill/mid/empty glyph run.
+    let panel = WireRunsPanel {
+        rows: vec![run_row("r-1", "running", Some(0.5), Some(1200.0), false)],
+        total: 1,
+        shown: 1,
+    };
+    let state = direct_runs_state(Some(panel));
+    let (strip, _) = crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let bar_cells = strip
+        .chars()
+        .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
+        .count();
+    assert!(bar_cells >= 12, "twelve bar cells ride the strip: {strip}");
+}
+
+#[test]
+fn status_strip_indeterminate_bar_when_progress_unmeasured() {
+    // progress null on the wire means unmeasured, never zero: the strip
+    // prints the indeterminate bar rather than a frozen empty gauge.
+    let panel = WireRunsPanel {
+        rows: vec![run_row("r-1", "running", None, None, false)],
+        total: 1,
+        shown: 1,
+    };
+    let state = direct_runs_state(Some(panel));
+    let (strip, _) = crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let dots = strip.chars().filter(|ch| *ch == '\u{b7}').count();
+    assert!(dots >= 6, "indeterminate rest cells ride the strip: {strip}");
+}
+
+#[test]
+fn status_strip_no_bar_when_waiting_or_without_run() {
+    // Waiting on a human decision never prints the bar - the next event is
+    // the operator's, not the run's; a running session with no matching run
+    // row prints nothing either, exactly the TypeScript activeRun lookup.
+    let panel = WireRunsPanel {
+        rows: vec![run_row("r-1", "running", Some(0.5), Some(1200.0), false)],
+        total: 1,
+        shown: 1,
+    };
+    let mut waiting = state_with_holds(&["bash"]);
+    waiting.runs_panel = Some(panel.clone());
+    let (strip_waiting, _) = crate::render::status_strip_targeted(&waiting, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let bar_cells = strip_waiting
+        .chars()
+        .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
+        .count();
+    assert!(bar_cells < 12, "no bar while waiting: {strip_waiting}");
+
+    let idle = fixture_state();
+    let (strip_idle, _) = crate::render::status_strip_targeted(&idle, &crate::render::UNICODE_SYMBOLS, 0, None);
+    let idle_cells = strip_idle
+        .chars()
+        .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
+        .count();
+    assert!(idle_cells < 12, "no bar without a matching run row: {strip_idle}");
+}

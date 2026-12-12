@@ -194,7 +194,7 @@ try:
     footer_seen = False
     while time.monotonic() < deadline:
         text = tui.text()
-        if "e edit value" in text and "/settings key value" in text:
+        if "Enter edit" in text and "type filter" in text:
             footer_seen = True
             break
         before = text
@@ -217,8 +217,9 @@ try:
     )
 
     # maxTurns is the first registry row: the default cursor already rests
-    # on it, pressing j would move AWAY, so this verifies the initial state
-    # first, then one j/k round trip for the movement itself.
+    # on it, pressing Down would move AWAY, so this verifies the initial
+    # state first, then one Down/Up round trip for the movement itself.
+    # The TypeScript panel arrows navigate; printable keys filter.
     text = tui.text()
     cursor_lines = [line for line in text.splitlines() if "\u25b8" in line]
     check(
@@ -226,22 +227,23 @@ try:
         any("Turns per run" in line for line in cursor_lines),
         cursor_lines[:2],
     )
-    tui.type("j")
+    tui.send("\x1b[B")
     tui.pump(0.5)
     cursor_lines = [line for line in tui.text().splitlines() if "\u25b8" in line]
     moved = any("Output tokens" in line for line in cursor_lines)
-    check("j moves the cursor to the next row", moved, cursor_lines[:2])
-    tui.type("k")
+    check("Down moves the cursor to the next row", moved, cursor_lines[:2])
+    tui.send("\x1b[A")
     tui.pump(0.5)
     cursor_lines = [line for line in tui.text().splitlines() if "\u25b8" in line]
     check(
-        "k moves the cursor back to maxTurns",
+        "Up moves the cursor back to maxTurns",
         any("Turns per run" in line for line in cursor_lines),
         cursor_lines[:2],
     )
 
-    # e opens the edit prompt pre-filled with the row's current value.
-    tui.type("e")
+    # Enter opens the edit prompt pre-filled with the row's current
+    # value, exactly the TypeScript activateSetting.
+    tui.send("\r")
     tui.pump(0.8)
     text = tui.text()
     check("the edit overlay opens", "EDIT" in text, text[-600:])
@@ -266,7 +268,7 @@ try:
     check("the cancel notice is honest", "edit cancelled" in text, text[-300:])
 
     # Re-open the edit prompt and apply a valid patch: 20 -> 10.
-    tui.type("e")
+    tui.send("\r")
     tui.pump(0.6)
     tui.send("\x15")
     tui.pump(0.2)
@@ -302,7 +304,7 @@ try:
     )
 
     # Out-of-range: maxTurns bounds are 1-20; 40 rejects naming both bounds.
-    tui.type("e")
+    tui.send("\r")
     tui.pump(0.5)
     tui.send("\x15")
     tui.pump(0.2)

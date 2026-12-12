@@ -362,7 +362,16 @@ try:
         tui.text()[-400:],
     )
     tui.pump(1.5)
-    leaked = "idle ctrl-q probe" in tui.text().split("prompt>")[0]
+    # The composer is a bordered box: everything above its top rail (the
+    # line carrying the Draft label) is the transcript region, inside the
+    # box the unsubmitted draft legitimately waits. A hidden submit lands
+    # the text above the rail.
+    lines = tui.text().split("\n")
+    rail = next(
+        (i for i, line in enumerate(lines) if "\u256d" in line and "Draft" in line),
+        len(lines),
+    )
+    leaked = "idle ctrl-q probe" in "\n".join(lines[:rail])
     check(
         "the idle ctrl+q draft never dispatches as a hidden submit",
         not leaked,

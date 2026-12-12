@@ -11212,3 +11212,38 @@ toastu přes mouse hit-test.
 **Verifikace:** cargo test 638/638 (+2 nove hit testy); r60 novy driver
 10/10 (click select, heading click noop, double-click edit overlay, realny
 byte stream); r59 9/9; r21 17/17; r48 0 FAIL.
+
+### 2026-12-12 - vlna r61: opravy driveru, /config, strip progress bar
+
+**Opravy driveru (6 driveru, vsechny zelene):** cela baterie padala na
+zastaralych probe z pred composer-box ery, ne na produktu:
+- r31/r28: probe hledaly `prompt>` prefix, composer je davno bordered box;
+  r28 split na transkript/composer oblast rozbit presunut na label hranici
+- r23b: TS semantika filtru - printable keys pisou do filtru, j/k uz
+  nenaviguji; driver aktualizovan na sipky, Enter aktivuje, footer probe
+  na skutecny TS navigationHelp tvar
+- r20: host-path leak probe scopovan na panel rows; strip location
+  (cwd v patricce) je zamerna TS feature, ne leak
+- r40: share overlay parse opraven z ASCII pipe na unicode border, wrap
+  konzumuje boundary mezery - verbatim porovnani whitespace-insensitive
+- r51: hang v close - pty child je session leader a rust client prezil
+  jako orphan; killpg na session group + bounded wait, poctivy q press
+  misto nahodileho reap orderingu
+
+**/config prikaz:** port resolution logiky z cli/src/config.ts -
+resolveNomoConfig env matice (NOMO_* precedence, VOID_ legacy fallback,
+homedir/dataDir existence lookup, TERM=dumb vetve, tui-motion/tui-color
+odvozeni), config_lines() renderer s bracketed source, registrace
+("/config", "Resolved paths and flags") v COMMAND_ROWS, dispatch
+SlashAction::OpenConfig -> flat detail panel jako usage. 4 unit testy
+resolucni matice.
+
+**Strip run progress bar:** TS strip segment doportovan - aktivni run
+s measured progress dostane animated_bar(12), progress null indeterminate
+bar (frozen 0% by cetl jako stalled). animated_bar_text v motion.rs,
+animated_bar deleguje glyph sekvenci single-source. Hleda se run row
+podle session_id; waiting-on-approval bar netiskne. 3 unit testy.
+
+**Verifikace:** final_battery.sh cely zeleny - 38/38 driveru PASS vcetne
+vsech opravenych, cargo test 645/645 (+7 novych), r48 visual matrix
+0 FAIL i s progress barem, zadni nomo-tui orphan procesy.

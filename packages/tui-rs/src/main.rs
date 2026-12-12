@@ -252,7 +252,7 @@ use render::{
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
-    overlay_retry_panel, overlay_undo_panel, symbols_from_env, wrap_cells, ApprovalsPanel, Composer,
+    overlay_retry_panel, overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer,
     FrameOptions, PalettePanel, UndoConfirmation,
     overlay_revoke_panel, RevokeConfirmation,
 };
@@ -6014,6 +6014,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             ));
                                             usage_panel_scroll = None;
                                         }
+                                    }
+                                    SlashAction::OpenConfig => {
+                                        // The resolved paths and flags, the
+                                        // flat detail panel exactly like the
+                                        // TypeScript detail surface. Secret
+                                        // values never print - the rows are
+                                        // composed with the redaction inside.
+                                        browser = None;
+                                        approvals_panel = None;
+                                        help_scroll = None;
+                                        palette_panel = None;
+                                        usage_panel_scroll = None;
+                                        detail_panel =
+                                            Some(("config".to_string(), slash::config_lines(), 0));
                                     }
                                     SlashAction::OpenTodos => {
                                         todos_panel_scroll = Some(0);

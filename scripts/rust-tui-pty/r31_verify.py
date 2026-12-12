@@ -218,11 +218,13 @@ try:
     # before server events in the same poll window, so premature keys lose).
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        if any("prompt>" in line and "seeded ledger write" in line for line in tui.text().split("\n")):
+        if "editing probe-evidence.md" in tui.text() and any(
+            "seeded ledger write" in line for line in tui.text().split("\n")
+        ):
             break
         tui.pump(0.2)
-    composer_open = any(
-        "prompt>" in line and "seeded ledger write" in line
+    composer_open = "editing probe-evidence.md" in tui.text() and any(
+        "seeded ledger write" in line
         for line in tui.text().split("\n")
     )
     check("the composer editor opens with the seeded content", composer_open,

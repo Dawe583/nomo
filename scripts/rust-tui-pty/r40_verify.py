@@ -220,24 +220,37 @@ try:
     check("the preview event count proves transcript paging beyond the initial 100-row snapshot",
           preview_count > 100, "count=%s screen=%s" % (preview_count, tui.dump()[-800:]))
     text = tui.text()
-    overlay_rows = tui.screen.lines()[12:31]
+    # The overlay rows are the contiguous run under the export-preview top
+    # border down to its bottom border; the transcript rail rides further
+    # right, so the interior is the segment between the first two border
+    # glyphs exactly, never everything before the last one.
+    all_rows = tui.screen.lines()
+    top = next((i for i, row in enumerate(all_rows) if "export preview" in row), 0)
+    overlay_rows = []
+    for row in all_rows[top + 1:]:
+        if "\u2570" in row and "\u2500" in row:
+            break
+        overlay_rows.append(row)
     overlay_text = "\n".join(overlay_rows)
     # wrap_cells breaks rows at the fixed cell width, even inside a word;
     # stripping the panel chrome and concatenating rows reconstructs the copy.
-    parts = [
-        row.split("|", 1)[1].rsplit("|", 1)[0][1:].rstrip()
-        for row in overlay_rows if "|" in row
-    ]
-    reconstructed = "".join(parts)
+    parts = []
+    for row in overlay_rows:
+        segments = row.split("\u2502")
+        if len(segments) >= 3:
+            # Never rstrip: the wrap point can carry the word-separating
+            # space at either row edge, and stripping it glues the words.
+            parts.append(segments[1][1:])
+    reconstructed = re.sub(r"\s+", "", "".join(parts))
     check("the exclusion sentence rides verbatim",
-          "Includes timestamps, roles and redacted text; excludes IDs, provider settings, tool payloads, usage and decision tokens." in reconstructed,
+          re.sub(r"\s+", "", "Includes timestamps, roles and redacted text; excludes IDs, provider settings, tool payloads, usage and decision tokens.") in reconstructed,
           reconstructed)
     check("the destination line rides",
-          "Destination: local file only" in reconstructed, reconstructed)
+          re.sub(r"\s+", "", "Destination: local file only") in reconstructed, reconstructed)
     check("the network honesty line rides verbatim",
-          "No network request is made." in reconstructed, reconstructed)
+          re.sub(r"\s+", "", "No network request is made.") in reconstructed, reconstructed)
     check("the retained-window honesty line appears for the paged transcript",
-          "Preview covers the retained transcript window; anything already trimmed never rides." in reconstructed,
+          re.sub(r"\s+", "", "Preview covers the retained transcript window; anything already trimmed never rides.") in reconstructed,
           reconstructed)
     check("the redacted secret shape appears in the preview",
           "api_key=[redacted]" in reconstructed, reconstructed)

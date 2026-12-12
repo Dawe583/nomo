@@ -39,6 +39,9 @@ pub enum SlashAction {
     SetModel { id: String, notice: String },
     /// Open the status detail overlay.
     OpenStatus,
+    /// /config, the resolved paths and flags panel - the secret values
+    /// never print, exactly the TypeScript redaction contract.
+    OpenConfig,
     /// Open the usage detail overlay.
     OpenUsage,
     /// Open the ledger evidence overlay.
@@ -401,6 +404,7 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "help" => SlashAction::OpenHelp,
         "exit" | "quit" => SlashAction::Quit,
         "status" => SlashAction::OpenStatus,
+        "config" => SlashAction::OpenConfig,
         "cost" | "usage" => SlashAction::OpenUsage,
         "ledger" => SlashAction::OpenLedger,
         "runs" => SlashAction::OpenRuns,
@@ -832,6 +836,142 @@ fn cost_text(value: f64) -> String {
 /// Fixed-width label column mirroring status_lines alignment (17 cells).
 fn detail_row(label: &str, value: &str) -> String {
     format!("{label:<17}{value}")
+}
+
+/// The effective `/config` resolution, ported 1:1 from the TypeScript
+/// `resolveConfig` (packages/cli/src/config.ts): pure over the injected
+/// environment, never reads encrypted state and never prints secret
+/// values - a pinned key reports only `set`. Every setting resolves
+/// through the NOMO-first lookup with the legacy VOID spelling as the
+/// fallback exactly like `envValue`, and the printed source names the
+/// spelling that actually answered, so an operator reading the output can
+/// never disagree with the resolver about which name is in force.
+///
+/// Returns `(key, value, source)` triples in the TypeScript row order.
+pub fn config_entries_from(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: &str,
+    nomo_dir_exists: bool,
+    void_dir_exists: bool,
+) -> Vec<(String, String, String)> {
+    // dataDir exactly: the new name wins whenever it exists, the legacy
+    // one only when the new is absent and the old present.
+    let data_dir = if nomo_dir_exists {
+        format!("{home}/.nomo")
+    } else if void_dir_exists {
+        format!("{home}/.void")
+    } else {
+        format!("{home}/.nomo")
+    };
+    // The NOMO-first lookup: a present current name wins even when empty,
+    // only an absent one falls back to the legacy spelling.
+    let env_value = |key: &str| -> Option<String> {
+        lookup(key).or_else(|| lookup(&key.replacen("NOMO_", "VOID_", 1)))
+    };
+    // The answering spelling, or None when neither is set.
+    let source_of = |key: &str| -> Option<String> {
+        if lookup(key).is_some() {
+            Some(key.to_string())
+        } else {
+            let legacy = key.replacen("NOMO_", "VOID_", 1);
+            lookup(&legacy).map(|_| legacy)
+        }
+    };
+    let pick = |key: &str, value: Option<String>, from: Option<String>, fallback: String| {
+        match value {
+            Some(v) if !v.is_empty() => (
+                key.to_string(),
+                v,
+                from.unwrap_or_else(|| key.to_string()),
+            ),
+            _ => (key.to_string(), fallback, "default".to_string()),
+        }
+    };
+    let workspace = env_value("NOMO_WORKSPACE").unwrap_or_else(|| "default".to_string());
+    let tui_color = env_value("NOMO_TUI_COLOR");
+    let tui_motion = env_value("NOMO_TUI_MOTION");
+    let term = lookup("TERM");
+    let term_dumb = term.as_deref() == Some("dumb");
+    let verify_key = env_value("NOMO_VERIFY_KEY");
+    vec![
+        pick(
+            "data-dir",
+            env_value("NOMO_DATA_DIR"),
+            source_of("NOMO_DATA_DIR"),
+            format!("{data_dir}/workbench"),
+        ),
+        pick(
+            "ledger-dir",
+            env_value("NOMO_LEDGER_DIR"),
+            source_of("NOMO_LEDGER_DIR"),
+            format!("{data_dir}/ledger"),
+        ),
+        pick(
+            "approvals-dir",
+            env_value("NOMO_APPROVALS_DIR"),
+            source_of("NOMO_APPROVALS_DIR"),
+            format!("{data_dir}/approvals/{workspace}"),
+        ),
+        (
+            // The value never prints: a pinned key in a shell history, a
+            // config listing or a pasted bug report cannot leak through.
+            "verify-key".to_string(),
+            if verify_key.is_some() { "set" } else { "unset" }.to_string(),
+            source_of("NOMO_VERIFY_KEY").unwrap_or_else(|| "default".to_string()),
+        ),
+        (
+            "tui-color".to_string(),
+            if tui_color.as_deref() == Some("0") { "off" } else { "on" }.to_string(),
+            if tui_color.is_none() {
+                "default".to_string()
+            } else {
+                source_of("NOMO_TUI_COLOR").unwrap_or_else(|| "NOMO_TUI_COLOR".to_string())
+            },
+        ),
+        (
+            "tui-motion".to_string(),
+            if tui_motion.as_deref() == Some("0") || term_dumb { "off" } else { "on" }
+                .to_string(),
+            if tui_motion.is_none() && !term_dumb {
+                "default".to_string()
+            } else {
+                let mut parts: Vec<String> = Vec::new();
+                if tui_motion.is_some() {
+                    parts.push(
+                        source_of("NOMO_TUI_MOTION")
+                            .unwrap_or_else(|| "NOMO_TUI_MOTION".to_string()),
+                    );
+                }
+                if term_dumb {
+                    parts.push("TERM".to_string());
+                }
+                parts.join("+")
+            },
+        ),
+        pick(
+            "term",
+            term,
+            Some("TERM".to_string()),
+            "unset".to_string(),
+        ),
+    ]
+}
+
+/// The `/config` detail rows exactly the TypeScript TUI shape: the header
+/// names the redaction rule, then one `key: value [source]` row per entry.
+pub fn config_lines() -> Vec<String> {
+    let lookup = |key: &str| std::env::var(key).ok();
+    let home = lookup("HOME").unwrap_or_default();
+    let nomo_exists = !home.is_empty() && std::path::Path::new(&format!("{home}/.nomo")).exists();
+    let void_exists = !home.is_empty() && std::path::Path::new(&format!("{home}/.void")).exists();
+    let mut rows = vec![
+        "CONFIG, secret values never print".to_string(),
+        String::new(),
+    ];
+    for (key, value, source) in config_entries_from(&lookup, &home, nomo_exists, void_exists) {
+        rows.push(format!("{key}: {value} [{source}]"));
+    }
+    rows
 }
 
 /// Content rows for the flat usage detail over the snapshot usage object.
@@ -4484,6 +4624,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/approvals", "Pending decisions"),
     ("/models", "Open the model picker"),
     ("/status", "Workspace status"),
+    ("/config", "Resolved paths and flags"),
     ("/health", "Subsystem verdicts"),
     ("/discover", "Commands grouped by the task you arrived with"),
     ("/cost", "Token usage and cost"),
@@ -4585,7 +4726,7 @@ fn discovery_group_for(id: &str) -> &'static str {
         ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify", "revoke-agent"]),
         ("watching", &["status", "health", "policy", "permissions", "tools", "models", "settings", "discover"]),
         ("sharing", &["projects", "project", "share"]),
-        ("configuring", &["model", "theme", "pet", "vim", "terminal-setup", "output-style", "login", "connect", "logout", "providers", "agent", "exit", "quit"]),
+        ("configuring", &["config", "model", "theme", "pet", "vim", "terminal-setup", "output-style", "login", "connect", "logout", "providers", "agent", "exit", "quit"]),
     ];
     for (group, prefixes) in members {
         if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
