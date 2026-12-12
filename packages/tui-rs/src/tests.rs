@@ -2966,6 +2966,88 @@ fn notice_band_renders_above_the_footer() {
 }
 
 #[test]
+fn strip_row_position_with_and_without_notice() {
+    // The click hit-test math depends on this exact layout contract: the
+    // strip is the frame's last row with no notice, and sits one row up
+    // while a notice band rides the bottom.
+    let state = fixture_state();
+    for (columns, rows) in [(40, 12), (80, 24), (120, 40)] {
+        let frame = frame_of(&state, columns, rows, 0);
+        // The strip truncates from the right at narrow widths, so the probe
+        // is the stop affordance that survives every size, not the model.
+        assert!(
+            frame[rows - 1].contains("Esc stop"),
+            "strip is the last frame row at {columns}x{rows}: {:?}",
+            frame[rows - 1]
+        );
+    }
+    let mut noticed = fixture_state();
+    noticed.malformed_lines = 0;
+    let frame = frame_lines(
+        80,
+        24,
+        &noticed,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+            notice: Some("probe notice"),
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+            pet_card_open: false,
+            search: None,
+            search_hits: None,
+            editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
+        },
+    );
+    assert!(
+        frame[23].text.contains("probe notice"),
+        "notice band is the last row: {:?}",
+        frame[23].text
+    );
+    assert!(
+        frame[22].text.contains("fixture-model"),
+        "strip sits one row above the notice: {:?}",
+        frame[22].text
+    );
+}
+
+#[test]
+fn strip_chip_spans_align_with_their_text() {
+    // The published spans must name exactly the chip substrings of the
+    // painted strip string, or the click hit-test would open panels for
+    // the wrong cells.
+    let mut state = fixture_state();
+    state.attachment_chip = Some("@src/main.rs".to_string());
+    let (text, targets) = crate::render::status_strip_targeted(&state, &UNICODE_SYMBOLS, 0, None);
+    assert!(!targets.is_empty(), "chips ride the strip: {text}");
+    for (start, end, chip) in &targets {
+        let slice: String = text.chars().skip(*start).take(end - start).collect();
+        match chip {
+            crate::render::StripChip::Model => assert_eq!(slice, "fixture-model"),
+            crate::render::StripChip::Documents => assert_eq!(slice, "@src/main.rs"),
+            crate::render::StripChip::Usage => assert!(slice.starts_with("ctx "), "{slice}"),
+        }
+    }
+    // The context meter needs a prompt share and a catalog window on the
+    // wire: the fixture carries neither, so seed exactly the catalog setup
+    // the meter test uses and recompute the targets.
+    let catalog = snapshot_with_catalog(&catalog_json());
+    apply_line(&mut state, &catalog);
+    state.model = "nvidia/llama-3".to_string();
+    state.prompt_tokens = Some(4096);
+    let (text, targets) = crate::render::status_strip_targeted(&state, &UNICODE_SYMBOLS, 0, None);
+    assert!(
+        targets.iter().any(|(_, _, chip)| *chip == crate::render::StripChip::Usage),
+        "ctx meter chip rides: {text}"
+    );
+}
+
+#[test]
 fn notice_band_coexists_with_the_open_composer() {
     // The clipboard/undo/recovery outcomes land while the operator is still
     // composing: the notice band must stay visible next to the prompt row,

@@ -11183,3 +11183,13 @@ toastu přes mouse hit-test.
 - KEY_CATALOG: settings kontext (5 novych radku), global S popisek opraven (Esc closes; typing filters)
 
 **Verifikace:** cargo test 634/634 (novy test settings_filter_narrows_rows_and_collapses_sections); r21 PTY 17/17 vcetne noveho footer pinu; r48 ALL PASS; narrow 9/9; r53 12/12.
+
+## 2026-12-12 — vlna r59: clickable strip chips — TS hit targets (serial, orchestrator)
+
+**Clickable status strip chips 1:1 podle TypeScript ChipAction kontraktu (workspace.ts:3073):**
+- status_strip_targeted v render.rs: join s position trackingem, spany jako visible-cell offsets [start,end) v strip stringu; model na konci lead partu, attachment a ctx meter cele party — span nemůže driftnout od textu, ktery jmenuje
+- StripChip::Model otevre default-scope picker (jako /model), Usage usage panel (jako u), Documents documents panel (jako D) — vzdy klavesova ekvivalentní cesta, pointer je jen alternativa
+- click dispatch pred selection press v mouse vetvi: strip row je rows-1 (bez notice) resp rows-2 (s notice), margin_x + 1 + span math, panel-open guard
+- passive fallback zachovan: klik mimo chip spany startuje text selection
+
+**Verifikace:** cargo test 636/636 (nove piny: strip_row_position_with_and_without_notice dokazuje rows-1/rows-2 layout, strip_chip_spans_align_with_their_text kontroluje span=substring alignment); r59 PTY driver 9/9 — model chip click otevre picker pres realny byte stream, passive cell neotevře nic; r21 17/17, r48 ALL PASS. ctx chip ma unit coverage (fixture wire nenese catalog window, PTY skip je v driveru poctive zdokumentovan).

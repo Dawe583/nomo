@@ -2183,12 +2183,31 @@ pub fn attachment_chip(draft: &str, paths: &[String]) -> Option<String> {
     })
 }
 
-pub fn status_strip(
+/// What a clickable status strip chip does, exactly the TypeScript
+/// `ChipAction` surface (workspace.ts): every action has a keyboard
+/// equivalent the frame already documents, the pointer is an alternative
+/// path, never the only one. Model opens the picker like `/model`, Usage
+/// the usage panel like `u`, Documents the documents panel like `D`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StripChip {
+    Model,
+    Usage,
+    Documents,
+}
+
+/// The status strip plus its clickable chip spans, exactly the TypeScript
+/// hit-target publication: positions are visible-cell offsets inside the
+/// returned string, [start, end) per chip, in paint order. A chip clipped
+/// by the terminal width never appears in the hit test because the target
+/// scan reads the unfitted string and the click path drops out-of-width
+/// targets, exactly the TS dropped-target contract.
+
+pub fn status_strip_targeted(
     state: &ClientState,
     symbols: &Symbols,
     motion_frame: u64,
     run_elapsed_secs: Option<u64>,
-) -> String {
+) -> (String, Vec<(usize, usize, StripChip)>) {
     let sep = match symbols.newline {
         '^' => " - ",
         _ => " · ",
@@ -2232,7 +2251,14 @@ pub fn status_strip(
     if state.mode != crate::state::Mode::Normal {
         parts.push(state.mode.word().to_string());
     }
+    // Clickable chip spans are tracked as part indexes and resolved into
+    // visible-cell offsets at the join below, so a span can never drift
+    // from the text it names. The model rides the END of part zero (the
+    // lead precedes it), the attachment and context chips span whole parts.
+    let mut attachment_index: Option<usize> = None;
+    let mut context_index: Option<usize> = None;
     if let Some(chip) = &state.attachment_chip {
+        attachment_index = Some(parts.len());
         parts.push(chip.clone());
     }
     if state.queued_prompt_waiting {
@@ -2283,6 +2309,7 @@ pub fn status_strip(
                 let meter: String = (0..5)
                     .map(|cell| if cell < filled { '\u{25b0}' } else { '\u{25b1}' })
                     .collect();
+                context_index = Some(parts.len());
                 parts.push(format!(
                     "ctx {meter} {}% of {}",
                     pct.min(100),
@@ -2307,7 +2334,40 @@ pub fn status_strip(
         // the TypeScript tiered footer degradation.
         parts.push(location.clone());
     }
-    parts.join(sep)
+    let mut joined = String::new();
+    let mut targets: Vec<(usize, usize, StripChip)> = Vec::new();
+    let mut position = 0usize;
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            joined.push_str(sep);
+            position += visible_len(sep);
+        }
+        let width = visible_len(part);
+        if index == 0 && !state.model.is_empty() {
+            // The model ends the lead part, so its span is the tail slice:
+            // exactly the TypeScript model chip click target.
+            let model_width = visible_len(&state.model);
+            targets.push((position + width - model_width, position + width, StripChip::Model));
+        }
+        if attachment_index == Some(index) {
+            targets.push((position, position + width, StripChip::Documents));
+        }
+        if context_index == Some(index) {
+            targets.push((position, position + width, StripChip::Usage));
+        }
+        joined.push_str(part);
+        position += width;
+    }
+    (joined, targets)
+}
+
+pub fn status_strip(
+    state: &ClientState,
+    symbols: &Symbols,
+    motion_frame: u64,
+    run_elapsed_secs: Option<u64>,
+) -> String {
+    status_strip_targeted(state, symbols, motion_frame, run_elapsed_secs).0
 }
 
 // ---------------------------------------------------------------------------

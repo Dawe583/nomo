@@ -3065,11 +3065,123 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // copying stops at the transcript text edge so a drag
                     // ending over the rail column pastes no status text.
                     MouseEventKind::Down(MouseButton::Left) => {
-                        selection.press(crate::mouse_selection::MousePoint::new(
-                            mouse.column as usize,
-                            mouse.row as usize,
-                        ));
-                        redraw = true;
+                        // Clickable strip chips first, exactly the TypeScript
+                        // hit-target ordering where an interactive target
+                        // wins over the passive text fallback. The strip row
+                        // is the frame's last row, or the one above it while
+                        // a notice band rides the bottom; the spans are
+                        // visible-cell offsets inside the strip string plus
+                        // the painted leading space and the panel margin.
+                        let strip_frame_row = if notice.is_some() {
+                            (size.1 as usize).saturating_sub(2)
+                        } else {
+                            (size.1 as usize).saturating_sub(1)
+                        };
+                        let panels_open = browser.is_some()
+                            || approvals_panel.is_some()
+                            || help_scroll.is_some()
+                            || usage_panel_scroll.is_some()
+                            || ledger_panel_scroll.is_some()
+                            || documents_panel_scroll.is_some()
+                            || settings_panel_scroll.is_some()
+                            || todos_panel_scroll.is_some()
+                            || runs_panel_scroll.is_some()
+                            || health_panel_scroll.is_some()
+                            || tools_panel_scroll.is_some()
+                            || palette_panel.is_some()
+                            || detail_panel.is_some()
+                            || project_panel_open
+                            || model_picker.is_some();
+                        let mut chip_action: Option<render::StripChip> = None;
+                        if mouse.row as usize == strip_frame_row && !panels_open {
+                            let run_elapsed_secs =
+                                run_started.map(|start| start.elapsed().as_secs());
+                            let (_, targets) = render::status_strip_targeted(
+                                &app,
+                                &symbols,
+                                motion_frame,
+                                run_elapsed_secs,
+                            );
+                            let margin_x = render::chat_panel_margin_x(size.0 as usize);
+                            let click = mouse.column as usize;
+                            for (start, end, chip) in targets {
+                                let lead = margin_x + 1 + start;
+                                let stop = margin_x + 1 + end;
+                                if click >= lead && click < stop {
+                                    chip_action = Some(chip);
+                                    break;
+                                }
+                            }
+                        }
+                        match chip_action {
+                            Some(render::StripChip::Model) => {
+                                // The model chip is `/model`, exactly the
+                                // TypeScript keyboard-equivalent contract:
+                                // the default-scope picker, never a second
+                                // path.
+                                model_picker = Some(render::ModelPicker::for_catalog(
+                                    render::ModelPickerScope::Default,
+                                    app.model_catalog.as_deref().unwrap_or(&[]),
+                                    app.pending_model.as_deref().unwrap_or(&app.model),
+                                ));
+                                browser = None;
+                                approvals_panel = None;
+                                help_scroll = None;
+                                usage_panel_scroll = None;
+                                palette_panel = None;
+                                detail_panel = None;
+                                project_panel_open = false;
+                                composer = None;
+                                search_input = None;
+                                redraw = true;
+                            }
+                            Some(render::StripChip::Usage) => {
+                                // The context chip is `/usage`, exactly the
+                                // TypeScript contract: the same panel the u
+                                // key opens, wire surface or flat fallback.
+                                browser = None;
+                                approvals_panel = None;
+                                help_scroll = None;
+                                palette_panel = None;
+                                project_panel_open = false;
+                                model_picker = None;
+                                if app.usage_panel.is_some() {
+                                    detail_panel = None;
+                                    usage_panel_scroll = Some(0);
+                                } else {
+                                    detail_panel =
+                                        Some(("usage".to_string(), slash::usage_lines(&app), 0));
+                                    usage_panel_scroll = None;
+                                }
+                                redraw = true;
+                            }
+                            Some(render::StripChip::Documents) => {
+                                // The attachment chip is `/documents`, exactly
+                                // the TypeScript contract: the panel the D key
+                                // opens.
+                                browser = None;
+                                approvals_panel = None;
+                                help_scroll = None;
+                                usage_panel_scroll = None;
+                                ledger_panel_scroll = None;
+                                palette_panel = None;
+                                detail_panel = None;
+                                project_panel_open = false;
+                                model_picker = None;
+                                runs_panel_scroll = None;
+                                health_panel_scroll = None;
+                                tools_panel_scroll = None;
+                                documents_panel_scroll = Some(0);
+                                redraw = true;
+                            }
+                            None => {
+                                selection.press(crate::mouse_selection::MousePoint::new(
+                                    mouse.column as usize,
+                                    mouse.row as usize,
+                                ));
+                                redraw = true;
+                            }
+                        }
                     }
                     MouseEventKind::Drag(MouseButton::Left) => {
                         if selection.dragging {
