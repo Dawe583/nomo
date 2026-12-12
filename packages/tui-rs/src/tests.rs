@@ -712,11 +712,73 @@ fn composer_row_and_pending_indicator_are_visible() {
             run_elapsed_secs: None,
         },
     );
+    // The fixture session is running, so the contextual hint names the
+    // stop affordance first, exactly the TypeScript composerHint ladder.
     assert!(
         frame
             .iter()
-            .any(|row| row.text.contains("Draft") && row.text.contains("Enter send")),
-        "composer rail names the draft mode"
+            .any(|row| row.text.contains("Draft") && row.text.contains("Esc stop")),
+        "composer rail names the run stop while a run is active"
+    );
+
+    // An idle session falls through to the normal send hint, and a slash
+    // draft surfaces the completion affordance, both width-tiered whole.
+    state.status = "idle".to_string();
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: Some(&composer),
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+            notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
+            search: None,
+            search_hits: None,
+            editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
+        },
+    );
+    assert!(
+        frame
+            .iter()
+            .any(|row| row.text.contains("Enter send") && row.text.contains("Ctrl+J")),
+        "idle composer rail names the send hint"
+    );
+    let mut slash_composer = Composer::new();
+    slash_composer.insert_str("/mo");
+    let frame = frame_lines(
+        80,
+        24,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: Some(&slash_composer),
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+            notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+        pet_card_open: false,
+            search: None,
+            search_hits: None,
+            editing: false,
+            motion_frame: 0,
+            run_elapsed_secs: None,
+        },
+    );
+    assert!(
+        frame
+            .iter()
+            .any(|row| row.text.contains("Tab complete")),
+        "slash draft names the completion affordance"
     );
     assert!(frame.iter().any(|row| row.text.contains("\u{258c}")));
 

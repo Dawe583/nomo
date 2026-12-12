@@ -11117,3 +11117,34 @@ Priorita dalsi vlny: preziti draftu + poctive destruktivni klavesy.
 
 **Verifikace (finalni binarka 23:20+):** cargo test 633/633 zelenych · r48 visual matrix ALL PASS · r51 pet 0/10 selhani · r52 readline PASS · r53 draft persistence PASS
 **Poučeni:** PTY drivery testuji `target/debug/nomo-tui` — `cargo check` binarku neprodukuje; vlna bez `cargo build` overuje STARY build. Od této vlny je rebuild povinna soucast verifikace pred PTY behy.
+
+## 2026-12-12 - vlna r56: contextual hints + cheap shortcuts (serial, orchestrator)
+
+**Contextual composer hints** (render.rs): TS composerHint ladder 1:1 -
+approval > failed > running > slash > normal, width-tiering pri 56 sloupcich
+(COMPOSER_HINT_FULL_WIDTH), narrow varianta drzi jen prvni klauzuli.
+Aproximace dokumentovana: width je vnitřni šířka pásu, ne terminalWidth.
+**Klávesy** (main.rs):
+- Ctrl+S stash ve composeru (mimo editaci dokumentu): jednoslotovy stash
+  textu+kurzoru, TS verbatim notices, draft sync persistuje automaticky.
+- Ctrl+R na prázdném draftu prefilluje "/find " (TS search-history empty
+  half); rotace prompt historie NEPORTOVANA - rust žádný store nemá,
+  dokumentovaná divergence, klávesa s textem inertní.
+- Ctrl+L repaint; double-press do 2 s armuje fresh start přes
+  slash::interpret("/clear") - přesně TS ladder, ve composeru i globálně.
+- Ctrl+T todos panel na zavřeném composeru (ve composeru zůstává transpose).
+- F5 / Alt+R retry: TS guards verbatim ("Nothing to retry." / "Wait for the
+  active run to settle before retrying."), pak sdílený dispatch_session_branch
+  helper extrahovaný ze slash RetrySession armu - jedna implementace pro
+  klávesu i /retry příkaz.
+**Katalog:** KEY_CATALOG doplněn o Ctrl+T/Ctrl+L/F5+Alt+R globální a
+Ctrl+S stash/Ctrl+R/Ctrl+L composer záznamy; Ctrl+S editing záznam sloučen.
+**Testy:** composer_row_and_pending přepsán na nový kontrakt (running ->
+"Esc stop", idle -> "Enter send · Ctrl+J", slash -> "Tab complete").
+**Verifikace:** cargo test 633/633 zeleno, r48 visual matrix ALL PASS,
+r51 pet 0 failed, r52 readline 12/12 PASS, r53 draft 12/12 PASS (klidný rerun;
+paralelní baterie pod zátěží flaky - zdokumentovaný pattern).
+**Zůstávající scout mezery:** Ctrl+G external editor (terminal suspend
+choreografie, ne cheap), prompt-history store pro Ctrl+R rotaci, settings
+interaktivita, rail gradient/focus sweep (vizuální polish), chips v railu
+(zaměrně ponechány ve stripu - modální composer divergence).

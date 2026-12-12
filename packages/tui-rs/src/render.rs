@@ -1840,8 +1840,27 @@ pub fn body_budget_with_notice_and_draft(
     notice_present: bool,
     draft_rows: usize,
 ) -> usize {
-    body_budget_with_notice(columns, rows, notice_present)
+    body_budget_with_bands_and_draft(columns, rows, usize::from(notice_present), draft_rows)
+}
+
+/// The band-count form: every overlay-band row (the notice band plus each
+/// visible toast row) costs exactly one transcript row, exactly the
+/// TypeScript chatOverlays accounting where `shownToastRows` and the notice
+/// band both come out of `availableBodyRows`.
+pub fn body_budget_with_bands_and_draft(
+    columns: usize,
+    rows: usize,
+    band_rows: usize,
+    draft_rows: usize,
+) -> usize {
+    body_budget_with_bands(columns, rows, band_rows)
         .saturating_sub(draft_rows.saturating_sub(1))
+}
+
+/// The transcript budget once `band_rows` overlay rows are visible beneath
+/// it. Mirrors the notice-only contract, generalized: one row per band row.
+pub fn body_budget_with_bands(columns: usize, rows: usize, band_rows: usize) -> usize {
+    body_budget(columns, rows).saturating_sub(band_rows)
 }
 
 pub fn composer_chrome_rows(rows: usize) -> usize {
@@ -2179,10 +2198,17 @@ pub fn status_strip(
     // text needs no animation to be useful; the spinner and dots move.
     let lead = if run_active(state) {
         let waiting = waiting_on_approval(state);
+        // The spinners come from the motion module exactly like the
+        // TypeScript status row: the glyphs are byte-identical to the local
+        // helpers they replace (same braille table, same half-cadence heavy
+        // spinner). Motion::enabled stays true here because the loop gates
+        // the frame counter itself upstream when NOMO_TUI_MOTION=0, which
+        // freezes every effect at its base frame by the same math.
+        let strip_motion = crate::motion::Motion::new(motion_frame, true, false);
         let spinner = if waiting {
-            caution_spinner_glyph(motion_frame, symbols.ascii)
+            crate::motion::caution_spinner(strip_motion, symbols)
         } else {
-            spinner_glyph(motion_frame, symbols.ascii)
+            crate::motion::running_indicator(strip_motion, symbols)
         };
         let phase = if waiting {
             "Waiting for approval".to_string()
@@ -4228,6 +4254,41 @@ fn frame_lines_impl(
     // anymore - they have their own band below, mirroring the TS chat notice
     // band, so an asynchronous outcome (clipboard copy, undo, recovery) is
     // visible even while the composer is open.
+    // Contextual draft hints, exactly the TypeScript `composerHint` state
+    // ladder (workspace.ts): a pending approval outranks the failure, the
+    // failure outranks the live run, the run outranks the slash affordance.
+    // Width-tiered at the TS COMPOSER_HINT_FULL_WIDTH of 56 columns: the
+    // narrow rail keeps only the first clause. The width here is the inner
+    // band width rather than the TypeScript terminal width, a documented
+    // approximation - the band is the surface the hint must fit.
+    let draft_hint: String = {
+        let wide = columns > 56;
+        if !pending.is_empty() {
+            if wide {
+                "/approvals to review".to_string()
+            } else {
+                "/approvals".to_string()
+            }
+        } else if state.status == "failed" {
+            "Esc dismiss".to_string()
+        } else if run_active(state) {
+            if wide {
+                "Esc stop \u{b7} Ctrl+O detail".to_string()
+            } else {
+                "Esc stop".to_string()
+            }
+        } else if composer.map_or(false, |buffer| buffer.text.trim_start().starts_with('/')) {
+            if wide {
+                "Tab complete \u{b7} Enter run".to_string()
+            } else {
+                "Tab complete".to_string()
+            }
+        } else if wide {
+            "Enter send \u{b7} Ctrl+J new line".to_string()
+        } else {
+            "Enter send".to_string()
+        }
+    };
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
@@ -4239,7 +4300,7 @@ fn frame_lines_impl(
             ),
             (Some(buffer), None) => (
                 "Draft",
-                "Enter send \u{b7} Esc cancel",
+                draft_hint.as_str(),
                 Tone::Accent,
                 buffer.display(symbols),
                 None,
@@ -4647,6 +4708,9 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "q", action: "quit" },
     KeyHelp { context: "global", keys: "Ctrl+C / Ctrl+D x2", action: "cancel the active run; with no run, press twice within 800 ms to exit" },
     KeyHelp { context: "global", keys: "Esc", action: "cancel the active run when no overlay owns it" },
+    KeyHelp { context: "global", keys: "Ctrl+T", action: "todos checklist panel over the transcript" },
+    KeyHelp { context: "global", keys: "Ctrl+L", action: "repaint; press twice within 2 s to arm a fresh start (/clear)" },
+    KeyHelp { context: "global", keys: "F5 / Alt+R", action: "retry the newest prompt with confirmation" },
     KeyHelp { context: "global", keys: "i", action: "open the prompt composer" },
     KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
@@ -4687,7 +4751,9 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "search", keys: "Esc", action: "clear the search" },
     KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
     KeyHelp { context: "composer", keys: "Tab", action: "complete the selected slash command suggestion" },
-    KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited" },
+    KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited; otherwise stash the draft (again restores)" },
+    KeyHelp { context: "composer", keys: "Ctrl+R", action: "prefill /find on an empty draft (prompt-history rotation is not ported)" },
+    KeyHelp { context: "composer", keys: "Ctrl+L", action: "repaint; press twice within 2 s to arm a fresh start" },
     KeyHelp { context: "composer", keys: "Ctrl+J / Alt+Enter", action: "insert a newline (Shift/Ctrl+Enter too)" },
     KeyHelp { context: "composer", keys: "Esc / Ctrl+C", action: "close without submitting" },
     KeyHelp { context: "composer", keys: "Left/Right/Home/End", action: "move the cursor" },

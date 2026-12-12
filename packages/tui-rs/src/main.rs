@@ -213,6 +213,7 @@ pub mod mouse_selection;
 mod motion;
 mod pet;
 mod protocol;
+pub mod rail;
 mod render;
 mod search;
 mod share;
@@ -789,6 +790,79 @@ fn pet_preference_write(enabled: bool) -> bool {
     std::fs::rename(&tmp, &path).is_ok()
 }
 
+/// The /retry execution path shared by the slash command and the F5/Alt+R
+/// shortcut, exactly the TypeScript `ui.command("/retry")` re-entry: the
+/// bare form resolves the newest user-kind transcript row client-side, an
+/// explicit seq rides the wire unvalidated and the server's refusal is the
+/// honest answer for a seq that does not exist.
+fn dispatch_session_branch(
+    app: &ClientState,
+    seq: Option<u64>,
+    notice: &mut Option<String>,
+    branch_pending: &mut Option<(String, bool)>,
+    protocol_out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let target = match seq {
+        Some(seq) => Some(seq),
+        None => app
+            .transcript
+            .iter()
+            .rev()
+            .find(|row| row.kind == "user")
+            .map(|row| row.seq),
+    };
+    if app.session_id.is_empty() || !app.has_active_session() || target.is_none() {
+        // TS verbatim.
+        *notice = Some("Select a message to branch from.".to_string());
+    } else if matches!(app.status.as_str(), "running" | "queued") {
+        // TS verbatim: the operator-facing refusal while a run is active,
+        // never a silent queue.
+        *notice = Some("Wait for cancellation to finish.".to_string());
+    } else if branch_pending.is_some() {
+        *notice = Some("a branch is already in flight".to_string());
+    } else {
+        // The first of the gesture's two keys, minted at gesture start:
+        // the TS branchIntent.key exactly.
+        let key = next_idempotency_key();
+        match crate::protocol::session_branch_intent(&app.session_id, target, &key) {
+            Some(line) => {
+                protocol_out.write_all(line.as_bytes())?;
+                protocol_out.write_all(b"\n")?;
+                protocol_out.flush()?;
+                *branch_pending = Some((key, true));
+            }
+            None => {
+                *notice =
+                    Some("the branch intent would not validate, nothing sent".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The F5/Alt+R retry shortcut guards, exactly the TypeScript ordering:
+/// nothing-to-retry first, the active-run refusal second, then the same
+/// /retry dispatch the slash command rides.
+fn retry_shortcut(
+    app: &ClientState,
+    notice: &mut Option<String>,
+    branch_pending: &mut Option<(String, bool)>,
+    protocol_out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let has_user_row = app.transcript.iter().any(|row| row.kind == "user");
+    if app.session_id.is_empty() || !app.has_active_session() || !has_user_row {
+        // TS verbatim.
+        *notice = Some("Nothing to retry.".to_string());
+        return Ok(());
+    }
+    if matches!(app.status.as_str(), "running" | "queued") {
+        // TS verbatim.
+        *notice = Some("Wait for the active run to settle before retrying.".to_string());
+        return Ok(());
+    }
+    dispatch_session_branch(app, None, notice, branch_pending, protocol_out)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Caps first: a non-interactive terminal must be refused before the
     // client owns anything. TS workspace-runner.ts:1346 refuses the rust
@@ -1135,6 +1209,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the TypeScript quit-shortcut twin of Ctrl+C; inside the composer
     // Ctrl+D stays readline delete-char-forward (r52), so no conflict.
     let mut last_ctrl_d: Option<std::time::Instant> = None;
+    // The Ctrl+L double-press window, exactly the TypeScript 2 s ladder:
+    // one press repaints, the second inside the window arms a fresh start
+    // like typing /clear.
+    let mut last_ctrl_l: Option<std::time::Instant> = None;
+    // The single-slot prompt stash behind Ctrl+S, exactly the TypeScript
+    // workspace-runner stash: text plus the cursor position it had.
+    let mut stash: Option<(String, usize)> = None;
     let mut painted_rows: Vec<render::FrameRow> = Vec::new();
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
@@ -6846,75 +6927,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                     SlashAction::RetrySession { seq } => {
-                                        // TS contract exactly (workspace.ts
-                                        // retry handler): bare resolves the
-                                        // newest user-kind transcript row
-                                        // client-side; an explicit seq rides
-                                        // the wire unvalidated, the server's
-                                        // refusal is the honest answer for a
-                                        // seq that does not exist.
-                                        let target = match seq {
-                                            Some(seq) => Some(seq),
-                                            None => app
-                                                .transcript
-                                                .iter()
-                                                .rev()
-                                                .find(|row| row.kind == "user")
-                                                .map(|row| row.seq),
-                                        };
-                                        if app.session_id.is_empty()
-                                            || !app.has_active_session()
-                                            || target.is_none()
-                                        {
-                                            // TS verbatim.
-                                            notice =
-                                                Some("Select a message to branch from.".to_string());
-                                        } else if matches!(
-                                            app.status.as_str(),
-                                            "running" | "queued"
+                                        if let Err(error) = dispatch_session_branch(
+                                            &app,
+                                            seq,
+                                            &mut notice,
+                                            &mut branch_pending,
+                                            &mut protocol_out,
                                         ) {
-                                            // TS verbatim: the operator-facing
-                                            // refusal while a run is active,
-                                            // never a silent queue.
-                                            notice = Some(
-                                                "Wait for cancellation to finish.".to_string(),
-                                            );
-                                        } else if branch_pending.is_some() {
-                                            notice =
-                                                Some("a branch is already in flight".to_string());
-                                        } else {
-                                            // The first of the gesture's two
-                                            // keys, minted at gesture start:
-                                            // the TS branchIntent.key exactly.
-                                            let key = next_idempotency_key();
-                                            match crate::protocol::session_branch_intent(
-                                                &app.session_id.clone(),
-                                                target,
-                                                &key,
-                                            ) {
-                                                Some(line) => {
-                                                    if let Err(error) =
-                                                        protocol_out.write_all(line.as_bytes())
-                                                    {
-                                                        return Err(error.into());
-                                                    }
-                                                    if let Err(error) =
-                                                        protocol_out.write_all(b"\n")
-                                                    {
-                                                        return Err(error.into());
-                                                    }
-                                                    if let Err(error) = protocol_out.flush() {
-                                                        return Err(error.into());
-                                                    }
-                                                    branch_pending = Some((key, true));
-                                                }
-                                                None => {
-                                                    notice = Some(
-                                                        "the branch intent would not validate, nothing sent"
-                                                            .to_string(),
-                                                    );
-                                                }
-                                            }
+                                            return Err(error.into());
                                         }
                                     }
                                     SlashAction::ExportSession { kind } => {
@@ -7093,6 +7113,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 suggestion_selection = 0;
                             }
                         }
+                        KeyCode::Char('s')
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                && !key.modifiers.contains(KeyModifiers::SHIFT)
+                                && editing.is_none() =>
+                        {
+                            // The single-slot stash, exactly the TypeScript
+                            // workspace-runner Ctrl+S: a non-empty draft is
+                            // stashed away, an empty draft restores the slot,
+                            // and the draft sync persists either side because
+                            // the buffer text is the store's source of truth.
+                            if !buffer.text.is_empty() {
+                                stash = Some((buffer.text.clone(), buffer.cursor));
+                                buffer.text.clear();
+                                buffer.cursor = 0;
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                                notice =
+                                    Some("Stashed. Ctrl+S restores the prompt.".to_string());
+                            } else if let Some((text, cursor)) = stash.take() {
+                                buffer.insert_str(&text);
+                                buffer.cursor = cursor.min(buffer.text.len());
+                                suggestions_dismissed = false;
+                                suggestion_selection = 0;
+                                notice = Some("Restored the stashed prompt.".to_string());
+                            } else {
+                                // TS verbatim.
+                                notice = Some(
+                                    "Nothing stashed. Type first, then Ctrl+S.".to_string(),
+                                );
+                            }
+                        }
+                        KeyCode::Char('r')
+                            if key.modifiers.contains(KeyModifiers::CONTROL)
+                                && !key.modifiers.contains(KeyModifiers::SHIFT)
+                                && editing.is_none()
+                                && buffer.text.is_empty() =>
+                        {
+                            // The empty-input half of the TypeScript
+                            // search-history shortcut: prefill the find
+                            // command exactly like workspace-runner. The
+                            // non-empty half rotates matching prompt-history
+                            // entries, and the rust client keeps no prompt
+                            // history store yet - documented divergence, the
+                            // key is intentionally inert with text present.
+                            buffer.insert_str("/find ");
+                            suggestions_dismissed = false;
+                            suggestion_selection = 0;
+                            notice =
+                                Some("Type search text and press Enter.".to_string());
+                        }
+                        KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            // The workspace-level repaint, exactly the
+                            // TypeScript Ctrl+L: the first press redraws, the
+                            // second inside 2 s arms a fresh start like the
+                            // /clear command.
+                            let now = std::time::Instant::now();
+                            if last_ctrl_l.is_some_and(|at| {
+                                now.duration_since(at) <= Duration::from_millis(2000)
+                            }) {
+                                last_ctrl_l = None;
+                                match slash::interpret("/clear", &app, fresh_start_armed) {
+                                    SlashAction::ArmFreshStart(text) => {
+                                        fresh_start_armed = true;
+                                        notice = Some(text);
+                                    }
+                                    SlashAction::Notice(text) => {
+                                        notice = Some(text);
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                last_ctrl_l = Some(now);
+                            }
+                        }
                         KeyCode::Char(ch)
                             if key.modifiers.contains(KeyModifiers::CONTROL)
                                 && key.modifiers.contains(KeyModifiers::SHIFT)
@@ -7235,6 +7329,72 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 match key.code {
+                    KeyCode::F(5) => {
+                        // The TypeScript retry shortcut exactly: the guards
+                        // speak first, then the same dispatch /retry rides.
+                        if let Err(error) = retry_shortcut(
+                            &app,
+                            &mut notice,
+                            &mut branch_pending,
+                            &mut protocol_out,
+                        ) {
+                            return Err(error.into());
+                        }
+                        redraw = true;
+                    }
+                    KeyCode::Char('r')
+                        if key.modifiers.contains(KeyModifiers::ALT)
+                            && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        // Alt+R is the TypeScript meta-spelling of retry.
+                        if let Err(error) = retry_shortcut(
+                            &app,
+                            &mut notice,
+                            &mut branch_pending,
+                            &mut protocol_out,
+                        ) {
+                            return Err(error.into());
+                        }
+                        redraw = true;
+                    }
+                    KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // The TypeScript show-todos shortcut exactly, the
+                        // same effect as typing /todos; inside the composer
+                        // Ctrl+T stays readline transpose, so this arm only
+                        // exists on the closed-composer surface.
+                        todos_panel_scroll = Some(0);
+                        browser = None;
+                        approvals_panel = None;
+                        help_scroll = None;
+                        usage_panel_scroll = None;
+                        palette_panel = None;
+                        detail_panel = None;
+                        redraw = true;
+                    }
+                    KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        // The TypeScript Ctrl+L ladder exactly: one press
+                        // repaints, the second inside 2 s arms a fresh
+                        // start like typing /clear.
+                        let now = std::time::Instant::now();
+                        if last_ctrl_l.is_some_and(|at| {
+                            now.duration_since(at) <= Duration::from_millis(2000)
+                        }) {
+                            last_ctrl_l = None;
+                            match slash::interpret("/clear", &app, fresh_start_armed) {
+                                SlashAction::ArmFreshStart(text) => {
+                                    fresh_start_armed = true;
+                                    notice = Some(text);
+                                }
+                                SlashAction::Notice(text) => {
+                                    notice = Some(text);
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            last_ctrl_l = Some(now);
+                        }
+                        redraw = true;
+                    }
                     KeyCode::Char('q') => break,
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         if app.has_active_session() && app.status == "running" {
