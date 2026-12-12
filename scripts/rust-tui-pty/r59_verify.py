@@ -169,11 +169,11 @@ try:
     model_col = model_start + max(1, len(model_word) // 2) + 1
     tui.click(model_col, row + 1)
     tui.pump(1.0)
-    check("model chip click opens the picker", "model (new sessions)" in tui.text(),
+    check("model chip click opens the picker", "model (this conversation)" in tui.text(),
           tui.dump()[-1200:])
     tui.send("\x1b")
     tui.pump(0.8)
-    check("Esc closes the picker", "model (new sessions)" not in tui.text(),
+    check("Esc closes the picker", "model (this conversation)" not in tui.text(),
           tui.dump()[-900:])
 
     # The context chip, when the wire carries the meter: clicking it opens
@@ -196,7 +196,7 @@ try:
     row = strip_row_index(tui)
     tui.click(3, row + 1)
     tui.pump(0.8)
-    passive_ok = "model (new sessions)" not in tui.text() and "TOKEN ACTIVITY" not in tui.text()
+    passive_ok = "model (this conversation)" not in tui.text() and "TOKEN ACTIVITY" not in tui.text()
     check("passive strip cell opens nothing", passive_ok, tui.dump()[-900:])
 
     tui.type("q")

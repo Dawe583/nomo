@@ -840,6 +840,27 @@ fn dispatch_session_branch(
     Ok(())
 }
 
+/// Activate a settings row exactly like the TypeScript `activateSetting`:
+/// the edit overlay opens pre-filled with the row's current value, the
+/// shared composer, never a parallel input. Used by Enter/Space in the
+/// panel and by the mouse double-click, so both paths can never diverge.
+fn activate_settings_row(
+    rows: &[slash::SettingsRowInfo],
+    index: usize,
+    settings_edit: &mut Option<(String, String, bool, Composer)>,
+) {
+    if let Some(row) = rows.get(index) {
+        let mut buffer = Composer::new();
+        buffer.set(&row.value);
+        *settings_edit = Some((
+            row.key.clone(),
+            row.label.clone(),
+            row.numeric,
+            buffer,
+        ));
+    }
+}
+
 /// The F5/Alt+R retry shortcut guards, exactly the TypeScript ordering:
 /// nothing-to-retry first, the active-run refusal second, then the same
 /// /retry dispatch the slash command rides.
@@ -1142,6 +1163,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // before the panel itself closes. Workbench-scoped like the selection.
     let mut settings_query = String::new();
     let mut settings_query_cursor: usize = 0;
+    // The double-click ladder for the settings panel exactly like the
+    // TypeScript runner: a click selects, a second click on the same row
+    // inside 450 ms applies exactly once.
+    let mut last_settings_click: Option<(usize, std::time::Instant)> = None;
     // The settings edit prompt: (row key, label, numeric flag, composer).
     // The composer is pre-filled with the current value, the shared line
     // editor, never a parallel input.
@@ -3065,6 +3090,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // copying stops at the transcript text edge so a drag
                     // ending over the rail column pastes no status text.
                     MouseEventKind::Down(MouseButton::Left) => {
+                        // The settings panel answers clicks before the
+                        // passive fallback, exactly the TypeScript
+                        // hit-target ordering: a click selects the row,
+                        // a second click on the same row inside 450 ms
+                        // applies exactly once, like Enter.
+                        if settings_panel_scroll.is_some() {
+                            let content_len =
+                                slash::settings_panel_lines(&app, &settings_query).len();
+                            let (_, row_lines) = slash::settings_panel_render(
+                                &app,
+                                settings_selected,
+                                &settings_query,
+                            );
+                            if let Some(index) = render::settings_row_hit(
+                                size.0 as usize,
+                                size.1 as usize,
+                                content_len,
+                                settings_panel_scroll.unwrap_or(0),
+                                &row_lines,
+                                mouse.row as usize,
+                                mouse.column as usize,
+                            ) {
+                                settings_selected = Some(index);
+                                let now = std::time::Instant::now();
+                                let double = last_settings_click
+                                    .map(|(at_index, at)| {
+                                        at_index == index
+                                            && now.duration_since(at)
+                                                <= Duration::from_millis(450)
+                                    })
+                                    .unwrap_or(false);
+                                last_settings_click =
+                                    if double { None } else { Some((index, now)) };
+                                if double && settings_edit.is_none() {
+                                    let rows = slash::settings_row_infos_filtered(
+                                        &app,
+                                        &settings_query,
+                                    );
+                                    activate_settings_row(&rows, index, &mut settings_edit);
+                                }
+                                redraw = true;
+                                continue;
+                            }
+                        }
                         // Clickable strip chips first, exactly the TypeScript
                         // hit-target ordering where an interactive target
                         // wins over the passive text fallback. The strip row
@@ -3115,13 +3184,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         match chip_action {
                             Some(render::StripChip::Model) => {
-                                // The model chip is `/model`, exactly the
-                                // TypeScript keyboard-equivalent contract:
-                                // the default-scope picker, never a second
-                                // path.
+                                // The model chip exactly the TypeScript
+                                // chip-action contract: the session-scoped
+                                // picker while a conversation rides the
+                                // wire, the default scope without one -
+                                // never a second path of its own.
+                                let (scope, catalog): (
+                                    render::ModelPickerScope,
+                                    Vec<protocol::WireProviderCatalog>,
+                                ) = if app.has_active_session() {
+                                    let provider_id = app
+                                        .sessions
+                                        .iter()
+                                        .find(|row| row.id == app.session_id)
+                                        .and_then(|row| row.provider.as_deref());
+                                    (
+                                        render::ModelPickerScope::Session,
+                                        render::session_scoped_catalog(
+                                            app.model_catalog.as_deref().unwrap_or(&[]),
+                                            provider_id,
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        render::ModelPickerScope::Default,
+                                        app.model_catalog.clone().unwrap_or_default(),
+                                    )
+                                };
                                 model_picker = Some(render::ModelPicker::for_catalog(
-                                    render::ModelPickerScope::Default,
-                                    app.model_catalog.as_deref().unwrap_or(&[]),
+                                    scope,
+                                    &catalog,
                                     app.pending_model.as_deref().unwrap_or(&app.model),
                                 ));
                                 browser = None;
@@ -4378,18 +4470,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 let effective = settings_selected.unwrap_or(0).min(row_count - 1);
                                 let rows = slash::settings_row_infos_filtered(&app, &settings_query);
-                                if let Some(row) = rows.get(effective) {
-                                    let mut buffer = Composer::new();
-                                    // Pre-filled with the current value: the operator
-                                    // edits what the harness resolved, never a blank.
-                                    buffer.set(&row.value);
-                                    settings_edit = Some((
-                                        row.key.clone(),
-                                        row.label.clone(),
-                                        row.numeric,
-                                        buffer,
-                                    ));
-                                }
+                                activate_settings_row(&rows, effective, &mut settings_edit);
                             }
                         }
                         SettingsKey::Ignored => {}

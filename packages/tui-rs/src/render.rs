@@ -7943,6 +7943,58 @@ pub fn minimap_scroll_at_row(
     maximum_offset - top
 }
 
+/// Hit-test a click inside the settings overlay against the selectable
+/// rows, exactly the TypeScript `rowHitTargets` publication for the panel:
+/// the geometry mirrors `overlay_paged_panel` (centered panel, top border,
+/// windowed content rows), and a row answers for both of its content lines
+/// - the label and the description under it. Returns the selection index in
+/// the same filtered space `settings_row_infos_filtered` orders, never a
+/// content-line index.
+pub fn settings_row_hit(
+    columns: usize,
+    rows_count: usize,
+    content_len: usize,
+    scroll: usize,
+    row_lines: &[usize],
+    mouse_row: usize,
+    mouse_column: usize,
+) -> Option<usize> {
+    if columns < 30 || rows_count < 8 {
+        return None;
+    }
+    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let panel_width = inner_width + 2;
+    if panel_width > columns {
+        return None;
+    }
+    let left_pad = (columns - panel_width) / 2;
+    // Inside the panel borders exactly: the chrome cells themselves are
+    // not part of any row target.
+    if mouse_column <= left_pad || mouse_column >= left_pad + panel_width - 1 {
+        return None;
+    }
+    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let max_scroll = content_len.saturating_sub(visible_rows);
+    let start = scroll.min(max_scroll);
+    let position_row = usize::from(content_len > visible_rows);
+    let total = 1 + visible_rows + position_row + 1;
+    let top = rows_count.saturating_sub(total) / 2;
+    for (index, line) in row_lines.iter().enumerate() {
+        // The label line and its description line both select the row,
+        // exactly the TypeScript row-spanning hit target.
+        for offset in 0..=1usize {
+            let candidate = line + offset;
+            if candidate < start || candidate >= start + visible_rows {
+                continue;
+            }
+            if top + 1 + (candidate - start) == mouse_row {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
 /// Settings panel overlay: identical chrome to the usage overlay.
 pub fn overlay_settings_panel(
     frame: &mut [FrameRow],

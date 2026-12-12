@@ -5415,7 +5415,7 @@ fn settings_state(panel: Option<WireSettingsPanel>) -> ClientState {
 #[test]
 fn settings_wire_parsing_full_panel() {
     let mut state = fixture_state();
-    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"settings":{"numeric":[{"key":"maxTurns","label":"Turns per run","description":"d","consumer":"run","icon":"\u25b3","min":1,"max":20,"default":20,"value":20,"changed":false}],"text":[{"key":"refinementModel","label":"Reviewer model","description":"d","consumer":"serveHarnessBoundary","icon":"\u25d5","default":"","value":"","changed":false,"maxLength":128}]}}}}"#;
+    let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws-a","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"settings":{"numeric":[{"key":"maxTurns","label":"Turns per run","description":"d","consumer":"run","icon":"\u25b3","min":1,"max":20,"default":20,"value":20,"changed":false}],"text":[{"key":"refinementModel","label":"Reviewer modell","description":"d","consumer":"serveHarnessBoundary","icon":"\u25d5","default":"","value":"","changed":false,"maxLength":128}]}}}}"#;
     apply_line(&mut state, snap);
     let panel = state.settings_panel.as_ref().expect("settings parsed");
     assert_eq!(panel.numeric.len(), 1);
@@ -5467,7 +5467,7 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         ],
         text: vec![WireSettingsTextRow {
             key: "refinementModel".to_string(),
-            label: "Reviewer model".to_string(),
+            label: "Reviewer modell".to_string(),
             description: "d".to_string(),
             consumer: "serveHarnessBoundary".to_string(),
             icon: "◕".to_string(),
@@ -5935,7 +5935,7 @@ fn settings_state_full() -> ClientState {
         }],
         text: vec![crate::protocol::WireSettingsTextRow {
             key: "refinementModel".to_string(),
-            label: "Reviewer model".to_string(),
+            label: "Reviewer modell".to_string(),
             description: "review model".to_string(),
             consumer: "serveHarnessBoundary".to_string(),
             icon: "◕".to_string(),
@@ -6040,7 +6040,7 @@ fn settings_filter_narrows_rows_and_collapses_sections() {
     // row with its section header, exactly the TypeScript filter.
     let lines = crate::slash::settings_panel_lines(&state, "reviewer");
     assert!(
-        lines.iter().any(|line| line.contains("Reviewer model")),
+        lines.iter().any(|line| line.contains("Reviewer modell")),
         "the matching row survives: {:?}",
         lines
     );
@@ -6107,7 +6107,7 @@ fn settings_edit_lines_prefill_and_footer() {
     );
     // Text rows document the honest empty-clears semantics.
     let rows = settings_edit_lines(
-        "Reviewer model",
+        "Reviewer modell",
         "refinementModel",
         false,
         &Composer::new(),
@@ -12573,4 +12573,141 @@ fn frame_rows_of_with_card(
             run_elapsed_secs: None,
         },
     )
+}
+
+#[test]
+fn settings_row_hit_matches_the_painted_panel() {
+    // The hit test answers clicks against the rows the operator actually
+    // sees: the label line and the description line both select their row,
+    // the header lines and the panel chrome never do.
+    let state = settings_state_full();
+    let (columns, rows) = (100usize, 30usize);
+    let rows_info = crate::slash::settings_row_infos_filtered(&state, "");
+    let reviewer_index = rows_info
+        .iter()
+        .position(|row| row.label == "Reviewer modell")
+        .expect("the reviewer row rides the fixture");
+    let content = crate::slash::settings_panel_lines(&state, "");
+    let (_, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
+    crate::render::overlay_settings_panel(
+        &mut frame,
+        columns,
+        rows,
+        &content,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),
+    );
+    // The reviewer row: index 1 in the fixture ordering.
+    let painted_row = frame
+        .iter()
+        .position(|row| row.text.contains("Reviewer modell"))
+        .expect("the reviewer label paints");
+    let inner_column = 20usize;
+    assert_eq!(
+        crate::render::settings_row_hit(
+            columns,
+            rows,
+            content.len(),
+            0,
+            &row_lines,
+            painted_row,
+            inner_column,
+        ),
+        Some(reviewer_index),
+        "the label line selects its row"
+    );
+    assert_eq!(
+        crate::render::settings_row_hit(
+            columns,
+            rows,
+            content.len(),
+            0,
+            &row_lines,
+            painted_row + 1,
+            inner_column,
+        ),
+        Some(reviewer_index),
+        "the description line selects the same row"
+    );
+    // The section header above the rows is never selectable.
+    if let Some(header_row) = frame
+        .iter()
+        .position(|row| row.text.contains("RUN LIMITS"))
+    {
+        assert_eq!(
+            crate::render::settings_row_hit(
+                columns,
+                rows,
+                content.len(),
+                0,
+                &row_lines,
+                header_row,
+                inner_column,
+            ),
+            None,
+            "a section heading never selects"
+        );
+    }
+    // Outside the panel borders the click falls through to the passive
+    // text selection exactly like the TypeScript runner.
+    assert_eq!(
+        crate::render::settings_row_hit(
+            columns,
+            rows,
+            content.len(),
+            0,
+            &row_lines,
+            painted_row,
+            0,
+        ),
+        None,
+        "outside the panel is not a row"
+    );
+}
+
+#[test]
+fn settings_row_hit_follows_the_scroll() {
+    // A scrolled panel windows the content: the row under the mouse is the
+    // one painted there, never the unwindowed index.
+    let state = settings_state_full();
+    let (columns, rows) = (100usize, 30usize);
+    let rows_info = crate::slash::settings_row_infos_filtered(&state, "");
+    let reviewer_index = rows_info
+        .iter()
+        .position(|row| row.label == "Reviewer modell")
+        .expect("the reviewer row rides the fixture");
+    let content = crate::slash::settings_panel_lines(&state, "");
+    let (_, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    for scroll in [0usize, 1, 2] {
+        let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
+        crate::render::overlay_settings_panel(
+            &mut frame,
+            columns,
+            rows,
+            &content,
+            scroll,
+            &UNICODE_SYMBOLS,
+            crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),
+        );
+        if let Some(painted_row) = frame
+            .iter()
+            .position(|row| row.text.contains("Reviewer modell"))
+        {
+            assert_eq!(
+                crate::render::settings_row_hit(
+                    columns,
+                    rows,
+                    content.len(),
+                    scroll,
+                    &row_lines,
+                    painted_row,
+                    20,
+                ),
+                Some(reviewer_index),
+                "scroll {scroll}: the painted row hits its own index"
+            );
+        }
+    }
 }

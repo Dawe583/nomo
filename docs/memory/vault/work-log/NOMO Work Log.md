@@ -11193,3 +11193,22 @@ toastu přes mouse hit-test.
 - passive fallback zachovan: klik mimo chip spany startuje text selection
 
 **Verifikace:** cargo test 636/636 (nove piny: strip_row_position_with_and_without_notice dokazuje rows-1/rows-2 layout, strip_chip_spans_align_with_their_text kontroluje span=substring alignment); r59 PTY driver 9/9 — model chip click otevre picker pres realny byte stream, passive cell neotevře nic; r21 17/17, r48 ALL PASS. ctx chip ma unit coverage (fixture wire nenese catalog window, PTY skip je v driveru poctive zdokumentovan).
+
+### 2026-12-12 - vlna r60: settings mouse interakce - TS kontrakt (serial, orchestrator)
+
+**Settings mouse 1:1 podle TypeScript workspace-runner.ts:3281-3297:**
+- click na radek vybere (kurzor nasleduje pointer), double-click do 450 ms
+  aplikuje presne jednou - edit overlay se otevre predvyplneny jako Enter
+  (`activateSetting`); sdilena cesta `activate_settings_row` pro klavesnici
+  i mys, zadna duplicita
+- `settings_row_hit` v render.rs: geometrie overlay_paged_panel invertovana
+  (centrovany panel, windowed content, label+description lines obe selectuji),
+  section headings a chrome nikdy nevyberou - unit testy proti skutecne
+  vykreslenemu panelu vcetne scroll varianty
+- **TS fidelity fix:** model chip ted otevira session-scoped picker pri
+  aktivni session (TS `openModelPicker(sessionId ? "session" : "default")`),
+  ne default scope - r59 driver aktualizovan na `model (this conversation)`
+
+**Verifikace:** cargo test 638/638 (+2 nove hit testy); r60 novy driver
+10/10 (click select, heading click noop, double-click edit overlay, realny
+byte stream); r59 9/9; r21 17/17; r48 0 FAIL.
