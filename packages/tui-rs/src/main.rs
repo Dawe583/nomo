@@ -1253,6 +1253,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut model_picker: Option<render::ModelPicker> = None;
     let mut project_panel_open = false;
     let mut project_dismissed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The failed-run rail dismissal exactly the TypeScript dismissedRunError
+    // latch: (session id, wire seq) so a session switch or a newer error
+    // never inherits the dismissal, and the transcript keeps the event -
+    // only the rail's call to action goes.
+    let mut dismissed_run_error: Option<(String, u64)> = None;
     // Transcript search: the input editor is a reused Composer (minimal line
     // editor, same insertion/backspace/left-right mechanics); the active
     // search result state lives separately so n/N navigate after the input
@@ -2345,6 +2350,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
                     editing: editing.is_some(),
+                    dismissed_run_error_seq: dismissed_run_error
+                        .as_ref()
+                        .filter(|(session, _)| session == &app.session_id)
+                        .map(|(_, seq)| *seq),
                     motion_frame,
                     run_elapsed_secs: run_started.map(|start| start.elapsed().as_secs()),
                 },
@@ -5685,6 +5694,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestion_selection = 0;
                         }
                         KeyCode::Esc => {
+                        // The failed run's rail names Escape, so Escape is
+                        // what dismisses it - exactly the TypeScript runner:
+                        // the key keeps its normal meaning and the dismissal
+                        // only removes the rail's call to action.
+                        if let Some(failed) = render::failed_run_rail_row(
+                            &app,
+                            dismissed_run_error
+                                .as_ref()
+                                .filter(|(session, _)| session == &app.session_id)
+                                .map(|(_, seq)| *seq),
+                        ) {
+                            dismissed_run_error = Some((app.session_id.clone(), failed.seq));
+                        }
+
                             if editing.is_some() {
                                 editing = None;
                                 notice =
@@ -8496,9 +8519,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     KeyCode::Esc => {
                         // Every overlay above already consumed the escape it
                         // owns; reaching the global match means nothing owns
-                        // it, exactly the TypeScript !hasEscapeOwner case:
-                        // escape cancels the active run.
-                        if app.has_active_session() && app.status == "running" {
+                        // it, exactly the TypeScript !hasEscapeOwner case.
+                        // The failed run's rail names Escape, so the first
+                        // escape dismisses the rail; only then can the key
+                        // cancel the active run. The states never overlap -
+                        // a running session never shows the rail.
+                        let failed_seq = render::failed_run_rail_row(
+                            &app,
+                            dismissed_run_error
+                                .as_ref()
+                                .filter(|(session, _)| session == &app.session_id)
+                                .map(|(_, seq)| *seq),
+                        )
+                        .map(|row| row.seq);
+                        if let Some(seq) = failed_seq {
+                            dismissed_run_error = Some((app.session_id.clone(), seq));
+                            redraw = true;
+                        } else if app.has_active_session() && app.status == "running" {
                             emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
                             notice = Some(
                                 "Run stopped. A dispatched tool may still complete.".to_string(),

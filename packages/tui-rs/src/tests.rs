@@ -107,6 +107,7 @@ fn frame_rows_of(
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -178,6 +179,7 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
                 search: None,
                 search_hits: None,
                 editing: false,
+        dismissed_run_error_seq: None,
                 motion_frame: frame,
                 run_elapsed_secs: None,
             },
@@ -646,6 +648,7 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 search: None,
                 search_hits: None,
                 editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
             },
@@ -708,6 +711,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -741,6 +745,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -770,6 +775,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -2947,6 +2953,7 @@ fn notice_band_renders_above_the_footer() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -3000,6 +3007,7 @@ fn strip_row_position_with_and_without_notice() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -3073,6 +3081,7 @@ fn notice_band_coexists_with_the_open_composer() {
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -3256,6 +3265,7 @@ fn search_hit_rows_get_gutter_marker() {
             search: None,
             search_hits: Some(&hits),
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -3293,6 +3303,7 @@ fn search_hit_rows_get_gutter_marker() {
             search: None,
             search_hits: Some(&hits),
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -3338,6 +3349,7 @@ fn search_input_renders_find_prompt() {
             search: Some(&input),
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -11399,6 +11411,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         search: None,
         search_hits: None,
         editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
     };
@@ -11674,6 +11687,7 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         search: None,
         search_hits: None,
         editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
     };
@@ -12407,6 +12421,7 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
         search: None,
         search_hits: None,
         editing: false,
+        dismissed_run_error_seq: None,
         motion_frame: 0,
         run_elapsed_secs: None,
     };
@@ -12569,6 +12584,7 @@ fn frame_rows_of_with_card(
             search: None,
             search_hits: None,
             editing: false,
+        dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -12886,4 +12902,94 @@ fn status_strip_no_bar_when_waiting_or_without_run() {
         .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
         .count();
     assert!(idle_cells < 12, "no bar without a matching run row: {strip_idle}");
+}
+
+fn state_with_error_tail(text: &str) -> ClientState {
+    let mut state = fixture_state();
+    state.status = "failed".to_string();
+    let seq = state.transcript.len() as u64 + 1;
+    apply_line(
+        &mut state,
+        &format!(
+            r#"{{"version":1,"event":{{"type":"transcript.appended","sessionId":"sess-1","event":{{"seq":{seq},"kind":"error","type":"run.error","text":"{text}","at":"2026-01-01T00:00:01.000Z"}}}}}}"#
+        ),
+    );
+    state
+}
+
+#[test]
+fn failed_run_rail_row_detects_error_tail() {
+    // Exactly the TypeScript runErrorEvent: the newest visible row is the
+    // error and a running session never shows it.
+    let mut state = state_with_error_tail("provider exploded");
+    let row = crate::render::failed_run_rail_row(&state, None).expect("rail row");
+    assert_eq!(row.kind, "error");
+    state.status = "running".to_string();
+    assert!(crate::render::failed_run_rail_row(&state, None).is_none());
+}
+
+#[test]
+fn failed_run_rail_row_respects_dismissal_latch() {
+    // The dismissed seq suppresses exactly that error; a different error seq
+    // re-raises the rail, because the latch never inherits across failures.
+    let state = state_with_error_tail("provider exploded");
+    let seq = state.transcript.last().expect("row").seq;
+    assert!(crate::render::failed_run_rail_row(&state, Some(seq)).is_none());
+    assert!(crate::render::failed_run_rail_row(&state, Some(seq + 9)).is_some());
+}
+
+#[test]
+fn failed_run_rail_row_ignores_non_error_tail() {
+    // A completed assistant answer as the newest row is no failure, even in
+    // a session whose status word says failed - events outrank the word.
+    let state = fixture_state();
+    assert!(crate::render::failed_run_rail_row(&state, None).is_none());
+}
+
+#[test]
+fn composer_box_names_error_rail_in_words() {
+    // The rail says Error in words and repeats the provider's message: the
+    // failure must survive a monochrome terminal, colour is never the only
+    // signal.
+    let state = state_with_error_tail("provider exploded mid-run");
+    let frame = frame_of(&state, 100, 30, 0);
+    let text = frame.join("\n");
+    assert!(text.contains("Error"), "error label in the rail: {text}");
+    assert!(text.contains("Esc dismiss"), "dismissal hint: {text}");
+    assert!(
+        text.contains("provider exploded mid-run"),
+        "provider message rides the rail: {text}"
+    );
+}
+
+#[test]
+fn dismissed_error_rail_returns_to_draft() {
+    // After the operator dismisses, the composer rail falls back to the idle
+    // draft chrome - the transcript keeps the event, only the rail goes.
+    let state = state_with_error_tail("provider exploded mid-run");
+    let seq = state.transcript.last().expect("row").seq;
+    let rows = frame_lines(
+        100,
+        30,
+        &state,
+        &FrameOptions {
+            symbols: &UNICODE_SYMBOLS,
+            scroll: 0,
+            composer: None,
+            theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+            notice: None,
+            toast_rows: &[],
+            rail_rows: &[],
+            rail_width: 0,
+            pet_card_open: false,
+            search: None,
+            search_hits: None,
+            editing: false,
+            dismissed_run_error_seq: Some(seq),
+            motion_frame: 0,
+            run_elapsed_secs: None,
+        },
+    );
+    let text = rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(!text.contains("Esc dismiss"), "dismissed rail leaves: {text}");
 }

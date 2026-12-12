@@ -11247,3 +11247,30 @@ podle session_id; waiting-on-approval bar netiskne. 3 unit testy.
 **Verifikace:** final_battery.sh cely zeleny - 38/38 driveru PASS vcetne
 vsech opravenych, cargo test 645/645 (+7 novych), r48 visual matrix
 0 FAIL i s progress barem, zadni nomo-tui orphan procesy.
+
+### 2026-12-12 - vlna r61b: failed-run composer rail
+
+**Feature:** port TS composerRailTone failed vetve + runErrorEvent +
+dismissedRunError latch (workspace.ts:2812-2819, 3853-3864, runner cascade):
+- detekce presna podle TS: `wire_type == "run.error"` na poslednim visible
+  radku transkriptu, nikdy kind (kind grupuje varianty pro ikony); running
+  session rail nikdy nemá
+- rail rika Error slovy + opakuje provider zpravu (`! {text}` sanitizovany,
+  whitespace-collapsed) - monochrome terminal a colour blind reader prezijou,
+  tone neni jediny signal
+- hint "Esc dismiss"; tone ordering v composeru i pri editaci:
+  approval > failed > focused accent
+- dismissal latch (session_id, seq) v main.rs: Esc v composeru zavre composer
+  A dismissne rail jednim stiskem (TS: "the key keeps its normal meaning"),
+  globalni Esc dismissne rail pred run cancel; novy error s jinym seq rail
+  znovu otevre, session switch latch nededi
+- FrameOptions.dismissed_run_error_seq plumbing, 5 unit testu + r61 novy
+  PTY driver 9/9 (FAILURE fixture prompt -> 500 -> rail up, Esc dismiss,
+  latch, clean quit); killpg close pattern z r51
+
+**Oprava detekce behem implementace:** prvni verze cetla kind == "error",
+ale wire nese type "run.error" - PTY reprodukce odhalila, unit testy
+prepsany na wire-verne type pole.
+
+**Verifikace:** cargo test 650/650, r61 9/9, r48 visual matrix 0 FAIL,
+r21 17/17, r23b 30/30, r28 18/18.

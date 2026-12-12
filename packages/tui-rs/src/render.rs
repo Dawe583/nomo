@@ -2202,6 +2202,28 @@ pub enum StripChip {
 /// scan reads the unfitted string and the click path drops out-of-width
 /// targets, exactly the TS dropped-target contract.
 
+/// The failed-run rail row exactly the TypeScript runErrorEvent derivation:
+/// a run that is still running cannot be failed, and the error is the newest
+/// visible transcript row - the wire already drops bookkeeping events, so
+/// the last row is the visible one. A dismissal latches per seq: the
+/// transcript keeps the event, only the rail's call to action leaves, and a
+/// newer error re-raises the rail because its seq never matches.
+pub fn failed_run_rail_row<'a>(
+    state: &'a ClientState,
+    dismissed_seq: Option<u64>,
+) -> Option<&'a crate::state::TranscriptRow> {
+    if state.status == "running" {
+        return None;
+    }
+    // Exactly the TypeScript `last?.type === "run.error"`: the wire type
+    // decides, never the display kind, because the kind groups several
+    // spellings for icons and a group match would raise the rail on rows
+    // the TypeScript rail never answers.
+    state.transcript
+        .last()
+        .filter(|row| row.wire_type == "run.error" && dismissed_seq != Some(row.seq))
+}
+
 pub fn status_strip_targeted(
     state: &ClientState,
     symbols: &Symbols,
@@ -3454,6 +3476,12 @@ pub struct FrameOptions<'a> {
     /// The composer is editing a document, where Enter inserts a newline
     /// rather than submitting; the hint row must not claim "send".
     pub editing: bool,
+    /// Wire seq of the failed-run error the operator already dismissed with
+    /// Escape on this session, exactly the TypeScript dismissedRunError
+    /// latch: the transcript keeps the event, only the rail's call to
+    /// action goes, and a later error re-raises the rail because its seq
+    /// never matches the dismissed one.
+    pub dismissed_run_error_seq: Option<u64>,
     /// Color resolution happens at build time so role spans are fixed in the
     /// rows; NO_COLOR therefore costs zero work at paint time.
     pub theme: UiTheme,    /// Motion tick counter, advanced by the event loop only while a run is
@@ -4368,6 +4396,7 @@ fn frame_lines_impl(
             "Enter send".to_string()
         }
     };
+    let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
@@ -4380,7 +4409,19 @@ fn frame_lines_impl(
             (Some(buffer), None) => (
                 "Draft",
                 draft_hint.as_str(),
-                Tone::Accent,
+                // The rail chrome follows the TypeScript composerRailTone
+                // ordering even while the draft owns the content rows: an
+                // unanswered approval outranks a failed run, a failed run
+                // outranks the focus accent. Words carry the same facts in
+                // the strip chips and the band, so the tone is never the
+                // only signal.
+                if !pending.is_empty() {
+                    Tone::Warning
+                } else if failed_row.is_some() {
+                    Tone::Error
+                } else {
+                    Tone::Accent
+                },
                 buffer.display(symbols),
                 None,
             ),
@@ -4406,6 +4447,25 @@ fn frame_lines_impl(
                             state.approvals.len().max(pending.len())
                         ),
                         Some(Tone::Warning),
+                    )
+                } else if let Some(failed) = failed_row {
+                    (
+                        // The rail says Error in words and repeats the
+                        // provider's message, exactly the TypeScript failed
+                        // rail: the failure must survive a monochrome
+                        // terminal and a colour blind reader, so the tone is
+                        // never the only signal.
+                        "Error",
+                        "Esc dismiss",
+                        Tone::Error,
+                        format!(
+                            "! {}",
+                            crate::rail::sanitize_text(&failed.text)
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ),
+                        Some(Tone::Error),
                     )
                 } else {
                     (
