@@ -3912,6 +3912,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         Close,
                         Scroll(isize),
                         Select(isize),
+                        SelectEdge(bool),
+                        Adjust(isize),
                         Edit,
                         Ignored,
                     }
@@ -3923,9 +3925,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::PageDown => SettingsKey::Scroll(8),
                         KeyCode::Char('j') => SettingsKey::Select(1),
                         KeyCode::Char('k') => SettingsKey::Select(-1),
-                        KeyCode::Char('e') => SettingsKey::Edit,
+                        // The TypeScript activation and adjustment surface
+                        // exactly: Home/End jump the selection edges, Enter
+                        // or Space activate the row, Left/Right adjust it.
+                        KeyCode::Home => SettingsKey::SelectEdge(true),
+                        KeyCode::End => SettingsKey::SelectEdge(false),
+                        KeyCode::Left => SettingsKey::Adjust(-1),
+                        KeyCode::Right => SettingsKey::Adjust(1),
+                        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('e') => {
+                            SettingsKey::Edit
+                        }
                         _ => SettingsKey::Ignored,
                     };
+
                     let row_count = slash::settings_row_infos(&app).len();
                     match action {
                         SettingsKey::Close => {
@@ -3959,6 +3971,100 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         *at = *start;
                                     } else if *start >= *at + visible {
                                         *at = start.saturating_sub(visible - 1);
+                                    }
+                                }
+                            }
+                        }
+                        SettingsKey::SelectEdge(first) => {
+                            if row_count > 0 {
+                                let next = if first { 0 } else { row_count - 1 };
+                                settings_selected = Some(next);
+                                let (_, row_lines) =
+                                    slash::settings_panel_render(&app, settings_selected);
+                                if let Some(start) = row_lines.get(next) {
+                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
+                                    let at = settings_panel_scroll.as_mut().expect("checked");
+                                    if *start < *at {
+                                        *at = *start;
+                                    } else if *start >= *at + visible {
+                                        *at = start.saturating_sub(visible - 1);
+                                    }
+                                }
+                            }
+                        }
+                        SettingsKey::Adjust(direction) => {
+                            // The TypeScript adjustSetting exactly: numeric rows
+                            // step inside their bounds by the span-tiered step
+                            // (1000/100/10/1), a fixed row says so, and a text
+                            // row opens its editor instead. The patch rides the
+                            // same wire intent the edit overlay applies with.
+                            let rows = slash::settings_row_infos(&app);
+                            if row_count == 0 {
+                                notice = Some(
+                                    "no settings rows to adjust, the wire carries no settings"
+                                        .to_string(),
+                                );
+                            } else if let Some(row) =
+                                rows.get(settings_selected.unwrap_or(0).min(row_count - 1))
+                            {
+                                if !row.numeric {
+                                    let mut buffer = Composer::new();
+                                    buffer.set(&row.value);
+                                    settings_edit = Some((
+                                        row.key.clone(),
+                                        row.label.clone(),
+                                        row.numeric,
+                                        buffer,
+                                    ));
+                                } else if let Some(numeric_row) = app
+                                    .settings_panel
+                                    .as_ref()
+                                    .and_then(|panel| {
+                                        panel.numeric.iter().find(|n| n.key == row.key)
+                                    })
+                                {
+                                    if numeric_row.min == numeric_row.max {
+                                        // TS verbatim.
+                                        notice = Some(format!(
+                                            "{} is fixed at {} by the active run contract.",
+                                            row.label, row.value
+                                        ));
+                                    } else {
+                                        let span = numeric_row.max - numeric_row.min;
+                                        let step = if span >= 100_000.0 {
+                                            1_000.0
+                                        } else if span >= 10_000.0 {
+                                            100.0
+                                        } else if span >= 1_000.0 {
+                                            10.0
+                                        } else {
+                                            1.0
+                                        };
+                                        let next = (numeric_row.value
+                                            + direction as f64 * step)
+                                            .max(numeric_row.min)
+                                            .min(numeric_row.max);
+                                        let text = if next.fract() == 0.0 {
+                                            format!("{}", next as i64)
+                                        } else {
+                                            format!("{next}")
+                                        };
+                                        match emit_settings_patch(
+                                            &mut protocol_out,
+                                            &mut settings_patches_pending,
+                                            &row.key,
+                                            true,
+                                            &text,
+                                        ) {
+                                            Ok(Some(problem)) => notice = Some(problem),
+                                            Ok(None) => {
+                                                notice = Some(format!(
+                                                    "settings patch sent for {}",
+                                                    row.key
+                                                ))
+                                            }
+                                            Err(error) => return Err(error),
+                                        }
                                     }
                                 }
                             }

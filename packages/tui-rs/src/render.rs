@@ -5144,7 +5144,7 @@ pub fn overlay_approvals_panel(
         columns,
         rows_count,
         &chrome,
-        icon(symbols, "\u{25c6}", "!"),
+        icon(symbols, "\u{25c9}", "!"),
         "approvals",
         content,
     );
@@ -8212,7 +8212,7 @@ pub fn overlay_usage_panel(
         frame,
         columns,
         rows_count,
-        "panel",
+        "usage",
         icon(symbols, "\u{25a4}", "#"),
         content,
         scroll,

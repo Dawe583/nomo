@@ -2551,7 +2551,7 @@ pub fn settings_panel_render(
         }
     }
     rows.push(String::new());
-    rows.push("j/k select row · e edit value · /settings key value writes directly".to_string());
+    rows.push("j/k select row · Enter/e edit value · Left/Right adjust · /settings key value writes directly".to_string());
     (rows, row_lines)
 }
 

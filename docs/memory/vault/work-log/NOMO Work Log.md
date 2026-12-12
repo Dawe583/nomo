@@ -11148,3 +11148,26 @@ paralelní baterie pod zátěží flaky - zdokumentovaný pattern).
 choreografie, ne cheap), prompt-history store pro Ctrl+R rotaci, settings
 interaktivita, rail gradient/focus sweep (vizuální polish), chips v railu
 (zaměrně ponechány ve stripu - modální composer divergence).
+
+## 2026-12-12 - vlna r57: settings activation keys + panel polish (serial, orchestrator)
+
+**Settings activation keys** (main.rs): TS adjustSetting/activateSetting
+parity pro wire-driven panel - Enter/Space aktivuje řádek (otevře edit
+overlay jako 'e'), Home/End skok na hrany selekce, Left/Right adjust:
+numeric rows stepují span-tiered krokem (1000/100/10/1) clamped do [min,max]
+a jedou stejný settings.patch wire intent jako edit overlay; fixed row
+(min==max) hlásí TS verbatim notice; text rows adjust otevře editor.
+Footer hint panelu aktualizován.
+**Panel polish:** usage overlay title opraven z "panel" na "usage";
+approvals overlay icon z generic ◆ (U+25C6) na TS ROW_ICONS.approval ◉
+(U+25C9).
+**Recon nález:** toast integrace i mouse selection byly už z předchozích
+vln kompletně zapojené (announce! macro 20+ sites, Ctrl+B dismiss, expiry
+watcher, clipboard ladder, reverse highlight, wheel scroll) - scout gap
+list byl pro tyto oblasti zastaralý.
+**Verifikace:** cargo test 633/633 zeleno, r48 ALL PASS, r52 bez FAIL,
+r51 pet 0 failed, r53 draft plný PASS.
+**Zůstávající mezery:** settings filter query (type-to-filter, TS flagship
+feature), Ctrl+G external editor, prompt-history store pro Ctrl+R rotaci,
+rail gradient/focus sweep, nerd/classic symbol presets, click-dismiss
+toastu přes mouse hit-test.
