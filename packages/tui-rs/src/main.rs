@@ -757,10 +757,18 @@ fn pet_preference_path() -> Option<std::path::PathBuf> {
     // that is what the machine already carries). The file itself lives in
     // tui/state/pet.json, the same path the TypeScript client reads and
     // writes, so both clients share one choice per workspace.
-    let base = if let Ok(dir) = std::env::var("NOMO_DATA_DIR") {
+    // `envValue` semantics: the current spelling wins, the legacy VOID_
+    // spelling answers when it is absent, and an empty value is a value.
+    let env_value = |nomo: &str, legacy: &str| {
+        std::env::var(nomo)
+            .ok()
+            .or_else(|| std::env::var(legacy).ok())
+    };
+    let base = if let Some(dir) = env_value("NOMO_DATA_DIR", "VOID_DATA_DIR") {
         std::path::PathBuf::from(dir)
     } else {
-        let ledger = std::env::var("NOMO_LEDGER_DIR").ok().map(std::path::PathBuf::from)
+        let ledger = env_value("NOMO_LEDGER_DIR", "VOID_LEDGER_DIR")
+            .map(std::path::PathBuf::from)
             .or_else(|| {
                 let home = std::env::var("HOME").ok().map(std::path::PathBuf::from)?;
                 let current = home.join(".nomo");
