@@ -1808,6 +1808,32 @@ pub fn toast_hit(
 /// terminal size, capped so the transcript keeps at least one body row.
 /// The single-line fallback tier never grows. Mirrors the TypeScript
 /// `targetChatComposerRows` clamp.
+/// The composer pixel height contract, ported 1:1 from the TypeScript
+/// `NOMO_TUI_CHAT_COMPOSER_HEIGHT_PX` handling: the override must parse as a
+/// safe integer inside [72, 320], anything else falls back to the default.
+/// The default is the issue-145 target of 184.5px (the previous 123px
+/// default raised by the requested 50%); it is a maximum the composer grows
+/// into with long drafts, never a resting height.
+pub fn composer_height_px_from(raw: Option<&str>) -> f64 {
+    const DEFAULT: f64 = 184.5;
+    match raw.and_then(|value| value.parse::<i64>().ok()) {
+        Some(px) if (72..=320).contains(&px) => px as f64,
+        _ => DEFAULT,
+    }
+}
+
+/// Pixel height converted to content rows exactly like the TypeScript
+/// `draftHeightLimit`: `Math.round(px / cellHeight)` with at least one row.
+/// The cell height is the 24px fallback because the Rust client does not
+/// probe terminal cell geometry yet; at that cell the 184.5px default
+/// rounds to 8 rows and the odd-row correction in `composer_draft_rows`
+/// then yields the seven-row composer, which is the documented cell
+/// quantization of the requested target.
+pub fn composer_pixel_limit_rows() -> usize {
+    let px = composer_height_px_from(std::env::var("NOMO_TUI_CHAT_COMPOSER_HEIGHT_PX").ok().as_deref());
+    ((px / 24.0).round() as usize).max(1)
+}
+
 pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) -> usize {
     if composer_chrome_rows(rows) != 3 {
         return 1;
@@ -1817,11 +1843,11 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     let (lines, _) = wrap_draft_lines(draft, text_width, '\u{e000}');
     let n = lines.len().max(1);
     // Exactly the TypeScript targetChatComposerRows: at least three rows,
-    // odd counts only, capped by the configured pixel height (the 123px
-    // default over a 24px cell is five rows) and by what the frame can
-    // spare while one transcript row survives.
+    // odd counts only, capped by the configured pixel height (the 184.5px
+    // default over a 24px cell rounds to an eight-row limit) and by what
+    // the frame can spare while one transcript row survives.
     let needed = (n + usize::from(n % 2 == 0)).max(3);
-    let pixel_limit = 5usize;
+    let pixel_limit = composer_pixel_limit_rows();
     let margin_y = chat_panel_margin_y(rows);
     let brand = brand_extra_rows(terminal_columns, rows);
     // header 2 + strip 3 + separator 1 + box rails 2 + status 1 + min body 1

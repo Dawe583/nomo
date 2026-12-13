@@ -7,7 +7,9 @@ use crate::protocol::{
     valid_idempotency_key, ServerEvent, ServerLine,
 };
 use crate::render::{
-    anchored_scroll, body_budget, draw_lines, frame_lines, history_down, history_up,
+    anchored_scroll, body_budget, composer_draft_rows, composer_height_px_from, draw_lines,
+    frame_lines, history_down,
+    history_up,
     symbols_from_env, transcript_lines, visible_len, Composer, FrameOptions, ASCII_SYMBOLS,
     UNICODE_SYMBOLS,
 };
@@ -13061,4 +13063,48 @@ fn diff_preview_reports_omitted_characters() {
         joined.contains("characters omitted"),
         "omitted characters row: {joined}"
     );
+}
+
+// ---- composer height contract (issue 145) -------------------------------
+
+#[test]
+fn composer_height_px_honors_the_typescript_override_contract() {
+    // The default is the issue-145 target: the previous 123px raised by 50%.
+    assert_eq!(composer_height_px_from(None), 184.5);
+    // Valid safe integers inside [72, 320] apply exactly.
+    assert_eq!(composer_height_px_from(Some("72")), 72.0);
+    assert_eq!(composer_height_px_from(Some("320")), 320.0);
+    assert_eq!(composer_height_px_from(Some("200")), 200.0);
+    // Anything else falls back to the default, exactly the TypeScript
+    // Number.isSafeInteger validation: fractional input is rejected even
+    // though it parses as a float, out-of-range integers are rejected, and
+    // garbage never reaches the composer.
+    assert_eq!(composer_height_px_from(Some("150.5")), 184.5);
+    assert_eq!(composer_height_px_from(Some("71")), 184.5);
+    assert_eq!(composer_height_px_from(Some("321")), 184.5);
+    assert_eq!(composer_height_px_from(Some("abc")), 184.5);
+    assert_eq!(composer_height_px_from(Some("")), 184.5);
+}
+
+#[test]
+fn composer_grows_to_the_raised_pixel_cap_with_long_drafts() {
+    // 184.5px over the 24px fallback cell rounds to an eight-row limit; the
+    // odd-row correction then yields seven content rows. Before issue 145
+    // the same draft stopped at five.
+    let draft = "ab ".repeat(300);
+    assert_eq!(composer_draft_rows(&draft, 120, 40), 7);
+}
+
+#[test]
+fn composer_height_quantizes_against_available_space_and_collapses() {
+    let draft = "ab ".repeat(300);
+    // At 120x17 the frame can spare six rows after the fixed chrome, so the
+    // even target is corrected down to five: available space, not the pixel
+    // cap, is the binding constraint here.
+    assert_eq!(composer_draft_rows(&draft, 120, 17), 5);
+    // Below sixteen rows the box chrome itself collapses to the single
+    // content line, so resizing never steals the last transcript row.
+    assert_eq!(composer_draft_rows(&draft, 120, 15), 1);
+    // Empty drafts rest at the three-row minimum regardless of the cap.
+    assert_eq!(composer_draft_rows("", 120, 40), 3);
 }
