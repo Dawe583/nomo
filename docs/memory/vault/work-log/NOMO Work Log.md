@@ -11425,3 +11425,16 @@ mezinterpretaci.
 **#145 uzavreno s plnou evidenci** - pixel target, quantization, override tests,
 matrix, gates, diff check. Dnes celkem 5 issues closed: #125, #126, #127, #146,
 #145. Zbyvajici otevrene issues jsou vsechny owner-decision nebo external-blocked.
+
+## 2026-12-13 - vecerni vlna 2: pet placement system kompletni
+
+**930fa9e5** - posledni znama integracni mezera TUI migrace zavrena: /pet
+on|off|dock|perch s TS verbatim notices, Alt+N s placement reset, placement-aware
+frame derivation (pet_docked gatovy vzorec z workspace.ts - auto uz negeneruje
+perch+dock duplikat ve wide terminalu), preference file na shared TS ceste
+tui/state/pet.json (stara tui-pet.json cesta nikdy nesedla na TS klienta a bez
+NOMO_DATA_DIR mlceny neperzistovala). Discovery: integrace byla zamerne
+deformovana dokud placement neexistoval (render.rs komentar), r51 pinoval
+pre-refactor chovani - re-pinned na TS pravdu: 17/17 vcetne persistence evidence.
+Cargo 657/657, r48+narrow zelene. Binary freshness lecka: PTY drivers zerou
+target/debug binary - cargo check nestaci, pred PTY verifikaci vzdy cargo build.
