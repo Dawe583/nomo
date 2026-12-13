@@ -6,8 +6,9 @@ changes that landed in the 2026-12 wave, and the verification evidence for
 each row. Nothing here is aspirational: a row without evidence is marked
 honestly, and no screen is invented.
 
-Verification driver legend: `rNN` means `scripts/rust-tui-pty/rNN_verify.py`
-run against the production binary in a real PTY; `cargo` means the crate unit
+Verification driver legend: a token such as `r52` names the PTY driver
+`r52_verify.py` under `scripts/rust-tui-pty/`, run against the production
+binary in a real PTY; `cargo` means the crate unit
 suite (`cargo test`, 656 tests); `battery` means the visual matrix battery
 (`scripts/rust-tui-pty/final_battery.sh`, 41/41 in the 2026-12-13 gate);
 `gate` means the repo-wide `node scripts/src/check-tests.mjs` run of
