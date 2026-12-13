@@ -215,8 +215,17 @@ try:
     tui.pump(0.2)
     tui.type("/filter zz-no-such-row")
     tui.send("\r")
-    tui.pump(0.4)
-    check("the filter notice confirms narrowing", "filtering by zz-no-such-row" in tui.text(),
+    # The notice lands on the first repaint after the command processes; a
+    # loaded machine stretches the input round trip past any fixed pump, so
+    # the read keys on the text itself with a deadline.
+    deadline = time.monotonic() + 10
+    narrowed = False
+    while time.monotonic() < deadline:
+        tui.pump(0.4)
+        if "filtering by zz-no-such-row" in tui.text():
+            narrowed = True
+            break
+    check("the filter notice confirms narrowing", narrowed,
           repr(tui.text()[-160:]))
     tui.type("D")
     tui.pump(0.4)

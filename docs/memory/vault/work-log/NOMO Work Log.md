@@ -11313,3 +11313,21 @@ surface, nikoli administrace; vyzaduji wire/RPC rozsireni mimo scope.
 behu 39 driveru.
 
 **Verifikace:** cargo test slash 32/32, full suite 653/653.
+
+## 2026-12-13 — PTY driver load-robustness (trida timing defectu)
+
+**Root cause analyza baterie 35/39:** 4 FAIL (r51, r52, r53, r61) nebyly
+product regrese ale driver timing pod zatezi. Mereny dukaz: pet perch se
+rendruje pri t+4s pod zatezi, kde fixni pump 2.2s vzdal; keystrokes poslane
+behem startup splashe (900ms ownership) se ztrati pred composerem; q poslane
+pred zpracovanim Escape se stane draft textem misto quit; boot ceka na
+session, ktera ale existuje az po prvnim promptu.
+
+**Opravy:** r51 ceka na samotny perch s deadlinem, r52/r61 na hint row
+("q quit") misto libovolneho textu (splash je non-blank ale neni readiness),
+r53 ceka na NORMAL mode ve stripu pred odeslanim q. Zadna retry smycka -
+q v insert mode by korumpovalo mereny draft.
+
+**Verifikace pod zatezi (load 18+):** r51 10/10, r52 12/12, r53 12/12,
+r61 9/9 - vsechny zelene na stejnem zatizenem stroji, ktery je v baterii
+shodil. Commit 8ad13f08.
