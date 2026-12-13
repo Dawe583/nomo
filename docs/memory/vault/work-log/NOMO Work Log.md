@@ -11410,3 +11410,18 @@ nacteny 6-metricky regex. Dukaz: live output dnes matchuje current regex
 **Efektivne plna certifikace repo na finalnim HEAD.** Tento typ race se neda
 vyresit jinak nez frozen-checkout gatem (dokumentovano v AGENTS.local.md jako
 zname chovani - clean worktree gate existuje prave proto).
+
+## 2026-12-13 - vecerni vlna: interaction matrix, issue 145 uzavren
+
+**bb0c2363** - docs/TUI-INTERACTION-MATRIX.md: screen-by-screen interaction a
+layout matrix pro issue 145 acceptance. Kazdy screen Rust klienta s keyboard/mouse
+paths, polish-pass zmeny per screen, per-row verification evidence. Vsechny
+claimy overene proti zdroji pred zapisem - matrix sam nasel tri chyby v drivejsich
+zaznamech: rail nema toggle key (Ctrl+B dismissuje toast), settings edit otvira
+Enter/Space/double-click pres activate_settings_row (ne 'e'), double-click word
+expansion (ne ladder). Honest gaps sekce dokumentuje Prime Agent reference
+mezinterpretaci.
+
+**#145 uzavreno s plnou evidenci** - pixel target, quantization, override tests,
+matrix, gates, diff check. Dnes celkem 5 issues closed: #125, #126, #127, #146,
+#145. Zbyvajici otevrene issues jsou vsechny owner-decision nebo external-blocked.
