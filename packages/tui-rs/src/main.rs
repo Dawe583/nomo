@@ -748,10 +748,15 @@ pub fn install_sighup_ignore() {
     }
 }
 
-/// The pet preference file beside the TUI state, exactly the TypeScript
+/// The pet preference file beside the TUI state, following the TypeScript
 /// placement rule: one workspace, one choice, private permissions.
+///
+/// One documented divergence: Node's `homedir()` resolves the passwd entry
+/// when `HOME` is unset, while this client has no passwd lookup, so with no
+/// `HOME` and no directory override the preference is not persisted at all.
+/// The live choice still works; only the restart memory is lost.
 fn pet_preference_path() -> Option<std::path::PathBuf> {
-    // Exactly the TypeScript petPreferencePath: NOMO_DATA_DIR wins directly;
+    // The TypeScript petPreferencePath shape: NOMO_DATA_DIR wins directly;
     // otherwise the workbench tree under NOMO_LEDGER_DIR, falling back to the
     // ledger dataDir resolution ($HOME/.nomo, or the legacy .void tree when
     // that is what the machine already carries). The file itself lives in
@@ -759,6 +764,9 @@ fn pet_preference_path() -> Option<std::path::PathBuf> {
     // writes, so both clients share one choice per workspace.
     // `envValue` semantics: the current spelling wins, the legacy VOID_
     // spelling answers when it is absent, and an empty value is a value.
+    // Divergence from Node's homedir(): no HOME means no persistence here.
+    // Startup restoration from a legacy-only VOID_ environment is not yet
+    // covered by a PTY driver; that evidence stays open.
     let env_value = |nomo: &str, legacy: &str| {
         std::env::var(nomo)
             .ok()
