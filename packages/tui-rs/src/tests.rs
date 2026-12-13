@@ -10230,12 +10230,14 @@ fn expand_redacts_secret_values() {
         "api_key=[redacted]"
     );
     assert!(redact_tool_detail("sk-abcdefghijklmnop").contains("[redacted]"));
-    // TS applies the key=value secret regex before the bearer shape, so
-    // "Authorization: Bearer x" redacts the word Bearer as the value first
-    // and the bare token survives - the exact TS ordering artifact.
+    // Never leave the credential after masking only its scheme.
     assert_eq!(
         redact_tool_detail("Authorization: Bearer abcdefghijklmnop"),
-        "Authorization: [redacted] abcdefghijklmnop"
+        "Authorization: [redacted]"
+    );
+    assert_eq!(
+        redact_tool_detail("authorization: Be\u{1b}[34marer test-fixture-aa"),
+        "authorization: [redacted]"
     );
     assert_eq!(
         redact_tool_detail("Bearer abcdefghijklmnop"),
@@ -13413,4 +13415,49 @@ fn composer_height_quantizes_against_available_space_and_collapses() {
     assert_eq!(composer_draft_rows(&draft, 120, 15), 1);
     // Empty drafts rest at the three-row minimum regardless of the cap.
     assert_eq!(composer_draft_rows("", 120, 40), 3);
+}
+
+#[test]
+fn paired_tool_cards_redact_before_preview_and_keep_public_output() {
+    use crate::render::{compact_tool_text, scan_tool_pairing, tool_block_body};
+    for tool in ["bash", "read_file", "edit_file", "write_file", "listing"] {
+        let mut start = todo_row(1, "tool", "tool.started", "request");
+        start.payload = Some(serde_json::json!({
+            "tool": tool, "callId": "one",
+            "arguments": {
+                "command": "check token=INK99",
+                "path": "notes?password=ROW91",
+                "content": "public note\n-----BEGIN PRIVATE KEY-----\nLIME81\n-----END PRIVATE KEY-----",
+                "old_str": "private_key=INK99",
+                "new_str": "public note"
+            }
+        }));
+        let pairing = scan_tool_pairing(&[start.clone()]);
+        let mut result = todo_row(2, "tool", "tool.result", "fallback token=INK99");
+        for (error, output) in [(false, true), (true, true), (false, false)] {
+            let text = if output { "public note\nsecret=VIOLET9\n\u{1b}[31mfinished\u{1b}[0m" } else { "" };
+            result.payload = Some(serde_json::json!({
+                "tool": tool, "callId": "one",
+                "result": {"isError": error, "content":[{"type":"text", "text":text}]}
+            }));
+            for expanded in [false, true] {
+                let body = tool_block_body(&result, &pairing, expanded).join("\n");
+                let lines = [body.as_str(), &compact_tool_text(&start), &compact_tool_text(&result)].join("\n");
+                for canary in ["INK99", "VIOLET9", "ROW91", "LIME81", "\u{1b}", "[31m"] {
+                    assert!(!lines.contains(canary), "{tool} leaked synthetic field {canary}");
+                }
+                if output {
+                    assert!(body.contains("public note"), "{tool} lost public output");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tool_code_masks_before_character_limits() {
+    let rows = crate::render::code_preview_rows("notes?token=ROW91", "ok token=INK99", 12, 4, None, None, false);
+    let joined = rows.join("\n");
+    assert!(!joined.contains("INK") && !joined.contains("ROW91"));
+    assert!(joined.contains("ok token="));
 }

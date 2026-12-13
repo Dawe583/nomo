@@ -2729,6 +2729,11 @@ pub fn diff_preview_rows(
     // additions; a whole new file records its own line positions so write
     // rows number from added_start_line, a replacement edit stays
     // unnumbered rather than guessing one.
+    // A private-key block can cross both a line and a preview boundary.
+    // Mask the complete values before splitting into diff rows.
+    let path_label = crate::rail::redact_tool_detail(path_label);
+    let removed = crate::rail::redact_tool_detail(removed);
+    let added = crate::rail::redact_tool_detail(added);
     let removed_lines: Vec<&str> = if removed.is_empty() { Vec::new() } else { removed.lines().collect() };
     let added_lines: Vec<&str> = if added.is_empty() { Vec::new() } else { added.lines().collect() };
     let mut rows = vec![
@@ -2767,14 +2772,11 @@ pub fn diff_preview_rows(
         } else {
             format!("+{:02} \u{2502} ", added_start_line.unwrap_or(0) + addition_index)
         };
-        // Secrets redact before the length cap exactly like the TypeScript
-        // row: a key fragment is never the visible part of a diff line.
-        let safe = crate::rail::redact_tool_detail(line);
-        let chars: Vec<char> = safe.chars().collect();
+        let chars: Vec<char> = line.chars().collect();
         let text: String = if chars.len() > 180 {
             format!("{}\u{2026}", chars[..179].iter().collect::<String>())
         } else {
-            safe
+            line.to_string()
         };
         spent += line.len() + 1;
         shown += 1;
@@ -2891,6 +2893,7 @@ pub fn tool_block_body(
             }
             let mut rows = Vec::new();
             if let Some(command) = arguments.and_then(|args| string_field(args, &COMMAND_KEYS)) {
+                let command = crate::rail::redact_tool_detail(&command);
                 let mut lines = command.lines();
                 if let Some(first) = lines.next() {
                     let rest = lines.count();
@@ -2930,7 +2933,7 @@ fn generic_output_rows(
         return code_preview_rows("Output", &output, max_chars, 6, None, None, expanded);
     }
     if !event_text.trim().is_empty() {
-        return vec![event_text.trim().to_string()];
+        return vec![crate::rail::redact_tool_detail(event_text.trim())];
     }
     vec!["No output returned".to_string()]
 }
@@ -3153,6 +3156,9 @@ pub fn code_preview_rows(
     expanded: bool,
 ) -> Vec<String> {
     let mut rows = Vec::new();
+    // Match compact mode even when the secret straddles the preview cap.
+    let label = crate::rail::redact_tool_detail(label);
+    let value = crate::rail::redact_tool_detail(value);
     let capped: String = value.chars().take(max_chars).collect();
     let char_capped = value.chars().count() > max_chars;
     let all_lines: Vec<&str> = capped.lines().collect();
@@ -9856,7 +9862,7 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
             format!("{verb} · {tool_name} · {head} · {}", omitted.join(" · "))
         };
     }
-    let text = row.text.trim().chars().take(140).collect::<String>();
+    let text = crate::rail::redact_tool_detail(row.text.trim()).chars().take(140).collect::<String>();
     if tool_name.is_empty() {
         format!("{verb} · {text}")
     } else {
