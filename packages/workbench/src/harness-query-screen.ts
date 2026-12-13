@@ -57,16 +57,17 @@ export function screenTerms(texts: readonly Fields[], terms: Terms): Terms {
   if (!worthwhile(texts, terms)) return terms;
   try {
     let screen = screens.get(texts);
-    if (!screen) {
+    if (screen === undefined) {
       const wasm = (globalThis as typeof globalThis & { WebAssembly: Wasm }).WebAssembly;
       compiled ??= new wasm.Module(Buffer.from(WASM, "base64"));
-      screen = new wasm.Instance(compiled).exports;
+      const created: Screen = new wasm.Instance(compiled).exports;
       for (const { title, content, identifier } of texts) {
-        index(title, screen.add);
-        index(content, screen.add);
-        index(identifier, screen.add);
+        index(title, created.add);
+        index(content, created.add);
+        index(identifier, created.add);
       }
-      screens.set(texts, screen);
+      screens.set(texts, created);
+      screen = created;
     }
     const kept = new Map<string, number>();
     for (const [term, weight] of terms)
