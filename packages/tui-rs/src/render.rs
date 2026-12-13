@@ -1436,7 +1436,7 @@ pub fn activity_strip_row(
 
 /// Pad or truncate to exactly `cells` characters. Strip marks are all
 /// single-cell, so char count is the cell count here.
-fn fit_cells(text: &str, cells: usize) -> String {
+pub(crate) fn fit_cells(text: &str, cells: usize) -> String {
     let mut out: String = text.chars().take(cells).collect();
     while out.chars().count() < cells {
         out.push(' ');
@@ -2660,10 +2660,16 @@ pub fn diff_preview_rows(
         // never the only one, so a monochrome terminal reads the diff
         // correctly. The number rides the gutter exactly like the
         // TypeScript `+NN │ ` when the write recorded its positions.
+        // Tool-supplied line metadata is untrusted: an overflow drops the
+        // number honestly instead of panicking in debug or wrapping in
+        // release, exactly the "omit invalid numbering" contract.
         let gutter = if removal || added_start_line.is_none() {
             if removal { "- ".to_string() } else { "+ ".to_string() }
         } else {
-            format!("+{:02} \u{2502} ", added_start_line.unwrap_or(0) + addition_index)
+            match added_start_line.and_then(|start| start.checked_add(addition_index)) {
+                Some(number) => format!("+{number:02} \u{2502} "),
+                None => "+ ".to_string(),
+            }
         };
         // Secrets redact before the length cap exactly like the TypeScript
         // row: a key fragment is never the visible part of a diff line.
@@ -2722,7 +2728,7 @@ pub fn tool_block_body(
     {
         // A failed result renders the output text the tool returned, never
         // the specialized happy-path cards.
-        let output = tool_output_text(result).join("\n");
+        let output = crate::rail::tool_output_text(result).join("\n");
         if output.is_empty() {
             return vec!["No output returned".to_string()];
         }
@@ -2732,7 +2738,7 @@ pub fn tool_block_body(
     let kind = tool_card_kind(&tool);
     match kind {
         ToolCardKind::Read => {
-            let output = tool_output_text(result).join("\n");
+            let output = crate::rail::tool_output_text(result).join("\n");
             if output.is_empty() {
                 return generic_output_rows(result, &row.text, max_chars, expanded);
             }
@@ -2742,7 +2748,10 @@ pub fn tool_block_body(
             let start_line = numeric_field(result, &START_LINE_KEYS).unwrap_or(1);
             let total = numeric_field(result, &TOTAL_LINE_KEYS).filter(|total| {
                 let lines = output.lines().count() as u64;
-                *total >= start_line + lines as u64 - 1
+                lines > 0
+                    && start_line
+                        .checked_add(lines - 1)
+                        .is_some_and(|end| *total >= end)
             });
             code_preview_rows(&path, &output, max_chars, max_lines, Some(start_line), total, expanded)
         }
@@ -2783,7 +2792,7 @@ pub fn tool_block_body(
             }
         }
         ToolCardKind::Bash => {
-            let output = tool_output_text(result).join("\n");
+            let output = crate::rail::tool_output_text(result).join("\n");
             if output.is_empty() {
                 return generic_output_rows(result, &row.text, max_chars, expanded);
             }
@@ -2823,7 +2832,7 @@ fn generic_output_rows(
     max_chars: usize,
     expanded: bool,
 ) -> Vec<String> {
-    let output = tool_output_text(result).join("\n");
+    let output = crate::rail::tool_output_text(result).join("\n");
     if !output.is_empty() {
         return code_preview_rows("Output", &output, max_chars, 6, None, None, expanded);
     }
@@ -3056,11 +3065,20 @@ pub fn code_preview_rows(
     let all_lines: Vec<&str> = capped.lines().collect();
     let budget = if expanded { all_lines.len() } else { max_lines.min(all_lines.len()) };
     let preview: Vec<&&str> = all_lines.iter().take(budget).collect();
-    let header = if let (Some(start), Some(total)) = (numbered_from, total_lines) {
-        let end = start + preview.len() as u64 - 1;
-        format!("{label} · lines {start}-{end} of {total}")
-    } else {
-        format!("{label} · {} lines · {} chars", all_lines.len(), value.len())
+    // Tool-supplied line metadata is untrusted. Every sum is checked, and an
+    // invalid range falls back to the unnumbered header instead of panicking
+    // or printing a wrapped number.
+    let numbered_end = numbered_from.and_then(|start| {
+        u64::try_from(preview.len())
+            .ok()
+            .filter(|len| *len > 0)
+            .and_then(|len| start.checked_add(len - 1))
+    });
+    let header = match (numbered_from, total_lines, numbered_end) {
+        (Some(start), Some(total), Some(end)) => {
+            format!("{label} · lines {start}-{end} of {total}")
+        }
+        _ => format!("{label} · {} lines · {} chars", all_lines.len(), value.len()),
     };
     rows.push(header);
     rows.push("  \u{250c} code".to_string());
@@ -3075,21 +3093,16 @@ pub fn code_preview_rows(
                 line.to_string()
             }
         };
-        if let Some(start) = numbered_from {
-            let number = start + index as u64;
-            rows.push(format!("  {number:2} \u{2502} {truncated}"));
-        } else {
-            rows.push(format!("  \u{2502} {truncated}"));
+        match numbered_from.and_then(|start| start.checked_add(index as u64)) {
+            Some(number) => rows.push(format!("  {number:2} \u{2502} {truncated}")),
+            None => rows.push(format!("  \u{2502} {truncated}")),
         }
     }
     rows.push("  \u{2514} code".to_string());
-    let hidden = if let (Some(start), Some(total)) = (numbered_from, total_lines) {
-        let end = start + preview.len() as u64 - 1;
-        (total as i64 - end as i64).max(0) as u64
-    } else if expanded {
-        0
-    } else {
-        (all_lines.len() as i64 - preview.len() as i64).max(0) as u64
+    let hidden = match (numbered_from, total_lines, numbered_end) {
+        (Some(_), Some(total), Some(end)) => total.saturating_sub(end),
+        _ if expanded => 0,
+        _ => all_lines.len().saturating_sub(preview.len()) as u64,
     };
     if hidden > 0 {
         rows.push(format!("\u{2026} {hidden} more lines"));
@@ -9364,36 +9377,6 @@ pub fn is_private_tool_detail_key(key: &str) -> bool {
     PRIVATE.is_match(key)
 }
 
-/// Recorded text output without inventing missing output, mirroring TS
-/// toolOutputText exactly.
-pub fn tool_output_text(value: &serde_json::Value) -> Vec<String> {
-    match value {
-        serde_json::Value::String(text) => vec![text.clone()],
-        serde_json::Value::Array(items) => items.iter().flat_map(tool_output_text).collect(),
-        serde_json::Value::Object(record) => {
-            if let Some(content) = record.get("content").and_then(|c| c.as_array()) {
-                let texts: Vec<String> = content
-                    .iter()
-                    .filter_map(|block| {
-                        block
-                            .as_object()
-                            .and_then(|item| item.get("text"))
-                            .and_then(|text| text.as_str())
-                            .map(str::to_string)
-                    })
-                    .collect();
-                if !texts.is_empty() {
-                    return texts;
-                }
-            }
-            ["stdout", "output", "text", "message", "stderr"]
-                .iter()
-                .filter_map(|key| record.get(*key).and_then(|v| v.as_str()).map(str::to_string))
-                .collect()
-        }
-        _ => Vec::new(),
-    }
-}
 
 /// The secret-shaped key names that redact wholesale rather than partially,
 /// mirroring the TS key test exactly.
@@ -9571,7 +9554,7 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
     }
     // tool.result and every other tool row: the recorded output.
     if let Some(result) = payload.get("result") {
-        let output = tool_output_text(result).join("\n");
+        let output = crate::rail::tool_output_text(result).join("\n");
         if !output.trim().is_empty() {
             let safe = crate::rail::redact_tool_detail(&output);
             let maximum = if expanded { 16 * 1024 } else { 1200 };
@@ -9652,7 +9635,7 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
         .payload
         .as_ref()
         .and_then(|payload| payload.get("result"))
-        .map(|result| tool_output_text(result).join("\n"))
+        .map(|result| crate::rail::tool_output_text(result).join("\n"))
         .unwrap_or_default();
     let output = output.trim();
     if !output.is_empty() {

@@ -13139,3 +13139,43 @@ fn composer_height_quantizes_against_available_space_and_collapses() {
     // Empty drafts rest at the three-row minimum regardless of the cap.
     assert_eq!(composer_draft_rows("", 120, 40), 3);
 }
+
+#[test]
+fn read_preview_overflow_omits_invalid_line_numbers() {
+    use crate::render::{scan_tool_pairing, tool_block_body};
+    // The tool-supplied start/total line metadata is the input boundary: a
+    // start near u64::MAX must never panic or wrap. The representable row
+    // keeps its number, the overflowing row loses it, and the header falls
+    // back to the plain form.
+    let mut row = todo_row(1, "tool", "tool.result", "");
+    row.payload = Some(serde_json::json!({
+        "tool": "read",
+        "result": {
+            "output": "a\nb",
+            "startLine": u64::MAX,
+            "totalLines": u64::MAX
+        }
+    }));
+    let pairing = scan_tool_pairing(&[]);
+    let rows = tool_block_body(&row, &pairing, true);
+    assert!(!rows.is_empty(), "{rows:?}");
+    assert!(!rows[0].contains(" of "), "{rows:?}");
+    assert!(rows.iter().any(|line| line.contains("\u{2502} b")), "{rows:?}");
+}
+
+#[test]
+fn preview_helpers_survive_extreme_line_metadata() {
+    use crate::render::{code_preview_rows, diff_preview_rows};
+    // Defense in depth: today's diff callers pass a constant start, but the
+    // helper itself must not panic on an extreme value.
+    let diff = diff_preview_rows("f.txt", "", "a\nb", Some(u64::MAX), 40, 180);
+    assert_eq!(
+        diff.iter().filter(|row| row.contains("18446744073709551615")).count(),
+        1,
+        "{diff:?}"
+    );
+    assert!(diff.iter().any(|row| row.contains("+ b")), "{diff:?}");
+    // Empty preview: the old len-1 underflowed in debug.
+    let empty = code_preview_rows("Output", "", 100, 6, Some(1), Some(1), true);
+    assert!(!empty.is_empty());
+}

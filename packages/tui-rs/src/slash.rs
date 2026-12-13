@@ -1313,7 +1313,7 @@ pub fn sparkline_text(values: &[f64], cells: usize, ascii: bool) -> String {
     };
     let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     if values.is_empty() || finite.is_empty() {
-        return fit_cells(&"no data".repeat(1), cells);
+        return crate::render::fit_cells(&"no data".repeat(1), cells);
     }
     let lo = finite.iter().cloned().fold(f64::INFINITY, f64::min);
     let hi = finite.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -1332,15 +1332,6 @@ pub fn sparkline_text(values: &[f64], cells: usize, ascii: bool) -> String {
     row
 }
 
-/// Pad or truncate a string to exactly `cells` characters (ascii helpers
-/// only, no wide-glyph math needed for the no-data placeholder).
-fn fit_cells(text: &str, cells: usize) -> String {
-    let mut out: String = text.chars().take(cells).collect();
-    while out.chars().count() < cells {
-        out.push(' ');
-    }
-    out
-}
 
 /// Median exactly like TS workspace.ts:453: sorted middle, even counts round
 /// the mean of the two middle values to an integer.

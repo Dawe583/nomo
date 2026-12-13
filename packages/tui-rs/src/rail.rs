@@ -1128,7 +1128,7 @@ fn is_file_write_tool(tool_name: &str) -> bool {
 }
 
 /// Extract recorded text output exactly the TS toolOutputText.
-fn tool_output_text(value: &serde_json::Value) -> Vec<String> {
+pub(crate) fn tool_output_text(value: &serde_json::Value) -> Vec<String> {
     if let Some(text) = value.as_str() {
         return vec![text.to_string()];
     }
