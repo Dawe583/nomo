@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 
 const EXCLUDE_DIRS = new Set([
@@ -39,17 +40,45 @@ const GENERATED_PREFIXES = [
 ];
 const EXCLUDE_NAMES = new Set(["STANDARDS.md", "pnpm-lock.yaml"]);
 // These source documents are integrity-pinned by the encrypted strategy
-// manifest. Preserve their original typography and verify their bytes there.
-const INTEGRITY_PINNED_TEXT = new Set([
-  "docs/strategy/2026-10-27-nomoyc-developer-runbook.md",
-  "docs/strategy/2026-10-27-nomoyc-founder-thesis.md",
-  "docs/strategy/2026-10-27-nomoyc-gstack-review-report.md",
-  "docs/strategy/2026-10-27-nomoyc-integrated-roadmap.md",
-  "docs/strategy/2026-10-27-nomoyc-market-and-competition.md",
-  "docs/strategy/2026-10-27-nomoyc-segment-scorecard.md",
-  "docs/strategy/2026-10-27-nomoyc-startup-blueprint.md",
-  "docs/strategy/2026-10-28-nomoyc-three-idea-execution-playbook.md",
+// manifest. The user chose to preserve them unchanged, so only these exact
+// bytes are exempt from the dash scan: a record whose bytes move by even one
+// character stops being the pinned original and becomes a violation again,
+// which is exactly what a bare path exclusion could never notice.
+const INTEGRITY_PINNED_TEXT = new Map([
+  [
+    "docs/strategy/2026-10-27-nomoyc-developer-runbook.md",
+    "337f81a53561408030107248defc361bc012bc7bf4c0c73db4d6c194fe9054c1",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-founder-thesis.md",
+    "c71994063f0698a2bfe501e61e4083af2f0077734bfa0ca2410e6a7b51f58dd8",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-gstack-review-report.md",
+    "744e245a184ecfc644dfd1ee55ba43e501608088fff3ea3b62de3dc71b80960a",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-integrated-roadmap.md",
+    "c6ac4bfbf5f79d9e7c38286d27b4006d6fb5ed0b9af49b4f5936ed70848a2c96",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-market-and-competition.md",
+    "f5e9ab82886b7c30ef4216fef898ea724d75b13b06799a55419f9a13544cf13e",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-segment-scorecard.md",
+    "7374ecd818a1ea8c0d7243753a604ceec8f43b42a26146466e8ed557df08d49d",
+  ],
+  [
+    "docs/strategy/2026-10-27-nomoyc-startup-blueprint.md",
+    "eb5455cdeef5032150480eae3301e5ff4842fad84ec57d9449c112ab08dd41a6",
+  ],
+  [
+    "docs/strategy/2026-10-28-nomoyc-three-idea-execution-playbook.md",
+    "2977830bbe53b2d3e18d0263407d3c2baf9ceb279d859859eac39bddbdc0b513",
+  ],
 ]);
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const EN_DASH = Buffer.from([0xe2, 0x80, 0x93]);
 const EM_DASH = Buffer.from([0xe2, 0x80, 0x94]);
 
@@ -76,8 +105,6 @@ function walk(root, dir, found) {
       continue;
     }
     if (!entry.isFile()) continue;
-    if (INTEGRITY_PINNED_TEXT.has(relative(root, full).replace(/\\/g, "/")))
-      continue;
     if (EXCLUDE_NAMES.has(entry.name)) continue;
     let buf;
     try {
@@ -87,8 +114,10 @@ function walk(root, dir, found) {
     }
     const sample = buf.subarray(0, 1024);
     if (sample.includes(0)) continue;
-    if (buf.includes(EN_DASH) || buf.includes(EM_DASH))
-      found.push(relative(root, full));
+    if (buf.includes(EN_DASH) || buf.includes(EM_DASH)) {
+      const name = relative(root, full).replace(/\\/g, "/");
+      if (INTEGRITY_PINNED_TEXT.get(name) !== digest(buf)) found.push(name);
+    }
   }
 }
 
@@ -101,4 +130,21 @@ test("no em or en dash anywhere except STANDARDS.md", () => {
     0,
     "em (U+2014) or en (U+2013) dash found in:\n" + found.join("\n"),
   );
+});
+
+test("integrity-pinned historical records remain byte-identical", () => {
+  const root = resolve(import.meta.dirname, "..", "..");
+  for (const [name, expected] of INTEGRITY_PINNED_TEXT) {
+    let bytes;
+    try {
+      bytes = readFileSync(join(root, name));
+    } catch {
+      assert.fail(`integrity-pinned historical record is missing: ${name}`);
+    }
+    assert.equal(
+      digest(bytes),
+      expected,
+      `integrity-pinned historical record changed bytes: ${name}`,
+    );
+  }
 });
