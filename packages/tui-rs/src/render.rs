@@ -1517,12 +1517,27 @@ fn format_span(ms: i64) -> String {
 /// The legend row pairing every mark with its word, mirroring TS
 /// legendRow. The strip stays legible without colour and without
 /// memorising glyphs.
-pub fn activity_legend_row(ascii: bool) -> String {
-    if ascii {
-        "> user = assistant * tool x error + usage ? unknown/time | gap 5m+".to_string()
+pub fn activity_legend_row(ascii: bool, width: usize) -> String {
+    // Pack whole labels, including the three-word gap key. A lone mark
+    // at the right edge is especially misleading without color.
+    let labels = if ascii {
+        ["> user", "= assistant", "* tool", "x error", "+ usage", "? unknown/time", "| gap 5m+"]
     } else {
-        "▸ user ● assistant ◆ tool × error ▰ usage ? unknown/time | gap 5m+".to_string()
+        ["▸ user", "● assistant", "◆ tool", "× error", "▰ usage", "? unknown/time", "| gap 5m+"]
+    };
+    let mut legend = String::new();
+    let mut used = 0;
+    for label in labels {
+        used += visible_len(label) + usize::from(!legend.is_empty());
+        if used > width {
+            break;
+        }
+        if !legend.is_empty() {
+            legend.push(' ');
+        }
+        legend.push_str(label);
     }
+    legend
 }
 
 // ---------------------------------------------------------------------------
@@ -3797,37 +3812,22 @@ fn composer_box_rows(
         h.to_string().repeat(columns.saturating_sub(2)),
         glyphs.bottom_right
     ));
-    paint_whole(&mut bottom, rail_style);
     if streaming {
-        // One lit cell travels the bottom rail while the answer streams,
-        // exactly the TypeScript composerBottomRail: the cell steps once per
-        // COMPOSER_STREAM_FRAMES (8) motion ticks, and the lit position swaps
-        // the glyph itself (`=` in ascii, heavy horizontal otherwise) so the
-        // rail reads as live even without color. Reduced motion holds the
-        // cell at the first position, matching the TS reduced-motion rule,
-        // because the harness freezes the frame counter at zero anyway.
-        let span = columns.saturating_sub(2);
-        if span > 0 {
-            let horizontal = h.to_string();
-            let lit = if symbols.ascii { "=".to_string() } else { "\u{2501}".to_string() };
-            let step = motion_frame as usize / 8;
-            let lit_index = step % span;
-            let mut cells: Vec<String> = vec![horizontal.clone(); span];
-            cells[lit_index] = lit.clone();
-            bottom.text = format!(
-                "{}{}{}",
-                glyphs.bottom_left,
-                cells.concat(),
-                glyphs.bottom_right
-            );
-            // The horizontal glyphs are all the same byte width within one
-            // preset, so the lit cell's byte range is a direct multiple.
-            let glyph_bytes = horizontal.len();
-            let start_byte = glyphs.bottom_left.len_utf8() + lit_index * glyph_bytes;
-            bottom.spans.clear();
-            bottom.spans.push((0, bottom.text.len(), rail_style));
-            bottom.spans.push((start_byte, start_byte + lit.len(), accent_style));
-        }
+        // Step once per eight motion ticks. The early return above guarantees
+        // a nonempty rail. A frozen frame leaves the marker in cell one.
+        let span = columns - 2;
+        let index = (motion_frame / 8 % span as u64) as usize;
+        let lit = if symbols.ascii { "=" } else { "━" };
+        let start = glyphs.bottom_left.len_utf8() + index * h.len_utf8();
+        bottom.text.replace_range(start..start + h.len_utf8(), lit);
+        let end = start + lit.len();
+        // draw_lines emits spans in order, not as overlays. A whole-rail
+        // span plus the accent would paint a second marker past the corner.
+        paint_range(&mut bottom, 0, start, rail_style);
+        paint_range(&mut bottom, start, end, accent_style);
+        paint_range(&mut bottom, end, usize::MAX, rail_style);
+    } else {
+        paint_whole(&mut bottom, rail_style);
     }
 
     let mut out_rows = vec![rail];
@@ -3923,6 +3923,58 @@ fn brand_art_rows(columns: usize, symbols: &Symbols, theme: UiTheme) -> Vec<Fram
     rows_out
 }
 
+/// Before there is a transcript, use its existing header and body budget
+/// for the next action. Never suggest a previous session or a model unless
+/// the snapshot actually offers one. The rows have no transcript source.
+fn first_prompt_rows(
+    state: &ClientState,
+    composer: Option<&Composer>,
+    width: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
+) -> Vec<FrameRow> {
+    let title = if composer.is_some() { "First prompt" } else { "New session" };
+    let rule = border_glyphs(symbols)
+        .horizontal
+        .to_string()
+        .repeat(width.min(36).saturating_sub(title.len() + 2));
+    let mut rows = vec![styled_segments(&[
+        (title, theme.styled(Tone::User, Modifier::BOLD)),
+        ("  ", Style::default()),
+        (&rule, theme.style(Tone::Rule)),
+    ])];
+    let mut action = |key: &str, label: &str, short: &str| {
+        let label = if 8 + label.len() <= width { label } else { short };
+        let gap = if width >= 8 + label.len() { 8 } else { key.len() + 1 };
+        let key = format!("{key:<gap$}");
+        rows.push(styled_segments(&[
+            (&key, theme.styled(Tone::Accent, Modifier::BOLD)),
+            (label, theme.style(Tone::Fg)),
+        ]));
+    };
+    if let Some(buffer) = composer {
+        action("Enter", "Send prompt", "Send");
+        action("Ctrl+J", "Insert a new line", "New line");
+        if buffer.text.is_empty() {
+            action("/", "Browse commands", "Commands");
+        }
+    } else {
+        action("i", "Write a prompt, then Enter", "Type + Enter");
+        if !state.sessions.is_empty() {
+            action("o", "Open a session", "Sessions");
+        }
+        if state.model_catalog.iter().flatten().any(|provider| !provider.models.is_empty()) {
+            action("m", "Browse models", "Models");
+        }
+        if !state.palette.is_empty() {
+            action("Ctrl+P", "Find a command", "Commands");
+        } else {
+            action("?", "Keyboard shortcuts", "Help");
+        }
+    }
+    rows
+}
+
 fn frame_lines_impl(
     columns: usize,
     rows: usize,
@@ -3994,6 +4046,8 @@ fn frame_lines_impl(
     // mode pill whenever the brand rows are on the frame.
     let brand = if brand_extra_rows(terminal_columns, rows) == 6 {
         ""
+    } else if columns < 33 {
+        " NOMO"
     } else {
         " NOMO live"
     };
@@ -4071,7 +4125,9 @@ fn frame_lines_impl(
         segments.push((addition, options.theme.style(tone)));
         used += addition_width;
     }
-    segments.push((tail, options.theme.style(Tone::Muted)));
+    if !state.model.is_empty() || used + tail_width <= columns {
+        segments.push((tail, options.theme.style(Tone::Muted)));
+    }
     let header = pad_rich(&styled_segments(
         &segments
             .iter()
@@ -4112,20 +4168,40 @@ fn frame_lines_impl(
     ));
     paint_whole(&mut strip, options.theme.style(Tone::Rule));
     out.push(strip);
-    let mut summary = FrameRow::plain(pad(
-        &format!("  {}", activity_summary_row(&state.transcript)),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut summary, options.theme.style(Tone::Muted));
-    out.push(summary);
-    let mut legend = FrameRow::plain(pad(
-        &format!("  {}", activity_legend_row(symbols.ascii)),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut legend, options.theme.style(Tone::Muted));
-    out.push(legend);
+    // Keep the same three rows, even before the first prompt: changing
+    // body_top would move the minimap hit band and the slash menu.
+    let first_prompt = state.connected
+        && !state.has_active_session()
+        && state.transcript.is_empty()
+        && hint_context.pending_approvals == 0
+        && !options.editing
+        && options.search.is_none()
+        && !composer.is_some_and(|buffer| buffer.text.trim_start().starts_with('/'));
+    let legend_text = activity_legend_row(symbols.ascii, if first_prompt { usize::MAX } else { body_width });
+    let muted = options.theme.style(Tone::Muted);
+    let mut guide = Vec::new();
+    if first_prompt {
+        guide = first_prompt_rows(state, composer, body_width, symbols, options.theme);
+        // Keep the next step visible even if a notice costs a body row.
+        for row in guide.drain(..2) {
+            out.push(pad_rich(&prefix_rich("  ", row), columns, symbols));
+        }
+    } else {
+        let summary = activity_summary_row(&state.transcript);
+        let mut line = summary.as_str();
+        for boundary in [", last ", " over "] {
+            if visible_len(line) > body_width {
+                if let Some((head, _)) = line.split_once(boundary) {
+                    line = head;
+                }
+            }
+        }
+        for label in [line, &legend_text] {
+            let mut row = FrameRow::plain(pad(&format!("  {label}"), columns, symbols));
+            paint_whole(&mut row, muted);
+            out.push(row);
+        }
+    }
 
     // The pet placement is decided once per frame, before the budget: the
     // bubble's row count feeds the same composer chrome accounting the
@@ -4227,12 +4303,21 @@ fn frame_lines_impl(
     let scrollbar = scrollbar_window(lines.len(), budget, clamped_scroll);
     let start = lines.len().saturating_sub(budget + clamped_scroll);
     let end = (start + budget).min(lines.len());
-    let mut body: Vec<FrameRow> = if lines.is_empty() {
+    let mut body: Vec<FrameRow> = if first_prompt && lines.is_empty() {
+        // Leave the full activity key available on roomy terminals. It
+        // belongs beneath the shortcuts, not between a key and its action.
+        let show_key = visible_len(&legend_text) <= body_width && budget >= guide.len() + 2;
+        guide.resize(budget, FrameRow::plain(String::new()));
+        if show_key {
+            guide[budget - 1] = styled_segments(&[(&legend_text, muted)]);
+        }
+        guide
+    } else if lines.is_empty() {
         let mut empty = vec![FrameRow::plain(if state.connected {
             if state.has_active_session() {
                 "no transcript rows yet".to_string()
             } else {
-                "no active session, press i and Enter to create one".to_string()
+                "no active session".to_string()
             }
         } else {
             "waiting for server snapshot on stdin".to_string()
@@ -5844,10 +5929,9 @@ pub fn render_wrapped_panel(
     render_panel(frame, columns, rows_count, &chrome, icon, title, content);
 }
 
-/// Styled splice: replace the centered region of exact-width frame rows with
-/// the panel rows, preserving surrounding content cell-exactly and shifting
-/// panel spans by the left pad byte offset. Spans from the covered region
-/// are dropped honestly, exactly like the plain splice.
+/// Splice a modal over exactly its own rows. Only show backdrop text that
+/// fits intact beside the panel; clipped words and half-drawn boxes look
+/// like part of the dialog. Preserve the panel's original cell coordinates.
 pub fn splice_panel_styled(
     frame: &mut [FrameRow],
     columns: usize,
@@ -5862,16 +5946,27 @@ pub fn splice_panel_styled(
         if frame_row >= frame.len() {
             break;
         }
-        let original = frame[frame_row].text.clone();
-        let left = fit(&original, left_pad, symbols);
+        let original = &frame[frame_row].text;
         let right_start = left_pad + panel_width;
         let right_width = columns.saturating_sub(right_start);
-        let right = if right_width > 0 {
-            cells_window(&original, right_start, right_width, symbols)
+        // A side needs at least the compact workspace width and a clear
+        // cell along the border. Check whole glyphs, including wide ones
+        // straddling a boundary, before taking either slice of this row.
+        let mut cell = 0;
+        let intact = left_pad.min(right_width) >= 40
+            && original.chars().all(|ch| {
+                let start = cell;
+                cell += char_cells(ch);
+                ch == ' ' || cell < left_pad || start > right_start
+            });
+        let (left_padded, right) = if intact {
+            (
+                pad(original, left_pad, symbols),
+                cells_window(original, right_start, right_width, symbols),
+            )
         } else {
-            String::new()
+            (" ".repeat(left_pad), " ".repeat(right_width))
         };
-        let left_padded = pad(&left, left_pad, symbols);
         let base = left_padded.len();
         let panel = pad_rich(panel_line, panel_width, symbols);
         let mut row = FrameRow::plain(String::new());
@@ -7839,12 +7934,16 @@ pub fn overlay_model_panel(
 
     let hints = if symbols.ascii {
         [
+            "Tab  Up/Down  Enter  Esc",
+            "Tab  Up/Down  type  Enter  Esc",
             "Tab | Up/Down | type | Enter | Esc",
             "Tab pane | Up/Down move | type filter | Enter select | Esc close",
             "Tab pane | Up/Down move | PgUp/PgDn page | Home/End ends | type filter | Enter select | Esc close",
         ]
     } else {
         [
+            "Tab  ↑↓  Enter  Esc",
+            "Tab  ↑↓  type  Enter  Esc",
             "Tab \u{00b7} \u{2191}\u{2193} \u{00b7} type \u{00b7} Enter \u{00b7} Esc",
             "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
             "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} PgUp/PgDn page \u{00b7} Home/End ends \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
@@ -7855,7 +7954,8 @@ pub fn overlay_model_panel(
         .rev()
         .find(|hint| visible_len(hint) + 1 <= inner_width)
         .copied()
-        .unwrap_or(hints[0]);
+        // The narrowest picker has 18 cells including the leading space.
+        .unwrap_or("Tab  Enter  Esc");
     content.push(chrome.plain(&format!(" {hints}"), Tone::Muted));
 
     render_panel(
