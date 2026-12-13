@@ -104,9 +104,11 @@ test("the ledger tab reports a failed workspace as degraded, not as missing rows
     entryRows[0]!.label,
     "allow:resolved · [R1] postgres.row.update · chain000 #1",
   );
-  ui.filter = "r1";
+  // Target the bracketed risk label: the filter searches the whole signed
+  // JSON, whose random base64 signature can contain a bare "r2" by chance.
+  ui.filter = "[r1]";
   assert.equal(ui.items().filter((row) => row.kind === "entry").length, 1);
-  ui.filter = "r2";
+  ui.filter = "[r2]";
   assert.equal(ui.items().filter((row) => row.kind === "entry").length, 0);
   ui.filter = "";
 
