@@ -35,7 +35,11 @@ fi
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "pnpm not found, trying corepack fallback..." >&2
-  if ! corepack enable && corepack prepare pnpm@10.33.0 --activate; then
+  # A successful enable is not enough if its shim is outside PATH.
+  # The install and later `nomo update` both invoke pnpm by name.
+  if ! command -v corepack >/dev/null 2>&1 ||
+    ! corepack enable pnpm ||
+    ! command -v pnpm >/dev/null 2>&1; then
     echo "error: pnpm is not installed and corepack fallback failed (need pnpm@10.33.0)" >&2
     exit 1
   fi
@@ -48,7 +52,7 @@ cd "$repo_root"
 # Non-interactive: pnpm may need to purge a stale modules dir (e.g. after a
 # Node major change) and refuses to ask without a TTY.
 export CI=true
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile || exit 1
 
 # Step 3: first hold moment, timed.
 start="$SECONDS"

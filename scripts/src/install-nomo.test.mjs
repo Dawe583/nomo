@@ -24,6 +24,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -535,3 +536,48 @@ test("the installer rust build step keeps its documented contract", () => {
     "the fallback guidance must name the TypeScript frontend",
   );
 });
+
+for (const filename of ["install-nomo.sh", "fresh-install.sh"]) {
+  test(`${filename} requires a pnpm command after Corepack setup`, () => {
+    for (const mode of ["missing", "failed", "no-shim", "install-failed", "works"]) {
+      const box = sandbox({ fakeNode: true });
+      try {
+        const installs = mode === "works" || mode === "install-failed";
+        makeTree(box.home, { withModules: !installs });
+        // No host pnpm, Corepack or cargo: even the shim is local to the test.
+        for (const name of ["bash", "git", "dirname", "mkdir", "chmod", "cat"]) {
+          const tool = spawnSync("sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8" });
+          assert.equal(tool.status, 0);
+          symlinkSync(tool.stdout.trim(), join(box.bin, name));
+        }
+        if (mode !== "missing") {
+          const log = 'echo "$*" >> "$NOMO_TEST_PNPM_LOG"';
+          writeFileSync(join(box.home, "shim"), [
+            "#!/bin/sh", log, mode === "works" ? "exit 0" : "exit 19", "",
+          ].join("\n"));
+          writeFileSync(join(box.bin, "corepack"), [
+            "#!/bin/sh", log,
+            ...(installs ? [
+              'cat "$HOME/shim" > "$HOME/bin/pnpm"',
+              'chmod +x "$HOME/bin/pnpm"',
+            ] : []),
+            mode === "failed" ? "exit 17" : "exit 0",
+            "",
+          ].join("\n"), { mode: 0o755 });
+        }
+        const run = box.sh(join(root, "scripts", filename), [], {
+          env: { ...box.env, PATH: box.bin },
+        });
+        assert.equal(run.status, mode === "works" ? 0 : 1, outputOf(run));
+        const calls = installs ? "enable pnpm\ninstall --frozen-lockfile\n" : "enable pnpm\n";
+        assert.equal(readLog(box.pnpmLog), mode === "missing" ? null : calls);
+        assert.equal(existsSync(join(box.home, ".local", "bin", "nomo")),
+          mode === "works" && filename === "install-nomo.sh");
+        assert.equal(readLog(box.argvLog),
+          mode === "works" && filename === "fresh-install.sh" ? "scripts/src/moment.mjs\0" : null);
+      } finally {
+        rmSync(box.home, { recursive: true, force: true });
+      }
+    }
+  });
+}
