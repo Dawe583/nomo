@@ -779,19 +779,24 @@ pub fn subagent_rail_lines(
 /// the private-key block matches any END line of the same shape rather than
 /// the opening label repeated - a strictly wider redaction, never a narrower
 /// one.
+/// The multiline private-key block shape, shared by the collapsing and the
+/// line-preserving redactions.
+static KEY_BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
+    )
+    .unwrap()
+});
+
 pub fn redact_tool_detail(value: &str) -> String {
-    static KEY_BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r"(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
-        )
-        .unwrap()
-    });
     static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})\b").unwrap()
     });
+    // Consume a bearer scheme with its credential. Otherwise the assignment
+    // replaces only "Bearer", leaving the following value unrecognizable.
     static ASSIGNMENT: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r#"(?i)\b((?:api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|token|credential|secret|password|authorization)(?:\\?["'])?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)"#,
+            r#"(?i)\b((?:api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|token|credential|secret|password|authorization)(?:\\?["'])?\s*[:=]\s*)(?:Bearer[ \t]+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)"#,
         )
         .unwrap()
     });
@@ -836,6 +841,41 @@ pub fn redact_tool_detail(value: &str) -> String {
     text = assignment.replace_all(&text, "$1[redacted]").into_owned();
     text = bearer.replace_all(&text, "Bearer [redacted]").into_owned();
     query.replace_all(&text, "$1[redacted]").into_owned()
+}
+
+/// Redact secrets while preserving the recorded line count.
+///
+/// A multiline private-key block is masked as one placeholder line followed
+/// by the block's original newlines, so a numbered preview keeps its source
+/// line numbers and its "more lines" count. Every other secret is single
+/// line and redacts through the normal path.
+pub fn redact_tool_detail_lines(value: &str) -> String {
+    let stripped = strip_ansi(value);
+    let mut out = String::with_capacity(stripped.len());
+    let mut last = 0;
+    for block in KEY_BLOCK.find_iter(&stripped) {
+        out.push_str(&redact_tool_detail(&stripped[last..block.start()]));
+        // Every source line of the block gets a nonempty placeholder, so
+        // `str::lines()` yields the same count even when the block ends at
+        // EOF without a trailing newline (a trailing "\n" alone would drop
+        // the last empty row). An unterminated block matches through `$` and
+        // can swallow the original trailing LF; that terminator is preserved
+        // separately and never counted as an interior line break.
+        let matched = block.as_str();
+        let (content, terminator) = match matched.strip_suffix('\n') {
+            Some(content) => (content, "\n"),
+            None => (matched, ""),
+        };
+        let lines = content.matches('\n').count() + 1;
+        out.push_str("[redacted private key block]");
+        for _ in 1..lines {
+            out.push_str("\n[redacted]");
+        }
+        out.push_str(terminator);
+        last = block.end();
+    }
+    out.push_str(&redact_tool_detail(&stripped[last..]));
+    out
 }
 
 const TOOL_PATH_KEYS: [&str; 6] = ["path", "file_path", "filename", "file", "uri", "target_file"];

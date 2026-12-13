@@ -37,7 +37,7 @@
 /** A ledger entry, as far as this module reads it. Deliberately structural:
  * the miner does not need the chain type and must not depend on it, so a
  * rolled-back or truncated chain cannot make this module fail to load. */
-type Entry = { readonly body: unknown };
+type Entry = { readonly body: unknown; readonly hash?: unknown };
 
 export type ScoreDirection = "higher" | "lower";
 
@@ -155,6 +155,21 @@ export type ScoreBoard = {
    * reason is indistinguishable from "not computed". */
   readonly reasons: readonly string[];
   readonly generatedAt: string;
+  /** Observed counts that are not scoring criteria. They change no verdict,
+   * appear in no guardrail and are never compared between boards: they exist
+   * so a surface can show what the chain proves without dressing it as the
+   * metric the chain cannot prove. */
+  readonly supplementary: {
+    /** Completed document operations never inverted by a successful signed
+     * undo. This is not a first-pass rate: a retried call carries no link to
+     * the attempt it retries, and a write nobody undid is indistinguishable
+     * from a write nobody needed to undo. */
+    readonly unreversedDocumentOperations: {
+      readonly completed: number;
+      readonly reversed: number;
+      readonly unreversedRate: number | null;
+    };
+  };
 };
 
 /** Two-sided 95% Student-t critical values, df 1..30. */
@@ -513,6 +528,74 @@ export function measureBoard(
     unknownUnmeasuredTotal += localUnclassifiedUnmeasured;
   }
 
+  // `first_pass_rate` stays unmeasured: the retry link it would need does
+  // not exist in the chain, and the spec forbids reading an allowed decision
+  // as a first-pass success. What the chain does prove is narrower and is
+  // reported outside the scoring criteria as `supplementary`: of the managed
+  // document operations that provably completed (`execute:completed` with the
+  // `operationId` an undo can name), how many a successful signed undo later
+  // inverted. Only a completed undo inverts: the reversal rides on the record
+  // whatever its outcome, so requiring `execute:completed` on the undo itself
+  // is what separates an inverted write from an attempted inversion. No
+  // ordering or tool-name pairing is estimated anywhere here: a record either
+  // carries its own evidence or it does not count at all. The scan runs over
+  // the whole board rather than inside one case, because grouping entries by
+  // call shape puts the undo in a different case than the write it corrects.
+  const reversedDigests = new Set<string>();
+  for (const entries of cases) {
+    for (const entry of entries) {
+      const record = body(entry);
+      if (record === null) continue;
+      if (str(record, "tool") !== "void_workspace_undo") continue;
+      if (str(record, "decision") !== "execute:completed") continue;
+      const reversal = record.reversal;
+      if (reversal === null || typeof reversal !== "object" || Array.isArray(reversal))
+        continue;
+      const digest = (reversal as Record<string, unknown>).digest;
+      if (typeof digest === "string" && digest !== "") reversedDigests.add(digest);
+    }
+  }
+  // One logical operation can append several completed records when a retry
+  // succeeds, and the undo names the latest hash (index.ts reversalFor).
+  // Count the operation once, by workspace and operation id, and treat it as
+  // reversed when any of its completion hashes was inverted.
+  const completedByOperation = new Map<string, Set<string>>();
+  for (const entries of cases) {
+    for (const entry of entries) {
+      const record = body(entry);
+      if (record === null) continue;
+      const tool = str(record, "tool");
+      if (!measurementTool(tool) || tool === "void_workspace_undo") continue;
+      if (str(record, "decision") !== "execute:completed") continue;
+      if (typeof record.operationId !== "string" || record.operationId === "") continue;
+      if (typeof entry.hash !== "string" || entry.hash === "") continue;
+      const key = `${str(record, "workspace")}\u0000${record.operationId}`;
+      const hashes = completedByOperation.get(key) ?? new Set<string>();
+      hashes.add(entry.hash);
+      completedByOperation.set(key, hashes);
+    }
+  }
+  let documentOpsCompleted = 0;
+  let documentOpsReversed = 0;
+  for (const hashes of completedByOperation.values()) {
+    documentOpsCompleted += 1;
+    for (const hash of hashes) {
+      if (reversedDigests.has(hash)) {
+        documentOpsReversed += 1;
+        break;
+      }
+    }
+  }
+  const supplementary = {
+    unreversedDocumentOperations: {
+      completed: documentOpsCompleted,
+      reversed: documentOpsReversed,
+      unreversedRate: documentOpsCompleted === 0
+        ? null
+        : (documentOpsCompleted - documentOpsReversed) / documentOpsCompleted,
+    },
+  };
+
   const unmeasured = totals.unmeasured;
 
   // Decisions alone do not prove either correction history or tool classification.
@@ -541,7 +624,7 @@ export function measureBoard(
     reasons.push("no baseline was supplied, so there is nothing to compare against");
   }
 
-  return { caseCount, metrics, guardrails, verdict, reasons, generatedAt };
+  return { caseCount, metrics, guardrails, verdict, reasons, generatedAt, supplementary };
 }
 
 /**
