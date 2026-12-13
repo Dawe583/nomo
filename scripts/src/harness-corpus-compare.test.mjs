@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { generateKeyPairSync, hash, sign } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { keyProviderFromPkcs8 } from "../../packages/ledger/src/sign.ts";
+import { jsonlStore } from "../../packages/ledger/src/store.ts";
+import { rewardRecord } from "../../packages/workbench/src/harness-scores.ts";
+
+const compare = fileURLToPath(new URL("harness-corpus-compare.mjs", import.meta.url));
+const freeze = fileURLToPath(new URL("harness-corpus-freeze.mjs", import.meta.url));
+const digest = (hex) => `sha256:${hex.repeat(64)}`;
+const baseline = digest("a");
+const candidate = digest("b");
+
+async function fixture(t, change = () => ({})) {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-compare-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const key = keyProviderFromPkcs8(privateKey.export({ format: "der", type: "pkcs8" }));
+  const store = jsonlStore(key, { dir });
+  const publicKey = await key.publicKey(await key.currentKeyId());
+  const keyFile = join(dir, "pinned.spki");
+  await writeFile(keyFile, Buffer.from(publicKey).toString("base64"));
+  const runs = [];
+  for (const [caseId, split, run, before, after] of [
+    ["alpha", "train", 1, false, true],
+    ["alpha", "train", 2, false, true],
+    ["beta", "train", 1, true, false],
+    ["gamma", "held-out", 1, true, true],
+  ]) {
+    for (const variantId of [baseline, candidate]) {
+      const workspace = `private-ledger-${runs.length}`;
+      const patch = change(runs.length);
+      const attribution = { caseId, variantId, run, ...patch.attribution };
+      const gateDigest = patch.gateDigest ?? digest("c");
+      const passed = variantId === baseline ? before : after;
+      await store.append({
+        workspace, harnessEval: attribution, tool: "harness.eval-gate", outcome: "exited",
+        decision: passed ? "eval-gate:passed" : "eval-gate:failed",
+        commandDigest: gateDigest, passed, fixtureCanary: "private-output",
+      });
+      const reward = rewardRecord({
+        caseId, variantId: attribution.variantId, passed, baselineVariantId: null, changedAxis: null,
+        guardrails: { deny_rate: variantId === baseline ? 0 : 1, rollback_count: 0, unknown_tool_rate: "unmeasured" },
+        costUsd: "unmeasured", latencyMs: variantId === baseline ? 10 : 8, approvalMs: 0,
+        weights: { breach: 0, cost: 0, latency: 0 }, ...patch.reward,
+      });
+      const receipt = await store.append({ workspace, harnessEval: attribution, ...reward });
+      runs.push({ ledger: join(dir, `${workspace}.jsonl`), head: receipt.hash, attribution, split, gateDigest });
+    }
+  }
+  const review = join(dir, "review.json");
+  const save = (rows) => writeFile(review, JSON.stringify({ schema: "nomo.corpus-review.v1", runs: rows }));
+  await save(runs);
+  const args = [review, keyFile];
+  const report = (...extra) => JSON.parse(execFileSync(process.execPath, [compare, ...args, baseline, ...extra]));
+  const refuse = (...extra) => {
+    const result = spawnSync(process.execPath, [compare, ...args, baseline, ...extra], { encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /private-|alpha|gamma|node:internal/);
+  };
+  return { runs, save, report, refuse, dir, args, privateKey };
+}
+
+test("signed comparison pairs retries by run, weights cases equally and isolates held-out data", async (t) => {
+  const { runs, report, save, args } = await fixture(t);
+  const corpus = JSON.parse(execFileSync(process.execPath, [freeze, ...args]));
+  const result = report();
+  assert.equal(result.corpusDigest, corpus.digest);
+  assert.equal(result.baseline, baseline);
+  assert.equal(result.candidate, candidate);
+  assert.doesNotMatch(JSON.stringify(result), /private-/);
+  const { train, "held-out": heldOut } = result.splits;
+  assert.deepEqual(train.outcomes, { gained: 2, lost: 1, bothPassed: 0, bothFailed: 0 });
+  assert.deepEqual(train.delta.reward, { n: 2, mean: 0, half: 12.706, unmeasured: 0 });
+  assert.equal(train.delta.deny_rate.mean, 1);
+  assert.equal(train.delta.latencyMs.mean, -2);
+  assert.deepEqual(train.delta.unknown_tool_rate, { n: 0, mean: null, half: null, unmeasured: 3 });
+  assert.equal(train.delta.costUsd.unmeasured, 3);
+  assert.deepEqual(heldOut.delta.passed, { n: 1, mean: 0, half: null, unmeasured: 0 });
+  assert.equal(heldOut.outcomes.bothPassed, 1);
+  assert.equal(heldOut.pairs[0].candidateReceipt, runs[7].head);
+  await save(runs.toReversed());
+  assert.deepEqual(report(), result);
+});
+
+test("comparison refuses unmatched, duplicated, split-crossing or unauthenticated evidence", async (t) => {
+  const { runs, save, refuse } = await fixture(t);
+  for (const rows of [
+    runs.slice(1), [...runs, runs[0]],
+    [{ ...runs[0], split: "held-out" }, ...runs.slice(1)],
+    [{ ...runs[0], head: "0".repeat(64) }, ...runs.slice(1)],
+    runs.filter((row) => row.attribution.variantId === candidate),
+  ]) {
+    await save(rows);
+    refuse();
+  }
+});
+
+test("comparison refuses incompatible signed runs even if both rewards recompute", async (t) => {
+  for (const patch of [
+    { gateDigest: digest("e") },
+    { attribution: { variantId: digest("d") } },
+    { attribution: { run: 3 } },
+    { reward: { weights: { breach: 0, cost: 0, latency: 1 } } },
+    { reward: { guardrails: { private_metric: 0 } } },
+    { reward: { baselineVariantId: digest("d"), changedAxis: "model" } },
+  ]) {
+    const { refuse } = await fixture(t, (index) => index === 1 ? patch : {});
+    refuse();
+  }
+});
+
+test("different gate digests across retries cannot share a case mean", async (t) => {
+  const { refuse } = await fixture(t, (i) => i === 2 || i === 3 ? { gateDigest: digest("e") } : {});
+  refuse();
+});
+
+test("breach weights require every board guardrail and can outweigh a pass", async (t) => {
+  const weights = { breach: 2, cost: 0, latency: 0 };
+  const complete = await fixture(t, (i) => ({
+    reward: { weights, guardrails: { deny_rate: i % 2, rollback_count: 0, unknown_tool_rate: 0 } },
+  }));
+  const { train } = complete.report().splits;
+  assert.equal(train.pairs[0].outcome, "gained");
+  assert.equal(train.pairs[0].delta.reward, -1);
+  assert.equal(train.delta.reward.mean, -2);
+  const partial = await fixture(t, () => ({ reward: { weights, guardrails: { deny_rate: 0 } } }));
+  partial.refuse();
+});
+
+test("strict review files reject ambiguous or oversized input before producing any comparison", async (t) => {
+  const { refuse, args, runs } = await fixture(t);
+  await writeFile(args[0], `{"schema":"nomo.corpus-review.v1","runs":[],"runs":${JSON.stringify(runs)}}`);
+  refuse();
+  await writeFile(args[0], JSON.stringify({ schema: "nomo.corpus-review.v1", runs }) + " ".repeat(1024 * 1024));
+  refuse();
+});
+
+test("usage errors cannot fall back to an unreviewed comparison", () => {
+  for (const args of [[], ["review", "key", baseline, "--preferences"], ["review", "key", baseline, "--invalid"]]) {
+    const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /^usage:/);
+  }
+});
+
+async function reviewFixture(t) {
+  const data = await fixture(t);
+  const ballot = data.report("--ballot");
+  const reviewer = generateKeyPairSync("ed25519");
+  const path = join(data.dir, "preferences.json");
+  const signature = join(data.dir, "preferences.sig");
+  const pin = join(data.dir, "reviewer.spki");
+  await writeFile(pin, reviewer.publicKey.export({ format: "der", type: "spki" }).toString("base64"));
+  const submit = async (value, signer = reviewer.privateKey) => {
+    const bytes = Buffer.from(typeof value === "string" ? value : JSON.stringify(value));
+    await writeFile(path, bytes);
+    await writeFile(signature, sign(null, bytes, signer));
+    return ["--preferences", path, signature, pin];
+  };
+  return { ...data, ballot, submit };
+}
+
+test("blank ballot hides variants and scores; reviewer signature binds split-specific agreement", async (t) => {
+  const { report, runs, ballot, submit } = await reviewFixture(t);
+  const plain = report();
+  assert.equal(ballot.corpusDigest, plain.corpusDigest);
+  assert.equal(ballot.pairs.length, 4);
+  assert.doesNotMatch(JSON.stringify(ballot), /train|held-out|alpha|private-|reward|baseline|candidate/);
+  for (const pair of ballot.pairs) {
+    const i = Math.floor(runs.findIndex((row) => row.head === pair.left) / 2);
+    assert.equal(pair.choice, null);
+    const receipts = [runs[i * 2].head, runs[i * 2 + 1].head];
+    assert.deepEqual([pair.left, pair.right].sort(), receipts.sort());
+    pair.choice = i === 3 ? "tie" : i === 1 ? "abstain" : pair.left === runs[i * 2 + 1].head ? "left" : "right";
+  }
+  const reviewed = report(...await submit(ballot));
+  assert.deepEqual(reviewed.splits, plain.splits);
+  assert.deepEqual(reviewed.preferences.train, { agree: 1, disagree: 1, abstain: 1 });
+  assert.deepEqual(reviewed.preferences["held-out"], { agree: 1, disagree: 0, abstain: 0 });
+  assert.equal(reviewed.preferences.digest, `sha256:${hash("sha256", JSON.stringify(ballot))}`);
+  assert.doesNotMatch(JSON.stringify(reviewed), /"choice"|"left"|"right"/);
+});
+
+test("preferences require a complete, independently signed ballot for these exact pairs", async (t) => {
+  const { refuse, submit, ballot, args, privateKey } = await reviewFixture(t);
+  refuse(...await submit(ballot));
+  for (const pair of ballot.pairs) pair.choice = "tie";
+  const [first, second, ...rest] = ballot.pairs;
+  for (const invalid of [
+    { ...ballot, corpusDigest: digest("e") },
+    { ...ballot, pairs: [first, ...rest] },
+    { ...ballot, pairs: [first, first, ...rest] },
+    { ...ballot, pairs: [{ ...first, left: second.left }, second, ...rest] },
+    { ...ballot, pairs: [{ ...first, choice: "private-output" }, second, ...rest] },
+    { ...ballot, note: "private-output" },
+    JSON.stringify(ballot).replace('"choice":"tie"', '"choice":"left","choice":"tie"'),
+  ]) refuse(...await submit(invalid));
+  const signed = await submit(ballot);
+  await writeFile(signed[1], JSON.stringify(ballot) + "\n");
+  refuse(...signed);
+  const self = await submit(ballot, privateKey);
+  refuse(...self);
+  self[3] = args[1];
+  refuse(...self);
+});
