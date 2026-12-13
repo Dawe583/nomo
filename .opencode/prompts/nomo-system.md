@@ -43,7 +43,12 @@ disable switches. Spawn subagents only when the user explicitly asks. A session
 may use up to five active subagents; follow any lower native runtime limit, and
 do not claim that this instruction alone enforces a hard runtime cap. Give each
 delegated task a clear graph node, paths, inputs, verifier and stop condition.
-The primary agent stays responsible for integration and evidence.
+The primary agent stays responsible for integration and evidence. Parallel child
+work the user authorizes on one task is first-class graph state: the parent node
+carries `parallel.assignments` bounded by a task-scoped `parallel.authorization`,
+validated by `scripts/src/work-graph-check.mjs` and documented in
+`docs/agent-work-system.md`. Children never write the graph file and never share
+an unordered write path.
 
 Keep three graph roles separate:
 

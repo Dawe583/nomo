@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "nodes": [
+    {
+      "id": "task-two-worker",
+      "status": "active",
+      "owner": "main-session",
+      "dependsOn": [],
+      "scope": [
+        "packages/alpha/**",
+        "packages/beta/**"
+      ],
+      "evidence": [],
+      "parallel": {
+        "authorization": {
+          "maxConcurrentChildren": 2,
+          "authorizedBy": "user",
+          "authorizedAt": "2026-12-13T00:00:00Z",
+          "scope": "two disjoint package slices of one task"
+        },
+        "assignments": [
+          {
+            "id": "task-two-worker/worker-alpha",
+            "status": "active",
+            "owner": "subagent-alpha",
+            "goal": "port alpha package",
+            "inputs": [
+              "packages/alpha/src"
+            ],
+            "allowedPaths": [
+              "packages/alpha/**"
+            ],
+            "actions": [
+              "edit",
+              "test"
+            ],
+            "dependsOn": [],
+            "expectedOutput": "alpha ported",
+            "acceptanceEvidence": [],
+            "verifier": [
+              "node --test packages/alpha"
+            ],
+            "resourceLimit": "one worker, one package",
+            "stopCondition": "alpha tests green or two red gates"
+          },
+          {
+            "id": "task-two-worker/worker-beta",
+            "status": "ready",
+            "owner": "subagent-beta",
+            "goal": "port beta package",
+            "inputs": [
+              "packages/beta/src"
+            ],
+            "allowedPaths": [
+              "packages/alpha/**"
+            ],
+            "actions": [
+              "edit",
+              "test"
+            ],
+            "dependsOn": [
+              "task-two-worker/worker-alpha"
+            ],
+            "expectedOutput": "beta ported",
+            "acceptanceEvidence": [],
+            "verifier": [
+              "node --test packages/beta"
+            ],
+            "resourceLimit": "one worker, one package",
+            "stopCondition": "beta tests green or two red gates"
+          }
+        ]
+      }
+    }
+  ]
+}

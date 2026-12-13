@@ -16,7 +16,10 @@ subagents only when explicitly requested; the preference is at most five per
 session, subject to lower native limits. Parallelize independent graph nodes
 when paths are disjoint; assign one owner per path and one writer per graph.
 Reuse the assigned worktree. Do not create one per role or solely for parallel
-work. Preserve existing dirty files.
+work. Preserve existing dirty files. Authorized parallel child assignments on
+one task live in the canonical graph as `parallel.assignments` under the parent
+node with a task-scoped concurrency authorization; see
+`docs/agent-work-system.md` for the schema, validation and resume/stop rules.
 
 ## Phases per package
 

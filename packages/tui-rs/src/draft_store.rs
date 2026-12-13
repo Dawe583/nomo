@@ -11,7 +11,7 @@
 //!   submitted text was a `/` command. Empty-string entries stay in the map.
 //! - Values starting with `/` are never written as drafts
 //!   (workspace-runner.ts:1559 `if (!input.value.startsWith("/"))`); that rule
-//!   is composer logic, not store logic, so it is NOT enforced here — the
+//!   is composer logic, not store logic, so it is NOT enforced here - the
 //!   integration layer decides what to pass to `set`.
 //! - Drafts are restored with `drafts[ui.sessionId ?? "new"] ?? ""` on boot
 //!   (line 1499) and on every session switch (lines 1870, 1882, 1981).
@@ -40,7 +40,7 @@
 //!    written here. File permissions are 0600 (dir 0700) like the TS store.
 //! 2. CORRUPTION: TS `store.read()` throws on undecryptable/corrupt JSON and
 //!    the runner does not catch it at boot. This port treats a corrupt or
-//!    unreadable `drafts.json` as an empty map — a draft is a convenience,
+//!    unreadable `drafts.json` as an empty map - a draft is a convenience,
 //!    never worth losing the composer over (the assignment's failure-
 //!    tolerance requirement). Save errors are reported to the caller.
 //! 3. CONCURRENCY: TS uses a pid lock file plus a revision hash that refuses
@@ -50,7 +50,7 @@
 //!
 //! Atomicity IS preserved and strengthened where TS was already strong:
 //! writes go to a unique temp file in the same directory, are fsynced, then
-//! renamed over `drafts.json`, and the directory is fsynced on unix — a crash
+//! renamed over `drafts.json`, and the directory is fsynced on unix - a crash
 //! mid-write can never corrupt the previously saved draft.
 
 #![allow(dead_code)]
@@ -126,7 +126,7 @@ impl DraftStore {
     }
 
     /// Load drafts from `dir`. A missing, unreadable, or corrupt file yields
-    /// an empty store — never an error, never a panic (divergence 2 above).
+    /// an empty store - never an error, never a panic (divergence 2 above).
     /// The store remembers its target path regardless, so a later `save`
     /// still writes to the right place.
     pub fn load(dir: &Path) -> Self {
@@ -158,7 +158,7 @@ impl DraftStore {
     }
 
     /// Stage a draft in memory. Does not persist; call [`DraftStore::save`].
-    /// The TS `/`-prefix exclusion is deliberately not enforced here — it is
+    /// The TS `/`-prefix exclusion is deliberately not enforced here - it is
     /// composer logic (workspace-runner.ts:1559) owned by the integration.
     pub fn set(&mut self, session_id: Option<&str>, value: impl Into<String>) {
         self.drafts
@@ -178,7 +178,7 @@ impl DraftStore {
 
     /// Persist atomically: unique temp file in the same directory, fsync,
     /// rename over the target, fsync the directory on unix. A crash at any
-    /// point leaves either the old file or nothing — never a torn file.
+    /// point leaves either the old file or nothing - never a torn file.
     /// The temp file is unlinked on every failure path.
     pub fn save(&self) -> io::Result<()> {
         let dir = self
@@ -242,7 +242,7 @@ impl DraftStore {
 }
 
 /// `~/.nomo` when it exists, else `~/.void` when only the legacy tree exists,
-/// else `~/.nomo` — a direct port of `dataDir` in packages/ledger/src/paths.ts.
+/// else `~/.nomo` - a direct port of `dataDir` in packages/ledger/src/paths.ts.
 fn product_data_dir(home: &Path) -> PathBuf {
     let current = home.join(".nomo");
     if current.exists() {
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn wrong_shape_json_tolerated_as_empty() {
         let tmp = TempDir::new("wrong-shape");
-        // Valid JSON, wrong schema — drafts values must be strings.
+        // Valid JSON, wrong schema - drafts values must be strings.
         fs::write(
             tmp.0.join(DRAFTS_FILE_NAME),
             br#"{"drafts": {"new": 42}}"#,

@@ -12,7 +12,7 @@
 //! `frame` parameter its body never uses, so the wave can never travel
 //! despite every caller passing the motion frame and the doc comment
 //! promising "one lit cell per column, moving right". The Rust port honours
-//! the evident intent — the frame participates in the phase — and tests pin
+//! the evident intent - the frame participates in the phase - and tests pin
 //! the travelling behaviour.
 //!
 //! Width discipline: plain-text effects never exceed their requested cell
@@ -98,7 +98,7 @@ fn paint(text: impl Into<String>, tone: Tone, bold: bool, theme: &UiTheme) -> Sp
     Span::styled(text.into(), style)
 }
 
-/// Concatenated plain content of a span set — what a monochrome reader sees.
+/// Concatenated plain content of a span set - what a monochrome reader sees.
 pub fn spans_text(spans: &[Span<'static>]) -> String {
     spans.iter().map(|span| span.content.as_ref()).collect()
 }
@@ -291,7 +291,7 @@ pub fn completion_ring(value: f64, max: f64, symbols: &Symbols) -> String {
 
 /// A bar that fills left to right and loops while a run is active, exactly
 /// the TypeScript `indeterminateBar`. When motion is off the shape says
-/// "unknown" — a static fill would read as a fraction.
+/// "unknown" - a static fill would read as a fraction.
 pub fn indeterminate_bar(width: usize, motion: Motion, symbols: &Symbols) -> String {
     let (fill, trail, rest) = if symbols.ascii {
         ('#', '-', '.')
@@ -362,7 +362,7 @@ pub fn level_meter(
 // ---------------------------------------------------------------------------
 
 /// A progress wave for the header, exactly the TypeScript `phaseWave`: one
-/// styled row — the mark, a phase label, and the wave across the remaining
+/// styled row - the mark, a phase label, and the wave across the remaining
 /// width. The label is always present so the motion never carries the
 /// meaning on its own. Output is capped at `width` cells.
 pub fn phase_wave(
@@ -415,7 +415,7 @@ pub fn tab_underline(active: bool, width: usize, motion: Motion, symbols: &Symbo
         return thin.to_string().repeat(width);
     }
     // The TypeScript pattern is four identical glyphs, so the frozen and the
-    // live frame are the same bar — the weight is constant, the cadence slot
+    // live frame are the same bar - the weight is constant, the cadence slot
     // is what matters. Mirror it exactly.
     let _ = motion;
     thick.to_string().repeat(width)
@@ -438,7 +438,7 @@ pub fn sweep_row(
     let cursor = motion.frame % (span + 4);
     let mut spans: Vec<Span<'static>> = Vec::new();
     // Exactly the TypeScript: the index is a character index while the span
-    // and cursor count cells — the quirk is mirrored, not corrected.
+    // and cursor count cells - the quirk is mirrored, not corrected.
     for (index, ch) in row.chars().enumerate() {
         let near = (index as i64 - cursor as i64).abs() < 2;
         if near && ch != ' ' {
@@ -482,7 +482,7 @@ pub fn separator(width: usize, motion: Motion, active: bool, symbols: &Symbols) 
 // ---------------------------------------------------------------------------
 
 /// A padded status label, exactly the TypeScript `pill`. Its text stays
-/// meaningful without colour. Motion-independent by design — the context is
+/// meaningful without colour. Motion-independent by design - the context is
 /// accepted for a uniform call shape and never read.
 pub fn pill(label: &str, tone: Tone, filled: bool, theme: &UiTheme) -> Span<'static> {
     paint(format!(" {label} "), tone, filled, theme)

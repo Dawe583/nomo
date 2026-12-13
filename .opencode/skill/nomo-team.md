@@ -17,3 +17,10 @@ and no real dependency exists. Do not wait for another harness to finish
 unrelated work. Hand off through the designated graph without granting multiple
 writers to that graph file. Reuse the assigned worktree; do not use detached
 runs to bypass graph ownership, approvals, or native limits.
+
+User-authorized parallel child work on one task appears in the canonical graph
+as `parallel.assignments` under the parent node, bounded by a task-scoped
+`parallel.authorization` and validated by `scripts/src/work-graph-check.mjs`;
+see `docs/agent-work-system.md`. Each child records its owner, goal, paths,
+verifier, resource limit and stop condition, and concurrent children never
+share a write path unless a dependency orders them.

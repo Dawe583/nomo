@@ -3,32 +3,151 @@
  * Work-graph structural validation (Q1).
  *
  * Checks the canonical graph for duplicate node ids, dependencies that name no
- * node, and nodes marked done without evidence. Prints only counts; evidence
- * may quote command output but never belongs in this summary.
+ * node, and nodes marked done without evidence. Since the issue-146 schema
+ * extension it also validates task-scoped parallel child assignments: a parent
+ * node may carry `parallel.authorization` (a user-scoped concurrency bound) and
+ * `parallel.assignments` (first-class child work records). The validator
+ * rejects unbounded concurrency, unordered write-path overlaps, and invalid
+ * assignment records. Prints only counts; evidence may quote command output
+ * but never belongs in this summary.
  *
  *   node scripts/src/work-graph-check.mjs [graph.json]
  *
- * Exit codes: 0 = 0 / 0 / 0; 1 = a structural violation; 2 = usage or file error.
+ * Exit codes: 0 = all counts zero; 1 = a structural violation; 2 = usage or
+ * file error.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const usage = "usage: node scripts/src/work-graph-check.mjs [graph.json]";
 
+const ASSIGNMENT_STATUSES = new Set(["ready", "active", "done", "blocked", "reverted", "cancelled"]);
+// Concurrent-eligible statuses: work in these states may write at any time, so
+// two such assignments may never share an unordered write path.
+const CONCURRENT = new Set(["ready", "active"]);
+
+const REQUIRED_ASSIGNMENT_FIELDS = [
+  "id",
+  "status",
+  "owner",
+  "goal",
+  "inputs",
+  "allowedPaths",
+  "actions",
+  "dependsOn",
+  "expectedOutput",
+  "verifier",
+  "resourceLimit",
+  "stopCondition",
+];
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+// Conservative, sound overlap test: two write paths overlap when one is a
+// prefix of the other at a path boundary, after normalizing trailing slashes
+// and glob tails. Glob semantics beyond that are intentionally not decided
+// here; exact equality and prefix containment catch every collision the
+// schema can actually express.
+function pathsOverlap(a, b) {
+  const clean = (p) => String(p).replace(/\*+$/, "").replace(/\/+$/, "");
+  const pa = clean(a);
+  const pb = clean(b);
+  if (!pa || !pb) return false;
+  return pa === pb || pa.startsWith(pb + "/") || pb.startsWith(pa + "/");
+}
+
+function assignmentsOf(node) {
+  return asArray(node?.parallel?.assignments).filter((a) => a && typeof a === "object");
+}
+
 export function checkWorkGraph(graph) {
-  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const nodes = asArray(graph?.nodes).filter((n) => n && typeof n === "object");
   const counts = new Map();
   for (const node of nodes) counts.set(node.id, (counts.get(node.id) ?? 0) + 1);
-  const ids = new Set(nodes.map((node) => node.id));
+  const allAssignments = [];
+  for (const node of nodes) {
+    for (const assignment of assignmentsOf(node)) {
+      allAssignments.push({ parent: node, assignment });
+      counts.set(assignment.id, (counts.get(assignment.id) ?? 0) + 1);
+    }
+  }
+  const ids = new Set([
+    ...nodes.map((node) => node.id),
+    ...allAssignments.map(({ assignment }) => assignment.id),
+  ]);
   const duplicates = [...counts.values()].filter((count) => count > 1).length;
-  const dangling = nodes.reduce(
-    (sum, node) => sum + (Array.isArray(node.dependsOn) ? node.dependsOn : []).filter((id) => !ids.has(id)).length,
-    0,
-  );
-  const doneWithoutEvidence = nodes.filter(
-    (node) => node.status === "done" && (!Array.isArray(node.evidence) || node.evidence.length === 0),
-  ).length;
-  return { duplicates, dangling, doneWithoutEvidence };
+  const dangling =
+    nodes.reduce(
+      (sum, node) => sum + asArray(node.dependsOn).filter((id) => !ids.has(id)).length,
+      0,
+    ) +
+    allAssignments.reduce(
+      (sum, { assignment }) => sum + asArray(assignment.dependsOn).filter((id) => !ids.has(id)).length,
+      0,
+    );
+  const doneWithoutEvidence =
+    nodes.filter(
+      (node) => node.status === "done" && (!Array.isArray(node.evidence) || node.evidence.length === 0),
+    ).length +
+    allAssignments.filter(
+      ({ assignment }) =>
+        assignment.status === "done" &&
+        (!Array.isArray(assignment.acceptanceEvidence) || assignment.acceptanceEvidence.length === 0),
+    ).length;
+
+  // Issue 146: task-scoped parallel child assignments.
+  let unboundedConcurrency = 0;
+  let writeOverlaps = 0;
+  let invalidAssignments = 0;
+  for (const node of nodes) {
+    const assignments = assignmentsOf(node);
+    if (assignments.length === 0) continue;
+    const authorization = node.parallel?.authorization;
+    const maxConcurrent = authorization?.maxConcurrentChildren;
+    const bounded =
+      authorization &&
+      typeof authorization === "object" &&
+      typeof authorization.authorizedBy === "string" &&
+      authorization.authorizedBy.length > 0 &&
+      Number.isSafeInteger(maxConcurrent) &&
+      maxConcurrent >= 1;
+    if (!bounded) {
+      // Assignments exist with no valid user-scoped bound: nothing limits the
+      // concurrency at all, which is exactly the unbounded case.
+      unboundedConcurrency += 1;
+    } else {
+      const activeCount = assignments.filter((a) => a.status === "active").length;
+      if (activeCount > maxConcurrent) unboundedConcurrency += 1;
+    }
+    for (const assignment of assignments) {
+      const missing = REQUIRED_ASSIGNMENT_FIELDS.filter((field) => !(field in assignment));
+      const badStatus = typeof assignment.status === "string" && !ASSIGNMENT_STATUSES.has(assignment.status);
+      const noOwner = assignment.status === "active" && (typeof assignment.owner !== "string" || !assignment.owner);
+      const outsideNamespace = typeof assignment.id === "string" && !assignment.id.startsWith(`${node.id}/`);
+      if (missing.length > 0 || badStatus || noOwner || outsideNamespace) invalidAssignments += 1;
+    }
+  }
+  // Write-path uniqueness across every pair of concurrent-eligible assignments
+  // in the graph, unordered pairs only: an overlap ordered by a dependency in
+  // either direction is evidence-based sequencing, not a collision.
+  const concurrent = allAssignments.filter(({ assignment }) => CONCURRENT.has(assignment.status));
+  for (let i = 0; i < concurrent.length; i += 1) {
+    for (let j = i + 1; j < concurrent.length; j++) {
+      const a = concurrent[i].assignment;
+      const b = concurrent[j].assignment;
+      if (a.id === b.id) continue;
+      const ordered =
+        asArray(a.dependsOn).includes(b.id) || asArray(b.dependsOn).includes(a.id);
+      if (ordered) continue;
+      const collision = asArray(a.allowedPaths).some((pa) =>
+        asArray(b.allowedPaths).some((pb) => pathsOverlap(pa, pb)),
+      );
+      if (collision) writeOverlaps += 1;
+    }
+  }
+  return { duplicates, dangling, doneWithoutEvidence, unboundedConcurrency, writeOverlaps, invalidAssignments };
 }
 
 export function main(argv) {
@@ -46,9 +165,9 @@ export function main(argv) {
   }
   const result = checkWorkGraph(graph);
   console.log(
-    `graph-check: duplicate ids ${result.duplicates} / dangling deps ${result.dangling} / done without evidence ${result.doneWithoutEvidence}`,
+    `graph-check: duplicate ids ${result.duplicates} / dangling deps ${result.dangling} / done without evidence ${result.doneWithoutEvidence} / unbounded concurrency ${result.unboundedConcurrency} / write overlaps ${result.writeOverlaps} / invalid assignments ${result.invalidAssignments}`,
   );
-  return result.duplicates === 0 && result.dangling === 0 && result.doneWithoutEvidence === 0 ? 0 : 1;
+  return Object.values(result).every((count) => count === 0) ? 0 : 1;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));

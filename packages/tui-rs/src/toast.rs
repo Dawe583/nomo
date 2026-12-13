@@ -332,8 +332,8 @@ pub fn toast_stack_width(frame_width: usize) -> usize {
 /// caller does (`getSymbols(preset).progress` plus the preset's close):
 /// unicode fills with `█` and shades empty with `░`, ascii uses `#` and `-`;
 /// close is `×` or ASCII `x`. The Rust `Symbols` struct carries no dedicated
-/// progress cells, so the filled glyph reuses `scroll_thumb` — `█` in
-/// unicode, `#` in ascii, exactly the TS preset values — and the empty and
+/// progress cells, so the filled glyph reuses `scroll_thumb` - `█` in
+/// unicode, `#` in ascii, exactly the TS preset values - and the empty and
 /// close glyphs key off `symbols.ascii`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ToastGlyphs {
@@ -426,7 +426,7 @@ pub fn life_filled_cells(entry: &ToastEntry, now_ms: u64) -> usize {
 /// Each row carries a thin bar of the life the toast has left, so a notice
 /// about to fade says so instead of vanishing mid-read. Rows are exactly
 /// `toast_stack_width(frame_width)` cells wide; right alignment inside the
-/// frame is the integrator's job (TS baked leading spaces into the row —
+/// frame is the integrator's job (TS baked leading spaces into the row -
 /// see the module divergence note). Returns an empty vec when the stack is
 /// empty or the frame is too narrow for a readable message.
 pub fn toast_stack_rows(

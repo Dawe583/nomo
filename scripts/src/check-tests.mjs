@@ -506,7 +506,7 @@ const scriptSuites = [
   {
     name: "work-graph",
     command: ["node", "scripts/src/work-graph-check.mjs"],
-    passCountPattern: /^graph-check: duplicate ids 0 \/ dangling deps 0 \/ done without evidence 0$/gm,
+    passCountPattern: /^graph-check: duplicate ids 0 \/ dangling deps 0 \/ done without evidence 0 \/ unbounded concurrency 0 \/ write overlaps 0 \/ invalid assignments 0$/gm,
     unrunReason: "no node runtime on this runner",
   },
   // The publish workflow stages and ships the CLI package with zero test

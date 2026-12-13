@@ -10906,24 +10906,24 @@ fence pinu, r19 20/20, css-budget 7/7, zive PTY captures CODEBLOCK/SLOWRUN
 scenarii, barvy overeny (32 truecolor SGR v boot frame, NO_COLOR ciste).
 Harness gate r42-r51 + battery bez zmeny chovani mimo zdokumentovane divergence.
 
-## 2026-12-10 — TUI wave 2+3: inset panel, multi-row draft, palette preview
+## 2026-12-10 - TUI wave 2+3: inset panel, multi-row draft, palette preview
 Three visual waves landed on main, all verified and pushed:
 
-**Wave 2a — inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
+**Wave 2a - inset chat panel (42d0ad7)**: horizontal margin tiers exactly the
 TS workspace (2 cells at width 56+, 1 at 40+, edge-to-edge below), top margin
 2 rows at height 24+ / 1 at 16+. Every geometry function (body_top, body_band,
 body_budget, minimap hit/drag) is margin-aware and reads terminal size itself,
 so paint, scroll math and hit-tests share one truth. Minimap rail rides the
 inner panel edge at columns-1-marginX.
 
-**Wave 2b — multi-row draft composer (55bf0ea)**: word-preferred wrap ported
+**Wave 2b - multi-row draft composer (55bf0ea)**: word-preferred wrap ported
 from TS workspace.ts:12445 verbatim. Draft rows follow targetChatComposerRows:
 minimum 3, odd only, capped by the 123px/24px pixel limit (5 rows) and frame
 budget. Caret travels inside the text through the wrap; caret line centered in
 the viewport with blank document-edge padding. Draft rows steal body rows;
 main.rs scroll math reads the same draft-aware budget.
 
-**Wave 3 — slash palette preview (5b99f331)**: at width 100+ the menu splits
+**Wave 3 - slash palette preview (5b99f331)**: at width 100+ the menu splits
 into list + preview pane (max 40 cells, ~34% inner width), narrating the
 selected command's group, id and hint - exactly paletteWithPreview. Menu rows
 honor the panel inset.
@@ -11093,30 +11093,30 @@ draft persistence (draft_store.rs hotovy mrtvy port, Esc/Ctrl+C draft
 ZAHODI, zadna per-session persistence), settings activation keys.
 Priorita dalsi vlny: preziti draftu + poctive destruktivni klavesy.
 
-## 2026-12-11 — vlna r55: draft persistence + poctivé destruktivní klávesy + pet perch oprava (serial, orchestrator, jeden worker, zadni subagenti)
+## 2026-12-11 - vlna r55: draft persistence + poctivé destruktivní klávesy + pet perch oprava (serial, orchestrator, jeden worker, zadni subagenti)
 
 **Draft persistence (draft_store.rs zapojen do main.rs, TS kontrakt workspace-runner.ts:1558-1870):**
-- per-session mapa: klic `sessionId ?? "new"` presne jako TS `ui.sessionId ?? "new"`, `composer_draft_key` pinnuje otevreny composer na jeho session — prepnuti nikdy neprelije text jedne konverzace do druhe
+- per-session mapa: klic `sessionId ?? "new"` presne jako TS `ui.sessionId ?? "new"`, `composer_draft_key` pinnuje otevreny composer na jeho session - prepnuti nikdy neprelije text jedne konverzace do druhe
 - sync jednou za iteraci smycky (jedno misto misto kazde mutacni vetve), psani na disk atomicky (tmp+rename+fsync) v kadenci 500 ms jako TS debounce; `/`-draft se nikdy nezapise (starsi non-slash polozka prezije), document editor se store netyka
 - restore: `i` prefills `drafts[session] ?? ""` s cursorem za textem; prepnuti session adoptuje draft nove session; submit cisti na `""` (ne delete), slash submit store nemeni; quit flushuje pres `drop(guard)`, chyba save na stderr po restoru, nikdy ne mlcky
-- **r53_draft_verify.py (novy PTY driver, produkcni chain): 12/12 PASS** — draft landuje v drafts.json, slash-draft se nezapise, quit flushuje, restart obnovuje do composeru na prvni `i`, ctrl+c cisti text a composer zustava otevreny, prvni globalni ctrl+c armuje exit, double ctrl+c exity ciste
+- **r53_draft_verify.py (novy PTY driver, produkcni chain): 12/12 PASS** - draft landuje v drafts.json, slash-draft se nezapise, quit flushuje, restart obnovuje do composeru na prvni `i`, ctrl+c cisti text a composer zustava otevreny, prvni globalni ctrl+c armuje exit, double ctrl+c exity ciste
 
 **Poctive destruktivni klavesy (TS shouldCancelActiveRun + signalQuitAction):**
-- Esc v composeru: menu-dismiss ma guard-arm nad, editing cancel zustava, jinak **cancel active run** (run.stop, composer i text preziji) — drive esc vzdy zavrel composer, vyvojar pri cancel run ztratil focus
+- Esc v composeru: menu-dismiss ma guard-arm nad, editing cancel zustava, jinak **cancel active run** (run.stop, composer i text preziji) - drive esc vzdy zavrel composer, vyvojar pri cancel run ztratil focus
 - Ctrl+C vsude preferuje cancel run pred textem/exitem (TS poradi); s textem clear-first bez notice (draft save jedna pres sync); prazdny composer se zavre (modalni analogie)
-- globalni Ctrl+C: cancel run, jinak double-press quit v 800 ms okne s noticí "Press Ctrl+C again to exit." — drive ctrl+c okamzite zabijel klienta bez potvrzeni
+- globalni Ctrl+C: cancel run, jinak double-press quit v 800 ms okne s noticí "Press Ctrl+C again to exit." - drive ctrl+c okamzite zabijel klienta bez potvrzeni
 - globalni Ctrl+D: double-press quit na zavrenem composeru (uvnitr composeru zustava readline delete-char-forward z r52); TS quit shortcut
-- globalni Esc bez vlastnika overlaye canceluje aktivni run — TS `!hasEscapeOwner` vetev
+- globalni Esc bez vlastnika overlaye canceluje aktivni run - TS `!hasEscapeOwner` vetev
 - KEY_CATALOG + crate docs aktualizovany, pinning test presunut na nove retezce
 - divergence zaznamenane: sticky pending toast "Run stopped…" je jen notice (toast infra sticky zatim nepouziva); cancel cilene jen selected session (TS rozlisuje app.running globalne); exit-code-1 pri save selhani vynechano, stderr radeji
 
 **Pet perch oprava (regrese restrukturalizace odhalena az po rebuildu):**
-- Rust nema placement system (`/pet dock|perch|auto` neexistuji), takze TS-faithful "docked pod auto" logika by pixel-peta schovala navzdy — perch je jeho jediny domov, presne jak r51 pinnuje; caption v composeru jede vedle jako vlastni chrome
-- r51/r48 drivery: splash frame (900 ms, TS startup splash) zakryva boot frame — timing driveru byl zastaraly, ne aserce; r51 pump 2,2 s, r48 settle_splash poll na "? help"
-- varovani `render_pet_dock`/`pet_docked` zustavaji — portovske artefakty pro budouci placement vlnu, scope zachovan
+- Rust nema placement system (`/pet dock|perch|auto` neexistuji), takze TS-faithful "docked pod auto" logika by pixel-peta schovala navzdy - perch je jeho jediny domov, presne jak r51 pinnuje; caption v composeru jede vedle jako vlastni chrome
+- r51/r48 drivery: splash frame (900 ms, TS startup splash) zakryva boot frame - timing driveru byl zastaraly, ne aserce; r51 pump 2,2 s, r48 settle_splash poll na "? help"
+- varovani `render_pet_dock`/`pet_docked` zustavaji - portovske artefakty pro budouci placement vlnu, scope zachovan
 
 **Verifikace (finalni binarka 23:20+):** cargo test 633/633 zelenych · r48 visual matrix ALL PASS · r51 pet 0/10 selhani · r52 readline PASS · r53 draft persistence PASS
-**Poučeni:** PTY drivery testuji `target/debug/nomo-tui` — `cargo check` binarku neprodukuje; vlna bez `cargo build` overuje STARY build. Od této vlny je rebuild povinna soucast verifikace pred PTY behy.
+**Poučeni:** PTY drivery testuji `target/debug/nomo-tui` - `cargo check` binarku neprodukuje; vlna bez `cargo build` overuje STARY build. Od této vlny je rebuild povinna soucast verifikace pred PTY behy.
 
 ## 2026-12-12 - vlna r56: contextual hints + cheap shortcuts (serial, orchestrator)
 
@@ -11172,7 +11172,7 @@ feature), Ctrl+G external editor, prompt-history store pro Ctrl+R rotaci,
 rail gradient/focus sweep, nerd/classic symbol presets, click-dismiss
 toastu přes mouse hit-test.
 
-## 2026-12-12 — vlna r58: settings filter query — TS flagship feature (serial, orchestrator)
+## 2026-12-12 - vlna r58: settings filter query - TS flagship feature (serial, orchestrator)
 
 **Settings filtr 1:1 podle TypeScriptu (workspace.ts settingsQuery/visibleSettingsControls/insertSettingsText):**
 - fuzzyTextScore portovan do slash.rs (matchText + scoreCandidate, exact > prefix > substring > gapped subsequence, tier gap 1000)
@@ -11184,15 +11184,15 @@ toastu přes mouse hit-test.
 
 **Verifikace:** cargo test 634/634 (novy test settings_filter_narrows_rows_and_collapses_sections); r21 PTY 17/17 vcetne noveho footer pinu; r48 ALL PASS; narrow 9/9; r53 12/12.
 
-## 2026-12-12 — vlna r59: clickable strip chips — TS hit targets (serial, orchestrator)
+## 2026-12-12 - vlna r59: clickable strip chips - TS hit targets (serial, orchestrator)
 
 **Clickable status strip chips 1:1 podle TypeScript ChipAction kontraktu (workspace.ts:3073):**
-- status_strip_targeted v render.rs: join s position trackingem, spany jako visible-cell offsets [start,end) v strip stringu; model na konci lead partu, attachment a ctx meter cele party — span nemůže driftnout od textu, ktery jmenuje
-- StripChip::Model otevre default-scope picker (jako /model), Usage usage panel (jako u), Documents documents panel (jako D) — vzdy klavesova ekvivalentní cesta, pointer je jen alternativa
+- status_strip_targeted v render.rs: join s position trackingem, spany jako visible-cell offsets [start,end) v strip stringu; model na konci lead partu, attachment a ctx meter cele party - span nemůže driftnout od textu, ktery jmenuje
+- StripChip::Model otevre default-scope picker (jako /model), Usage usage panel (jako u), Documents documents panel (jako D) - vzdy klavesova ekvivalentní cesta, pointer je jen alternativa
 - click dispatch pred selection press v mouse vetvi: strip row je rows-1 (bez notice) resp rows-2 (s notice), margin_x + 1 + span math, panel-open guard
 - passive fallback zachovan: klik mimo chip spany startuje text selection
 
-**Verifikace:** cargo test 636/636 (nove piny: strip_row_position_with_and_without_notice dokazuje rows-1/rows-2 layout, strip_chip_spans_align_with_their_text kontroluje span=substring alignment); r59 PTY driver 9/9 — model chip click otevre picker pres realny byte stream, passive cell neotevře nic; r21 17/17, r48 ALL PASS. ctx chip ma unit coverage (fixture wire nenese catalog window, PTY skip je v driveru poctive zdokumentovan).
+**Verifikace:** cargo test 636/636 (nove piny: strip_row_position_with_and_without_notice dokazuje rows-1/rows-2 layout, strip_chip_spans_align_with_their_text kontroluje span=substring alignment); r59 PTY driver 9/9 - model chip click otevre picker pres realny byte stream, passive cell neotevře nic; r21 17/17, r48 ALL PASS. ctx chip ma unit coverage (fixture wire nenese catalog window, PTY skip je v driveru poctive zdokumentovan).
 
 ### 2026-12-12 - vlna r60: settings mouse interakce - TS kontrakt (serial, orchestrator)
 
@@ -11275,7 +11275,7 @@ prepsany na wire-verne type pole.
 **Verifikace:** cargo test 650/650, r61 9/9, r48 visual matrix 0 FAIL,
 r21 17/17, r23b 30/30, r28 18/18.
 
-## 2026-12-13 — diff preview gutter parity + redakce konsolidace
+## 2026-12-13 - diff preview gutter parity + redakce konsolidace
 
 **Opravy portu toolDiffPreviewRows (render.rs):** write dify nově číslují
 gutter `+NN │ ` od added_start_line přesně jako TS, edit zůstává bez čísel,
@@ -11284,15 +11284,15 @@ tvary nikdy nedosáhnou terminálu) a over-budget dify hlásí jak skryté řád
 tak omitted characters. Expanded mód zvedá cap na neomezené řádky + 16k
 znaků přesně jako TS mode budget.
 
-**Konsolidace:** smazána duplicitní redact_tool_detail v render.rs — jediná
+**Konsolidace:** smazána duplicitní redact_tool_detail v render.rs - jediná
 implementace je věrnější rail.rs port (strip_ansi + per-line sanitize);
 všech 5 call sites převedeno. 4 nové unit testy diff gutter/redakce.
 
 **Verifikace:** cargo test 649/649, r48 visual matrix 0 FAIL, r21 17/17,
-r61 9/9. Overnight baterie 37/39 s r45+r49 flaky pod zátěží — standalone
+r61 9/9. Overnight baterie 37/39 s r45+r49 flaky pod zátěží - standalone
 opakovaně zelené (r45 42 PASS, r49 20 PASS), žádná regrese.
 
-## 2026-12-13 — nomo-web recovery + slash parity survey
+## 2026-12-13 - nomo-web recovery + slash parity survey
 
 **Submodule recovery:** nomo-web working tree nesel 33 tracked souboru
 (7373 deletu) - eviction damage ze konce listopadu, ne aktivni prace
@@ -11314,7 +11314,7 @@ behu 39 driveru.
 
 **Verifikace:** cargo test slash 32/32, full suite 653/653.
 
-## 2026-12-13 — PTY driver load-robustness (trida timing defectu)
+## 2026-12-13 - PTY driver load-robustness (trida timing defectu)
 
 **Root cause analyza baterie 35/39:** 4 FAIL (r51, r52, r53, r61) nebyly
 product regrese ale driver timing pod zatezi. Mereny dukaz: pet perch se
@@ -11332,7 +11332,7 @@ q v insert mode by korumpovalo mereny draft.
 r61 9/9 - vsechny zelene na stejnem zatizenem stroji, ktery je v baterii
 shodil. Commit 8ad13f08.
 
-## 2026-12-13 — certifikacni baterie pod zatezi: 38/39, jediny FAIL pre-fix
+## 2026-12-13 - certifikacni baterie pod zatezi: 38/39, jediny FAIL pre-fix
 
 **Vysledek finalbat4 (load average 18-34, paralelni repo gate):** 38/39
 driveru PASS vcetne vsech opravenych (r51, r52, r53, r61 zelene in-battery),

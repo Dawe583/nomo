@@ -135,7 +135,7 @@ fn level_for(value: f64, lo: f64, hi: f64) -> usize {
 }
 
 /// The TypeScript `sanitizeText`: characters a terminal interprets rather
-/// than prints — C0/C1 controls, zero width and bidi override characters —
+/// than prints - C0/C1 controls, zero width and bidi override characters -
 /// become a visible question mark, never a deletion, so hostile or broken
 /// data still shows that something odd was in it.
 fn sanitize_text(value: &str) -> String {

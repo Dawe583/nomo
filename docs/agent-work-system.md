@@ -53,6 +53,44 @@ paths and a verifier. Do not wait for another harness on independent work. The
 primary owner integrates the work and records evidence. Never use detached runs
 to bypass ownership, review or approval boundaries.
 
+## Parallel child assignments in the canonical graph
+
+When the user authorizes parallel child work on one task, the parent node
+carries it as first-class graph state, never as out-of-band coordination:
+
+```
+"parallel": {
+  "authorization": {
+    "maxConcurrentChildren": 2,
+    "authorizedBy": "user",
+    "authorizedAt": "<iso timestamp>",
+    "scope": "<what the user authorized>"
+  },
+  "assignments": [ ... ]
+}
+```
+
+Every assignment records its id (`<parent-id>/<child-name>`), status (`ready`,
+`active`, `done`, `blocked`, `reverted`, `cancelled`), owner, goal, inputs,
+allowed paths, allowed actions, dependencies, expected output, acceptance
+evidence, verifier, resource limit and stop condition. The bound is task-scoped:
+it constrains only this parent's children and never changes the global default
+that subagents start only when the user asks.
+
+`node scripts/src/work-graph-check.mjs` enforces the representation: assignments
+exist only under a valid user-scoped authorization, active children never exceed
+the authorized bound, two concurrent-eligible assignments never share a write
+path unless a dependency orders them, a done assignment carries acceptance
+evidence, an active one carries an owner, and assignment ids are unique across
+the graph and namespaced under their parent.
+
+Resume behavior: a resumed session reads the parent node, treats `active` and
+`ready` assignments as its outstanding work, and never restarts a `done` child
+because its evidence is the record. Stop behavior: a child's own stop condition
+cancels only that child (`cancelled`) while the parent re-plans; the parent's
+stop condition cancels every remaining child. The graph writer is always the
+parent's owner: children never write the graph file.
+
 ## External actions and safety
 
 Preserve dirty work and ownership. Do not reset or clean shared state, expose

@@ -406,7 +406,7 @@ pub fn todos_from_transcript(rows: &[TranscriptRow]) -> Vec<TodoItem> {
 
 /// The task header exactly the TS taskHeaderLabel: phase, title, the real
 /// checklist gauge and count, elapsed seconds, and a provider-reported token
-/// rate — every part omitted rather than guessed when its source is absent.
+/// rate - every part omitted rather than guessed when its source is absent.
 pub fn task_header_label(
     phase: &str,
     title: Option<&str>,
@@ -537,7 +537,7 @@ pub fn child_subagents(
         .collect()
 }
 
-/// The activity state a child proves, or None when it proves none — exactly
+/// The activity state a child proves, or None when it proves none - exactly
 /// the TS subagentActivityState: a stated state wins, a started event with no
 /// result yet is running, a result is completed, and a bare tool name with no
 /// event type is not enough because the state would then be a guess.
@@ -777,7 +777,7 @@ pub fn subagent_rail_lines(
 /// Redact secrets exactly the intent of the TS redactToolDetail
 /// (run-activity.ts:11-40). The Rust regex crate has no backreferences, so
 /// the private-key block matches any END line of the same shape rather than
-/// the opening label repeated — a strictly wider redaction, never a narrower
+/// the opening label repeated - a strictly wider redaction, never a narrower
 /// one.
 pub fn redact_tool_detail(value: &str) -> String {
     static KEY_BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -811,7 +811,7 @@ pub fn redact_tool_detail(value: &str) -> String {
     text = key_block
         .replace_all(&text, "[redacted private key block]")
         .into_owned();
-    // The TS splits on newlines, sanitizes per line, and rejoins — control
+    // The TS splits on newlines, sanitizes per line, and rejoins - control
     // characters never survive into the rail.
     text = text
         .replace("\r\n", "\n")
@@ -839,7 +839,7 @@ fn tool_argument_text<'a>(args: Option<&'a serde_json::Value>, keys: &[&str]) ->
     None
 }
 
-/// The recorded path, else the recorded command, of a tool call — exactly the
+/// The recorded path, else the recorded command, of a tool call - exactly the
 /// TS toolActivityTarget.
 fn tool_activity_target(args: Option<&serde_json::Value>) -> Option<String> {
     if let Some(path) = tool_argument_text(args, &TOOL_PATH_KEYS) {
@@ -1282,7 +1282,7 @@ pub fn format_run_duration(ms: Option<u64>) -> Option<String> {
         return Some(format!("{ms}ms"));
     }
     if ms < 60000 {
-        // JS: Math.round(ms/100)/10 printed as a number — 2 prints as "2",
+        // JS: Math.round(ms/100)/10 printed as a number - 2 prints as "2",
         // never "2.0".
         let tenths = (ms as f64 / 100.0).round() as u64;
         if tenths % 10 == 0 {
@@ -1358,7 +1358,7 @@ pub fn run_summary_row(summary: &RunSummary, width: usize, symbols: &Symbols) ->
 pub const EXPIRY_WARNING_SECONDS: u64 = 60;
 
 /// How long a hold can still be answered, in seconds, or None when it has no
-/// deadline — exactly the TS holdSecondsLeft. A hold without an expiry is a
+/// deadline - exactly the TS holdSecondsLeft. A hold without an expiry is a
 /// hold whose deadline the server did not send; printing a countdown for it
 /// would invent a number the terminal was never given.
 pub fn hold_seconds_left(expires_at_ms: Option<u64>, now_ms: u64) -> Option<u64> {
@@ -2205,7 +2205,7 @@ mod tests {
     fn rail_round_robin_growth() {
         // A short checklist never hides the subagent block: with height 8,
         // todo floor 2 + sub floor 3 = 5, separator 1, left 2 handed round
-        // robin — todo first, then sub.
+        // robin - todo first, then sub.
         let todos: Vec<TodoItem> = (0..5).map(|i| todo(&format!("t{i}"), false, None)).collect();
         let children: Vec<RailSubagent> = (0..3)
             .map(|i| subagent(&format!("k{i}"), Some(&format!("w{i}")), "running"))
@@ -2230,7 +2230,7 @@ mod tests {
     #[test]
     fn rail_receipt_yield_to_live_work() {
         // Height 9: todo floor 2 + sub floor 3 + separator×2 = 7; receipt
-        // needs 6 more rows but only 2 remain — the receipt is dropped whole
+        // needs 6 more rows but only 2 remain - the receipt is dropped whole
         // rather than cut.
         let todos = vec![todo("task", false, None)];
         let children = vec![subagent("kid1", Some("worker"), "running")];
