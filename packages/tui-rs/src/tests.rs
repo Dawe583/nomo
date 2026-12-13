@@ -13380,6 +13380,28 @@ fn composer_grows_to_the_raised_pixel_cap_with_long_drafts() {
 }
 
 #[test]
+fn bounded_draft_measurement_matches_the_full_wrap_prefix() {
+    use crate::render::{wrap_draft_lines, wrap_draft_prefix};
+    for width in [1, 2, 7, 20, 36, 72, 112] {
+        let edge = "x".repeat(width);
+        for text in [
+            String::new(),
+            format!("{edge}\n{edge}\n"),
+            format!("{edge} a\t  b   {edge}"),
+            "\n".repeat(24),
+            edge.repeat(19),
+            "č語 e\u{301}  end \t\n\n".repeat(23),
+        ] {
+            let full = wrap_draft_lines(&text, width, '\u{e000}').0;
+            for limit in 0..=13 {
+                let prefix = wrap_draft_prefix(&text, width, limit);
+                assert_eq!(prefix, full[..limit.min(full.len())], "{width} / {limit}");
+            }
+        }
+    }
+}
+
+#[test]
 fn composer_height_quantizes_against_available_space_and_collapses() {
     let draft = "ab ".repeat(300);
     // At 120x17 the frame can spare six rows after the fixed chrome, so the

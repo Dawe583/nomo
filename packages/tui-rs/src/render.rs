@@ -1642,9 +1642,19 @@ pub fn chat_panel_margin_y(rows: usize) -> usize {
 /// at the correct row and cell. Returns the rows plus the index of the
 /// row holding the caret (`usize::MAX` when the text carries no caret).
 pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, usize) {
+    let rows = wrap_draft_prefix(text, width, usize::MAX);
+    let cursor = rows.iter().position(|row| row.contains(caret)).unwrap_or(usize::MAX);
+    (rows, cursor)
+}
+
+/// Height checks only need a prefix. Share the actual wrap rules with
+/// painting, including dropped whitespace and blank logical lines.
+pub(crate) fn wrap_draft_prefix(text: &str, width: usize, limit: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out: Vec<String> = Vec::new();
-    let mut caret_row = usize::MAX;
+    if limit == 0 {
+        return out;
+    }
     for line in text.split('\n') {
         let mut part = String::new();
         let mut part_width = 0usize;
@@ -1658,6 +1668,9 @@ pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, 
                     if ss > 0 {
                         let before: String = part.chars().take(ss).collect();
                         out.push(before);
+                        if out.len() >= limit {
+                            return out;
+                        }
                         part = part.chars().skip(space_end).collect();
                         part_width = visible_len(&part);
                         space_start = None;
@@ -1665,6 +1678,9 @@ pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, 
                 }
                 if !part.is_empty() && part_width + ch_width > width {
                     out.push(std::mem::take(&mut part));
+                    if out.len() >= limit {
+                        return out;
+                    }
                     part_width = 0;
                     space_start = None;
                 }
@@ -1683,14 +1699,11 @@ pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, 
             }
         }
         out.push(part);
-    }
-    for (index, row) in out.iter().enumerate() {
-        if row.contains(caret) {
-            caret_row = index;
-            break;
+        if out.len() >= limit {
+            return out;
         }
     }
-    (out, caret_row)
+    out
 }
 
 fn inset_row(row: &mut FrameRow, margin: usize) {
@@ -1889,20 +1902,20 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     }
     let inner = terminal_columns.saturating_sub(2 * chat_panel_margin_x(terminal_columns));
     let text_width = inner.saturating_sub(4).max(1);
-    let (lines, _) = wrap_draft_lines(draft, text_width, '\u{e000}');
-    let n = lines.len().max(1);
     // Exactly the TypeScript targetChatComposerRows: at least three rows,
     // odd counts only, capped by the configured pixel height (the 184.5px
     // default over a 24px cell rounds to an eight-row limit) and by what
     // the frame can spare while one transcript row survives.
-    let needed = (n + usize::from(n % 2 == 0)).max(3);
     let pixel_limit = composer_pixel_limit_rows();
     let margin_y = chat_panel_margin_y(rows);
     let brand = brand_extra_rows(terminal_columns, rows);
     // header 2 + strip 3 + separator 1 + box rails 2 + status 1 + min body 1
     let fixed = margin_y + brand + 10;
     let available = rows.saturating_sub(fixed).max(1);
-    let target = needed.min(pixel_limit).min(available);
+    let limit = pixel_limit.min(available);
+    let n = wrap_draft_prefix(draft, text_width, limit).len();
+    let needed = (n + usize::from(n % 2 == 0)).max(3);
+    let target = needed.min(limit);
     (target - usize::from(target % 2 == 0)).max(1)
 }
 
