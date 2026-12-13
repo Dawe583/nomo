@@ -1,0 +1,28 @@
+diff --git a/packages/tui-rs/src/tests.rs b/packages/tui-rs/src/tests.rs
+index 77f8a40..722f138 100644
+--- a/packages/tui-rs/src/tests.rs
++++ b/packages/tui-rs/src/tests.rs
+@@ -237,6 +237,7 @@ fn streaming_rail_paints_one_marker_inside_the_box() {
+                     20,
+                     &state,
+                     &FrameOptions {
++                        chat_base_visible: true,
+                         symbols,
+                         scroll: 0,
+                         composer: None,
+@@ -675,6 +676,7 @@ fn single_line_editor_tracks_the_byte_cursor_in_terminal_cells() {
+             let paint = |cursor| {
+                 let draft = composer_at(&text, cursor);
+                 let options = FrameOptions {
++                    chat_base_visible: true,
+                     symbols,
+                     scroll: 0,
+                     composer: (!find).then_some(&draft),
+@@ -745,6 +747,7 @@ fn first_prompt_is_keyboard_first_and_uses_real_session_and_catalog_facts() {
+         for color in [false, true] {
+             let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, color);
+             let mut options = FrameOptions {
++                chat_base_visible: true,
+                 symbols,
+                 scroll: 0,
+                 composer: None,
