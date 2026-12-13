@@ -9987,12 +9987,15 @@ fn expand_redacts_secret_values() {
         "api_key=[redacted]"
     );
     assert!(redact_tool_detail("sk-abcdefghijklmnop").contains("[redacted]"));
-    // TS applies the key=value secret regex before the bearer shape, so
-    // "Authorization: Bearer x" redacts the word Bearer as the value first
-    // and the bare token survives - the exact TS ordering artifact.
+    // Deliberate divergence from TypeScript: TS applies the key=value secret
+    // regex before the bearer shape, so "Authorization: Bearer x" redacts the
+    // word Bearer as the value first and the bare token survives. A visible
+    // credential is a disclosure, so the Rust client masks the whole
+    // Authorization field before the generic assignment; the TS artifact is
+    // not preserved.
     assert_eq!(
         redact_tool_detail("Authorization: Bearer abcdefghijklmnop"),
-        "Authorization: [redacted] abcdefghijklmnop"
+        "Authorization: [redacted]"
     );
     assert_eq!(
         redact_tool_detail("Bearer abcdefghijklmnop"),

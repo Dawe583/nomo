@@ -795,6 +795,16 @@ pub fn redact_tool_detail(value: &str) -> String {
         )
         .unwrap()
     });
+    // Authorization headers carry a scheme before the credential. The
+    // generic assignment branch used to mask only the scheme word, leaving
+    // the token after it in plain text; mask the whole field value first,
+    // stopping at a closing quote so a JSON neighbour stays readable.
+    static AUTHORIZATION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\b(authorization(?:\\?["'])?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]*)"#,
+        )
+        .unwrap()
+    });
     static BEARER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*").unwrap()
     });
@@ -805,6 +815,7 @@ pub fn redact_tool_detail(value: &str) -> String {
     let key_block = &*KEY_BLOCK;
     let tokens = &*TOKENS;
     let assignment = &*ASSIGNMENT;
+    let authorization = &*AUTHORIZATION;
     let bearer = &*BEARER;
     let query = &*QUERY;
     let mut text = strip_ansi(value);
@@ -821,6 +832,7 @@ pub fn redact_tool_detail(value: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     text = tokens.replace_all(&text, "[redacted]").into_owned();
+    text = authorization.replace_all(&text, "$1[redacted]").into_owned();
     text = assignment.replace_all(&text, "$1[redacted]").into_owned();
     text = bearer.replace_all(&text, "Bearer [redacted]").into_owned();
     query.replace_all(&text, "$1[redacted]").into_owned()
@@ -2301,5 +2313,19 @@ mod tests {
         assert!(!redacted.contains("sk-abcdefghijklmnop"));
         let bearer = redact_tool_detail("Bearer abcdefghijklmnop");
         assert_eq!(bearer, "Bearer [redacted]");
+        // A scheme prefix must never survive as the visible value: the
+        // generic assignment branch masks only the scheme word, so an
+        // Authorization field is masked whole before it runs.
+        let basic = redact_tool_detail("Authorization: Basic dXNlcjpwYXNz");
+        assert!(!basic.contains("dXNlcjpwYXNz"), "{basic}");
+        let bearer_header = redact_tool_detail("Authorization: Bearer abc.def");
+        assert!(!bearer_header.contains("abc.def"), "{bearer_header}");
+        let digest = redact_tool_detail("Authorization: Digest username=\"u\", response=\"secret\"");
+        assert!(!digest.contains("secret"), "{digest}");
+        let json = redact_tool_detail("{\"authorization\": \"Basic abc\", \"trace\": \"keep\"}");
+        assert!(!json.contains("Basic abc"), "{json}");
+        assert!(json.contains("keep"), "a JSON neighbour stays readable: {json}");
+        let plain = redact_tool_detail("X-Trace: keep");
+        assert_eq!(plain, "X-Trace: keep", "non-auth headers are untouched");
     }
 }
