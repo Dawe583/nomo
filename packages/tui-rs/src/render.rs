@@ -3530,6 +3530,11 @@ pub struct FrameOptions<'a> {
     /// like the TypeScript `ui.petCard` overlay, so the composer, the dock
     /// and the frame height never move while it is up.
     pub pet_card_open: bool,
+    /// True while no frame-replacing overlay owns the terminal, exactly the
+    /// TypeScript `chatBaseVisible` derivation: the pet only ever docks or
+    /// perches over the chat base, so an overlay-covered frame never reserves
+    /// columns for it.
+    pub chat_base_visible: bool,
     /// Open transcript-search input, rendered in the footer with its own
     /// `find>` prompt distinct from the composer.
     pub search: Option<&'a Composer>,
@@ -4141,22 +4146,24 @@ fn frame_lines_impl(
         .unwrap_or(0);
     let signal = pet_signal(state);
     let pet_state = crate::pet::pet_state_from(&signal, state.status.as_str());
-    // The Rust client never ported the TypeScript placement system (`/pet
-    // dock`, `/pet perch`, `/pet auto` are not wire commands here), so the
-    // pet can never be composer-docked away from the header: under TS `auto`
-    // an eligible terminal would dock it and the perch would never render,
-    // leaving no surface the pixel pet could ever appear on. The port
-    // therefore keeps the pre-refactor semantic - the header perch is the
-    // pet's home whenever the geometry fits, exactly what r51 pins - and the
-    // composer dock caption rides alongside as the composer's own chrome.
-    let pet_dock_caption_visible =
-        state.pet_enabled && crate::pet::pet_dock_eligible(columns, rows);
+    // Exactly the TypeScript workspace frame derivation: the pet docks at
+    // the composer rail when the placement allows it and the terminal has
+    // the room, and only the undocked remainder can perch or shrink into the
+    // header. A normalized state makes `Off` and disabled the same fact, so
+    // `pet_docked` never fires for a hidden pet.
+    let pet_docked_now = crate::pet::pet_docked(
+        state.pet_placement,
+        columns,
+        rows,
+        options.chat_base_visible,
+    ) && state.pet_enabled;
+    let pet_dock_caption_visible = pet_docked_now;
     let pet_place = crate::pet::pet_layout(
         columns,
         rows,
         header_occupancy,
         pet_state,
-        state.pet_enabled,
+        options.chat_base_visible && state.pet_enabled && !pet_docked_now,
     );
     // The newest visible tool event names the reaction verb, exactly the
     // TypeScript petToolName read; the provider stays empty because the wire

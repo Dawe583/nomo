@@ -106,6 +106,7 @@ fn frame_rows_of(
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -178,6 +179,7 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
                 search: None,
                 search_hits: None,
                 editing: false,
@@ -647,6 +649,7 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
                 search: None,
                 search_hits: None,
                 editing: false,
@@ -710,6 +713,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -744,6 +748,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -774,6 +779,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -2951,6 +2957,7 @@ fn notice_band_renders_above_the_footer() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -3005,6 +3012,7 @@ fn strip_row_position_with_and_without_notice() {
             rail_rows: &[],
             rail_width: 0,
             pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -3079,6 +3087,7 @@ fn notice_band_coexists_with_the_open_composer() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -3263,6 +3272,7 @@ fn search_hit_rows_get_gutter_marker() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: Some(&hits),
             editing: false,
@@ -3301,6 +3311,7 @@ fn search_hit_rows_get_gutter_marker() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: Some(&hits),
             editing: false,
@@ -3347,6 +3358,7 @@ fn search_input_renders_find_prompt() {
             rail_rows: &[],
             rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
             search: Some(&input),
             search_hits: None,
             editing: false,
@@ -11127,14 +11139,37 @@ fn plan_prefix_is_the_ts_verbatim() {
 }
 
 #[test]
-fn pet_command_toggles_the_animated_mascot() {
+fn pet_command_parses_the_display_choice() {
     let state = fixture_state();
-    // Exactly the TypeScript Alt+N or /pet choice: the command toggles the
-    // client-local visibility rather than reporting a missing surface.
+    // Exactly the TypeScript /pet: the choice token rides as the argument,
+    // bare means the handler reports the current state honestly.
     assert!(matches!(
         interpret("/pet", &state, false),
-        SlashAction::PetToggle
+        SlashAction::PetCommand { argument: None }
     ));
+    assert!(matches!(
+        interpret("/pet perch", &state, false),
+        SlashAction::PetCommand { argument: Some(ref arg) } if arg == "perch"
+    ));
+    assert!(matches!(
+        interpret("/pet dock", &state, false),
+        SlashAction::PetCommand { argument: Some(ref arg) } if arg == "dock"
+    ));
+}
+
+#[test]
+fn pet_layout_follows_the_ts_docked_derivation() {
+    // The placement contract the integrator wires: auto and dock dock an
+    // eligible terminal, perch never does, and an ineligible terminal falls
+    // back to the header forms regardless of the request.
+    use crate::pet::{pet_docked, PetPlacement};
+    assert!(pet_docked(PetPlacement::Auto, 100, 40, true));
+    assert!(pet_docked(PetPlacement::Dock, 100, 40, true));
+    assert!(!pet_docked(PetPlacement::Perch, 100, 40, true));
+    assert!(!pet_docked(PetPlacement::Off, 100, 40, true));
+    assert!(!pet_docked(PetPlacement::Auto, 100, 40, false));
+    assert!(!pet_docked(PetPlacement::Dock, 40, 40, true));
+    assert!(!pet_docked(PetPlacement::Auto, 100, 12, true));
 }
 
 #[test]
@@ -11410,6 +11445,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         rail_rows: &[],
         rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
         search: None,
         search_hits: None,
         editing: false,
@@ -11686,6 +11722,7 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         rail_rows: &[],
         rail_width: 0,
         pet_card_open: false,
+        chat_base_visible: true,
         search: None,
         search_hits: None,
         editing: false,
@@ -12420,6 +12457,7 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
         rail_rows: &rail_rows,
         rail_width,
         pet_card_open: false,
+        chat_base_visible: true,
         search: None,
         search_hits: None,
         editing: false,
@@ -12583,6 +12621,7 @@ fn frame_rows_of_with_card(
             rail_rows: &[],
             rail_width: 0,
             pet_card_open,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -12984,6 +13023,7 @@ fn dismissed_error_rail_returns_to_draft() {
             rail_rows: &[],
             rail_width: 0,
             pet_card_open: false,
+        chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,

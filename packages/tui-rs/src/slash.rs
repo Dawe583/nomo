@@ -181,9 +181,11 @@ pub enum SlashAction {
     /// at send time. Accept mode is not implemented anywhere in rust (TS
     /// has no consumer for it either, verified R46), the mode is a boolean.
     EnterPlanMode,
-    /// /pet, the animated mascot toggle exactly the TypeScript Alt+N choice
-    /// at all: one honest notice, never a fabricated toggle.
-    PetToggle,
+    /// /pet [on|off|dock|perch|auto], the animated mascot display choice
+    /// exactly the TypeScript command: a real choice persists beside the TUI
+    /// state, bare or unknown input only reports the current state, and the
+    /// draft is never touched.
+    PetCommand { argument: Option<String> },
     /// /discover, the static command catalog browser derived from the
     /// crate's own command table.
     OpenDiscover,
@@ -547,7 +549,18 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             }
         }
         "plan" => SlashAction::EnterPlanMode,
-        "pet" => SlashAction::PetToggle,
+        "pet" => {
+            // Exactly the TypeScript /pet: one whitespace-delimited choice
+            // token; bare means the handler reports the current state.
+            let argument = text.split_whitespace().nth(1).unwrap_or("").trim();
+            SlashAction::PetCommand {
+                argument: if argument.is_empty() {
+                    None
+                } else {
+                    Some(argument.to_string())
+                },
+            }
+        }
         "discover" => SlashAction::OpenDiscover,
         "revoke-agent" => {
             // TS workspace.ts:9578 exactly: the argument is everything after
@@ -4642,7 +4655,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/diff", "Outstanding document changes"),
     ("/diff-next", "Jump to the next outstanding change"),
     ("/theme", "Theme (color and symbols) for this session"),
-    ("/pet", "The pet display decoration (unimplemented here)"),
+    ("/pet", "The pet display decoration: on, off, dock or perch"),
     ("/keybindings", "Keyboard shortcut reference"),
     ("/exit", "Quit"),
     ("/quit", "Alias of /exit: quit the client"),

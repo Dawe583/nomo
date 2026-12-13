@@ -168,8 +168,22 @@ def perch_rows_visible(lines, width):
     return hits >= 2
 
 
+def dock_caption_visible(rows):
+    """The dock caption on the composer rail exactly the TypeScript truth:
+    the dock mark plus the state word inside the composer border row."""
+    for row in rows:
+        if "\u25a6" in row and any(
+            w in row for w in ("idle", "waiting", "thinking", "writing", "tool")
+        ):
+            return True
+    return False
+
+
 def main():
-    # --- wide terminal: the perch form, toggled twice ----------------------
+    # --- wide terminal: the TS placement truth ----------------------------
+    # Auto placement on a dock-eligible terminal puts the pet on the
+    # composer rail, never the header perch; /pet perch forces the header
+    # form, /pet off hides every surface, and the choice persists to disk.
     tui = ForkTui(100, 30)
     try:
         # The boot splash card owns the frame for its first 900 ms exactly
@@ -182,30 +196,71 @@ def main():
         while time.monotonic() < deadline:
             tui.pump(0.4)
             rows = tui.screen.lines()
-            if perch_rows_visible(rows, 100):
+            if dock_caption_visible(rows):
                 break
         check("no frame overflow at boot", not tui.screen.overflow,
               "%d overflows" % tui.screen.overflow)
-        check("pet perch visible at boot (ships enabled)", perch_rows_visible(rows, 100),
+        check("auto placement docks the pet at the composer rail",
+              dock_caption_visible(rows),
+              "composer rail rows: " + repr([r for r in rows if "\u2500" in r][:2]))
+        check("no header perch while docked (TS auto truth)",
+              not perch_rows_visible(rows, 100),
               "header right edge: " + repr([r[-14:] for r in rows[:8]]))
+
+        tui.command("/pet perch")
+        deadline = time.monotonic() + 10
+        rows = tui.screen.lines()
+        while time.monotonic() < deadline:
+            tui.pump(0.3)
+            rows = tui.screen.lines()
+            if perch_rows_visible(rows, 100):
+                break
+        check("/pet perch forces the header perch in a wide terminal",
+              perch_rows_visible(rows, 100),
+              "right edge rows: " + repr([r[-14:] for r in rows[:8]]))
         header_text = "\n".join(rows[:8])
-        check("pet caption carries a state word",
+        check("perch caption carries a state word",
               any(w in header_text for w in ("idle", "waiting", "thinking", "writing", "tool")),
               header_text[-200:])
-
-        tui.command("/pet")
-        rows = tui.screen.lines()
-        check("no frame overflow after /pet off", not tui.screen.overflow)
-        check("/pet hides the perch", not perch_rows_visible(rows, 100),
-              "right edge still busy: " + repr([r[-14:] for r in rows[:8]]))
-        bottom_text = "\n".join(rows)
-        check("toggle notice names the pet state", "pet off" in bottom_text,
+        check("perch notice names the header surface",
+              "Pet perches in the header when the header has room." in "\n".join(rows),
               rows[-6][-120:] if len(rows) > 6 else "short frame")
 
-        tui.command("/pet")
+        tui.command("/pet off")
         rows = tui.screen.lines()
-        check("second /pet restores the perch", perch_rows_visible(rows, 100),
-              "right edge rows: " + repr([r[-14:] for r in rows[:8]]))
+        tui.pump(0.4)
+        rows = tui.screen.lines()
+        check("no frame overflow after /pet off", not tui.screen.overflow)
+        check("/pet off hides the perch", not perch_rows_visible(rows, 100),
+              "right edge still busy: " + repr([r[-14:] for r in rows[:8]]))
+        check("/pet off hides the dock caption", not dock_caption_visible(rows),
+              "dock mark still visible")
+        bottom_text = "\n".join(rows)
+        check("off notice matches the TypeScript verbatim",
+              "Pet is off. Alt+N shows it again." in bottom_text,
+              rows[-6][-120:] if len(rows) > 6 else "short frame")
+
+        tui.command("/pet on")
+        tui.pump(0.4)
+        rows = tui.screen.lines()
+        check("/pet on restores the auto dock caption",
+              dock_caption_visible(rows),
+              "composer rail rows: " + repr([r for r in rows if "\u2500" in r][:2]))
+        check("on notice matches the TypeScript verbatim",
+              "Pet is on. Alt+N hides it again." in "\n".join(rows),
+              rows[-6][-120:] if len(rows) > 6 else "short frame")
+
+        # The persisted choice is the restart contract: the file the
+        # TypeScript client also reads, at the shared tui/state/pet.json
+        # path, carrying both normalized fields.
+        pref = tui.directory / "tui" / "state" / "pet.json"
+        check("preference persists at the shared TypeScript path", pref.exists(),
+              "missing under %s" % tui.directory)
+        if pref.exists():
+            body = pref.read_text()
+            check("preference record carries placement and enabled",
+                  "\"enabled\": true" in body and "\"placement\": \"auto\"" in body,
+                  body[:120])
         tui.type("q")
         deadline = time.monotonic() + 8
         q_rc = None

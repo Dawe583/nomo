@@ -385,6 +385,12 @@ pub struct ClientState {
     /// the true default, so the client sets it at startup before the first
     /// frame, exactly like the footer location.
     pub pet_enabled: bool,
+    /// Where the pet was asked to live, exactly the TypeScript `PetPlacement`
+    /// beside `petEnabled`: normalized together with the enabled flag, so an
+    /// enabled pet never carries `Off` and a disabled one always does. The
+    /// derive cannot express the auto default, so the client sets it at
+    /// startup with the enabled flag, exactly like the footer location.
+    pub pet_placement: crate::pet::PetPlacement,
     /// The operator-facing location (`~/src/proj branch*`) resolved once at
     /// startup by the client, exactly the TypeScript footer location. Never
     /// on the wire: it names the machine the TUI runs on, not the session.

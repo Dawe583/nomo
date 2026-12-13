@@ -24,7 +24,7 @@ suite (`cargo test`, 656 tests); `battery` means the visual matrix battery
 | notice band | auto-expires, informational only | band-aware body budget, toasts cost exactly one transcript row each | cargo, battery |
 | toast stack | click a painted toast row dismisses it, Ctrl+B dismisses the newest; sticky danger/pending do not auto-expire | TS DEFAULT_TOAST_LIMITS ported exactly; right-aligned, 60x18 visibility gate | cargo, battery |
 | right-edge rail | renders automatically when operational content exists (todos, subagents, run receipt, approval countdown, composer tone); no toggle key; a running session never shows the failed-run rail | full rail port from workspace.ts, redacted tool detail, sanitized titles | cargo, battery |
-| pet | animated dock beside composer, splash at boot | splash owns the frame for 900 ms once per process, any key dismisses | r51, battery |
+| pet | `/pet on|off|dock|perch` plus bare state report, Alt+N toggle, splash at boot; auto placement docks at the composer rail when the terminal has room and perches in the header otherwise | splash owns the frame for 900 ms once per process, any key dismisses; full TypeScript placement system with the shared persisted preference | r51, battery |
 
 ## 2. Composer (readline)
 

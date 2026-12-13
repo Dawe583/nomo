@@ -751,29 +751,71 @@ pub fn install_sighup_ignore() {
 /// The pet preference file beside the TUI state, exactly the TypeScript
 /// placement rule: one workspace, one choice, private permissions.
 fn pet_preference_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var("NOMO_DATA_DIR").ok()?;
-    Some(std::path::Path::new(&base).join("tui-pet.json"))
+    // Exactly the TypeScript petPreferencePath: NOMO_DATA_DIR wins directly;
+    // otherwise the workbench tree under NOMO_LEDGER_DIR, falling back to the
+    // ledger dataDir resolution ($HOME/.nomo, or the legacy .void tree when
+    // that is what the machine already carries). The file itself lives in
+    // tui/state/pet.json, the same path the TypeScript client reads and
+    // writes, so both clients share one choice per workspace.
+    let base = if let Ok(dir) = std::env::var("NOMO_DATA_DIR") {
+        std::path::PathBuf::from(dir)
+    } else {
+        let ledger = std::env::var("NOMO_LEDGER_DIR").ok().map(std::path::PathBuf::from)
+            .or_else(|| {
+                let home = std::env::var("HOME").ok().map(std::path::PathBuf::from)?;
+                let current = home.join(".nomo");
+                if current.exists() {
+                    Some(current)
+                } else {
+                    let legacy = home.join(".void");
+                    Some(if legacy.exists() { legacy } else { current })
+                }
+            })?;
+        ledger.join("workbench")
+    };
+    Some(base.join("tui").join("state").join("pet.json"))
 }
 
 /// Read the saved pet choice; anything unreadable or unknown means the
 /// product default (on), exactly the TypeScript readPetPreference catch.
-fn pet_preference_read() -> bool {
+fn pet_preference_read() -> (bool, crate::pet::PetPlacement) {
+    // Exactly the TypeScript petPreferenceFrom normalization: a mistyped
+    // field falls back to its own default rather than discarding the record,
+    // an off pet always reads placement off, and an on pet never does.
+    let default = (true, crate::pet::PetPlacement::Auto);
     let Some(path) = pet_preference_path() else {
-        return true;
+        return default;
     };
     let Ok(text) = std::fs::read_to_string(path) else {
-        return true;
+        return default;
     };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|value| value.get("enabled").and_then(|v| v.as_bool()))
-        .unwrap_or(true)
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return default;
+    };
+    let enabled = value
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let placement = match value.get("placement").and_then(|v| v.as_str()) {
+        Some("auto") => crate::pet::PetPlacement::Auto,
+        Some("dock") => crate::pet::PetPlacement::Dock,
+        Some("perch") => crate::pet::PetPlacement::Perch,
+        Some("off") => crate::pet::PetPlacement::Off,
+        _ => crate::pet::PetPlacement::Auto,
+    };
+    if !enabled {
+        (false, crate::pet::PetPlacement::Off)
+    } else if placement == crate::pet::PetPlacement::Off {
+        (true, crate::pet::PetPlacement::Auto)
+    } else {
+        (true, placement)
+    }
 }
 
 /// Save the choice atomically (temporary file renamed over the target),
 /// exactly the TypeScript writePetPreference contract; a display preference
 /// is never worth failing a session, so errors only return false.
-fn pet_preference_write(enabled: bool) -> bool {
+fn pet_preference_write(enabled: bool, placement: crate::pet::PetPlacement) -> bool {
     let Some(path) = pet_preference_path() else {
         return false;
     };
@@ -782,12 +824,39 @@ fn pet_preference_write(enabled: bool) -> bool {
             return false;
         }
     }
-    let tmp = path.with_extension("json.tmp");
-    let body = format!("{{\"enabled\":{enabled}}}\n");
+    // Exactly the TypeScript writePetPreference: the temporary file carries
+    // the process id so concurrent clients can never clash mid-write, the
+    // directory is private, and the file itself is private before the
+    // atomic rename lands it.
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let word = match placement {
+        crate::pet::PetPlacement::Auto => "auto",
+        crate::pet::PetPlacement::Dock => "dock",
+        crate::pet::PetPlacement::Perch => "perch",
+        crate::pet::PetPlacement::Off => "off",
+    };
+    // Exactly the TypeScript record: version 1, both fields, two-space
+    // JSON with a trailing newline, so a hand inspection of the file reads
+    // the same whichever client wrote it last.
+    let body = format!(
+        "{{\n  \"version\": 1,\n  \"enabled\": {enabled},\n  \"placement\": \"{word}\"\n}}\n"
+    );
     if std::fs::write(&tmp, body).is_err() {
         return false;
     }
-    std::fs::rename(&tmp, &path).is_ok()
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 /// The /retry execution path shared by the slash command and the F5/Alt+R
@@ -950,7 +1019,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.location = render::resolve_location();
     // The pet ships enabled exactly like the TypeScript default preference;
     // a saved choice beside the TUI state wins, exactly like readPetPreference.
-    app.pet_enabled = pet_preference_read();
+    let (pet_on, pet_place) = pet_preference_read();
+    app.pet_enabled = pet_on;
+    app.pet_placement = pet_place;
     let mut scroll = 0usize;
     // True between a minimap press and its release: drags clamp into the
     // painted band instead of dropping when the pointer leaves it.
@@ -2347,6 +2418,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     rail_rows: &rail_rows,
                     rail_width,
                     pet_card_open,
+                    // Exactly the TypeScript chatBaseVisible: every
+                    // frame-replacing overlay hides the chat base, so the pet
+                    // never docks or perches under one. The composer and the
+                    // search input are part of the base itself, never overlays.
+                    chat_base_visible: !(project_panel_open
+                        || browser.is_some()
+                        || approvals_panel.is_some()
+                        || help_scroll.is_some()
+                        || usage_panel_scroll.is_some()
+                        || ledger_panel_scroll.is_some()
+                        || runs_panel_scroll.is_some()
+                        || health_panel_scroll.is_some()
+                        || memory_panel_scroll.is_some()
+                        || context_panel_scroll.is_some()
+                        || policy_panel_scroll.is_some()
+                        || projects_panel_scroll.is_some()
+                        || documents_panel_scroll.is_some()
+                        || diff_viewer.is_some()
+                        || settings_panel_scroll.is_some()
+                        || palette_panel.is_some()
+                        || detail_panel.is_some()
+                        || undo_overlay.is_some()
+                        || settings_edit.is_some()
+                        || compact_overlay.is_some()
+                        || compact_result_overlay.is_some()
+                        || retry_overlay.is_some()
+                        || pet_card_open),
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
                     editing: editing.is_some(),
@@ -3461,13 +3559,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if !shift {
+                        // Exactly the TypeScript Alt+N: the toggle resets the
+                        // placement to the automatic spot or off, the choice
+                        // persists, and a write that cannot land is not worth
+                        // a notice - the live choice stays either way.
                         app.pet_enabled = !app.pet_enabled;
-                        let saved = pet_preference_write(app.pet_enabled);
-                        notice = Some(format!(
-                            "pet {}{}",
-                            if app.pet_enabled { "on" } else { "off" },
-                            if saved { "" } else { " (choice not saved)" },
-                        ));
+                        app.pet_placement = if app.pet_enabled {
+                            crate::pet::PetPlacement::Auto
+                        } else {
+                            crate::pet::PetPlacement::Off
+                        };
+                        pet_preference_write(app.pet_enabled, app.pet_placement);
+                        notice = Some(
+                            if app.pet_enabled {
+                                "Pet is on. /pet off hides it."
+                            } else {
+                                "Pet is off. /pet on shows it."
+                            }
+                            .to_string(),
+                        );
                         redraw = true;
                         continue;
                     }
@@ -6213,14 +6323,67 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         app.set_plan_mode();
                                         notice = Some(slash::PLAN_MODE_NOTICE.to_string());
                                     }
-                                    SlashAction::PetToggle => {
-                                        app.pet_enabled = !app.pet_enabled;
-                                        let saved = pet_preference_write(app.pet_enabled);
-                                        notice = Some(format!(
-                                            "pet {}{}",
-                                            if app.pet_enabled { "on" } else { "off" },
-                                            if saved { "" } else { " (choice not saved)" },
-                                        ));
+                                    SlashAction::PetCommand { argument } => {
+                                        // Exactly the TypeScript /pet: a
+                                        // display choice only, never a prompt,
+                                        // never the draft. Every real choice is
+                                        // remembered for this workspace; bare
+                                        // or unknown input only reports.
+                                        let choice = argument
+                                            .as_deref()
+                                            .unwrap_or("")
+                                            .to_lowercase();
+                                        match choice.as_str() {
+                                            "on" | "auto" => {
+                                                app.pet_enabled = true;
+                                                app.pet_placement = crate::pet::PetPlacement::Auto;
+                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                notice = Some(
+                                                    "Pet is on. Alt+N hides it again.".to_string(),
+                                                );
+                                            }
+                                            "off" => {
+                                                app.pet_enabled = false;
+                                                app.pet_placement = crate::pet::PetPlacement::Off;
+                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                notice = Some(
+                                                    "Pet is off. Alt+N shows it again.".to_string(),
+                                                );
+                                            }
+                                            "dock" | "perch" => {
+                                                app.pet_enabled = true;
+                                                app.pet_placement = if choice == "dock" {
+                                                    crate::pet::PetPlacement::Dock
+                                                } else {
+                                                    crate::pet::PetPlacement::Perch
+                                                };
+                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                notice = Some(
+                                                    if choice == "dock" {
+                                                        "Pet docks on the composer rail when the terminal has room."
+                                                    } else {
+                                                        "Pet perches in the header when the header has room."
+                                                    }
+                                                    .to_string(),
+                                                );
+                                            }
+                                            _ => {
+                                                let state_word = if app.pet_enabled {
+                                                    let place = match app.pet_placement {
+                                                        crate::pet::PetPlacement::Auto => "auto",
+                                                        crate::pet::PetPlacement::Dock => "dock",
+                                                        crate::pet::PetPlacement::Perch => "perch",
+                                                        crate::pet::PetPlacement::Off => "off",
+                                                    };
+                                                    format!("on ({place})")
+                                                } else {
+                                                    "off".to_string()
+                                                };
+                                                notice = Some(format!(
+                                                    "Pet is {state_word}. Use /pet on or /pet off; /pet dock or /pet perch chooses the spot."
+                                                ));
+                                            }
+                                        }
                                     }
                                     SlashAction::OpenDiscover => {
                                         detail_panel = Some((
@@ -7990,13 +8153,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // Alt+N toggles the pet exactly like the TypeScript
                     // binding and the /pet command; the choice persists.
                     KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::ALT) => {
+                        // Exactly the TypeScript Alt+N: the toggle resets the
+                        // placement to the automatic spot or off, the choice
+                        // persists, and a write that cannot land is not worth
+                        // a notice - the live choice stays either way.
                         app.pet_enabled = !app.pet_enabled;
-                        let saved = pet_preference_write(app.pet_enabled);
-                        notice = Some(format!(
-                            "pet {}{}",
-                            if app.pet_enabled { "on" } else { "off" },
-                            if saved { "" } else { " (choice not saved)" },
-                        ));
+                        app.pet_placement = if app.pet_enabled {
+                            crate::pet::PetPlacement::Auto
+                        } else {
+                            crate::pet::PetPlacement::Off
+                        };
+                        pet_preference_write(app.pet_enabled, app.pet_placement);
+                        notice = Some(
+                            if app.pet_enabled {
+                                "Pet is on. /pet off hides it."
+                            } else {
+                                "Pet is off. /pet on shows it."
+                            }
+                            .to_string(),
+                        );
                         redraw = true;
                     }
                     KeyCode::Char('/') => {
