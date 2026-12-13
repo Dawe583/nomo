@@ -639,29 +639,3 @@ fn clip_line(line: &str, width: usize) -> String {
     out
 }
 
-/// Clip a run list to at most `width` display cells, preserving styles.
-pub fn clip_runs_to_width(runs: &Runs, width: usize) -> Runs {
-    let mut out: Runs = Vec::new();
-    let mut used = 0usize;
-    'outer: for (text, style) in runs {
-        let mut piece = String::new();
-        for ch in text.chars() {
-            let cell = UnicodeWidthStr::width(ch.to_string().as_str());
-            if used + cell > width {
-                if !piece.is_empty() {
-                    out.push((piece, *style));
-                }
-                break 'outer;
-            }
-            piece.push(ch);
-            used += cell;
-        }
-        if !piece.is_empty() {
-            out.push((piece, *style));
-        }
-    }
-    if out.is_empty() {
-        out.push((String::new(), Style::default()));
-    }
-    out
-}

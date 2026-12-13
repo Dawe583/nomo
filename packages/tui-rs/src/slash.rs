@@ -4779,11 +4779,6 @@ pub fn command_group(id: &str) -> &'static str {
     discovery_group_for(id)
 }
 
-/// The category icon for a command id, shared with /discover.
-pub fn command_icon(id: &str) -> &'static str {
-    discovery_icon(discovery_group_for(id))
-}
-
 fn discovery_icon(group: &str) -> &'static str {
     match group {
         "starting" => "▷",

@@ -3135,8 +3135,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // over the rail but the hit-test is positional, matching the
                 // TS reading; the rail never starts text selection (the
                 // client implements none, so the property is structural).
-                // The band is the one the renderer paints (BODY_TOP +
-                // notice-aware body budget), never an independently guessed
+                // The band is the one the renderer paints (the body top
+                // plus the notice-aware body budget), never an independently guessed
                 // row range: the activity strip and separator are chrome,
                 // and every painted rail row is reachable.
                 // Shift+press selects through even interactive hit targets,

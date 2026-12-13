@@ -109,7 +109,7 @@ pub fn spans_text(spans: &[Span<'static>]) -> String {
 
 /// The running indicator, exactly the TypeScript `runningIndicator`: one
 /// braille frame while live, the first frame when frozen. ASCII tier falls
-/// back to the classic four-glyph wheel, matching `render::spinner_glyph`.
+/// back to the classic four-glyph wheel, the pre-motion spinner shape.
 pub fn running_indicator(motion: Motion, symbols: &Symbols) -> String {
     if symbols.ascii {
         const WHEEL: [char; 4] = ['-', '\\', '|', '/'];

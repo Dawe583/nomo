@@ -339,23 +339,3 @@ pub fn file_icon(path: &str, symbols: &Symbols) -> &'static str {
     }
 }
 
-/// Role icons for transcript rows: user, assistant, system, error.
-pub fn role_icon(role: &str, symbols: &Symbols) -> &'static str {
-    if symbols.ascii {
-        return match role {
-            "user" => ">",
-            "assistant" => "*",
-            "system" => "s",
-            "error" => "x",
-            _ => ".",
-        };
-    }
-    match role {
-        "user" => "▸",
-        "assistant" => "◆",
-        "system" => "⚙",
-        "error" => "✗",
-        _ => "·",
-    }
-}
-

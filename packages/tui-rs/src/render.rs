@@ -1671,10 +1671,6 @@ pub fn body_top(columns: usize, rows: usize) -> usize {
     chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 5
 }
 
-/// Legacy constant for the narrow/short layout: no brand grid, so the body
-/// starts at row 5 exactly like before.
-pub const BODY_TOP: usize = 5;
-
 /// The screen band the transcript body occupies. `rows` is the body budget
 /// for this frame (notice-aware); zero means no body is rendered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1864,18 +1860,6 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     (target - usize::from(target % 2 == 0)).max(1)
 }
 
-/// Body budget with the composer draft honestly accounted for: every
-/// content row beyond the first steals one transcript row, exactly like
-/// the TypeScript composer pushing the chat rows upward.
-pub fn body_budget_with_notice_and_draft(
-    columns: usize,
-    rows: usize,
-    notice_present: bool,
-    draft_rows: usize,
-) -> usize {
-    body_budget_with_bands_and_draft(columns, rows, usize::from(notice_present), draft_rows)
-}
-
 /// The band-count form: every overlay-band row (the notice band plus each
 /// visible toast row) costs exactly one transcript row, exactly the
 /// TypeScript chatOverlays accounting where `shownToastRows` and the notice
@@ -1918,14 +1902,6 @@ pub fn body_budget(columns: usize, rows: usize) -> usize {
     )
 }
 
-/// The transcript budget once the notice band is visible. The band mirrors
-/// the TypeScript chat notice band exactly: it costs one row of transcript
-/// whenever a notice exists, and because notices persist until replaced,
-/// the cost is the steady-state layout, not a transient rearrangement.
-pub fn body_budget_with_notice(columns: usize, rows: usize, notice_present: bool) -> usize {
-    body_budget(columns, rows).saturating_sub(usize::from(notice_present))
-}
-
 /// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
 /// scroll 0 places the thumb at the bottom.
 pub fn scrollbar_window(total: usize, budget: usize, scroll: usize) -> Option<(usize, usize)> {
@@ -1961,18 +1937,6 @@ pub fn anchored_scroll(
 // Footer status strip, exactly one row, muted at paint time. Carries only
 // facts the wire actually delivers: blank segments never fabricate values.
 // ---------------------------------------------------------------------------
-
-/// Braille spinner rotation, exactly the TypeScript motion.ts frames.
-/// ASCII mode falls back to the classic four-glyph wheel.
-pub fn spinner_glyph(frame: u64, ascii: bool) -> char {
-    if ascii {
-        const WHEEL: [char; 4] = ['-', '\\', '|', '/'];
-        WHEEL[(frame as usize) % WHEEL.len()]
-    } else {
-        const BRAILLE: [char; 10] = ['\u{28cb}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}', '\u{2827}', '\u{2807}', '\u{280f}'];
-        BRAILLE[(frame as usize) % BRAILLE.len()]
-    }
-}
 
 /// Trailing motion dots: one to three, advancing every three frames,
 /// exactly the TypeScript `1 + floor(frame/3) % 3` cadence.
@@ -2056,17 +2020,6 @@ pub fn pet_signal(state: &ClientState) -> PetSignal {
         tool_calls_present,
         error,
     }
-}
-
-/// The caution spinner frames exactly the TypeScript HEAVY_SPINNER: heavier
-/// glyphs at half the running cadence, because the run is blocked on a
-/// decision rather than progressing.
-pub fn caution_spinner_glyph(frame: u64, ascii: bool) -> char {
-    if ascii {
-        return '!';
-    }
-    const HEAVY: [char; 4] = ['\u{25d0}', '\u{25d3}', '\u{25d1}', '\u{25d2}'];
-    HEAVY[((frame / 2) as usize) % HEAVY.len()]
 }
 
 /// The live run phase label, derived from the newest transcript event exactly

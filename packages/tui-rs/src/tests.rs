@@ -1856,28 +1856,6 @@ fn status_strip_context_percentage_is_honest_about_absence() {
     );
 }
 
-fn status_strip_row_is_muted_dim() {
-    use crate::render::draw_lines;
-    let lines = vec![
-        crate::render::FrameRow::plain("plain".to_string()),
-        crate::render::FrameRow::plain("strip".to_string()),
-    ];
-    let backend = TestBackend::new(10, 2);
-    let mut terminal = Terminal::new(backend).expect("test terminal");
-    terminal
-        .draw(|frame| draw_lines(frame, &lines, crate::theme::UiTheme::default(), Some(1)))
-        .expect("draw");
-    let buffer = terminal.backend().buffer();
-    assert!(
-        buffer[(0, 1)].modifier.contains(Modifier::DIM),
-        "strip row is dim"
-    );
-    assert!(
-        !buffer[(0, 0)].modifier.contains(Modifier::DIM),
-        "other rows unaffected"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Help panel
 // ---------------------------------------------------------------------------
@@ -12260,7 +12238,7 @@ fn replace_cell_is_multibyte_safe_and_keeps_geometry() {
 
 #[test]
 fn slash_catalog_includes_learned_and_harness_scores() {
-    use crate::slash::{command_icon, suggestions, COMMAND_ROWS};
+    use crate::slash::{suggestions, COMMAND_ROWS};
     assert!(
         COMMAND_ROWS.iter().any(|(id, _)| *id == "/learned"),
         "learned is dispatched, so it belongs in the catalog"
@@ -12279,8 +12257,14 @@ fn slash_catalog_includes_learned_and_harness_scores() {
         harness.iter().any(|(id, _)| *id == "/harness scores"),
         "completion discovers /harness scores"
     );
-    assert_eq!(command_icon("/learned"), "≡");
-    assert_eq!(command_icon("/harness scores"), "≡");
+    assert_eq!(
+        crate::icons::command_icon("/learned", &UNICODE_SYMBOLS),
+        "❖"
+    );
+    assert_eq!(
+        crate::icons::command_icon("/harness scores", &UNICODE_SYMBOLS),
+        "★"
+    );
 }
 
 #[test]

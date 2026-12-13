@@ -64,16 +64,9 @@ pub const PET_DOCK_MARK: char = '\u{25a6}';
 /// module's contract requires an honest ASCII form for every visual.
 pub const PET_DOCK_MARK_ASCII: char = '#';
 
-/// Cells the dock needs at its narrowest: the mark, a gap and "approve".
-/// Exactly the TypeScript `PET_DOCK_MIN_WIDTH`.
-pub const PET_DOCK_MIN_WIDTH: usize = 1 + 1 + 7;
-
 /// The narrowest column count that still holds the three-row splash card.
 /// Exactly the TypeScript `PET_SPLASH_MIN_WIDTH`.
 pub const PET_SPLASH_MIN_WIDTH: usize = 30;
-
-/// Rows the splash card occupies. Exactly the TypeScript `PET_SPLASH_ROWS`.
-pub const PET_SPLASH_ROWS: usize = 3;
 
 /// The narrowest column count that still holds a speech bubble. Exactly the
 /// TypeScript `PET_BUBBLE_MIN_WIDTH`.
@@ -112,10 +105,6 @@ const TOOL_HOLD_TICKS: u64 = 2;
 const TOOL_CYCLE: u64 = TOOL_HOLD_TICKS * 2;
 /// Steps in the streaming cycle: the star row and the bounce share it.
 const STREAMING_CYCLE: u64 = 7;
-/// The bound on the atlas period scan. Every animating state repeats inside
-/// it, exactly as in TypeScript.
-const PET_ATLAS_MAX_STEPS: usize = 240;
-
 /// The nine lifecycle states drawn by NIB.
 ///
 /// Exactly the TypeScript `PetState` union, in declaration order. The order is
@@ -259,6 +248,10 @@ pub const fn pet_pose_kind(state: PetState) -> PetPoseKind {
 /// consumes. `Unicode` is the TypeScript default; Rust has no default
 /// arguments, so callers pass the preset explicitly.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+// `Classic` and `Nerd` are part of the documented TypeScript union parity and
+// stay matchable even though the Rust client only produces the ascii and
+// unicode tiers; the lint cannot see a deliberate parity surface.
+#[allow(dead_code)]
 pub enum PetSymbolPreset {
     /// Plus, dash and vertical-bar frame glyphs; the only spinner that stays
     /// inside ASCII.
@@ -979,57 +972,6 @@ pub fn pet_pose(
     }
 }
 
-/// Measure one full animation cycle in animation steps.
-///
-/// Exactly the TypeScript `petAtlasFrameCount`: the period is measured by
-/// comparing rendered frames, not declared from the cadence constants. Static
-/// states report one frame. The scan is bounded at the same 240 steps and the
-/// returned period is the smallest one whose every frame repeats.
-///
-/// The TypeScript optional `pose` and `preset` arguments are explicit in Rust.
-pub fn pet_atlas_frame_count(
-    state: PetState,
-    pose: PetPoseKind,
-    preset: PetSymbolPreset,
-) -> usize {
-    if is_static(state) {
-        return 1;
-    }
-    let frames: Vec<String> = (0..PET_ATLAS_MAX_STEPS)
-        .map(|step| pose_rows(state, step as u64, preset, pose).join("\n"))
-        .collect();
-    let window = frames.len() / 2;
-    for period in 1..=window {
-        let mut repeats = true;
-        for index in 0..frames.len() - period {
-            if frames[index] != frames[index + period] {
-                repeats = false;
-                break;
-            }
-        }
-        if repeats {
-            return period;
-        }
-    }
-    PET_ATLAS_MAX_STEPS
-}
-
-/// The ordered frames of one animation cycle, for an image sprite sheet.
-///
-/// Exactly the TypeScript `petAtlasFrames`: each entry is the same five rows
-/// the ASCII renderer draws at that animation step. This is groundwork rather
-/// than a second renderer; no clock, terminal capability or file is read.
-pub fn pet_atlas_frames(
-    state: PetState,
-    pose: PetPoseKind,
-    preset: PetSymbolPreset,
-) -> Vec<[String; PET_HEIGHT]> {
-    let count = pet_atlas_frame_count(state, pose, preset);
-    (0..count)
-        .map(|step| pose_rows(state, step as u64, preset, pose))
-        .collect()
-}
-
 // ---------------------------------------------------------------------------
 // Captions, perch rows, mini row and reaction text
 // ---------------------------------------------------------------------------
@@ -1298,33 +1240,6 @@ fn dock_mark(ascii: bool) -> char {
     }
 }
 
-/// The one-line dock form: the dock mark and the state word, right aligned.
-///
-/// Exactly the TypeScript `renderPetDock`: one row and never more, the same
-/// word the caption prints, and `None` rather than a clipped line when the
-/// width cannot hold the mark, a gap and the shortest word for the state.
-/// `frame` is accepted only for the shared integration contract and is
-/// intentionally unused, exactly like the TypeScript `_motion` parameter: a
-/// single line sharing a row with real status text must not flicker. `ascii`
-/// selects the degraded mark documented at [`dock_mark`].
-pub fn render_pet_dock(state: PetState, width: usize, frame: u64, ascii: bool) -> Option<String> {
-    let _ = frame;
-    if width < PET_DOCK_MIN_WIDTH {
-        return None;
-    }
-    let mark = dock_mark(ascii);
-    let long = format!("{} {}", mark, pet_word(state));
-    let text = if visible_length(&long) <= width {
-        long
-    } else {
-        format!("{} {}", mark, pet_short(state))
-    };
-    if visible_length(&text) > width {
-        return None;
-    }
-    Some(right_align(&text, width))
-}
-
 /// The dock caption: the pet's real reaction, or its state word when idle.
 ///
 /// Exactly the TypeScript `composerPetDockCaption` in `workspace.ts`: the
@@ -1334,8 +1249,8 @@ pub fn render_pet_dock(state: PetState, width: usize, frame: u64, ascii: bool) -
 /// TypeScript default width of [`COMPOSER_PET_DOCK_MAX`] is explicit in Rust.
 /// Pass `width` below the mark's width and the output exceeds it, exactly
 /// like TypeScript; the caller never does because the dock is gated on
-/// [`pet_dock_eligible`]. `ascii` degrades the mark like [`render_pet_dock`],
-/// the same deliberate divergence from the fixed TypeScript glyph.
+/// [`pet_dock_eligible`]. `ascii` degrades the mark to `#`, the same
+/// deliberate divergence from the fixed TypeScript glyph.
 pub fn composer_pet_dock_caption(
     state: PetState,
     context: PetContext<'_>,
@@ -1770,21 +1685,6 @@ pub fn pet_layout(
     PetLayout::HIDDEN
 }
 
-/// Put the pet at the right edge of a header row.
-///
-/// Exactly the TypeScript `attachPetRow` geometry on plain text: the header
-/// row keeps its left edge and is padded to the remaining columns, so the
-/// pet can never truncate the brand, the tab or the key hints beside it.
-/// `render.rs` carries the styled integration variant used by the frame;
-/// this pure form exists so the exact TypeScript width arithmetic is pinned
-/// and reusable outside the styled pipeline.
-pub fn attach_pet_row(row: &str, pet: &str, width: usize) -> String {
-    let pet_width = visible_length(pet);
-    let left_width = width.saturating_sub(pet_width).saturating_sub(1);
-    let left = pad(row, left_width);
-    pad(&format!("{} {}", left, pet), width)
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -2136,46 +2036,6 @@ mod tests {
     }
 
     #[test]
-    fn measured_atlas_periods_match_typescript_cycles() {
-        assert_eq!(
-            pet_atlas_frame_count(
-                PetState::Streaming,
-                PetPoseKind::Work,
-                PetSymbolPreset::Unicode
-            ),
-            7
-        );
-        assert_eq!(
-            pet_atlas_frame_count(PetState::Tool, PetPoseKind::Work, PetSymbolPreset::Unicode),
-            4
-        );
-        assert_eq!(
-            pet_atlas_frame_count(
-                PetState::Approval,
-                PetPoseKind::Work,
-                PetSymbolPreset::Unicode
-            ),
-            48
-        );
-        assert_eq!(
-            pet_atlas_frame_count(PetState::Done, PetPoseKind::Report, PetSymbolPreset::Unicode),
-            40
-        );
-        assert_eq!(
-            pet_atlas_frame_count(PetState::Error, PetPoseKind::Report, PetSymbolPreset::Unicode),
-            1
-        );
-        assert_eq!(
-            pet_atlas_frame_count(
-                PetState::Cancelled,
-                PetPoseKind::Report,
-                PetSymbolPreset::Unicode
-            ),
-            1
-        );
-    }
-
-    #[test]
     fn mini_uses_exact_preset_mark_and_short_word() {
         assert_eq!(render_pet_mini(PetState::Approval, 0, false), "▄█▄ approve");
         assert_eq!(render_pet_mini(PetState::Approval, 0, true), ",#, approve");
@@ -2253,7 +2113,7 @@ mod tests {
     #[test]
     fn splash_card_is_exact_at_minimum_width() {
         let rows = render_pet_splash(PET_SPLASH_MIN_WIDTH).expect("width 30 holds the card");
-        assert_eq!(rows.len(), PET_SPLASH_ROWS);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], "+ NIB is awake --------------+");
         assert_eq!(rows[1], "|,#,  /help  /pet  /exit     |");
         assert_eq!(rows[2], "+----------------------------+");
@@ -2263,7 +2123,7 @@ mod tests {
     fn splash_rows_have_exact_width_at_every_size() {
         for width in [30, 31, 40, 80, 132] {
             let rows = render_pet_splash(width).expect("wide enough");
-            assert_eq!(rows.len(), PET_SPLASH_ROWS);
+            assert_eq!(rows.len(), 3);
             for row in rows {
                 assert_eq!(visible_length(&row), width, "width {width}: {row:?}");
                 assert!(row.chars().all(|point| point.is_ascii()), "ascii in any tier: {row:?}");
@@ -2416,30 +2276,6 @@ mod tests {
             })
             .is_empty()
         );
-    }
-
-    #[test]
-    fn dock_pins_exact_strings_in_both_tiers() {
-        assert_eq!(
-            render_pet_dock(PetState::Approval, 12, 0, false),
-            Some("  \u{25a6} approval".to_string())
-        );
-        assert_eq!(
-            render_pet_dock(PetState::Approval, 12, 0, true),
-            Some("  # approval".to_string())
-        );
-        // The long word falls back to the short one at the flat minimum.
-        assert_eq!(
-            render_pet_dock(PetState::Approval, 9, 0, false),
-            Some("\u{25a6} approve".to_string())
-        );
-        assert_eq!(
-            render_pet_dock(PetState::Cancelled, 9, 0, false),
-            Some("   \u{25a6} stop".to_string())
-        );
-        // The flat minimum wins even where a short word would fit.
-        assert_eq!(render_pet_dock(PetState::Idle, 8, 0, false), None);
-        assert_eq!(render_pet_dock(PetState::Idle, 0, 0, false), None);
     }
 
     #[test]
@@ -2627,21 +2463,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn attach_pet_row_keeps_left_edge_and_exact_width() {
-        assert_eq!(attach_pet_row("tab", "mini", 12), "tab     mini");
-        // A row too long for the remaining columns is truncated, never the pet.
-        assert_eq!(attach_pet_row("averylongheaderrow", "mini", 12), "averyl. mini");
-        for row in ["", "x", "tab", "a very long header row indeed"] {
-            for width in [0, 1, 5, 12, 40] {
-                let attached = attach_pet_row(row, ",#, idle", width);
-                assert_eq!(
-                    visible_length(&attached),
-                    width,
-                    "{row:?} at {width}: {attached:?}"
-                );
-            }
-        }
-        assert_eq!(attach_pet_row("tab", "mini", 0), "");
-    }
 }
