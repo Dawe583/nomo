@@ -207,6 +207,75 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
 }
 
 #[test]
+fn motion_respects_the_launch_override_independently_of_color() {
+    let enabled = |pairs: &[(&str, &str)]| {
+        let env: Vec<_> = pairs
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        crate::motion::enabled_from_env(&env)
+    };
+    assert!(enabled(&[]));
+    assert!(enabled(&[("NO_COLOR", "1")]));
+    assert!(!enabled(&[("NOMO_TUI_MOTION", "0")]));
+    assert!(!enabled(&[("VOID_TUI_MOTION", "0")]));
+    assert!(enabled(&[("VOID_TUI_MOTION", "0"), ("NOMO_TUI_MOTION", "1")]));
+    assert!(!enabled(&[("NOMO_TUI_MOTION", "1"), ("TERM", "dumb")]));
+}
+
+#[test]
+fn streaming_rail_paints_one_marker_inside_the_box() {
+    // The logical row already has one marker. Exercise the terminal too:
+    // overlapping spans once echoed the marker *after* the closing corner.
+    let state = fixture_state();
+    for (symbols, lit) in [(&UNICODE_SYMBOLS, '━'), (&ASCII_SYMBOLS, '=')] {
+        for color in [false, true] {
+            let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, color);
+            for tick in [0, 7, 8, 53 * 8, 54 * 8] {
+                let rows = frame_lines(
+                    60,
+                    20,
+                    &state,
+                    &FrameOptions {
+                        symbols,
+                        scroll: 0,
+                        composer: None,
+                        theme,
+                        notice: None,
+                        toast_rows: &[],
+                        rail_rows: &[],
+                        rail_width: 0,
+                        pet_card_open: false,
+                        chat_base_visible: true,
+                        search: None,
+                        search_hits: None,
+                        editing: false,
+                        dismissed_run_error_seq: None,
+                        motion_frame: tick,
+                        run_elapsed_secs: Some(1),
+                    },
+                );
+                let rail = &rows[18];
+                let mut terminal = Terminal::new(TestBackend::new(60, 1)).unwrap();
+                terminal
+                    .draw(|frame| draw_lines(frame, std::slice::from_ref(rail), theme, None))
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let painted = (0..60).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
+                assert_eq!(painted, rail.text, "color={color}, tick={tick}");
+                assert_eq!(painted.matches(lit).count(), 1);
+                let x = 3 + (tick / 8 % 54) as u16;
+                assert_eq!(buffer[(x, 0)].symbol(), lit.to_string());
+                assert_eq!(
+                    buffer[(x, 0)].fg,
+                    theme.fg(crate::theme::Tone::Accent).unwrap_or(Color::Reset)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn snapshot_round_trip_rebuilds_state() {
     let state = fixture_state();
     assert!(state.connected);
@@ -597,6 +666,46 @@ fn composer_unicode_cursor_editing_and_sanitized_display() {
     assert_eq!(composer.cursor, 0);
 }
 
+#[test]
+fn single_line_editor_tracks_the_byte_cursor_in_terminal_cells() {
+    let state = fixture_state();
+    let text = format!("head|▏{}\ntail", "Ž語e\u{301}".repeat(30));
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let marker = symbols.cursor;
+        for (columns, rows, find) in [(24, 12, false), (40, 15, false), (40, 12, true), (80, 24, true)] {
+            let paint = |cursor| {
+                let draft = composer_at(&text, cursor);
+                let options = FrameOptions {
+                    symbols,
+                    scroll: 0,
+                    composer: (!find).then_some(&draft),
+                    theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+                    notice: None,
+                    toast_rows: &[],
+                    rail_rows: &[],
+                    rail_width: 0,
+                    pet_card_open: false,
+                    chat_base_visible: true,
+                    search: find.then_some(&draft),
+                    search_hits: None,
+                    editing: false,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: None,
+                };
+                let frame = frame_lines(columns, rows, &state, &options);
+                assert_eq!(frame.len(), rows);
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                frame[rows - if rows < 16 { 2 } else { 3 }].text.clone()
+            };
+            let tail = paint(text.len());
+            assert!(tail.contains(&format!("{}tail{marker}", symbols.newline)), "{tail}");
+            assert!(paint(text.len() - 2).contains(&format!("ta{marker}il")));
+            assert!(paint(0).contains(&format!("{marker}head")));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Viewport math
 // ---------------------------------------------------------------------------
@@ -612,6 +721,102 @@ fn anchored_scroll_math() {
 // ---------------------------------------------------------------------------
 // Frame honesty
 // ---------------------------------------------------------------------------
+
+#[test]
+fn first_prompt_is_keyboard_first_and_uses_real_session_and_catalog_facts() {
+    let mut state = ClientState::new();
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":null,"sessions":[],"approvals":[],"provider":{"status":"unknown"},"palette":[],"diagnostics":[]}}}"#,
+    );
+    let boot = frame_of(&state, 40, 12, 0).join("\n");
+    assert!(boot.contains("New session") && boot.contains("Write a prompt, then Enter"), "{boot}");
+    assert!(!boot.contains("Browse models") && !boot.contains("Open a session"));
+    assert!(!boot.contains("no activity yet") && !boot.contains("error ▰"));
+
+    state.sessions = fixture_state().sessions;
+    state.model_catalog = Some(vec![crate::protocol::WireProviderCatalog {
+        id: "p".into(),
+        name: "Fixture".into(),
+        attached: true,
+        catalog_status: "ready".into(),
+        models: vec![serde_json::from_str(r#"{"id":"one","name":"One"}"#).unwrap()],
+    }]);
+    let composer = Composer::new();
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for color in [false, true] {
+            let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, color);
+            let mut options = FrameOptions {
+                symbols,
+                scroll: 0,
+                composer: None,
+                theme,
+                notice: None,
+                toast_rows: &[],
+                rail_rows: &[],
+                rail_width: 0,
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
+            };
+            for width in [24, 30, 39, 40, 41, 55, 56, 64, 72, 80, 120, 200] {
+                for height in [12, 16, 24, 40] {
+                    options.composer = None;
+                    let boot = frame_lines(width, height, &state, &options);
+                    assert_eq!(boot.len(), height);
+                    assert!(boot.iter().all(|row| visible_len(&row.text) == width));
+                    let text = boot.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+                    assert!(text.contains("New session") && text.contains("Enter"), "{text}");
+                    if width >= 40 && height == 12 {
+                        assert!(text.contains("Browse models") && text.contains("Open a session"), "{text}");
+                    }
+                    if width >= 80 && height >= 24 {
+                        assert!(text.contains("gap 5m+"), "{text}");
+                    }
+                    options.composer = Some(&composer);
+                    let draft = frame_lines(width, height, &state, &options);
+                    assert_eq!(draft.len(), height);
+                    assert!(draft.iter().all(|row| visible_len(&row.text) == width));
+                    assert!(draft.iter().any(|row| row.text.contains("Ctrl+J")), "{width}x{height}");
+                    assert!(draft.iter().all(|row| !row.text.contains("press i")
+                        && !row.text.contains("Write a prompt") && !row.text.contains("Browse models")));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_activity_rows_keep_whole_labels_and_the_transcript() {
+    for ascii in [false, true] {
+        let full = crate::render::activity_legend_row(ascii, 80);
+        for width in 0..=80 {
+            let key = crate::render::activity_legend_row(ascii, width);
+            assert!(visible_len(&key) <= width && full.starts_with(&key));
+            assert!(
+                key.is_empty()
+                    || ["user", "assistant", "tool", "error", "usage", "unknown/time", "gap 5m+"]
+                        .iter()
+                        .any(|label| key.ends_with(label)),
+                "dangling mark or partial label: {key:?}"
+            );
+        }
+    }
+    let state = state_with_rows(2);
+    let frame = frame_of(&state, 40, 12, 0);
+    assert!(frame[3].trim().ends_with("0ms"), "{}", frame[3]);
+    assert!(frame[4].trim().ends_with("× error"), "{}", frame[4]);
+    assert!(frame.iter().any(|row| row.contains("row-002")));
+    assert!(!frame.join("\n").contains("New session"));
+    let wide = frame_of(&state, 120, 40, 0).join("\n");
+    assert!(wide.contains("2 events over 0ms, last an assistant reply"));
+    assert!(wide.contains("usage ? unknown/time | gap 5m+"));
+}
 
 #[test]
 fn frame_is_exact_width_at_matrix_sizes() {
@@ -3703,6 +3908,37 @@ fn slash_model_command_validation() {
     assert!(model_exists(&state.model_catalog, "nvidia/llama-3"));
     assert!(!model_exists(&state.model_catalog, "openrouter-model"));
     assert!(!model_exists(&None, "anything"));
+}
+
+#[test]
+fn model_picker_footer_never_splits_essential_keys() {
+    use crate::render::FrameRow;
+    let picker = ModelPicker::new(crate::render::ModelPickerScope::Default);
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for width in 24..=120 {
+            let mut rows = vec![FrameRow::plain(" ".repeat(width)); 12];
+            overlay_model_panel(
+                &mut rows,
+                width,
+                12,
+                &picker,
+                &[],
+                None,
+                symbols,
+                crate::theme::UiTheme::default(),
+            );
+            // A wide, empty two-pane picker centers a shorter panel.
+            let bottom = rows.iter().rposition(|row| !row.text.trim().is_empty()).unwrap();
+            let footer = &rows[bottom - 1].text;
+            assert_eq!(visible_len(footer), width);
+            for key in ["Tab", "Enter", "Esc"] {
+                assert!(footer.contains(key), "{width} columns missing {key}: {footer}");
+            }
+            if width == 40 && symbols.ascii {
+                assert!(footer.contains("Up/Down") && footer.contains("type"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -9987,15 +10223,14 @@ fn expand_redacts_secret_values() {
         "api_key=[redacted]"
     );
     assert!(redact_tool_detail("sk-abcdefghijklmnop").contains("[redacted]"));
-    // Deliberate divergence from TypeScript: TS applies the key=value secret
-    // regex before the bearer shape, so "Authorization: Bearer x" redacts the
-    // word Bearer as the value first and the bare token survives. A visible
-    // credential is a disclosure, so the Rust client masks the whole
-    // Authorization field before the generic assignment; the TS artifact is
-    // not preserved.
+    // Never leave the credential after masking only its scheme.
     assert_eq!(
         redact_tool_detail("Authorization: Bearer abcdefghijklmnop"),
         "Authorization: [redacted]"
+    );
+    assert_eq!(
+        redact_tool_detail("authorization: Be\u{1b}[34marer test-fixture-aa"),
+        "authorization: [redacted]"
     );
     assert_eq!(
         redact_tool_detail("Bearer abcdefghijklmnop"),
@@ -12380,6 +12615,53 @@ fn model_panel_search_bar_keeps_the_typed_needle_visible() {
 
 
 #[test]
+fn modal_gutters_show_only_whole_context_and_leave_other_rows_untouched() {
+    use crate::render::{splice_panel_styled, styled_segments, FrameRow};
+    use crate::theme::{Tone, UiTheme};
+    for (width, side) in [(40, 2), (80, 8), (120, 23), (141, 39), (160, 40)] {
+        let panel_width = width - 2 * side;
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for color in [false, true] {
+                let theme = UiTheme::new(crate::theme::ColorTheme::Default, color);
+                let label = "模型 · Ready";
+                let intact = format!("{label}{}NIB idle", " ".repeat(width - visible_len(label) - 8));
+                let crossing = format!("{}語{}", " ".repeat(side - 1), " ".repeat(width - side - 1));
+                let panel_text = format!("{:^panel_width$}", "Esc close");
+                let panel = styled_segments(&[(&panel_text, theme.style(Tone::Accent))]);
+                let edge = FrameRow::plain("=".repeat(width));
+                let mut frame = vec![
+                    edge.clone(),
+                    FrameRow::plain(intact),
+                    FrameRow::plain(crossing),
+                    FrameRow::plain("x".repeat(width)),
+                    edge.clone(),
+                ];
+                splice_panel_styled(&mut frame, width, vec![panel; 3], panel_width, side, 1, symbols);
+                assert_eq!(frame[0].text, edge.text);
+                assert_eq!(frame[4].text, edge.text);
+                let clear = format!("{0}{panel_text}{0}", " ".repeat(side));
+                for (line, row) in frame[1..4].iter().enumerate() {
+                    assert_eq!(visible_len(&row.text), width);
+                    if side >= 40 && line == 0 {
+                        assert!(row.text.starts_with(label) && row.text.ends_with("NIB idle"));
+                    } else {
+                        assert_eq!(row.text, clear, "{width} columns, row {line}");
+                    }
+                    if color {
+                        let (start, end, style) = row.spans[0];
+                        assert_eq!(&row.text[start..end], panel_text);
+                        assert_eq!(visible_len(&row.text[..start]), side);
+                        assert_eq!(style.fg, theme.fg(Tone::Accent));
+                    } else {
+                        assert!(row.spans.is_empty());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
     // Regression: two_pane_frames pushes the middle and tail border spans
     // after the content spans, so an unsorted walk duplicated the border
@@ -13127,6 +13409,28 @@ fn composer_grows_to_the_raised_pixel_cap_with_long_drafts() {
 }
 
 #[test]
+fn bounded_draft_measurement_matches_the_full_wrap_prefix() {
+    use crate::render::{wrap_draft_lines, wrap_draft_prefix};
+    for width in [1, 2, 7, 20, 36, 72, 112] {
+        let edge = "x".repeat(width);
+        for text in [
+            String::new(),
+            format!("{edge}\n{edge}\n"),
+            format!("{edge} a\t  b   {edge}"),
+            "\n".repeat(24),
+            edge.repeat(19),
+            "č語 e\u{301}  end \t\n\n".repeat(23),
+        ] {
+            let full = wrap_draft_lines(&text, width, '\u{e000}').0;
+            for limit in 0..=13 {
+                let prefix = wrap_draft_prefix(&text, width, limit);
+                assert_eq!(prefix, full[..limit.min(full.len())], "{width} / {limit}");
+            }
+        }
+    }
+}
+
+#[test]
 fn composer_height_quantizes_against_available_space_and_collapses() {
     let draft = "ab ".repeat(300);
     // At 120x17 the frame can spare six rows after the fixed chrome, so the
@@ -13178,4 +13482,139 @@ fn preview_helpers_survive_extreme_line_metadata() {
     // Empty preview: the old len-1 underflowed in debug.
     let empty = code_preview_rows("Output", "", 100, 6, Some(1), Some(1), true);
     assert!(!empty.is_empty());
+}
+
+#[test]
+fn paired_tool_cards_redact_before_preview_and_keep_public_output() {
+    use crate::render::{compact_tool_text, scan_tool_pairing, tool_block_body};
+    for tool in ["bash", "read_file", "edit_file", "write_file", "listing"] {
+        let mut start = todo_row(1, "tool", "tool.started", "request");
+        start.payload = Some(serde_json::json!({
+            "tool": tool, "callId": "one",
+            "arguments": {
+                "command": "check token=INK99",
+                "path": "notes?password=ROW91",
+                "content": "public note\n-----BEGIN PRIVATE KEY-----\nLIME81\n-----END PRIVATE KEY-----",
+                "old_str": "private_key=INK99",
+                "new_str": "public note"
+            }
+        }));
+        let pairing = scan_tool_pairing(&[start.clone()]);
+        let mut result = todo_row(2, "tool", "tool.result", "fallback token=INK99");
+        for (error, output) in [(false, true), (true, true), (false, false)] {
+            let text = if output { "public note\nsecret=VIOLET9\n\u{1b}[31mfinished\u{1b}[0m" } else { "" };
+            result.payload = Some(serde_json::json!({
+                "tool": tool, "callId": "one",
+                "result": {"isError": error, "content":[{"type":"text", "text":text}]}
+            }));
+            for expanded in [false, true] {
+                let body = tool_block_body(&result, &pairing, expanded).join("\n");
+                let lines = [body.as_str(), &compact_tool_text(&start), &compact_tool_text(&result)].join("\n");
+                for canary in ["INK99", "VIOLET9", "ROW91", "LIME81", "\u{1b}", "[31m"] {
+                    assert!(!lines.contains(canary), "{tool} leaked synthetic field {canary}");
+                }
+                if output {
+                    assert!(body.contains("public note"), "{tool} lost public output");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tool_code_masks_before_character_limits() {
+    let rows = crate::render::code_preview_rows("notes?token=ROW91", "ok token=INK99", 12, 4, None, None, false);
+    let joined = rows.join("\n");
+    assert!(!joined.contains("INK") && !joined.contains("ROW91"));
+    assert!(joined.contains("ok token="));
+}
+
+#[test]
+fn live_rail_keeps_stop_tool_and_public_output_at_forty_columns() {
+    let mut state = fixture_state();
+    for line in [
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"tool","type":"tool.started","text":"request","at":"2026-01-01T00:00:00.000Z","payload":{"tool":"bash","callId":"c","arguments":{"command":"cargo test"}}}}}"#,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":2,"kind":"tool","type":"tool.result","text":"result","at":"2026-01-01T00:00:01.000Z","payload":{"tool":"bash","callId":"c","result":{"exit_code":0,"output":"first line\nsecond line"}}}}}"#,
+    ] {
+        apply_line(&mut state, line);
+        let frame = frame_of(&state, 40, 12, 0);
+        assert!(frame.last().unwrap().contains("Esc stop"));
+        let action = &frame[10];
+        assert!(action.contains("Shell") && action.contains("bash"), "{action}");
+        if state.transcript.len() == 1 {
+            assert!(action.contains("requested") && !action.contains("running"));
+        } else {
+            assert!(action.contains("completed"));
+            let text = frame.join("\n");
+            for word in ["first line", "second line", "exit code: 0", "1.0s elapsed"] {
+                assert!(text.contains(word), "{word}: {text}");
+            }
+        }
+        assert!(frame.iter().all(|row| visible_len(row) == 40));
+    }
+    state.partial_answer = "Public answer".into();
+    let writing = frame_of(&state, 40, 12, 0);
+    assert!(!writing[10].contains("Shell"));
+    assert!(writing[11].contains("Writing response"));
+    let pending = state_with_holds(&["write_file"]);
+    let review = frame_of(&pending, 40, 12, 0);
+    assert!(review[9].contains("a approve") && review[9].contains("d deny"));
+    assert!(review[10].contains("write_file"));
+    assert!(review[11].contains("Esc stop"));
+}
+
+#[test]
+fn tool_outcomes_agree_across_summary_detail_and_strip() {
+    use crate::render::{compact_tool_text, run_phase, tool_status_word};
+    let mut event = todo_row(4, "tool", "tool.result", "result");
+    assert_eq!(tool_status_word(&event), "result");
+    assert!(!compact_tool_text(&event).contains("Completed"));
+    for result in [
+        serde_json::json!({"isError":true}),
+        serde_json::json!({"exitCode":2}),
+        serde_json::json!({"isError":false,"exit_code":3}),
+    ] {
+        event.payload = Some(serde_json::json!({"tool":"bash", "result":result}));
+        let state = state_with_transcript(vec![event.clone()]);
+        assert_eq!(tool_status_word(&event), "failed");
+        assert!(compact_tool_text(&event).starts_with("Failed"));
+        assert_eq!(run_phase(&state).as_deref(), Some("Tool failed"));
+        assert!(frame_of(&state, 40, 12, 0)[10].contains("failed"));
+    }
+    event.wire_type = "tool.started".into();
+    event.payload = Some(serde_json::json!({"tool":"測試\n\u{1b}[31msecret=GOLD17\u{1b}[0m long tool name"}));
+    let state = state_with_transcript(vec![event.clone()]);
+    assert!(!compact_tool_text(&event).contains("GOLD17"));
+    for (width, height) in [(40, 12), (80, 24), (120, 40)] {
+        let frame = frame_rows_of(&state, width, height, 0);
+        assert!(frame.iter().any(|row| row.text.contains("requested")));
+        for row in frame {
+            assert_eq!(visible_len(&row.text), width);
+            assert!(!row.text.contains("GOLD17") && !row.text.contains("[31m"));
+            for (start, end, _) in row.spans {
+                assert!(row.text.get(start..end).is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_hints_require_a_running_connected_session() {
+    let mut state = fixture_state();
+    for status in ["running", "queued", "awaiting-approval", "idle"] {
+        state.status = status.to_string();
+        let frame = frame_of(&state, 40, 12, 0);
+        assert_eq!(frame[11].contains("Esc stop"), status == "running");
+        assert!(frame.iter().all(|row| visible_len(row) == 40));
+    }
+    state.status = "running".into();
+    state.session_id.clear();
+    assert!(!frame_of(&state, 80, 24, 0).join("\n").contains("Esc stop"));
+    let mut pending = state_with_holds(&["write_file"]);
+    pending.status = "awaiting-approval".into();
+    let review = frame_of(&pending, 40, 12, 0);
+    assert!(review[9].contains("a approve") && review[9].contains("d deny"));
+    assert!(review[11].contains("Waiting for approval") && !review[11].contains("Esc stop"));
+    let hint = global_hints(40, HintContext { composer: true, running: true, ..HintContext::default() });
+    assert!(hint.contains("Esc stop") && !hint.contains("Esc close"));
 }
