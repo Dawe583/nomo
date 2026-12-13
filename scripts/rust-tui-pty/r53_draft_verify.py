@@ -121,7 +121,11 @@ class ForkTui:
         return fragment in self.text()
 
     def poll(self):
-        done, status = os.waitpid(self.pid, os.WNOHANG)
+        try:
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            # Already reaped by an earlier poll: that is proof of exit.
+            return 0
         if not done:
             return None
         if os.WIFEXITED(status):
@@ -143,8 +147,9 @@ class ForkTui:
         normal = False
         while time.monotonic() < deadline:
             self.pump(0.3)
-            if self.poll() is not None:
-                return self.poll()
+            early = self.poll()
+            if early is not None:
+                return early
             text = self.text()
             if "NORMAL" in text and "INSERT" not in text:
                 normal = True
