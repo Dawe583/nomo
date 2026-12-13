@@ -823,3 +823,34 @@ test("supplementary statistics stay out of metrics, guardrails and the verdict",
   assert.ok(!("unreversedDocumentOperations" in board.guardrails));
   assert.equal(SCORE_METRICS["unreversedDocumentOperations" as never], undefined);
 });
+
+test("retried completions count as one operation for the unreversed stat", () => {
+  // index.ts reversalFor: a retried operation appends more than one completed
+  // record and the undo names the latest hash. Counting records would report
+  // one undone operation as half reversed.
+  const forward = (hash: string, operationId: string) => ({
+    hash,
+    body: {
+      tool: "void_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId,
+    },
+  });
+  const undo = entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 2, digest: "hash-new" },
+  });
+  const board = measureBoard(
+    [[forward("hash-old", "op-1"), forward("hash-new", "op-1"), undo]],
+    "t0",
+  );
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 1,
+    unreversedRate: 0,
+  });
+});

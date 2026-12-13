@@ -555,8 +555,11 @@ export function measureBoard(
       if (typeof digest === "string" && digest !== "") reversedDigests.add(digest);
     }
   }
-  let documentOpsCompleted = 0;
-  let documentOpsReversed = 0;
+  // One logical operation can append several completed records when a retry
+  // succeeds, and the undo names the latest hash (index.ts reversalFor).
+  // Count the operation once, by workspace and operation id, and treat it as
+  // reversed when any of its completion hashes was inverted.
+  const completedByOperation = new Map<string, Set<string>>();
   for (const entries of cases) {
     for (const entry of entries) {
       const record = body(entry);
@@ -566,8 +569,21 @@ export function measureBoard(
       if (str(record, "decision") !== "execute:completed") continue;
       if (typeof record.operationId !== "string" || record.operationId === "") continue;
       if (typeof entry.hash !== "string" || entry.hash === "") continue;
-      documentOpsCompleted += 1;
-      if (reversedDigests.has(entry.hash)) documentOpsReversed += 1;
+      const key = `${str(record, "workspace")}\u0000${record.operationId}`;
+      const hashes = completedByOperation.get(key) ?? new Set<string>();
+      hashes.add(entry.hash);
+      completedByOperation.set(key, hashes);
+    }
+  }
+  let documentOpsCompleted = 0;
+  let documentOpsReversed = 0;
+  for (const hashes of completedByOperation.values()) {
+    documentOpsCompleted += 1;
+    for (const hash of hashes) {
+      if (reversedDigests.has(hash)) {
+        documentOpsReversed += 1;
+        break;
+      }
     }
   }
   const supplementary = {
