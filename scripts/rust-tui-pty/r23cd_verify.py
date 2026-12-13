@@ -246,10 +246,12 @@ try:
         "session archived" in text,
         text[-400:],
     )
+    # The picker can cover the transcript on a compact layout, so prove the
+    # view switch through the browser summary and the archived session row,
+    # not through transcript text that a full-width overlay hides.
     check(
         "the session picker opens at archive acceptance (TS view-switch parity)",
-        any(line.lstrip().startswith("|\u25b8") or "\u25b8" in line for line in text.splitlines())
-        and "hello terminal" in text,
+        "SESSIONS \u00b7" in text and "operator's chosen label" in text,
         text[-400:],
     )
     tui.send("\x1b")
