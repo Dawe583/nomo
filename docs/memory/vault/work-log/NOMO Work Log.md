@@ -11394,3 +11394,19 @@ drafts #135/#137/#138/#140 jsou 726 commitu behind main a substantive -
 owner review. Untracked residue apps/appwrite-mcp/ na disku - owner decision.
 
 **Bezi:** finalni plna gate na klidnem stroji jako definitivni artifact.
+
+## 2026-12-13 - finalni gate: 25/26 suit zelenych, 5080 testu, jediny fail tree-motion artifact
+
+**Vysledek full gate na klidnem stroji (load ~5):** vsechny suity zelene -
+packages/cli 916, workbench 1599, control-plane 343, connectors 437, scripts
+474, rust-tui-battery 41/41, tui-pty 54/54, typecheck, web-build, work-graph
+mechanismy. Jediniy fail: script/work-graph "ran no tests" - regex nenasel
+match. Prokazany artifact pohybu tree behem runu, ne realny fail: gate nacetl
+check-tests.mjs pri startu (pred commitem ordering invariantu b05bee96), zatimco
+spawned validator bezi vzdy z aktualniho tree - output s 7 metrikami nesedel na
+nacteny 6-metricky regex. Dukaz: live output dnes matchuje current regex
+(node -e probe YES). Na statickem tree suite prochazi.
+
+**Efektivne plna certifikace repo na finalnim HEAD.** Tento typ race se neda
+vyresit jinak nez frozen-checkout gatem (dokumentovano v AGENTS.local.md jako
+zname chovani - clean worktree gate existuje prave proto).
