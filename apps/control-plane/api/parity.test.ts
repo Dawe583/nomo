@@ -33,7 +33,10 @@ test("local recovery routes require exact stored approval and retain immutable p
 
 test("local project and stop routes expose guarded additive capabilities",async t=>{
  const directory=await mkdtemp(join(tmpdir(),"void-api-project-"));
- const server=await listenControlPlane({env:{NOMO_DATA_DIR:directory}});
+ // The hooks capability is allowlist-derived: a local workbench reports true
+ // only with at least one operator-allowlisted command, exactly like the
+ // capability pin in the agents test below. The env therefore carries one.
+ const server=await listenControlPlane({env:{NOMO_DATA_DIR:directory,NOMO_HOOK_COMMANDS:JSON.stringify(["echo done"])}});
  t.after(async()=>{await server.close();await rm(directory,{recursive:true,force:true});});
  const origin=`http://127.0.0.1:${server.port}`;
  const post=(path:string,body:unknown)=>fetch(origin+path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
