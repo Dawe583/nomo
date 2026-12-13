@@ -11449,7 +11449,10 @@ takze nebyly platny dukaz; cituje se jen tento beh. Stroj load ~5.
 
 **Cross-agent koordinace (dle zadani uzivatele):**
 - Devin bot PR #150 (`devin/1797178659-harness-learning`): MERGEABLE CLEAN,
-  checks SUCCESS, 2 commity behind. Review postnuto: test auto-discovery v
+  2 commity behind. GitHub rendered checks (2: commit status + Vercel) SUCCESS;
+  plny repo gate na PR tipu NEBYL overen. Loklne overena cilova suite 9/9 na
+  presnem tipu 30c78ab9. Review postnuto jako informativni COMMENTED (ne
+  approval): test auto-discovery v
   gate, freeze shape zachovan, fail-closed reader; jeden robustness nalez -
   `agreement` pocita par s `delta.reward === "unmeasured"` jako disagreement
   (NaN comparison), dnes nedosazitelne diky validaci ve freeze.
