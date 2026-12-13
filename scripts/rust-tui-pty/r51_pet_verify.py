@@ -55,7 +55,7 @@ def check(label, condition, detail=""):
 class ForkTui:
     """PTY-fork child running the production chain with the rust frontend."""
 
-    def __init__(self, columns, rows):
+    def __init__(self, columns, rows, data_dir_env="NOMO_DATA_DIR", seed_pet=None):
         self.columns = columns
         self.rows = rows
         self.directory = Path(tempfile.mkdtemp(prefix="nomo-r51-case-"))
@@ -65,7 +65,7 @@ class ForkTui:
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.directory),
-            "NOMO_DATA_DIR": str(self.directory),
+            data_dir_env: str(self.directory),
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
@@ -73,6 +73,13 @@ class ForkTui:
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
         env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
+        if seed_pet is not None:
+            # The shared TypeScript preference path: <data dir>/tui/state/pet.json.
+            pref_dir = self.directory / "tui" / "state"
+            pref_dir.mkdir(parents=True, exist_ok=True)
+            (pref_dir / "pet.json").write_text(
+                json.dumps({"version": 1, **seed_pet}) + "\n"
+            )
         argv = ["node", "--import", str(module.FIXTURE_PATH),
                 "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
         pid, fd = pty.fork()
@@ -272,6 +279,47 @@ def main():
     finally:
         tui.close()
     check("q exits the client with code 0", q_rc == 0, "rc=%s" % q_rc)
+
+    # --- legacy-only VOID_ environment: startup restoration -----------------
+    # A machine that still carries VOID_DATA_DIR instead of NOMO_DATA_DIR
+    # must read the same shared preference path and restore the saved
+    # placement. The seeded perch is not the product default, so a client
+    # that ignored the legacy spelling would dock instead and fail the check.
+    legacy = ForkTui(
+        100,
+        30,
+        data_dir_env="VOID_DATA_DIR",
+        seed_pet={"enabled": True, "placement": "perch"},
+    )
+    try:
+        deadline = time.monotonic() + 20
+        rows = legacy.screen.lines()
+        while time.monotonic() < deadline:
+            legacy.pump(0.4)
+            rows = legacy.screen.lines()
+            if perch_rows_visible(rows, 100):
+                break
+        check(
+            "legacy VOID_DATA_DIR restores the saved perch at startup",
+            perch_rows_visible(rows, 100),
+            "header right edge: " + repr([r[-14:] for r in rows[:8]]),
+        )
+        check(
+            "legacy environment never overflows",
+            not legacy.screen.overflow,
+            "%d overflows" % legacy.screen.overflow,
+        )
+        legacy.type("q")
+        deadline = time.monotonic() + 8
+        rc3 = None
+        while time.monotonic() < deadline:
+            rc3 = legacy.poll()
+            if rc3 is not None:
+                break
+            legacy.pump(0.2)
+    finally:
+        legacy.close()
+    check("legacy client exits clean", rc3 == 0, "rc=%s" % rc3)
 
     # --- narrow terminal: mini form or honest absence, never overflow ------
     narrow = ForkTui(56, 24)
