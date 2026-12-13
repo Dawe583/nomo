@@ -11331,3 +11331,16 @@ q v insert mode by korumpovalo mereny draft.
 **Verifikace pod zatezi (load 18+):** r51 10/10, r52 12/12, r53 12/12,
 r61 9/9 - vsechny zelene na stejnem zatizenem stroji, ktery je v baterii
 shodil. Commit 8ad13f08.
+
+## 2026-12-13 — certifikacni baterie pod zatezi: 38/39, jediny FAIL pre-fix
+
+**Vysledek finalbat4 (load average 18-34, paralelni repo gate):** 38/39
+driveru PASS vcetne vsech opravenych (r51, r52, r53, r61 zelene in-battery),
+cargo test 653/653, graph-check cisty (0 duplicit, 0 dangling, 0 bez
+evidence). Jediny FAIL r32_verify selhal v runu, ktery startoval PRED jeho
+opravou - post-fix standalone 16/16. Trizadova readiness trida (boot ceka
+na frame chrome misto fixnich pumpu, quit ceka na NORMAL mode, notice cte
+deadline-loop) je timto in-battery prokazana.
+
+**Efektivne plna certifikace TUI migrace na finalnim HEAD pod nejhorsim
+zatizenim, jake stroj nabidl.**
