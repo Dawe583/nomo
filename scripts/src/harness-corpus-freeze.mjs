@@ -1,7 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { canonicalJson } from "../../packages/ledger/src/canonical.ts";
+import { assertJsonEvidenceLexemes, canonicalJson, utf8Evidence } from "../../packages/ledger/src/canonical.ts";
 import { sha256Hex } from "../../packages/ledger/src/sign.ts";
 import { readLedgerEntries, verifyChain } from "../../packages/ledger/src/verify.ts";
 import { publicKeyFromSpkiBase64 } from "../../packages/ledger/src/verify-key.ts";
@@ -11,11 +12,17 @@ import { REWARD_SCHEMA, rewardRecord } from "../../packages/workbench/src/harnes
 const hash = /^[a-f0-9]{64}$/;
 const digest = /^sha256:[a-f0-9]{64}$/;
 const identity = ({ caseId, variantId, run }) => JSON.stringify([caseId, variantId, run]);
-const exact = (value, keys) =>
+export const exact = (value, keys) =>
   value !== null && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 export async function freezeCorpus(manifest, readEntries, publicKey) {
+  return (await verifyCorpus(manifest, readEntries, publicKey)).corpus;
+}
+
+// Keep the original measurements available for comparison without changing
+// the frozen v1 projection or reading a ledger again after verification.
+async function verifyCorpus(manifest, readEntries, publicKey) {
   if (!(publicKey instanceof Uint8Array)) throw new Error("trusted public key required");
   if (!exact(manifest, ["schema", "runs"]) || manifest.schema !== "nomo.corpus-review.v1" ||
       !Array.isArray(manifest.runs) || manifest.runs.length < 2 || manifest.runs.length > 100) {
@@ -24,6 +31,7 @@ export async function freezeCorpus(manifest, readEntries, publicKey) {
   const splits = new Map();
   const runs = new Set();
   const rows = [];
+  const measurements = new Map();
   for (const selection of manifest.runs) {
     if (!exact(selection, ["ledger", "head", "attribution", "split", "gateDigest"]) ||
         typeof selection.ledger !== "string" || selection.ledger.length === 0 ||
@@ -57,6 +65,7 @@ export async function freezeCorpus(manifest, readEntries, publicKey) {
         !Number.isFinite(reward.reward) || reward.reward !== record.body.reward) {
       throw new Error("inconsistent evaluation evidence");
     }
+    measurements.set(record.hash, reward);
     rows.push({
       ...selected,
       split: selection.split,
@@ -71,15 +80,44 @@ export async function freezeCorpus(manifest, readEntries, publicKey) {
   if (new Set(splits.values()).size !== 2) throw new Error("train and held-out cases required");
   rows.sort((a, b) => identity(a) < identity(b) ? -1 : 1);
   const corpus = { schema: "nomo.corpus.v1", runs: rows };
-  return { ...corpus, digest: `sha256:${await sha256Hex(canonicalJson(corpus))}` };
+  const frozen = { ...corpus, digest: `sha256:${await sha256Hex(canonicalJson(corpus))}` };
+  return { corpus: frozen, measurements };
+}
+
+export async function readReviewBytes(path, limit = 1024 * 1024) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > limit) throw new Error("invalid review input");
+    const bytes = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await file.read(bytes);
+    if (bytesRead !== info.size) throw new Error("incomplete review input");
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
+
+export function parseReviewJson(bytes) {
+  const text = utf8Evidence(bytes);
+  assertJsonEvidenceLexemes(text);
+  return JSON.parse(text);
+}
+
+export async function readReviewKey(path) {
+  return publicKeyFromSpkiBase64(utf8Evidence(await readReviewBytes(path, 4096)).trim());
+}
+
+export async function readReviewedCorpus(manifestPath, publicKeyPath) {
+  const manifest = parseReviewJson(await readReviewBytes(manifestPath));
+  const publicKey = await readReviewKey(publicKeyPath);
+  return { ...await verifyCorpus(manifest, readLedgerEntries, publicKey), publicKey };
 }
 
 async function main([manifestPath, publicKeyPath, ...extra]) {
   if (!manifestPath || !publicKeyPath || extra.length)
     throw new Error("usage: node scripts/src/harness-corpus-freeze.mjs <review.json> <trusted-spki-base64-file>");
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  const publicKey = publicKeyFromSpkiBase64((await readFile(publicKeyPath, "utf8")).trim());
-  const corpus = await freezeCorpus(manifest, readLedgerEntries, publicKey);
+  const { corpus } = await readReviewedCorpus(manifestPath, publicKeyPath);
   console.log(JSON.stringify(corpus));
 }
 

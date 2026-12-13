@@ -125,6 +125,65 @@ belong in a separate, explicitly reviewed training dataset if needed. Corpus
 freeze alone cannot turn aggregate measurements into SFT examples, preference
 pairs or online RL rollouts.
 
+## Comparing two reviewed variants
+
+Use **one** review manifest for both variants (up to 50 pairs). Set
+`BASELINE` to the full `sha256:` variant ID of the reference. For each case
+and run number include both variants, with one split and one gate command
+digest per case, including retries. Use the same reward weights throughout.
+Match task inputs and verifier versions during review: a command digest
+does not prove the executable or task content stayed the same.
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE"
+```
+
+This read-only command verifies the original signed snapshots as for freeze.
+It never accepts a report in place of the ledgers. Both commands require
+unambiguous UTF-8 JSON (up to 1 MiB) and an independently pinned base64
+Ed25519 SPKI file (up to 4 KiB). A refused comparison exits 1 without a
+partial report; incorrect usage exits 2.
+
+`nomo.corpus-comparison.v1` separates train and held-out results. Outcomes
+count paired runs gained, lost, both passed or both failed. Deltas are
+candidate minus baseline, including pass rate, reward, cost, latency,
+approval time and each board guardrail. Positive cost, wait or guardrail
+deltas are worse. A missing measurement on either side counts as
+`unmeasured`, never zero. A nonzero breach weight requires all three board
+guardrails. Each case contributes its mean measured delta, regardless of
+retry count. The 95% interval half-width is null below two measured cases.
+This is a descriptive comparison, not single-axis attribution or a verdict.
+
+### Independent preference review
+
+With permission to use the examples, generate a blank ballot instead of a
+report. Keep all review files private and outside the repository.
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" --ballot > ballot.json
+```
+
+The ballot contains a corpus digest and randomly ordered pairs of reward
+receipt hashes with randomized left/right placement. Give the reviewer the
+approved examples keyed by those receipts separately, without revealing
+variants, splits or scores. No example content goes into the ballot. For
+each pair the reviewer replaces the null `choice` with `"left"`, `"right"`,
+`"tie"` or `"abstain"`. Have them sign the exact completed file bytes with
+their own Ed25519 signer. Supply its detached 64-byte binary signature and
+the reviewer's independently pinned base64 SPKI, distinct from the ledger key.
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" \
+  --preferences ballot.json ballot.sig reviewer.spki
+```
+
+Every pair must appear exactly once. The report adds the signed file's
+digest and per-split counts of agreement with reward ordering, disagreement
+and abstention. A tie agrees only with equal rewards. The signature binds
+the ballot to a key, not to a person's identity, consent or sampling quality.
+This does not establish H17 human validation. Never use held-out results to
+select a variant. Neither command trains, activates or changes any model.
+
 ## Language and performance choice
 
 Keep policy, approvals, execution, signed evidence and evaluation orchestration
