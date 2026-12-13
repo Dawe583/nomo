@@ -13075,6 +13075,10 @@ fn composer_height_px_honors_the_typescript_override_contract() {
     assert_eq!(composer_height_px_from(Some("72")), 72.0);
     assert_eq!(composer_height_px_from(Some("320")), 320.0);
     assert_eq!(composer_height_px_from(Some("200")), 200.0);
+    // Exactly the TypeScript Number() semantics: whitespace is ignored and an
+    // integer-valued decimal is still a safe integer.
+    assert_eq!(composer_height_px_from(Some("  200  ")), 200.0);
+    assert_eq!(composer_height_px_from(Some("200.0")), 200.0);
     // Anything else falls back to the default, exactly the TypeScript
     // Number.isSafeInteger validation: fractional input is rejected even
     // though it parses as a float, out-of-range integers are rejected, and

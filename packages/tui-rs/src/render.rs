@@ -1816,8 +1816,15 @@ pub fn toast_hit(
 /// into with long drafts, never a resting height.
 pub fn composer_height_px_from(raw: Option<&str>) -> f64 {
     const DEFAULT: f64 = 184.5;
-    match raw.and_then(|value| value.parse::<i64>().ok()) {
-        Some(px) if (72..=320).contains(&px) => px as f64,
+    // The TypeScript validation is `Number(raw)` followed by
+    // `Number.isSafeInteger`: surrounding whitespace is ignored and an
+    // integer-valued decimal like "200.0" is accepted, while anything
+    // fractional-valued falls back. Hex and other exotic JS number syntaxes
+    // intentionally do not port; nobody configures pixel heights in hex and
+    // pretending the parse is exact would be the lie this crate bans.
+    let parsed = raw.and_then(|value| value.trim().parse::<f64>().ok());
+    match parsed {
+        Some(px) if px.is_finite() && px.fract() == 0.0 && (72.0..=320.0).contains(&px) => px,
         _ => DEFAULT,
     }
 }
