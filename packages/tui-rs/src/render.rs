@@ -2698,9 +2698,9 @@ pub fn diff_preview_rows(
     // unnumbered rather than guessing one.
     // A private-key block can cross both a line and a preview boundary.
     // Mask the complete values before splitting into diff rows.
-    let path_label = crate::rail::redact_tool_detail(path_label);
-    let removed = crate::rail::redact_tool_detail(removed);
-    let added = crate::rail::redact_tool_detail(added);
+    let path_label = crate::rail::redact_tool_detail_lines(path_label);
+    let removed = crate::rail::redact_tool_detail_lines(removed);
+    let added = crate::rail::redact_tool_detail_lines(added);
     let removed_lines: Vec<&str> = if removed.is_empty() { Vec::new() } else { removed.lines().collect() };
     let added_lines: Vec<&str> = if added.is_empty() { Vec::new() } else { added.lines().collect() };
     let mut rows = vec![
@@ -2869,7 +2869,7 @@ pub fn tool_block_body(
             }
             let mut rows = Vec::new();
             if let Some(command) = arguments.and_then(|args| string_field(args, &COMMAND_KEYS)) {
-                let command = crate::rail::redact_tool_detail(&command);
+                let command = crate::rail::redact_tool_detail_lines(&command);
                 let mut lines = command.lines();
                 if let Some(first) = lines.next() {
                     let rest = lines.count();
@@ -3241,8 +3241,8 @@ pub fn code_preview_rows(
 ) -> Vec<String> {
     let mut rows = Vec::new();
     // Match compact mode even when the secret straddles the preview cap.
-    let label = crate::rail::redact_tool_detail(label);
-    let value = crate::rail::redact_tool_detail(value);
+    let label = crate::rail::redact_tool_detail_lines(label);
+    let value = crate::rail::redact_tool_detail_lines(value);
     let capped: String = value.chars().take(max_chars).collect();
     let char_capped = value.chars().count() > max_chars;
     let all_lines: Vec<&str> = capped.lines().collect();

@@ -13618,3 +13618,49 @@ fn stop_hints_require_a_running_connected_session() {
     let hint = global_hints(40, HintContext { composer: true, running: true, ..HintContext::default() });
     assert!(hint.contains("Esc stop") && !hint.contains("Esc close"));
 }
+
+
+#[test]
+fn preview_redaction_preserves_source_line_numbers() {
+    use crate::render::{code_preview_rows, diff_preview_rows};
+    // A multiline key block must not collapse the recorded line count: the
+    // safe line after it keeps its source number and the hidden count stays
+    // true, in both the numbered Read card and the diff preview.
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n-----END RSA PRIVATE KEY-----\nsafe_after\n";
+    let read = code_preview_rows("Output", block, 1000, 24, Some(10), Some(100), true);
+    let safe_row = read
+        .iter()
+        .find(|row| row.contains("safe_after"))
+        .expect("safe row");
+    assert!(safe_row.contains("14"), "{read:?}");
+    assert!(read.iter().any(|row| row.contains("86 more lines")), "{read:?}");
+    assert!(!read.join("\n").contains("AAAA"), "key body masked");
+    let diff = diff_preview_rows("f.txt", "", block, Some(10), 40, 4000);
+    let diff_safe = diff
+        .iter()
+        .find(|row| row.contains("safe_after"))
+        .expect("diff safe");
+    assert!(diff_safe.contains("+14"), "{diff:?}");
+    assert!(!diff.join("\n").contains("AAAA"), "key body masked");
+    // EOF without a trailing newline: the block's last line must still be
+    // counted. The old placeholder plus newlines dropped it in str::lines().
+    let eof = "safe_before\n-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n-----END RSA PRIVATE KEY-----";
+    let eof_rows = code_preview_rows("Output", eof, 1000, 24, Some(10), Some(14), true);
+    assert!(eof_rows[0].contains("lines 10-14 of 14"), "{eof_rows:?}");
+    assert!(!eof_rows.iter().any(|row| row.contains("more lines")), "{eof_rows:?}");
+    assert!(!eof_rows.join("\n").contains("AAAA"), "key body masked");
+    // Unterminated block ending in LF: `$` swallows the terminator, which
+    // must not become a phantom extra row.
+    let unterminated = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n";
+    let unterminated_rows =
+        code_preview_rows("Output", unterminated, 1000, 24, Some(10), Some(12), true);
+    assert!(
+        unterminated_rows[0].contains("lines 10-12 of 12"),
+        "{unterminated_rows:?}"
+    );
+    assert!(
+        !unterminated_rows.iter().any(|row| row.contains("more lines")),
+        "{unterminated_rows:?}"
+    );
+    assert!(!unterminated_rows.join("\n").contains("AAAA"), "key body masked");
+}
