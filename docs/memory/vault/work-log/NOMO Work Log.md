@@ -11511,3 +11511,75 @@ merged resultu nebo dot agentovi.
 
 **Open evidence:** pet preference legacy-only VOID_ startup restoration
 nema PTY driver; r51 seeduje jen NOMO_DATA_DIR.
+
+## 2026-12-13 - fix wave a integracni kandidat pripraveny
+
+**dd04dbe2 line metadata hardening + dedup:** `code_preview_rows` a Read
+total filter pouzivaji checked arithmetic na tool-supplied startLine/
+totalLines; invalid range vynecha cisla a fallback header. `diff_preview_rows`
+checked gutter jako defense-in-depth (produkcni callers posilaji konstantu).
+Dedup: `fit_cells` (render/slash) a `tool_output_text` (rail/render) mely
+identicke kopie; rail a render maji po jedne implementaci. Testy: input
+boundary pres `tool_block_body` se syntetickym u64::MAX + helper defense.
+Cargo 656/656, r51/r59/r52 zelene.
+
+**9df77023 validator shape:** `allowedPaths`/`dependsOn` musi byt array
+stringu; string drive vypadal jako prazdny seznam a obeel overlap check.
+Nyni invalid assignment; overlap scan filtruje non-string entries. Testy
+17/17, buggy validator 15/17 (2 fail) - testy chytaji bug.
+
+**79cda953 legacy pet startup:** r51 seeduje placement perch pod
+VOID_DATA_DIR, restart bez NOMO_DATA_DIR, ocekava obnoveny perch. Overeno
+proti fix binary pres main launcher (candidate driver staged mimo checkout):
+0 checks failed.
+
+**Integracni kandidat 003182ab:** fix wave + dots fbc84121 + devin 30c78ab9.
+Refresh konfliktu: 3 (render.rs 1, tests.rs 2 - redaction a append). Reseni:
+keep latest_action, drop readded caution_spinner_glyph; tests redaction
+jejich asserty; append oba test sety s obnovenou zaviraci zavorkou a
+#[test]. 3x chat_base_visible fixture. `cargo check --tests` rc=0.
+Canonical gate na kandidatnim tipu jeste nebezel; 39/39 battery patri
+81a958cb, ne kandidatu.
+
+**Caveaty:** dots `diff_preview_rows` redaguje pred splitem, multiline key
+blok zkolabuje a cisla radku se posunou (+11 vs +14); r59 anchor fix na
+main; VOID-only startup fixture chybel (main ho ma).
+
+**619a3c78 line-preserving redakce:** dots commit redagoval cely text pred
+splitem v diffu i v numbered Read karte; multiline key blok zkolaboval a
+posunul cisla radku i "more lines". `redact_tool_detail_lines` maskuje kazdy zdrojovy radek bloku
+nonempty placeholderem (i pri EOF bez trailing newline); Read/diff/command
+preview ho pouzivaji. Regresni testy: 4-radkovy blok pred safe radkem pinuje cislo 14 a
+"86 more lines"; EOF blok pinuje "lines 10-14 of 14" bez vynalezeneho
+hidden radku; na collapsing call sites oba selzou.
+
+**619a3c78 finalni integracni kandidat:** F2 fix wave + dots fbc84121 +
+devin handoff d40cbbd8. Devin PR #150 uz je v origin/main (9159ceda), takze
+jeho merge se neopakuje. r62 preflight (reviewer restart) rc=0, r51/r59
+rc=0, build OK, cargo check OK. Handoff feature patche (nomo-tui-review,
+first-pass-rate) zustavaji jako navrhy, neaplikovane. Candidate canonical
+gate jeste nebezel.
+
+**619a3c78 retry counting fix:** devinuv supplementary stat pocital kazdy
+completed record jako operaci; index.ts reversalFor ale cilí nejnovejsi hash
+pri retry. Nyni grouping workspace+operationId, reversed pri jakemkoli
+invertovanem hashi. Regrese: 2 completed stejne operace + undo na novejsi
+hash -> completed 1, reversed 1, rate 0; buggy 59/60, fixed 60/60.
+
+**Gate5 flake diagnostika (F2 4491f7b4):** gate5 mel dve selhani v sadach,
+ktere F2 delta (devin merge = scripts/docs) nemeni: packages/cli
+workspace-ledger-chain-status (test-design flake: filtr hledal bare r2
+v celém signed JSON vcetne random base64; opraveno bracket formem
+[r1]/[r2], 20/20) a swift/apple-companion (dokumentovany plugin-not-found
+flake; standalone 63/63). Gate5b: 25/26, lone TS resize flake 200x48.
+Gate5c na F3 (74651dae): 25/26, lone TS resize flake 120x40. Calm
+standalone TS PTY: 54/54 PASS vcetne 120x40/200x48. Dle AGENTS.local
+"lone resize failure under load = starvation until calm rerun" -> F3
+pushnuto na main.
+
+**74651dae CLI filter flake fix:** workspace-ledger-chain-status test
+filtroval bare `r1`/`r2`, ale filtr prohledava cely signed JSON vcetne
+random base64 signatury; `r2` mohl nahodne matchnout. Test nyni cili
+bracket label `[r1]`/`[r2]`, base64 zavorky neobsahuje; 20/20 runu pass.
+TS PTY resize standalone: 54 PASS, vcetne 200x48 -> gate5b resize byl
+load flake.
