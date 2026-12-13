@@ -114,10 +114,29 @@ export async function readReviewedCorpus(manifestPath, publicKeyPath) {
   return { ...await verifyCorpus(manifest, readLedgerEntries, publicKey), publicKey };
 }
 
-async function main([manifestPath, publicKeyPath, ...extra]) {
-  if (!manifestPath || !publicKeyPath || extra.length)
-    throw new Error("usage: node scripts/src/harness-corpus-freeze.mjs <review.json> <trusted-spki-base64-file>");
-  const { corpus } = await readReviewedCorpus(manifestPath, publicKeyPath);
+async function main(args) {
+  const usage = "usage: node scripts/src/harness-corpus-freeze.mjs <review.json> <pinned.spki>";
+  if (args.length === 1 && ["-h", "--help"].includes(args[0])) {
+    console.log([
+      usage,
+      "",
+      "Verify approved ledger snapshots offline. Keep the output private.",
+      "Use an independently pinned base64 Ed25519 public key (SPKI).",
+      "Include both train and held-out cases in the review.",
+      "For run-eval, use --variant sha256: followed by 64 lowercase hex digits.",
+      "Short labels cannot be frozen. Pair an allowlisted --gate with --weights.",
+      "For two variants, give scripts/src/harness-corpus-compare.mjs the original",
+      "review, key and baseline digest, not the frozen JSON.",
+      "For names starting with a dash, use a path such as ./-review.json.",
+    ].join("\n"));
+    return;
+  }
+  if (args.length !== 2 || args.some((arg) => !arg || arg.startsWith("-"))) {
+    console.error(usage + "\nUse --help for the review requirements.");
+    process.exitCode = 2;
+    return;
+  }
+  const { corpus } = await readReviewedCorpus(args[0], args[1]);
   console.log(JSON.stringify(corpus));
 }
 

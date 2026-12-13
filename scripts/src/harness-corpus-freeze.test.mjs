@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { keyProviderFromPkcs8 } from "../../packages/ledger/src/sign.ts";
 import { jsonlStore } from "../../packages/ledger/src/store.ts";
 import { rewardRecord } from "../../packages/workbench/src/harness-scores.ts";
@@ -53,4 +55,36 @@ test("freeze authenticates reviewed measurements, keeps splits disjoint and expo
   await assert.rejects(freezeCorpus({ ...manifest, runs: [runs[1], runs[2]] }, entries, publicKey), /inconsistent evaluation/);
   const leaked = { ...runs[1], attribution: { ...runs[0].attribution, run: 2 } };
   await assert.rejects(freezeCorpus({ ...manifest, runs: [runs[0], leaked] }, entries, publicKey), /crosses dataset splits/);
+});
+
+test("freeze distinguishes offline help, usage and refused evidence", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "nomo-freeze-cli-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL("harness-corpus-freeze.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+  for (const flag of ["-h", "--help"]) {
+    const { status, stdout, stderr } = run(flag);
+    assert.equal(status, 0);
+    assert.equal(stderr, "");
+    assert.match(stdout, /^usage: /);
+    assert.match(stdout, /--variant.*sha256:.*64 lowercase hex/);
+    assert.match(stdout, /harness-corpus-compare\.mjs/);
+  }
+  for (const args of [
+    [], ["private-review"], ["private-review", "pin", "extra"],
+    ["--help", "pin"], ["private-review", "--unknown"], ["", "pin"],
+  ]) {
+    const { status, stdout, stderr } = run(...args);
+    assert.equal(status, 2);
+    assert.equal(stdout, "");
+    assert.match(stderr, /^usage: /);
+    assert.match(stderr, /--help/);
+    assert.doesNotMatch(stderr, /private-review|Corpus refused/);
+  }
+  await writeFile(join(cwd, "-private-review"), "private-malformed-input");
+  const refused = run("./-private-review", "private-pin");
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /^Corpus refused\./);
+  assert.doesNotMatch(refused.stderr, /private-|usage:|node:internal/);
 });
