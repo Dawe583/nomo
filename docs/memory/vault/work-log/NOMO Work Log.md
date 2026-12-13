@@ -11495,8 +11495,8 @@ do druheho segmentu; hit-test funguje (klik na skutecny chip otevira picker).
 Driver nyni hleda model jako posledni slovo segmentu pred "N tokens";
 prochazi na main, dot i merged binary.
 
-**doc-truth:** matrix legend odkazovala neexistujici
-`scripts/rust-tui-pty/rNN_verify.py`; prepsano na token a `r52_verify.py`
+**doc-truth:** matrix legend odkazovala neexistujici driver token
+`rNN_verify.py` (bez realne cesty); prepsano na token a `r52_verify.py`
 bez slash. doc-truth 9/9.
 
 **Gate lekce:** gate-final zdendil CARGO_TARGET_DIR=/tmp/nomo-merge-target
