@@ -249,7 +249,7 @@ use protocol::{
 };
 use render::{
     anchored_scroll, body_budget_with_bands_and_draft, draw_lines, help_rows, history_active,
-    history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
+    history_down, history_up, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
     overlay_retry_panel, overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer,
@@ -666,11 +666,6 @@ fn take_utf16_units(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
-/// Rich transcript length through the shared cache: scroll math must measure
-/// exactly the rows the renderer draws, or the viewport drifts whenever
-/// markdown consumption changes wrap counts.
-/// Jump the viewport so the search state's current match sits at the top of
-/// the viewport. Returns the new bottom-relative scroll offset.
 /// Composer draft rows at this terminal size: one when the composer is
 /// closed, otherwise the wrapped+capped count the frame assembly uses, so
 /// scroll math and paint never disagree while a draft grows.
@@ -701,38 +696,6 @@ fn draft_set_keyed(store: &mut crate::draft_store::DraftStore, key: &str, value:
     } else {
         store.set(Some(key), value);
     }
-}
-
-fn jump_to_match(
-    app: &ClientState,
-    search: &search::Search,
-    columns: usize,
-    width: usize,
-    symbols: &render::Symbols,
-    theme: theme::UiTheme,
-    cache: &mut render::MarkdownCache,
-    rows_count: usize,
-    band_rows: usize,
-) -> usize {
-    let lines = render::transcript_rich_lines_cached(app, width, symbols, theme, cache);
-    match line_index_of_seq(&lines, search.target_seq()) {
-        Some(line) => search::scroll_to_line(
-            lines.len(),
-            render::body_budget_with_bands(columns, rows_count, band_rows),
-            line,
-        ),
-        None => 0,
-    }
-}
-
-fn transcript_len(
-    app: &ClientState,
-    width: usize,
-    symbols: &render::Symbols,
-    theme: theme::UiTheme,
-    cache: &mut render::MarkdownCache,
-) -> usize {
-    render::transcript_rich_lines_cached(app, width, symbols, theme, cache).len()
 }
 
 /// Install the SIGHUP-ignore disposition BEFORE the input thread starts
@@ -1039,6 +1002,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.pet_enabled = pet_on;
     app.pet_placement = pet_place;
     let mut scroll = 0usize;
+    // Search resolves on the next painted viewport, not a second estimate
+    // made before the result notice and NIB bubble have claimed their rows.
+    let mut search_target = None;
+    let mut body_rows = 1usize;
+    let mut transcript_rows = 0usize;
+    let mut requested_older = false;
     // True between a minimap press and its release: drags clamp into the
     // painted band instead of dropping when the pointer leaves it.
     let mut minimap_dragging = false;
@@ -1359,6 +1328,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Motion frame counter and run-clock origin: the tick loop advances the
     // frame only while a run is active, so idle sessions never repaint and
     // the braille spinner/dots freeze exactly where the run stopped.
+    let motion_enabled = motion::enabled_from_env(&env);
     let mut motion_frame: u64 = 0;
     let mut run_started: Option<std::time::Instant> = None;
     let mut exit_error: Option<String> = None;
@@ -1585,7 +1555,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-        let budget = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
         let mut updated = false;
         let mut session_changed = false;
         while let Ok(input) = rx.try_recv() {
@@ -2322,11 +2291,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Anchoring: only rows appended at the tail can push content down.
         // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
-        let tail_rows = app.take_tail_appended();
-        let total = transcript_len(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
-        let mut max_scroll = total.saturating_sub(budget);
+        let mut tail_rows = app.take_tail_appended();
+        if app.hide_tool_activity {
+            tail_rows.retain(|row| row.kind != "tool");
+        }
         if session_changed {
             scroll = 0;
+            search_target = None;
+            search_state = None;
+            search_hits.clear();
             // The composer draft is session-scoped exactly like the
             // TypeScript restore-on-switch: the previous session's text is
             // already safe in the store because the sync ran before the
@@ -2397,30 +2370,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             recovery_overlay = None;
             undo_accept_key = None;
             undo_preview_pending = None;
-        } else if !tail_rows.is_empty() {
+        } else if scroll > 0 && !tail_rows.is_empty() {
+            // The frame below clamps the offset against its actual budget.
             let growth = tail_growth(&tail_rows, body_width, &symbols);
-            scroll = anchored_scroll(0, growth, scroll, max_scroll);
+            scroll = anchored_scroll(0, growth, scroll, usize::MAX);
         }
-        scroll = scroll.min(max_scroll);
-
-        // Scrollback paging: hitting the oldest retained row with more
-        // history available requests exactly one older page.
-        if scroll >= max_scroll
-            && !matches!(
-                share_state.as_ref().map(|state| &state.phase),
-                Some(SharePhase::Paging { .. })
-            )
-        {
-            if let Some(before) = app.page_request_needed() {
-                let line = transcript_page_intent(&app.session_id, Some(before), None);
-                emit(&mut protocol_out, line)?;
-                app.note_page_requested(before);
-            }
-        }
-
 
         if redraw || updated {
-            let mut lines = render::frame_lines_cached(
+            let frame = render::frame_lines_cached(
                 size.0 as usize,
                 size.1 as usize,
                 &app,
@@ -2454,6 +2411,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         || diff_viewer.is_some()
                         || settings_panel_scroll.is_some()
                         || palette_panel.is_some()
+                        || model_picker.is_some()
                         || detail_panel.is_some()
                         || undo_overlay.is_some()
                         || settings_edit.is_some()
@@ -2472,7 +2430,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     run_elapsed_secs: run_started.map(|start| start.elapsed().as_secs()),
                 },
                 &mut markdown_cache,
+                search_target.take(),
             );
+            scroll = frame.scroll;
+            body_rows = frame.body_rows;
+            transcript_rows = frame.transcript_rows;
+            let mut lines = frame.lines;
             // Slash completion menu: shown while the composer holds a bare
             // `/command` draft, unless Esc/Tab dismissed it. Painted before
             // the panels below so a real overlay always wins.
@@ -3087,6 +3050,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        let max_scroll = transcript_rows.saturating_sub(body_rows);
+        // Scrollback paging: hitting the oldest retained row with more
+        // history available requests exactly one older page.
+        // Folding a long tools-only history can make the viewport empty.
+        // That is not a request for older data. Still honour Home or wheel up.
+        let navigate_back = std::mem::take(&mut requested_older);
+        if scroll >= max_scroll
+            && (!app.hide_tool_activity || navigate_back)
+            && !matches!(
+                share_state.as_ref().map(|state| &state.phase),
+                Some(SharePhase::Paging { .. })
+            )
+        {
+            if let Some(before) = app.page_request_needed() {
+                let line = transcript_page_intent(&app.session_id, Some(before), None);
+                emit(&mut protocol_out, line)?;
+                app.note_page_requested(before);
+            }
+        }
+
         // Run-clock bookkeeping: the clock starts at the first frame the
         // session reports active and stops when it settles, so the elapsed
         // readout is honest even if the wire reconnects mid-run.
@@ -3107,7 +3090,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // zero wakeups beyond the poll itself and the frame stays
             // frozen.
             if render::run_active(&app) {
-                motion_frame = motion_frame.wrapping_add(1);
+                // Freeze decorative effects only. Run time, pending approvals
+                // and notices must still refresh with motion disabled.
+                if motion_enabled {
+                    motion_frame = motion_frame.wrapping_add(1);
+                }
                 redraw = true;
             } else if notice.is_some() || !toasts.is_empty() || pet_splash_until.is_some() {
                 redraw = true;
@@ -3116,6 +3103,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         match event::read()? {
             Event::Mouse(mouse) => {
+                // NIB and the notice share the space between transcript and
+                // composer. The minimap ends where the painted body ends.
+                let draft_rows = draft_rows_for(&composer, size.0 as usize, size.1 as usize);
+                let band_rows = body_budget_with_bands_and_draft(
+                    size.0 as usize, size.1 as usize, 0, draft_rows,
+                ).saturating_sub(body_rows);
                 // A click anywhere on a painted toast row dismisses that
                 // toast, exactly the TypeScript accelerator (runner.ts:3330):
                 // the queue already ages out on its own, so this is never
@@ -3189,14 +3182,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // copying, exactly the TypeScript branch.
                             selection.clear();
                         }
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-                        let total =
-                            transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
-                        let budget =
-                            render::body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
-                        scroll =
-                            render::minimap_scroll_at_row(row_index, budget, total, budget)
-                                .min(max_scroll);
+                        scroll = render::minimap_scroll_at_row(
+                            row_index, body_rows, transcript_rows, body_rows,
+                        ).min(max_scroll);
+                        requested_older = row_index == 0;
                         redraw = true;
                         continue;
                     }
@@ -3508,6 +3497,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // older rows and disengages tail-follow; back to
                             // zero re-engages it, same as the keyboard keys.
                             if up {
+                                requested_older = true;
                                 scroll = (scroll + 3).min(max_scroll);
                             } else {
                                 scroll = scroll.saturating_sub(3);
@@ -5699,21 +5689,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let query = buffer.text.trim().to_string();
                             search_input = None;
                             let (state_out, notice_text) =
-                                search::Search::run(&app.transcript, &query);
+                                search::Search::run(app.chat_rows(), &query);
                             if let Some(active) = state_out {
                                 search_hits = active.matches.iter().copied().collect();
-                                let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-                                scroll = jump_to_match(
-                                    &app,
-                                    &active,
-                                    size.0 as usize,
-                                    width,
-                                    &symbols,
-                                    ui_theme,
-                                    &mut markdown_cache,
-                                    size.1 as usize,
-                                    band_rows,
-                                );
+                                search_target = active.target_seq();
                                 search_state = Some(active);
                             } else {
                                 search_state = None;
@@ -8146,16 +8125,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // the rust client cycles unconditionally, divergence
                     // recorded, because a mode the operator cannot reach
                     // while idle is a mode they discover too late.
-                    KeyCode::Char('o')
+                    KeyCode::Char('o' | 'O')
                         if key.modifiers.contains(KeyModifiers::CONTROL)
                             && key.modifiers.contains(KeyModifiers::SHIFT) =>
                     {
-                        // Ctrl+Shift+O exactly the TypeScript hideToolActivity
-                        // toggle: tool rows leave the narrative, the notice
-                        // names the state change, nothing else is filtered.
+                        // CSI-u terminals can send either case for the shifted key.
+                        // Following the tail needs no extra transcript layout.
+                        let anchor = if scroll > 0 {
+                            let lines = render::transcript_rich_lines_cached(
+                                &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+                            );
+                            render::activity_anchor(&lines, scroll)
+                        } else {
+                            None
+                        };
                         app.hide_tool_activity = !app.hide_tool_activity;
+                        if let Some(anchor) = anchor {
+                            let lines = render::transcript_rich_lines_cached(
+                                &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+                            );
+                            scroll = render::activity_scroll(&lines, anchor);
+                        }
+                        if let Some(active) = search_state.as_mut() {
+                            active.refilter(app.chat_rows());
+                            search_hits = active.matches.iter().copied().collect();
+                        }
                         notice = Some(if app.hide_tool_activity {
-                            "Tool activity hidden - Ctrl+Shift+O shows it again.".to_string()
+                            "Tool activity hidden.".to_string()
                         } else {
                             "Tool activity visible.".to_string()
                         });
@@ -8195,40 +8191,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         composer = None;
                         redraw = true;
                     }
-                    KeyCode::Char('n') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+                    KeyCode::Char('n' | 'N') if search_state.is_some() => {
                         if let Some(active) = search_state.as_mut() {
-                            active.next();
-                            scroll = jump_to_match(
-                                &app,
-                                active,
-                                size.0 as usize,
-                                width,
-                                &symbols,
-                                ui_theme,
-                                &mut markdown_cache,
-                                size.1 as usize,
-                                band_rows,
-                            );
-                            notice = Some(active.describe());
-                        }
-                        redraw = true;
-                    }
-                    KeyCode::Char('N') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-                        if let Some(active) = search_state.as_mut() {
-                            active.previous();
-                            scroll = jump_to_match(
-                                &app,
-                                active,
-                                size.0 as usize,
-                                width,
-                                &symbols,
-                                ui_theme,
-                                &mut markdown_cache,
-                                size.1 as usize,
-                                band_rows,
-                            );
+                            if key.code == KeyCode::Char('n') {
+                                active.next();
+                            } else {
+                                active.previous();
+                            }
+                            search_target = active.target_seq();
                             notice = Some(active.describe());
                         }
                         redraw = true;
@@ -8677,6 +8647,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
+                        requested_older = true;
                         scroll = (scroll + 1).min(max_scroll);
                         redraw = true;
                     }
@@ -8685,21 +8656,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::PageUp => {
-                        scroll = (scroll
-                            + body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)))
-                        .min(max_scroll);
+                        requested_older = true;
+                        scroll = (scroll + body_rows).min(max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
-                        scroll = scroll.saturating_sub(body_budget_with_bands_and_draft(
-                            size.0 as usize,
-                            size.1 as usize,
-                            band_rows,
-                            draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-                        ));
+                        scroll = scroll.saturating_sub(body_rows);
                         redraw = true;
                     }
                     KeyCode::Home | KeyCode::Char('g') => {
+                        requested_older = true;
                         scroll = max_scroll;
                         redraw = true;
                     }
@@ -8739,10 +8705,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Resize(columns, rows) => {
                 size = (columns, rows);
-                let width = render::transcript_width(columns as usize);
-                max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
-                    .saturating_sub(body_budget_with_bands_and_draft(size.0 as usize, rows as usize, band_rows, draft_rows_for(&composer, size.0 as usize, rows as usize)));
-                scroll = scroll.min(max_scroll);
+                // The next frame clamps against the resized transcript.
                 redraw = true;
             }
             _ => {}

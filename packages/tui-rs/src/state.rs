@@ -523,6 +523,12 @@ impl ClientState {
             .collect()
     }
 
+    /// The chat and both search surfaces share a view, not a second history.
+    /// Keep the full transcript for approvals, run status, pairing and export.
+    pub fn chat_rows(&self) -> impl Iterator<Item = &TranscriptRow> {
+        self.transcript.iter().filter(|row| !self.hide_tool_activity || row.kind != "tool")
+    }
+
     /// Rows appended at the tail since the last drain, for anchoring math.
     pub fn take_tail_appended(&mut self) -> Vec<TranscriptRow> {
         std::mem::take(&mut self.tail_appended)

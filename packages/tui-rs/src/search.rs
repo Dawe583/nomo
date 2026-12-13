@@ -13,12 +13,15 @@ use crate::state::TranscriptRow;
 /// window shifts under paging, cap drops and streaming, and an index
 /// captured at search time would silently point at a different row minutes
 /// later - a stale jump is worse than an honest miss.
-pub fn find_matches(rows: &[TranscriptRow], query: &str) -> Vec<u64> {
+pub fn find_matches<'a>(
+    rows: impl IntoIterator<Item = &'a TranscriptRow>,
+    query: &str,
+) -> Vec<u64> {
     let needle = query.to_lowercase();
     if needle.is_empty() {
         return Vec::new();
     }
-    rows.iter()
+    rows.into_iter()
         .filter(|row| !row.text.trim().is_empty() && row.text.to_lowercase().contains(&needle))
         .map(|row| row.seq)
         .collect()
@@ -39,7 +42,10 @@ pub struct Search {
 impl Search {
     /// Run a fresh query; returns the state plus a human notice. First match
     /// means the OLDEST match, per the TypeScript /find semantics.
-    pub fn run(rows: &[TranscriptRow], query: &str) -> (Option<Self>, String) {
+    pub fn run<'a>(
+        rows: impl IntoIterator<Item = &'a TranscriptRow>,
+        query: &str,
+    ) -> (Option<Self>, String) {
         if query.trim().is_empty() {
             return (None, "search cleared".to_string());
         }
@@ -61,7 +67,20 @@ impl Search {
         )
     }
 
+    /// Folded cards cannot own a jump. Keep the query active even if all hits
+    /// vanish: Esc still clears search, and a reveal restores those hits.
+    pub fn refilter<'a>(&mut self, rows: impl Iterator<Item = &'a TranscriptRow>) {
+        let target = self.target_seq();
+        self.matches = find_matches(rows, &self.query);
+        self.current = target
+            .and_then(|seq| self.matches.iter().position(|&n| n >= seq))
+            .unwrap_or(0);
+    }
+
     pub fn describe(&self) -> String {
+        if self.matches.is_empty() {
+            return "no visible matches in retained window".to_string();
+        }
         format!(
             "match {}/{} for '{}'",
             self.current + 1,
@@ -70,8 +89,8 @@ impl Search {
         )
     }
 
-    pub fn target_seq(&self) -> u64 {
-        self.matches[self.current.min(self.matches.len() - 1)]
+    pub fn target_seq(&self) -> Option<u64> {
+        self.matches.get(self.current).copied()
     }
 
     /// Advance to the next NEWER match, wrapping at the tail.

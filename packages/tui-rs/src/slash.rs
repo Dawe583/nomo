@@ -4365,8 +4365,7 @@ pub fn find_candidate(wire_type: &str, kind: &str) -> bool {
 pub fn search_result_lines(state: &ClientState, query: &str) -> Vec<String> {
     let needle = query.to_lowercase();
     let matches: Vec<&crate::state::TranscriptRow> = state
-        .transcript
-        .iter()
+        .chat_rows()
         .filter(|row| find_candidate(&row.wire_type, &row.kind))
         .filter(|row| row.text.to_lowercase().contains(&needle))
         .collect();
