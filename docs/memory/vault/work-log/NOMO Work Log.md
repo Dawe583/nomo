@@ -11363,3 +11363,34 @@ skutecnych regression-breakage, ktere gate odhalil a byly opraveny:
    doplnen. control-plane api+ui+companion 322/322.
 
 Commit 8c9a7f27. GitHub issues #125, #126, #127 uzavreny s dukazem.
+
+## 2026-12-13 - odpoledni vlna: composer height, issue 146, PR triage
+
+**Composer height (2a712b42, a7e7b2a6):** issue 145 requirement 1 implementovan
+v Rust klientu - default 123px -> 184.5px (round(184.5/24)=8 limit, odd-row
+korekce da 7 rows pro dlouhe drafty), NOMO_TUI_CHAT_COMPOSER_HEIGHT_PX override
+portovan s exact TS Number() semantikou (whitespace, integer-valued decimals).
+3 focused testy na default/quantization/override rejection. cargo 656/656,
+r48+r21 zelene. Komentar v issue 145 zaznamenan, issue zustava otevreny pro
+Prime Agent reference measurement a screen-polish matrix zbytek.
+
+**Issue 146 implementovan a uzavren (33f080c2, b05bee96):** task-scoped
+parallel child assignments v canonical graph - schema parallel.authorization +
+parallel.assignments, validator rejection tridy (unbounded concurrency,
+unordered write overlaps, invalid records, ordering violations), 6 fixtures,
+15 focused testu, docs alignment pres agent-work-system + nomo-system +
+nomo-team + nomo-work-package vcetne resume/stop behavior. Adversarial
+self-review pridalo ordering invariant (active nesmi dependovat na unfinished).
+Gate regex koordinovane rozsiren.
+
+**no-dash hygiene:** pre-existing em/en dash kontaminace z wave era v
+charts.rs/draft_store.rs/motion.rs/rail.rs/toast.rs + work-log lines - sweep
+na ASCII, no-dash test zeleny (vysvetluje drivejsi "flake" v scripts suite -
+byl to tree-content dependent fail, ne flake).
+
+**PR triage:** #136 closed (appwrite-mcp tree odstranen 21.11., obsah uz byl
+mergnut), #139 closed (time-expired handover snapshot z 6.11.). Zbyvajici
+drafts #135/#137/#138/#140 jsou 726 commitu behind main a substantive -
+owner review. Untracked residue apps/appwrite-mcp/ na disku - owner decision.
+
+**Bezi:** finalni plna gate na klidnem stroji jako definitivni artifact.
