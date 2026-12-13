@@ -45,6 +45,13 @@ function asArray(value) {
   return Array.isArray(value) ? value : [];
 }
 
+// The record contract says these fields are arrays of strings. A string
+// where the schema says array would silently empty the overlap and ordering
+// checks, so a malformed shape is an invalid assignment, never an empty list.
+function isStringArray(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+
 // Conservative, sound overlap test: two write paths overlap when one is a
 // prefix of the other at a path boundary, after normalizing trailing slashes
 // and glob tails. Glob semantics beyond that are intentionally not decided
@@ -126,7 +133,8 @@ export function checkWorkGraph(graph) {
       const badStatus = typeof assignment.status === "string" && !ASSIGNMENT_STATUSES.has(assignment.status);
       const noOwner = assignment.status === "active" && (typeof assignment.owner !== "string" || !assignment.owner);
       const outsideNamespace = typeof assignment.id === "string" && !assignment.id.startsWith(`${node.id}/`);
-      if (missing.length > 0 || badStatus || noOwner || outsideNamespace) invalidAssignments += 1;
+      const badPaths = !isStringArray(assignment.allowedPaths) || !isStringArray(assignment.dependsOn);
+      if (missing.length > 0 || badStatus || noOwner || outsideNamespace || badPaths) invalidAssignments += 1;
     }
   }
   // Ordering violations: an active assignment must never depend on
@@ -162,9 +170,15 @@ export function checkWorkGraph(graph) {
       const ordered =
         asArray(a.dependsOn).includes(b.id) || asArray(b.dependsOn).includes(a.id);
       if (ordered) continue;
-      const collision = asArray(a.allowedPaths).some((pa) =>
-        asArray(b.allowedPaths).some((pb) => pathsOverlap(pa, pb)),
-      );
+      // Malformed entries are counted invalid above; they must not throw
+      // here or hide a real collision between the well-formed entries.
+      const collision = asArray(a.allowedPaths)
+        .filter((pa) => typeof pa === "string")
+        .some((pa) =>
+          asArray(b.allowedPaths)
+            .filter((pb) => typeof pb === "string")
+            .some((pb) => pathsOverlap(pa, pb)),
+        );
       if (collision) writeOverlaps += 1;
     }
   }

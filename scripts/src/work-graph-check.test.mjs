@@ -136,3 +136,26 @@ test("the real canonical graph carries no parallel violations", () => {
   assert.equal(result.writeOverlaps, 0);
   assert.equal(result.invalidAssignments, 0);
 });
+
+test("malformed allowedPaths cannot evade the overlap check", () => {
+  // A string where the schema says array used to read as an empty list, so
+  // two concurrent assignments naming the same path passed both the overlap
+  // and the field check. The shape is now an invalid record.
+  const graph = JSON.parse(JSON.stringify(fixture("valid-two-worker.json")));
+  const [alpha, beta] = graph.nodes[0].parallel.assignments;
+  alpha.allowedPaths = "packages/shared";
+  beta.allowedPaths = "packages/shared";
+  const result = checkWorkGraph(graph);
+  assert.equal(result.invalidAssignments, 2);
+  assert.equal(result.writeOverlaps, 0);
+});
+
+test("non-string path entries are invalid and never throw", () => {
+  const graph = JSON.parse(JSON.stringify(fixture("valid-two-worker.json")));
+  const [alpha, beta] = graph.nodes[0].parallel.assignments;
+  alpha.allowedPaths = [42, "packages/alpha"];
+  beta.allowedPaths = ["packages/beta"];
+  const result = checkWorkGraph(graph);
+  assert.equal(result.invalidAssignments, 1);
+  assert.equal(result.writeOverlaps, 0);
+});
