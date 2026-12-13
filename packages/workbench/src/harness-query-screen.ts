@@ -60,7 +60,7 @@ export function screenTerms(texts: readonly Fields[], terms: Terms): Terms {
     if (screen === undefined) {
       const wasm = (globalThis as typeof globalThis & { WebAssembly: Wasm }).WebAssembly;
       compiled ??= new wasm.Module(Buffer.from(WASM, "base64"));
-      const created: Screen = new wasm.Instance(compiled).exports;
+      const created = new wasm.Instance(compiled).exports as Screen;
       for (const { title, content, identifier } of texts) {
         index(title, created.add);
         index(content, created.add);
