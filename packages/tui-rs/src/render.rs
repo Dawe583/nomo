@@ -977,6 +977,33 @@ impl Composer {
         }
     }
 
+    /// One-line draft or search. Work outward from the byte cursor, never
+    /// from a matching glyph in the user's text. Reserve a little look-ahead
+    /// so moving left shows both sides of the edit, even in a long paste.
+    fn display_line(&self, width: usize, symbols: &Symbols) -> String {
+        if self.text.len() < width {
+            return self.display(symbols);
+        }
+        let (left, right) = self.text.split_at(self.cursor);
+        let mut room = width.saturating_sub(1); // one cell for the caret
+        let ahead = visible_len(&fit(right, room / 4, symbols));
+        let mut start = left.len();
+        for (byte, ch) in left.char_indices().rev() {
+            let cells = char_cells(sanitize(ch, symbols));
+            if cells + ahead > room {
+                break;
+            }
+            room -= cells;
+            if cells > 0 {
+                start = byte; // do not start on an orphan combining mark
+            }
+        }
+        let mut line: String = left[start..].chars().map(|ch| sanitize(ch, symbols)).collect();
+        line.push(symbols.cursor);
+        line.push_str(&fit(right, room, symbols));
+        line
+    }
+
     /// Display form with an explicit insertion marker and control-safe
     /// characters. Never changes geometry: control characters are replaced.
     pub fn display(&self, symbols: &Symbols) -> String {
@@ -4545,13 +4572,15 @@ fn frame_lines_impl(
         }
     };
     let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
+    let boxed = composer_chrome_rows(rows) == 3;
+    let input_width = columns.saturating_sub(if boxed { 4 } else { 2 });
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
                 "Find",
                 "Enter search \u{b7} Esc close",
                 Tone::Accent,
-                buffer.display(symbols),
+                buffer.display_line(input_width, symbols),
                 None,
             ),
             (Some(buffer), None) => (
@@ -4570,7 +4599,8 @@ fn frame_lines_impl(
                 } else {
                     Tone::Accent
                 },
-                buffer.display(symbols),
+                // The boxed draft wraps the original buffer directly below.
+                if boxed { String::new() } else { buffer.display_line(input_width, symbols) },
                 None,
             ),
             (None, None) => {
@@ -4649,8 +4679,8 @@ fn frame_lines_impl(
     // and the facts row stay single-row.
     let mut content_rows: Vec<Vec<(String, Style)>> = Vec::new();
     if let Some(buffer) = composer {
-        if composer_chrome_rows(rows) == 3 {
-            let text_width = columns.saturating_sub(4).max(1);
+        if boxed {
+            let text_width = input_width.max(1);
             // The caret travels inside the text through the wrap, exactly
             // like the TypeScript composer cursor marker, so wrapping
             // cannot desynchronize it from the logical cursor position.
@@ -4694,10 +4724,10 @@ fn frame_lines_impl(
             }
         }
     }
-    if content_rows.is_empty() {
-        content_rows.push(vec![(content_text.clone(), content_style)]);
-    }
-    if composer_chrome_rows(rows) == 3 {
+    if boxed {
+        if content_rows.is_empty() {
+            content_rows.push(vec![(content_text, content_style)]);
+        }
         // The pet docks in the composer rail exactly the TypeScript default
         // (`placement` auto): an eligible terminal hosts the dock caption
         // here and the header perch stays empty, a small terminal keeps the

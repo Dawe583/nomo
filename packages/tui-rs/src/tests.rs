@@ -663,6 +663,45 @@ fn composer_unicode_cursor_editing_and_sanitized_display() {
     assert_eq!(composer.cursor, 0);
 }
 
+#[test]
+fn single_line_editor_tracks_the_byte_cursor_in_terminal_cells() {
+    let state = fixture_state();
+    let text = format!("head|▏{}\ntail", "Ž語e\u{301}".repeat(30));
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let marker = symbols.cursor;
+        for (columns, rows, find) in [(24, 12, false), (40, 15, false), (40, 12, true), (80, 24, true)] {
+            let paint = |cursor| {
+                let draft = composer_at(&text, cursor);
+                let options = FrameOptions {
+                    symbols,
+                    scroll: 0,
+                    composer: (!find).then_some(&draft),
+                    theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+                    notice: None,
+                    toast_rows: &[],
+                    rail_rows: &[],
+                    rail_width: 0,
+                    pet_card_open: false,
+                    search: find.then_some(&draft),
+                    search_hits: None,
+                    editing: false,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: None,
+                };
+                let frame = frame_lines(columns, rows, &state, &options);
+                assert_eq!(frame.len(), rows);
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                frame[rows - if rows < 16 { 2 } else { 3 }].text.clone()
+            };
+            let tail = paint(text.len());
+            assert!(tail.contains(&format!("{}tail{marker}", symbols.newline)), "{tail}");
+            assert!(paint(text.len() - 2).contains(&format!("ta{marker}il")));
+            assert!(paint(0).contains(&format!("{marker}head")));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Viewport math
 // ---------------------------------------------------------------------------
