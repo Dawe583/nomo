@@ -11344,3 +11344,22 @@ deadline-loop) je timto in-battery prokazana.
 
 **Efektivne plna certifikace TUI migrace na finalnim HEAD pod nejhorsim
 zatizenim, jake stroj nabidl.**
+
+## 2026-12-13 - plna certifikace: baterie 39/39 na klidnem stroji + gate 26 suit
+
+**finalbat5 (klidny stroj, load ~4):** BATTERY PASS - 39/39 driveru, vsechny
+gates zelene, zadny flake. Tim je Rust TUI migrace plne certifikovana na
+finalnim HEAD vcetne vsech dnesnich oprav.
+
+**Repo-wide gate (26 suit, 5062 testu):** vsechny suity zelene krome dvou
+skutecnych regression-breakage, ktere gate odhalil a byly opraveny:
+
+1. provider-reasoning.test.ts - fixtures streamovaly thinking block bez
+   signature_delta; adapter strictness (unsigned rejection) je deliberate
+   replay-safety kontrakt testovany v anthropic-messages-reasoning.test.ts.
+   Oprava: fixtures doplneny o signature_delta. 7/7 + adapters 165/165.
+2. parity.test.ts - hooks capability je allowlist-derived od 9d6912c5, ale
+   test env nikdy nekonfiguroval NOMO_HOOK_COMMANDS. Oprava: test env
+   doplnen. control-plane api+ui+companion 322/322.
+
+Commit 8c9a7f27. GitHub issues #125, #126, #127 uzavreny s dukazem.
