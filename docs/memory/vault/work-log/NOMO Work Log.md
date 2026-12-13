@@ -11438,3 +11438,30 @@ deformovana dokud placement neexistoval (render.rs komentar), r51 pinoval
 pre-refactor chovani - re-pinned na TS pravdu: 17/17 vcetne persistence evidence.
 Cargo 657/657, r48+narrow zelene. Binary freshness lecka: PTY drivers zerou
 target/debug binary - cargo check nestaci, pred PTY verifikaci vzdy cargo build.
+
+## 2026-12-13 - cista certifikace baterie + koordinace s devin a dot agentem
+
+**BATTERY PASS 39/39** na jedinem izolovanem behu (CARGO_TARGET_DIR
+/tmp/nomo-battery-solo-target, zadny paralelni beh): vsechny PTY drivery,
+cargo 654/654, transport suita, work-graph 7 metrik na nule, diff check.
+Predchozi dva paralelni behy byly zastaveny - sdilely binarku i /tmp logy,
+takze nebyly platny dukaz; cituje se jen tento beh. Stroj load ~5.
+
+**Cross-agent koordinace (dle zadani uzivatele):**
+- Devin bot PR #150 (`devin/1797178659-harness-learning`): MERGEABLE CLEAN,
+  checks SUCCESS, 2 commity behind. Review postnuto: test auto-discovery v
+  gate, freeze shape zachovan, fail-closed reader; jeden robustness nalez -
+  `agreement` pocita par s `delta.reward === "unmeasured"` jako disagreement
+  (NaN comparison), dnes nedosazitelne diky validaci ve freeze.
+- Dot agent branch `dots-david-1213/nomo-rust-tui-harness` (7 commitu, bez
+  PR): textove cisty merge, base 8bdc7de0. Overeno v throwaway worktree na
+  pinned tipech (main 81a958cb, dot 888f7ef9): unmodified merge selze presne
+  3x E0063 (tests.rs:239,677,747 - nove FrameOptions fixture bez
+  `chat_base_visible`); po doplneni pole merged tree cargo 664/664 zeleny a
+  jejich r_tool_activity_verify.py prochazi 80x40 i 40x12. Zadna dalsi
+  integracni zmena neni potreba. Jejich draft-sizing zmena stavi na mem
+  184.5px pixel kontraktu (zachovava composer_pixel_limit_rows).
+- PR #133 (codex): triage komentar - intent castecne dodan jinymi soubory,
+  doporucen rebase/close, owner decision.
+- Kontrakt zapsan v .nomo/TUI-OWNERSHIP.md: jejich branche read-only, merge
+  fix patri do merged resultu, ne na branch.
