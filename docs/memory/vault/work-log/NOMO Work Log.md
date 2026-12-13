@@ -11465,3 +11465,17 @@ takze nebyly platny dukaz; cituje se jen tento beh. Stroj load ~5.
   doporucen rebase/close, owner decision.
 - Kontrakt zapsan v .nomo/TUI-OWNERSHIP.md: jejich branche read-only, merge
   fix patri do merged resultu, ne na branch.
+
+## 2026-12-13 - dot agent novy tip fbc84121: konflikt vyresen a overen v merged tree
+
+Dot agent posunul branch na fbc84121 ("Give the native composer and tool stream
+clear, accurate live run states", render.rs +481, tests.rs +90). Nove uz
+nekoliduje cistě: jeden realny konflikt v render.rs, kde main smazal
+`caution_spinner_glyph` (3dd50d57) a branch ho drzi vedle noveho `latest_action`.
+Recept overeny v throwaway worktree na pinned tipech (main 81a958cb, dot
+fbc84121): nechat `latest_action`, nechat main doc komentar `run_phase`, zahodit
+readdovany `caution_spinner_glyph` (zadny caller na obou stranach, motion.rs
+vlastni live spinner), doplnit `chat_base_visible: true` do trich E0063 fixture
+(tests.rs:239,677,747). Vysledek: cargo check rc=0, cargo test 667/667, build
+rc=0, jejich r_tool_activity_verify.py PASS 80x40 i 40x12. Branch zustava
+read-only, zadny push do ni.
