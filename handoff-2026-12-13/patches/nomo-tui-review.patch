@@ -1,0 +1,546 @@
+From 5c6ad24facd7a897196cc191af24aa0c706f296b Mon Sep 17 00:00:00 2001
+From: David Sak <dsak5@email.cz>
+Date: Sun, 13 Dec 2026 16:22:07 +0000
+Subject: [PATCH 1/2] Surface pending holds and reconciliation in the Rust
+ session browser
+
+Join pending decisions and flagged runs to exact session IDs. Show the
+available run window and unlinked work in /status so filtering a bounded
+snapshot never implies a complete workspace audit.
+
+Verified with the locked Rust build and test suite (662 passing),
+work-graph-check and diff whitespace check.
+---
+ docs/TUI-INTERACTION-MATRIX.md      |  14 ++
+ packages/tui-rs/src/slash.rs        |  51 ++++--
+ packages/tui-rs/src/slash/review.rs | 240 ++++++++++++++++++++++++++++
+ 3 files changed, 296 insertions(+), 9 deletions(-)
+ create mode 100644 packages/tui-rs/src/slash/review.rs
+
+diff --git a/docs/TUI-INTERACTION-MATRIX.md b/docs/TUI-INTERACTION-MATRIX.md
+index 0b3174b5..f625daa2 100644
+--- a/docs/TUI-INTERACTION-MATRIX.md
++++ b/docs/TUI-INTERACTION-MATRIX.md
+@@ -102,6 +102,20 @@ fabricated zeros.
+ | sessions browser | `o` or /sessions | sections, filter, inspector, run-detail view | r45 |
+ | model browser | `m` | filter, navigate, Enter sets default for new sessions | r42, r50 |
+ 
++### Reviewing pending work (Rust)
++
++`/status` captures pending approvals and runs marked for reconciliation when
++the panel opens. It reports how many runs the server sent and counts items
++outside the session list separately. Missing run data is not a zero.
++
++In `/sessions`, type `:review` for either condition, `:holds` for pending
++approvals, or `:reconcile` for flagged runs. Add text to narrow the list
++(e.g. `:review build`). Counts cover only the reported rows, not older
++runs outside the window. A narrow row uses `!` when counts would crowd out
++the title. Enter expands a group or inspects a session, Esc clears the
++filter after leaving the inspector. Review is read-only; use `/approvals`
++or `/runs` for the full panels.
++
+ ## 7. Degradation and honesty surfaces
+ 
+ | surface | behavior | evidence |
+diff --git a/packages/tui-rs/src/slash.rs b/packages/tui-rs/src/slash.rs
+index bb0accde..6f70c1d5 100644
+--- a/packages/tui-rs/src/slash.rs
++++ b/packages/tui-rs/src/slash.rs
+@@ -10,6 +10,8 @@
+ 
+ use crate::state::ClientState;
+ 
++mod review;
++
+ /// What the UI should do with a composer submit.
+ #[derive(Debug)]
+ pub enum SlashAction {
+@@ -761,6 +763,9 @@ pub fn status_lines(state: &ClientState, queued: Option<&str>) -> Vec<String> {
+         "malformed   {} skipped lines",
+         state.malformed_lines
+     ));
++    if state.connected {
++        review::append_status(state, &mut rows);
++    }
+     rows
+ }
+ 
+@@ -3328,6 +3333,7 @@ pub fn session_row_icons(ascii: bool) -> SessionRowIcons {
+ #[derive(Clone, Debug)]
+ #[allow(dead_code)] // section rides for tests and future render facts
+ pub struct BrowserEntry {
++    review: review::Counts,
+     pub id: String,
+     pub section: SessionSection,
+     pub status: String,
+@@ -3395,7 +3401,9 @@ pub fn browser_model(
+     // the only honest sequence the client holds.
+     let mut ordered: Vec<&crate::protocol::WireSession> = state.sessions.iter().collect();
+     ordered.sort_by_key(|session| if session.pinned == Some(true) { 0 } else { 1 });
+-    let needle = filter.to_lowercase();
++    let filter = filter.to_lowercase();
++    let (scope, needle) = review::split_filter(&filter);
++    let reviews = review::by_session(state);
+     let mut sections: Vec<(SessionSection, Vec<BrowserEntry>)> = Vec::new();
+     for section_id in SESSION_SECTION_ORDER {
+         let mut entries: Vec<BrowserEntry> = Vec::new();
+@@ -3408,13 +3416,16 @@ pub fn browser_model(
+             if section != section_id {
+                 continue;
+             }
++            let review = reviews.get(session.id.as_str()).copied().unwrap_or_default();
++            if !review.matches(scope) {
++                continue;
++            }
+             let title = state.session_label(&session.id).to_string();
+-            if !needle.is_empty()
+-                && !filter_haystack(session, &title).contains(needle.as_str())
+-            {
++            if !needle.is_empty() && !filter_haystack(session, &title).contains(needle) {
+                 continue;
+             }
+             entries.push(BrowserEntry {
++                review,
+                 id: session.id.clone(),
+                 section,
+                 status: if session.status.is_empty() {
+@@ -3472,7 +3483,12 @@ pub fn browser_row_line(
+ ) -> String {
+     let icons = session_row_icons(ascii);
+     let cells = width.max(1);
+-    let head = format!("{} ", entry.glyph);
++    let badge = entry.review.badge();
++    let head = if !badge.is_empty() && badge.len() + 10 > cells {
++        format!("{} ! ", entry.glyph)
++    } else {
++        format!("{} {badge}", entry.glyph)
++    };
+     let mut facts: Vec<String> = Vec::new();
+     if !entry.model.is_empty() {
+         facts.push(format!("{} {}", icons.model, entry.model));
+@@ -3541,6 +3557,7 @@ pub fn session_browser_hint(width: usize, ascii: bool) -> String {
+     let cells = width.max(1);
+     let arrows = if ascii { "^v" } else { "\u{2191}\u{2193}" };
+     let variants = [
++        format!("{arrows} move · Enter inspect · g group · :review filter · esc chat"),
+         format!("{arrows} move · Enter inspect · g group · esc chat"),
+         format!("{arrows} move · Enter inspect · g group · esc"),
+         format!("{arrows} move · Enter inspect · esc chat"),
+@@ -3731,6 +3748,9 @@ pub fn session_inspector_lines(state: &ClientState, session_id: &str, ascii: boo
+     let mut rows = vec![title, session.id.clone(), String::new()];
+     rows.push("conversation".to_string());
+     rows.push(format!("{glyph} status       {}", session.status));
++    if let Some(counts) = review::by_session(state).get(session_id) {
++        counts.append_inspector(&mut rows);
++    }
+     rows.push(format!(
+         "{} model        {}",
+         icons.model,
+@@ -3824,7 +3844,11 @@ pub fn browser_panel_lines(
+         .map(|(_, entries)| entries.len())
+         .sum::<usize>();
+     let shown: usize = model.iter().map(|(_, entries)| entries.len()).sum();
+-    let summary = if shown == 0 {
++    let filter = browser.filter.to_lowercase();
++    let (scope, _) = review::split_filter(&filter);
++    let summary = if !scope.is_empty() {
++        review::summary(state, scope, shown)
++    } else if shown == 0 {
+         "SESSIONS · 0 conversations".to_string()
+     } else {
+         format!(
+@@ -3838,7 +3862,16 @@ pub fn browser_panel_lines(
+     let mut rows = vec![summary];
+     if shown == 0 {
+         if !browser.filter.is_empty() {
+-            rows.push(format!("No matches for {}.", browser.filter));
++            if scope == ":reconcile" && state.runs_panel.is_none() {
++                rows.push("Run data unavailable.".to_string());
++            } else {
++                rows.push(format!("No matches for {}.", browser.filter));
++            }
++            if !scope.is_empty() {
++                rows.push("See /status for workspace counts.".to_string());
++            } else if filter.starts_with(':') {
++                rows.push("Filters: :review :holds :reconcile".to_string());
++            }
+             rows.push("Backspace edits the filter. Esc clears it.".to_string());
+         } else {
+             rows.push("No sessions yet. /new starts one.".to_string());
+@@ -4621,7 +4654,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
+     ("/chat", "Return to chat"),
+     ("/bottom", "Follow latest messages"),
+     ("/find", "Search conversation text"),
+-    ("/sessions", "Open conversation history"),
++    ("/sessions", "History: type :review, :holds or :reconcile"),
+     ("/resume", "Resume a conversation"),
+     ("/open", "Open a conversation by number or id"),
+     ("/runs", "Run states and progress"),
+@@ -4636,7 +4669,7 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
+     ("/ledger", "Signed workspace evidence chains"),
+     ("/approvals", "Pending decisions"),
+     ("/models", "Open the model picker"),
+-    ("/status", "Workspace status"),
++    ("/status", "Workspace status, pending holds and reconciliation"),
+     ("/config", "Resolved paths and flags"),
+     ("/health", "Subsystem verdicts"),
+     ("/discover", "Commands grouped by the task you arrived with"),
+diff --git a/packages/tui-rs/src/slash/review.rs b/packages/tui-rs/src/slash/review.rs
+new file mode 100644
+index 00000000..1bf0eb79
+--- /dev/null
++++ b/packages/tui-rs/src/slash/review.rs
+@@ -0,0 +1,240 @@
++use crate::state::ClientState;
++use std::collections::HashMap;
++
++#[derive(Clone, Copy, Debug, Default)]
++pub(super) struct Counts {
++    holds: usize,
++    reconcile: usize,
++}
++
++impl Counts {
++    pub(super) fn matches(self, scope: &str) -> bool {
++        match scope {
++            ":holds" => self.holds > 0,
++            ":reconcile" => self.reconcile > 0,
++            ":review" => self.holds + self.reconcile > 0,
++            _ => true,
++        }
++    }
++
++    pub(super) fn badge(self) -> String {
++        let mut badge = String::new();
++        if self.holds > 0 {
++            badge.push_str(&format!("[hold:{}] ", self.holds));
++        }
++        if self.reconcile > 0 {
++            badge.push_str(&format!("[reconcile:{}] ", self.reconcile));
++        }
++        badge
++    }
++
++    pub(super) fn append_inspector(self, rows: &mut Vec<String>) {
++        if self.holds > 0 {
++            rows.push(format!("/approvals   {} pending", self.holds));
++        }
++        if self.reconcile > 0 {
++            rows.push(format!(
++                "/runs        {} to reconcile in shown runs",
++                self.reconcile
++            ));
++        }
++    }
++}
++
++pub(super) fn split_filter(filter: &str) -> (&str, &str) {
++    let (word, text) = filter
++        .split_once(char::is_whitespace)
++        .unwrap_or((filter, ""));
++    match word {
++        ":holds" | ":reconcile" | ":review" => (word, text.trim_start()),
++        _ => ("", filter),
++    }
++}
++
++pub(super) fn summary(state: &ClientState, scope: &str, shown: usize) -> String {
++    let coverage = match &state.runs_panel {
++        Some(panel) => format!("{}/{}", panel.rows.len(), panel.total),
++        None => "n/a".to_string(),
++    };
++    let noun = if shown == 1 { "session" } else { "sessions" };
++    if scope == ":holds" {
++        format!("{scope} · {shown} {noun}")
++    } else {
++        format!("{scope} · runs {coverage} · {shown} {noun}")
++    }
++}
++
++// Only explicit wire associations count. Never assign a sessionless hold
++// to the focused chat, or infer reconciliation from a failed status.
++pub(super) fn by_session(state: &ClientState) -> HashMap<&str, Counts> {
++    let mut counts = HashMap::<&str, Counts>::new();
++    for hold in state.pending_approvals() {
++        counts
++            .entry(hold.session_id.as_deref().unwrap_or_default())
++            .or_default()
++            .holds += 1;
++    }
++    if let Some(panel) = &state.runs_panel {
++        for run in panel.rows.iter().filter(|run| run.reconcile_required) {
++            counts.entry(&run.session_id).or_default().reconcile += 1;
++        }
++    }
++    counts
++}
++
++pub(super) fn append_status(state: &ClientState, rows: &mut Vec<String>) {
++    let mut counts = by_session(state);
++    let holds: usize = counts.values().map(|c| c.holds).sum();
++    let runs: usize = counts.values().map(|c| c.reconcile).sum();
++    rows.push("WORKSPACE REVIEW (snapshot)".to_string());
++    rows.push(format!("/approvals  {holds} pending"));
++    match &state.runs_panel {
++        Some(panel) => {
++            rows.push(format!("/runs       {runs} to reconcile"));
++            rows.push(format!(
++                "Runs shown: {} of {}",
++                panel.rows.len(),
++                panel.total
++            ));
++        }
++        None => rows.push("/runs       unavailable".to_string()),
++    }
++    for session in &state.sessions {
++        counts.remove(session.id.as_str());
++    }
++    let outside_holds: usize = counts.values().map(|c| c.holds).sum();
++    let outside_runs: usize = counts.values().map(|c| c.reconcile).sum();
++    if outside_holds > 0 {
++        rows.push(format!("Holds: {outside_holds} outside the session list"));
++    }
++    if outside_runs > 0 {
++        rows.push(format!("Runs: {outside_runs} outside the session list"));
++    }
++    if holds + runs > outside_holds + outside_runs {
++        rows.push("/sessions   type :review for linked sessions".to_string());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::*;
++    use crate::protocol::WireSnapshot;
++
++    fn snapshot() -> ClientState {
++        let snapshot: WireSnapshot = serde_json::from_value(serde_json::json!({
++            "version": 1, "provider": {"status": "ready"}, "palette": [], "diagnostics": [],
++            "sessions": [
++                {"id": "s1", "workspace": "ws", "model": "m", "status": "idle",
++                 "continuationCount": 0, "runTokenCount": 0, "title": "Alpha"},
++                {"id": "s10", "workspace": "ws", "model": "m", "status": "failed",
++                 "continuationCount": 0, "runTokenCount": 0, "title": "Beta"},
++                {"id": "s2", "workspace": "ws", "model": "m", "status": "idle",
++                 "continuationCount": 0, "runTokenCount": 0, "title": "Gamma"}
++            ],
++            "approvals": [
++                {"holdId": "a", "status": "pending", "tool": "write", "sessionId": "s1"},
++                {"holdId": "b", "status": "approved", "tool": "edit", "sessionId": "s2"},
++                {"holdId": "c", "status": "pending", "tool": "read"},
++                {"holdId": "d", "status": "pending", "tool": "read", "sessionId": "unlisted"}
++            ],
++            "runs": {"shown": 3, "total": 70, "rows": [
++                {"runId": "new", "sessionId": "s10", "model": "m", "status": "ready",
++                 "state": "completed", "createdAt": "", "steps": 1, "reconcileRequired": false},
++                {"runId": "older", "sessionId": "s10", "model": "m", "status": "ready",
++                 "state": "failed", "createdAt": "", "steps": 1, "reconcileRequired": true},
++                {"runId": "failed", "sessionId": "s2", "model": "m", "status": "ready",
++                 "state": "failed", "createdAt": "", "steps": 0, "reconcileRequired": false}
++            ]}
++        }))
++        .unwrap();
++        let mut state = ClientState::new();
++        state.apply(crate::protocol::ServerEvent::Snapshot(Box::new(snapshot)));
++        state
++    }
++
++    #[test]
++    fn workspace_review_counts_even_unlinked_pending_holds_and_older_runs() {
++        let text = status_lines(&snapshot(), None).join("\n");
++        assert!(text.contains("/approvals  3 pending"), "{text}");
++        assert!(text.contains("2 outside the session list"), "{text}");
++        assert!(text.contains("/runs       1 to reconcile"), "{text}");
++        assert!(text.contains("Runs shown: 3 of 70"), "{text}");
++        assert!(text.contains("/sessions   type :review"), "{text}");
++    }
++
++    #[test]
++    fn review_filters_join_exact_ids_and_keep_the_text_filter() {
++        let mut state = snapshot();
++        let ids = |state: &ClientState, filter: &str| {
++            browser_model(state, filter)
++                .into_iter()
++                .flat_map(|(_, entries)| entries.into_iter().map(|entry| entry.id))
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(ids(&state, ":review"), ["s1", "s10"]);
++        assert_eq!(ids(&state, ":holds"), ["s1"]);
++        assert_eq!(ids(&state, ":RECONCILE beTa"), ["s10"]);
++        assert_eq!(ids(&state, ":review ALPHA"), ["s1"]);
++        assert!(ids(&state, ":holds beta").is_empty());
++        assert_eq!(ids(&state, "gamma"), ["s2"]);
++        state.approvals[0].status = "expired".into();
++        assert_eq!(ids(&state, ":review"), ["s10"]);
++        state.runs_panel = None;
++        assert!(ids(&state, ":review").is_empty());
++    }
++
++    #[test]
++    fn review_shows_scope_and_counts_in_browser_and_inspector() {
++        let mut state = snapshot();
++        let mut browser = SessionBrowser::new(&state);
++        browser.filter = ":review".into();
++        browser.collapsed.clear();
++        let render = |state: &ClientState| {
++            browser_panel_lines(state, &browser, 72, 10, true, &crate::render::ASCII_SYMBOLS)
++                .join("\n")
++        };
++        let text = render(&state);
++        assert!(text.contains("runs 3/70"), "{text}");
++        assert!(text.contains("[hold:1] Alpha"), "{text}");
++        assert!(text.contains("[reconcile:1] Beta"), "{text}");
++        assert!(!text.contains("Gamma"), "{text}");
++        let detail = session_inspector_lines(&state, "s10", true).join("\n");
++        assert!(detail.contains("1 to reconcile"), "{detail}");
++        assert!(!detail.contains("pending"), "{detail}");
++        state.runs_panel = None;
++        state.approvals.clear();
++        assert!(render(&state).contains("runs n/a"));
++    }
++
++    #[test]
++    fn review_keeps_the_title_visible_when_both_badges_would_crowd_it_out() {
++        let mut state = snapshot();
++        state.approvals[0].session_id = Some("s10".into());
++        let model = browser_model(&state, ":review");
++        let entry = &model[0].1[0];
++        let line = |width| browser_row_line(entry, width, true, &crate::render::ASCII_SYMBOLS);
++        assert!(line(72).contains("[hold:1] [reconcile:1] Beta"));
++        assert!(line(22).contains("! Beta"));
++        for width in 1..72 {
++            assert!(crate::render::visible_len(&line(width)) <= width);
++        }
++    }
++
++    #[test]
++    fn workspace_review_distinguishes_absent_and_empty_panels() {
++        let mut state = ClientState::new();
++        assert!(!status_lines(&state, None).join("\n").contains("0 pending"));
++        state.connected = true;
++        let text = status_lines(&state, None).join("\n");
++        assert!(text.contains("/approvals  0 pending"), "{text}");
++        assert!(text.contains("/runs       unavailable"), "{text}");
++        state.runs_panel = Some(crate::protocol::WireRunsPanel {
++            rows: vec![],
++            total: 0,
++            shown: 0,
++        });
++        assert!(status_lines(&state, None)
++            .join("\n")
++            .contains("/runs       0 to reconcile"));
++    }
++}
+-- 
+2.56.1
+
+
+From 5550595d6aa967518ff37d5025dd9504f5ed5007 Mon Sep 17 00:00:00 2001
+From: David Sak <dsak5@email.cz>
+Date: Sun, 13 Dec 2026 16:24:04 +0000
+Subject: [PATCH 2/2] Distinguish stopped runs from unconfirmed effects before
+ retrying writes
+
+---
+ docs/TUI-INTERACTION-MATRIX.md      |  6 +++++-
+ packages/tui-rs/src/slash.rs        |  8 ++++++++
+ packages/tui-rs/src/slash/review.rs | 26 ++++++++++++++++++++++++++
+ 3 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/docs/TUI-INTERACTION-MATRIX.md b/docs/TUI-INTERACTION-MATRIX.md
+index f625daa2..5154862f 100644
+--- a/docs/TUI-INTERACTION-MATRIX.md
++++ b/docs/TUI-INTERACTION-MATRIX.md
+@@ -6,7 +6,7 @@ changes that landed in the 2026-12 wave, and the verification evidence for
+ each row. Nothing here is aspirational: a row without evidence is marked
+ honestly, and no screen is invented.
+ 
+-Verification driver legend: `rNN` means `scripts/rust-tui-pty/rNN_verify.py`
++Verification driver legend: for example, `r45` means `scripts/rust-tui-pty/r45_verify.py`
+ run against the production binary in a real PTY; `cargo` means the crate unit
+ suite (`cargo test`, 656 tests); `battery` means the visual matrix battery
+ (`scripts/rust-tui-pty/final_battery.sh`, 41/41 in the 2026-12-13 gate);
+@@ -116,6 +116,10 @@ the title. Enter expands a group or inspects a session, Esc clears the
+ filter after leaving the inspector. Review is read-only; use `/approvals`
+ or `/runs` for the full panels.
+ 
++In the run inspector, `stopping` does not confirm a stop. A `stopped` run
++does not imply its writes were rolled back. For an unknown outcome or a
++reconciliation flag, verify the effects before retrying a write.
++
+ ## 7. Degradation and honesty surfaces
+ 
+ | surface | behavior | evidence |
+diff --git a/packages/tui-rs/src/slash.rs b/packages/tui-rs/src/slash.rs
+index 6f70c1d5..e42d2f98 100644
+--- a/packages/tui-rs/src/slash.rs
++++ b/packages/tui-rs/src/slash.rs
+@@ -4231,6 +4231,14 @@ pub fn run_inspector_lines(
+     let mut rows = Vec::new();
+     rows.push(format!("RUN {}", run.state.to_uppercase()));
+     rows.push(run.run_id.clone());
++    if run.reconcile_required || run.state == "unknown" {
++        rows.push("Outcome unconfirmed.".to_string());
++        rows.push(review::RETRY_WARNING.to_string());
++    } else if run.state == "stopping" {
++        rows.push("Stop not confirmed.".to_string());
++    } else if run.state == "stopped" {
++        rows.push("Run stopped. Not a rollback.".to_string());
++    }
+     rows.push("run".to_string());
+     rows.push(format!("state            {}", run.state));
+     rows.push(format!("provider status  {}", run.status));
+diff --git a/packages/tui-rs/src/slash/review.rs b/packages/tui-rs/src/slash/review.rs
+index 1bf0eb79..fd588449 100644
+--- a/packages/tui-rs/src/slash/review.rs
++++ b/packages/tui-rs/src/slash/review.rs
+@@ -1,6 +1,8 @@
+ use crate::state::ClientState;
+ use std::collections::HashMap;
+ 
++pub(super) const RETRY_WARNING: &str = "Check effects before retrying.";
++
+ #[derive(Clone, Copy, Debug, Default)]
+ pub(super) struct Counts {
+     holds: usize,
+@@ -96,6 +98,9 @@ pub(super) fn append_status(state: &ClientState, rows: &mut Vec<String>) {
+                 panel.rows.len(),
+                 panel.total
+             ));
++            if runs > 0 {
++                rows.push(RETRY_WARNING.to_string());
++            }
+         }
+         None => rows.push("/runs       unavailable".to_string()),
+     }
+@@ -220,6 +225,27 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn run_review_never_equates_a_stop_with_rollback() {
++        let state = snapshot();
++        let mut run = state.runs_panel.as_ref().unwrap().rows[0].clone();
++        let detail =
++            |run: &crate::protocol::WireRunRow| run_inspector_lines(&state, run, 34).join("\n");
++        run.state = "stopping".into();
++        assert!(detail(&run).contains("Stop not confirmed"));
++        run.state = "stopped".into();
++        assert!(detail(&run).contains("Run stopped. Not a rollback."));
++        run.reconcile_required = true;
++        assert!(!detail(&run).contains("Run stopped."));
++        assert!(detail(&run).contains("Check effects before retrying"));
++        run.state = "unknown".into();
++        run.reconcile_required = false;
++        assert!(detail(&run).contains("Outcome unconfirmed"));
++        assert!(status_lines(&state, None)
++            .join("\n")
++            .contains("Check effects before retrying"));
++    }
++
+     #[test]
+     fn workspace_review_distinguishes_absent_and_empty_panels() {
+         let mut state = ClientState::new();
+-- 
+2.56.1
+
