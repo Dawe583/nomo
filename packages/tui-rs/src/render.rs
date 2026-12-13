@@ -2044,6 +2044,13 @@ pub fn run_active(state: &ClientState) -> bool {
     matches!(state.status.as_str(), "running" | "queued" | "awaiting-approval")
 }
 
+// Both normal and draft Escape handlers require a connected session in
+// the running state. Queued and awaiting approval still animate but do not
+// own Escape; showing Stop there would mislabel closing the draft.
+fn escape_stops_run(state: &ClientState) -> bool {
+    state.has_active_session() && state.status == "running"
+}
+
 /// A run waiting on a human decision, exactly the TypeScript derivation:
 /// the wire reports pending holds for the session, so the marker can say
 /// the next thing that happens will be a decision, not output.
@@ -2124,42 +2131,43 @@ pub fn caution_spinner_glyph(frame: u64, ascii: bool) -> char {
     HEAVY[((frame / 2) as usize) % HEAVY.len()]
 }
 
-/// The live run phase label, derived from the newest transcript event exactly
-/// like the TypeScript phase ladder: a tool in flight names itself, a message
-/// delta is writing, a completed message with pending calls is dispatching,
-/// and anything else is the provider wait. None when no run is active.
+// The rail reports the last visible action, not the last tool we can find.
+// An intervening answer or a receipt from a different run retires it.
+fn latest_action(state: &ClientState) -> Option<&crate::state::TranscriptRow> {
+    let last = state.transcript.iter().rev().find(|event| {
+        !matches!(event.wire_type.as_str(), "run.status" | "usage")
+            && !event.wire_type.starts_with("harness.")
+    })?;
+    if let Some(receipt) = state.run_events.last() {
+        if receipt.seq > last.seq && receipt.run_id != last.run_id {
+            return None;
+        }
+    }
+    Some(last)
+}
+
 pub fn run_phase(state: &ClientState) -> Option<String> {
     if !run_active(state) {
         return None;
     }
-    let last = state.transcript.iter().rev().find(|event| {
-        !matches!(event.wire_type.as_str(), "run.status" | "usage")
-            && !event.wire_type.starts_with("harness.")
-    });
+    if state.status == "queued" {
+        return Some("Queued".to_string());
+    }
+    if !state.partial_answer.is_empty() {
+        return Some("Writing response".to_string());
+    }
+    let last = latest_action(state);
     let Some(event) = last else {
         return Some("Waiting for provider".to_string());
     };
     match event.wire_type.as_str() {
-        "tool.started" => {
-            let name = event
-                .payload
-                .as_ref()
-                .and_then(|payload| payload.get("tool").and_then(|v| v.as_str()))
-                .unwrap_or("tool");
-            Some(format!("\u{25c6} {name}"))
-        }
+        "tool.started" => Some(format!("Requested {}", tool_name_of(event))),
         "message.delta" => Some("Writing response".to_string()),
-        "tool.result" => {
-            let failed = event
-                .payload
-                .as_ref()
-                .and_then(|payload| payload.get("isError").and_then(|v| v.as_bool()))
-                .unwrap_or(false);
-            Some(format!(
-                "Tool · {}",
-                if failed { "failed" } else { "result received" }
-            ))
-        }
+        "tool.result" => Some(if tool_status_word(event) == "failed" {
+            "Tool failed".to_string()
+        } else {
+            "Result received".to_string()
+        }),
         "message.completed" => {
             let dispatching = event
                 .payload
@@ -2322,11 +2330,10 @@ pub fn status_strip_targeted(
         '^' => " - ",
         _ => " · ",
     };
-    // Active runs lead with the braille spinner and the live phase, exactly
-    // the TypeScript status row: `⠋ ● phase... 12s / Esc stop`. The phase
-    // text needs no animation to be useful; the spinner and dots move.
+    // Stop comes before variable-width phase names, including on 40-column
+    // screens. Chip targets below are measured from this same string.
     let lead = if run_active(state) {
-        let waiting = waiting_on_approval(state);
+        let waiting = state.status == "awaiting-approval" || waiting_on_approval(state);
         // The spinners come from the motion module exactly like the
         // TypeScript status row: the glyphs are byte-identical to the local
         // helpers they replace (same braille table, same half-cadence heavy
@@ -2347,10 +2354,12 @@ pub fn status_strip_targeted(
         let elapsed = run_elapsed_secs
             .map(|secs| format!(" {secs}s"))
             .unwrap_or_default();
-        format!(
-            "{spinner} \u{25cf} {phase}{dots}{elapsed} / Esc stop",
-            dots = motion_dots(motion_frame),
-        )
+        let dots = motion_dots(motion_frame);
+        if escape_stops_run(state) {
+            format!("{spinner} Esc stop{sep}{phase}{dots}{elapsed}")
+        } else {
+            format!("{spinner} {phase}{dots}{elapsed}")
+        }
     } else {
         state.status.clone()
     };
@@ -2912,7 +2921,14 @@ pub fn tool_block_body(
                 .or_else(|| result.get("exitCode"))
                 .and_then(|v| v.as_i64())
             {
-                rows.push(format!("exit code: {exit}"));
+                // Reuse the closing fence only when it is the last row.
+                // Keep omission notices and every line of actual output.
+                if rows.last().is_some_and(|s| s == "  └ code") {
+                    rows.pop();
+                    rows.push(format!("  └ exit code: {exit}"));
+                } else {
+                    rows.push(format!("exit code: {exit}"));
+                }
             }
             rows
         }
@@ -3063,31 +3079,139 @@ pub fn paired_arguments<'a>(
     pairing.started_arguments.get(call_id)
 }
 
-/// The lifecycle status word for the heading: requested while in flight,
-/// failed when the result carries isError, completed otherwise.
+/// A request is not a running command. Only mark an actual result as
+/// completed; don't turn an omitted payload or a progress event green.
 pub fn tool_status_word(row: &crate::state::TranscriptRow) -> &'static str {
-    if row.wire_type == "tool.started" {
-        return "requested";
+    match row.wire_type.as_str() {
+        "tool.started" => "requested",
+        "tool.result" => {
+            let Some(payload) = row.payload.as_ref() else { return "result" };
+            let result = payload.get("result");
+            let failed = |value: &serde_json::Value| {
+                value.get("isError").and_then(|v| v.as_bool()) == Some(true)
+                    || ["exit_code", "exitCode"].iter().any(|key| {
+                        value.get(key).and_then(|v| v.as_i64()).is_some_and(|n| n != 0)
+                    })
+            };
+            if failed(payload) || result.is_some_and(failed) {
+                "failed"
+            } else if result.is_some_and(|v| !v.is_null()) {
+                "completed"
+            } else {
+                "result"
+            }
+        }
+        _ => "event",
     }
-    // TypeScript fails on `result.isError === true`; the honest superset also
-    // fails on a nonzero exit code, because a crashed command is a failure
-    // even when the producer forgot the flag.
-    let failed = row
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("result"))
-        .is_some_and(|result| {
-            result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false)
-                || result
-                    .get("exit_code")
-                    .and_then(|v| v.as_i64())
-                    .is_some_and(|code| code != 0)
-        });
-    if failed {
-        "failed"
+}
+
+fn tool_tone(status: &str) -> Tone {
+    match status {
+        "completed" => Tone::Success,
+        "failed" => Tone::Error,
+        "requested" => Tone::Warning,
+        _ => Tone::Muted,
+    }
+}
+
+// Fit the name into the remaining width, never the outcome. The same
+// vocabulary and icon registry serve the transcript and the compact rail.
+fn tool_heading(
+    event: &crate::state::TranscriptRow,
+    columns: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
+) -> FrameRow {
+    let name = tool_name_of(event);
+    let family = match tool_card_kind(&name) {
+        ToolCardKind::Bash => "Shell",
+        ToolCardKind::Read => "Read",
+        ToolCardKind::Write => "Write",
+        ToolCardKind::Edit => "Edit",
+        ToolCardKind::Generic => "Tool",
+    };
+    let glyph = crate::icons::tool_icon(&name, symbols);
+    let status = tool_status_word(event);
+    let verdict = match status {
+        "failed" | "completed" => format!("{} {status}", crate::icons::status_icon(status, symbols)),
+        _ => status.to_string(),
+    };
+    let lead = format!("{glyph} {family}  ");
+    let sep = if symbols.ascii { " - " } else { " · " };
+    let room = columns.saturating_sub(visible_len(&lead) + visible_len(sep) + visible_len(&verdict));
+    let label = if room >= 3 && visible_len(&name) > room {
+        let mark = if symbols.ascii { "~" } else { "…" };
+        format!("{}{mark}", fit(&name, room - 1, symbols))
     } else {
-        "completed"
+        fit(&name, room, symbols)
+    };
+    let out = styled_segments(&[
+        (&lead, theme.style(Tone::Info)),
+        (&label, theme.style(Tone::Fg)),
+        (if label.is_empty() { "" } else { sep }, theme.style(Tone::Rule)),
+        (&verdict, theme.style(tool_tone(status))),
+    ]);
+    if visible_len(&out.text) <= columns {
+        out
+    } else {
+        FrameRow::plain(fit(status, columns, symbols))
     }
+}
+
+// Distinguish the generated gutter and field labels from literal output.
+// Fit styled runs together: UTF-8 and wide glyphs stay on cell boundaries.
+fn tool_body_row(
+    line: &str,
+    event: &crate::state::TranscriptRow,
+    width: usize,
+    symbols: &Symbols,
+    theme: UiTheme,
+) -> FrameRow {
+    let mut row = FrameRow::plain(fit(line, width, symbols));
+    if let Some((gutter, _)) = row.text.split_once('│') {
+        if gutter.starts_with("  ") && gutter.trim().bytes().all(|c| c.is_ascii_digit()) {
+            let at = gutter.len();
+            if symbols.ascii {
+                row.text.replace_range(at..at + '│'.len_utf8(), "|");
+            }
+            let end = at + if symbols.ascii { 1 } else { '│'.len_utf8() };
+            paint_range(&mut row, 0, end, theme.style(Tone::Muted));
+            paint_range(&mut row, end, usize::MAX, theme.style(Tone::Fg));
+            return row;
+        }
+    }
+    let text = row.text.trim_start();
+    let tone = if text.starts_with("└ exit code:") || text.starts_with("exit code:") {
+        tool_tone(tool_status_word(event))
+    } else if text.starts_with("+ ") || text.strip_prefix('+').is_some_and(|s| {
+        s.trim_start().chars().next().is_some_and(|c| c.is_ascii_digit())
+    }) {
+        Tone::Success
+    } else if text.starts_with("- ") {
+        Tone::Error
+    } else if text.starts_with('┌') || text.starts_with('└') || text.starts_with('…') || text == "Arguments" {
+        Tone::Muted
+    } else if text.starts_with("command: ") || text.starts_with("path: ") {
+        let end = row.text.find(':').unwrap() + 1;
+        paint_range(&mut row, 0, end, theme.style(Tone::Info));
+        paint_range(&mut row, end, usize::MAX, theme.style(Tone::Fg));
+        return row;
+    } else {
+        Tone::Fg
+    };
+    if symbols.ascii && (text.starts_with('┌') || text.starts_with('└')) {
+        row.text = row.text.replacen(['┌', '└'], "+", 1);
+    }
+    paint_whole(&mut row, theme.style(tone));
+    row
+}
+
+fn tool_label(value: &str) -> String {
+    // Common short identifiers cannot contain a credential pattern.
+    if value.len() < 15 && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return value.to_string();
+    }
+    crate::rail::redact_tool_detail(value).replace(['\n', '\t'], " ")
 }
 
 /// The tool name from the payload, falling back to a bare `tool`, exactly
@@ -3097,16 +3221,9 @@ pub fn tool_name_of(row: &crate::state::TranscriptRow) -> String {
         .as_ref()
         .and_then(|payload| payload.get("tool"))
         .and_then(|v| v.as_str())
-        .map(|name| sanitize_text_owned(name))
+        .map(tool_label)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "tool".to_string())
-}
-
-fn sanitize_text_owned(value: &str) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
-        .collect()
 }
 
 /// Card families exactly the TypeScript toolCardKind lookup.
@@ -3286,7 +3403,11 @@ fn transcript_rich_lines_impl(
                     && (event.payload.is_some() || event.payload_capped)
         })
     {
-        let label_style = role_style(&event.kind, theme);
+        let label_style = if event.kind == "tool" {
+            theme.style(tool_tone(tool_status_word(event)))
+        } else {
+            role_style(&event.kind, theme)
+        };
         if event.kind == "reasoning" {
             // One bounded, labeled thinking block ahead of the answer it
             // produced. No spacer: TS adds none after a reasoning block.
@@ -3343,49 +3464,30 @@ fn transcript_rich_lines_impl(
         // mode keeps the single-line treatment below.
         if event.kind == "tool" && state.activity_mode != crate::state::ToolActivityMode::Compact {
             let expanded = state.activity_mode == crate::state::ToolActivityMode::Expanded;
-            // The lifecycle card heading carries the tool family's own
-            // thematic icon (bash ⌘, edit ✏, search ⌕, ...) exactly the
-            // density reference TUIs paint; the activity strip keeps the
-            // generic mark because its rows are one cell wide.
-            let tool_glyph = crate::icons::tool_icon(&tool_name_of(event), symbols);
-            let heading = format!("{tool_glyph} {} · {}", tool_name_of(event), tool_status_word(event));
-            let mut block: Vec<(String, Tone)> = vec![(heading, Tone::Warning)];
-            for line in tool_block_body(event, &pairing, expanded) {
-                block.push((line, Tone::Fg));
-            }
-            if let Some(ms) = paired_duration_ms(event, &pairing) {
-                block.push((duration_label(ms), Tone::Muted));
-            }
-            // Block rows fit-to-width rather than wrap: the fence gutters,
-            // diff signs and numbered lines are positional structure that
-            // rewrapping would destroy, exactly why TypeScript fits them.
-            let total_width = width.max(1);
-            for (text, tone) in block {
-                for piece in [fit(&text, total_width, symbols)] {
-                    let mut row = FrameRow::plain(piece.clone());
-                    row.source = Some(event.seq);
-                    let style = if tone == Tone::Fg {
-                        // Positional styling exactly the TypeScript paint
-                        // ladder: diff signs, fence rows and omission notes
-                        // read by content, everything else body-colored.
-                        let trimmed = piece.trim_start();
-                        if trimmed.starts_with("+ ") || trimmed.starts_with("+") && trimmed[1..].trim_start().chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                            theme.style(Tone::Success)
-                        } else if trimmed.starts_with("- ") {
-                            theme.style(Tone::Error)
-                        } else if trimmed.starts_with('\u{250c}') || trimmed.starts_with('\u{2514}') || trimmed.starts_with('\u{2026}') {
-                            theme.style(Tone::Muted)
-                        } else {
-                            theme.style(Tone::Fg)
-                        }
-                    } else {
-                        theme.style(tone)
-                    };
-                    if style != Style::default() {
-                        row.spans.push((0, row.text.len(), style));
-                    }
-                    rows.push(row);
+            let mut heading = tool_heading(event, width, symbols, theme);
+            heading.source = Some(event.seq);
+            rows.push(heading);
+            let mut body = tool_block_body(event, &pairing, expanded);
+            let mut duration = paired_duration_ms(event, &pairing).map(duration_label);
+            // Share the fence with a measured duration if both fit. At
+            // 40x12 this keeps two real output lines above the exit code.
+            if let (Some(tail), Some(elapsed)) = (body.last_mut(), &duration) {
+                if tail.starts_with("  └ ") && visible_len(tail) + 3 + visible_len(elapsed) <= width {
+                    tail.push_str(if symbols.ascii { " - " } else { " · " });
+                    tail.push_str(elapsed);
+                    duration = None;
                 }
+            }
+            for line in body {
+                let mut row = tool_body_row(&line, event, width, symbols, theme);
+                row.source = Some(event.seq);
+                rows.push(row);
+            }
+            if let Some(elapsed) = duration {
+                let mut row = FrameRow::plain(fit(&elapsed, width, symbols));
+                row.source = Some(event.seq);
+                paint_whole(&mut row, theme.style(Tone::Muted));
+                rows.push(row);
             }
             rows.push(FrameRow::plain(String::new()));
             continue;
@@ -3741,6 +3843,7 @@ fn composer_box_rows(
     hint: &str,
     dock: &str,
     rail_style: Style,
+    hint_style: Style,
     content_rows: &[Vec<(String, Style)>],
     symbols: &Symbols,
     motion_frame: u64,
@@ -3807,8 +3910,17 @@ fn composer_box_rows(
     } else {
         format!(" {}", h.to_string().repeat(fill_cells.saturating_sub(1)))
     };
+    if symbols.ascii {
+        rail_label = rail_label.replace(" · ", " - ");
+    }
     let mut rail = FrameRow::plain(format!("{head}{rail_label}{fill}{}", glyphs.top_right));
-    paint_whole(&mut rail, rail_style);
+    // Give the active mode and its shortcuts separate visual weights;
+    // no inverse video or background is needed, even at narrow widths.
+    let label_end = head.len() + label.len().min(rail_label.len());
+    let tip_end = head.len() + rail_label.len();
+    paint_range(&mut rail, 0, label_end, rail_style);
+    paint_range(&mut rail, label_end, tip_end, hint_style);
+    paint_range(&mut rail, tip_end, usize::MAX, rail_style);
 
     // Content row: `| content...padding |`. Border glyphs ride the rail tone;
     // interior segments keep their own styles, clipped at the fitted length.
@@ -4184,7 +4296,7 @@ fn frame_lines_impl(
     // Hints: width-tiered and context-sensitive. The essentials survive at
     // 40 columns; wider terminals earn the rest.
     let hint_context = HintContext {
-        running: matches!(state.status.as_str(), "running" | "queued"),
+        running: escape_stops_run(state),
         pending_approvals: state.pending_approvals().len(),
         composer: composer.is_some(),
         editing: options.editing,
@@ -4294,6 +4406,8 @@ fn frame_lines_impl(
             None
         }
     });
+    let pet_tool_name = pet_tool_name.map(tool_label);
+    let pet_tool_name = pet_tool_name.as_deref();
     let pet_bubble_rows = crate::pet::composer_pet_bubble(
         crate::pet::ComposerPetBubbleInput {
             state: pet_state,
@@ -4537,15 +4651,6 @@ fn frame_lines_impl(
         out.push(row);
     }
 
-    // Separator: the rule tone, never a background.
-    let mut separator = FrameRow::plain(pad(
-        &format!(" {}", "─".repeat(columns.saturating_sub(2))),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut separator, options.theme.style(Tone::Rule));
-    out.push(separator);
-
     // Footer rows.
     let pending = state.pending_approvals();
     // The composer rides a three-row rounded box exactly like the TS draft
@@ -4572,7 +4677,7 @@ fn frame_lines_impl(
             }
         } else if state.status == "failed" {
             "Esc dismiss".to_string()
-        } else if run_active(state) {
+        } else if escape_stops_run(state) {
             if wide {
                 "Esc stop \u{b7} Ctrl+O detail".to_string()
             } else {
@@ -4593,6 +4698,13 @@ fn frame_lines_impl(
     let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
     let boxed = composer_chrome_rows(rows) == 3;
     let input_width = columns.saturating_sub(if boxed { 4 } else { 2 });
+    let active_tool = latest_action(state).filter(|row| {
+        state.status == "running"
+            && state.partial_answer.is_empty()
+            && pending.is_empty()
+            && row.kind == "tool"
+            && matches!(row.wire_type.as_str(), "tool.started" | "tool.result")
+    });
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
@@ -4603,7 +4715,13 @@ fn frame_lines_impl(
                 None,
             ),
             (Some(buffer), None) => (
-                "Draft",
+                if buffer.text.is_empty() {
+                    "Draft"
+                } else if symbols.ascii {
+                    "Draft - editing"
+                } else {
+                    "Draft · editing"
+                },
                 draft_hint.as_str(),
                 // The rail chrome follows the TypeScript composerRailTone
                 // ordering even while the draft owns the content rows: an
@@ -4634,12 +4752,12 @@ fn frame_lines_impl(
                             // with it): pulse, never blink, because blink
                             // reads as an alarm. One cell in every frame,
                             // so the band never rewraps as it breathes.
-                            "{} approval pending: {} ({}/{}) · a approve · d deny",
+                            "{} approval pending: {} ({}/{})",
                             crate::motion::approval_pulse(
                                 crate::motion::Motion::new(options.motion_frame, true, false),
                                 symbols,
                             ),
-                            first.tool,
+                            tool_label(&first.tool),
                             pending.len(),
                             state.approvals.len().max(pending.len())
                         ),
@@ -4664,6 +4782,27 @@ fn frame_lines_impl(
                         ),
                         Some(Tone::Error),
                     )
+                } else if let Some(event) = active_tool {
+                    let tone = tool_tone(tool_status_word(event));
+                    (
+                        "Run",
+                        "i prompt · Ctrl+O detail",
+                        Tone::Info,
+                        tool_heading(event, input_width, symbols, options.theme).text,
+                        Some(tone),
+                    )
+                } else if run_active(state) {
+                    (
+                        "Run",
+                        "i prompt · Ctrl+O detail",
+                        Tone::Info,
+                        if let Some(tokens) = state.usage_tokens {
+                            format!("{tokens} tokens · seq {}", state.latest_wire_seq)
+                        } else {
+                            format!("seq {}", state.latest_wire_seq)
+                        },
+                        Some(Tone::Muted),
+                    )
                 } else {
                     (
                         "Draft",
@@ -4682,15 +4821,41 @@ fn frame_lines_impl(
                 }
             }
         };
-    // While a run is active the rail names the live phase, exactly the
-    // TypeScript `Draft phase...` label; motion dots advance on the tick.
-    let label_owned: String = if composer.is_some() && run_active(state) {
-        let phase = run_phase(state).unwrap_or_else(|| state.status.clone());
-        format!("{label} {phase}{}", motion_dots(options.motion_frame))
+    // On a short terminal the existing separator doubles as the focus
+    // rail. Keep the key verb whole, and never take a line from the draft.
+    let rail_style = options.theme.style(rail_tone);
+    let hint_style = options.theme.style(Tone::Fg);
+    let rule = border_glyphs(symbols).horizontal;
+    let mut separator = FrameRow::plain(format!(" {} ", rule.to_string().repeat(columns.saturating_sub(2))));
+    let slash = composer.is_some_and(|buffer| buffer.text.trim_start().starts_with('/'));
+    let show_rail = !boxed && !slash && (composer.is_some() || options.search.is_some()
+        || !pending.is_empty() || active_tool.is_some());
+    if !show_rail {
+        paint_whole(&mut separator, options.theme.style(Tone::Rule));
     } else {
-        label.to_string()
-    };
-    let label = label_owned.as_str();
+        let first = hint.split(" · ").next().unwrap_or(hint);
+        let header = format!(" {rule} {label} ");
+        for tip in [hint, first, ""] {
+            let plain;
+            let tip = if symbols.ascii {
+                plain = tip.replace(" · ", " - ");
+                plain.as_str()
+            } else {
+                tip
+            };
+            let used = visible_len(&header) + visible_len(tip) + 2;
+            if used <= columns {
+                separator = styled_segments(&[
+                    (&header, rail_style),
+                    (tip, hint_style),
+                    (&format!(" {} ", rule.to_string().repeat(columns - used)), rail_style),
+                ]);
+                break;
+            }
+        }
+    }
+    out.push(pad_rich(&separator, columns, symbols));
+
     let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
     // Multi-row draft: the buffer wraps at the interior width exactly like
     // the TypeScript composer; the caret line rides the middle of the
@@ -4739,6 +4904,18 @@ fn frame_lines_impl(
                     .chars()
                     .map(|ch| if ch == caret_glyph { ch } else { sanitize(ch, symbols) })
                     .collect();
+                // The focused line is distinct without recolouring the
+                // user's prose or introducing any additional cursor cell.
+                if line_index == cursor_line as isize {
+                    if let Some((before, after)) = line_text.split_once(caret_glyph) {
+                        content_rows.push(vec![
+                            (before.to_string(), content_style),
+                            (caret_glyph.to_string(), rail_style),
+                            (after.to_string(), content_style),
+                        ]);
+                        continue;
+                    }
+                }
                 content_rows.push(vec![(line_text, content_style)]);
             }
         }
@@ -4774,7 +4951,8 @@ fn frame_lines_impl(
             label,
             hint,
             &dock_caption,
-            options.theme.style(rail_tone),
+            rail_style,
+            hint_style,
             &content_rows,
             symbols,
             options.motion_frame,
@@ -4789,11 +4967,12 @@ fn frame_lines_impl(
         let prefix = if content_tone == Some(Tone::Warning) {
             ""
         } else if composer.is_some() || options.search.is_some() {
-            "\u{203a} "
+            if symbols.ascii { "> " } else { "\u{203a} " }
         } else {
             ""
         };
         let mut row = FrameRow::plain(format!("{prefix}{content_text}"));
+        paint_range(&mut row, 0, prefix.len(), rail_style);
         if content_style != Style::default() {
             row.spans.push((prefix.len(), row.text.len(), content_style));
         }
@@ -4820,7 +4999,17 @@ fn frame_lines_impl(
         columns,
         symbols,
     ));
-    paint_whole(&mut status_cell, options.theme.style(Tone::Muted));
+    if escape_stops_run(state) {
+        if let Some((lead, _)) = status_cell.text.split_once("Esc stop") {
+            let end = lead.len() + "Esc stop".len();
+            paint_range(&mut status_cell, 0, end, options.theme.style(Tone::Warning));
+            paint_range(&mut status_cell, end, usize::MAX, options.theme.style(Tone::Muted));
+        } else {
+            paint_whole(&mut status_cell, options.theme.style(Tone::Muted));
+        }
+    } else {
+        paint_whole(&mut status_cell, options.theme.style(Tone::Muted));
+    }
     out.push(status_cell);
 
     // The notice band: one row, present exactly when a notice exists. The
@@ -5147,7 +5336,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
 /// from the client state and the open surfaces, never stored.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HintContext {
-    /// A run is active (`running` or `queued`), so `s stop` is real.
+    /// The session can actually be stopped from a normal prompt.
     pub running: bool,
     /// Pending holds, so `a/d` approve/deny is real.
     pub pending_approvals: usize,
@@ -5176,7 +5365,7 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     if context.composer {
         return vec![
             ("Enter", "send"),
-            ("Esc", "close"),
+            ("Esc", if context.running { "stop" } else { "close" }),
             ("Tab", "complete"),
             ("Ctrl+P", "cmds"),
             ("Up/Down", "history"),
@@ -9794,19 +9983,13 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
         .and_then(|payload| payload.get("tool"))
         .and_then(|tool| tool.as_str())
         .unwrap_or("");
-    let failed = row
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("result"))
-        .and_then(|result| result.get("isError"))
-        .and_then(|flag| flag.as_bool())
-        == Some(true);
-    let verb = if row.wire_type == "tool.started" {
-        "Requested"
-    } else if failed {
-        "Failed"
-    } else {
-        "Completed"
+    let tool_name = tool_label(tool_name);
+    let verb = match tool_status_word(row) {
+        "requested" => "Requested",
+        "failed" => "Failed",
+        "completed" => "Completed",
+        "result" => "Result",
+        _ => "Event",
     };
     if row.wire_type == "tool.started" {
         if let Some(args) = row

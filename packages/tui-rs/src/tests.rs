@@ -13461,3 +13461,93 @@ fn tool_code_masks_before_character_limits() {
     assert!(!joined.contains("INK") && !joined.contains("ROW91"));
     assert!(joined.contains("ok token="));
 }
+
+#[test]
+fn live_rail_keeps_stop_tool_and_public_output_at_forty_columns() {
+    let mut state = fixture_state();
+    for line in [
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":1,"kind":"tool","type":"tool.started","text":"request","at":"2026-01-01T00:00:00.000Z","payload":{"tool":"bash","callId":"c","arguments":{"command":"cargo test"}}}}}"#,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":2,"kind":"tool","type":"tool.result","text":"result","at":"2026-01-01T00:00:01.000Z","payload":{"tool":"bash","callId":"c","result":{"exit_code":0,"output":"first line\nsecond line"}}}}}"#,
+    ] {
+        apply_line(&mut state, line);
+        let frame = frame_of(&state, 40, 12, 0);
+        assert!(frame.last().unwrap().contains("Esc stop"));
+        let action = &frame[10];
+        assert!(action.contains("Shell") && action.contains("bash"), "{action}");
+        if state.transcript.len() == 1 {
+            assert!(action.contains("requested") && !action.contains("running"));
+        } else {
+            assert!(action.contains("completed"));
+            let text = frame.join("\n");
+            for word in ["first line", "second line", "exit code: 0", "1.0s elapsed"] {
+                assert!(text.contains(word), "{word}: {text}");
+            }
+        }
+        assert!(frame.iter().all(|row| visible_len(row) == 40));
+    }
+    state.partial_answer = "Public answer".into();
+    let writing = frame_of(&state, 40, 12, 0);
+    assert!(!writing[10].contains("Shell"));
+    assert!(writing[11].contains("Writing response"));
+    let pending = state_with_holds(&["write_file"]);
+    let review = frame_of(&pending, 40, 12, 0);
+    assert!(review[9].contains("a approve") && review[9].contains("d deny"));
+    assert!(review[10].contains("write_file"));
+    assert!(review[11].contains("Esc stop"));
+}
+
+#[test]
+fn tool_outcomes_agree_across_summary_detail_and_strip() {
+    use crate::render::{compact_tool_text, run_phase, tool_status_word};
+    let mut event = todo_row(4, "tool", "tool.result", "result");
+    assert_eq!(tool_status_word(&event), "result");
+    assert!(!compact_tool_text(&event).contains("Completed"));
+    for result in [
+        serde_json::json!({"isError":true}),
+        serde_json::json!({"exitCode":2}),
+        serde_json::json!({"isError":false,"exit_code":3}),
+    ] {
+        event.payload = Some(serde_json::json!({"tool":"bash", "result":result}));
+        let state = state_with_transcript(vec![event.clone()]);
+        assert_eq!(tool_status_word(&event), "failed");
+        assert!(compact_tool_text(&event).starts_with("Failed"));
+        assert_eq!(run_phase(&state).as_deref(), Some("Tool failed"));
+        assert!(frame_of(&state, 40, 12, 0)[10].contains("failed"));
+    }
+    event.wire_type = "tool.started".into();
+    event.payload = Some(serde_json::json!({"tool":"測試\n\u{1b}[31msecret=GOLD17\u{1b}[0m long tool name"}));
+    let state = state_with_transcript(vec![event.clone()]);
+    assert!(!compact_tool_text(&event).contains("GOLD17"));
+    for (width, height) in [(40, 12), (80, 24), (120, 40)] {
+        let frame = frame_rows_of(&state, width, height, 0);
+        assert!(frame.iter().any(|row| row.text.contains("requested")));
+        for row in frame {
+            assert_eq!(visible_len(&row.text), width);
+            assert!(!row.text.contains("GOLD17") && !row.text.contains("[31m"));
+            for (start, end, _) in row.spans {
+                assert!(row.text.get(start..end).is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_hints_require_a_running_connected_session() {
+    let mut state = fixture_state();
+    for status in ["running", "queued", "awaiting-approval", "idle"] {
+        state.status = status.to_string();
+        let frame = frame_of(&state, 40, 12, 0);
+        assert_eq!(frame[11].contains("Esc stop"), status == "running");
+        assert!(frame.iter().all(|row| visible_len(row) == 40));
+    }
+    state.status = "running".into();
+    state.session_id.clear();
+    assert!(!frame_of(&state, 80, 24, 0).join("\n").contains("Esc stop"));
+    let mut pending = state_with_holds(&["write_file"]);
+    pending.status = "awaiting-approval".into();
+    let review = frame_of(&pending, 40, 12, 0);
+    assert!(review[9].contains("a approve") && review[9].contains("d deny"));
+    assert!(review[11].contains("Waiting for approval") && !review[11].contains("Esc stop"));
+    let hint = global_hints(40, HintContext { composer: true, running: true, ..HintContext::default() });
+    assert!(hint.contains("Esc stop") && !hint.contains("Esc close"));
+}
