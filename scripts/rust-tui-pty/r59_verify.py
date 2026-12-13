@@ -160,12 +160,33 @@ try:
     line = tui.row_text(row)
     check("strip row carries the status lead",
           " · " in line and len(line.strip()) > 4, "%d|%s" % (row, line))
-    # The model chip ends the first ` · `-separated segment: the last word
-    # of that segment. Click its middle cell, one-based like the terminal.
-    first_segment = line.split(" · ")[0]
-    model_word = first_segment.split()[-1] if first_segment.split() else ""
-    check("model word present in strip lead", len(model_word) > 0, line)
-    model_start = line.find(model_word, len(first_segment) - len(model_word))
+    # The model chip is the last word of the segment immediately before the
+    # token segment (`... <model> · N tokens`). The live run state can own
+    # the first segment, so keying on "first segment" alone breaks whenever
+    # the lead grows; the token boundary is the stable anchor. Click the
+    # chip's middle cell, one-based like the terminal.
+    segments = line.split(" · ")
+    model_word = ""
+    model_start = -1
+    for index in range(1, len(segments)):
+        if segments[index].strip().endswith("tokens"):
+            previous = segments[index - 1]
+            words = previous.split()
+            if words:
+                model_word = words[-1]
+                prefix = " · ".join(segments[:index - 1])
+                base = len(prefix) + (len(" · ") if prefix else 0)
+                model_start = base + previous.rfind(model_word)
+            break
+    if model_start < 0:
+        first_segment = segments[0]
+        model_word = first_segment.split()[-1] if first_segment.split() else ""
+        model_start = (
+            line.find(model_word, len(first_segment) - len(model_word))
+            if model_word
+            else -1
+        )
+    check("model word present in strip lead", model_word != "" and model_start >= 0, line)
     model_col = model_start + max(1, len(model_word) // 2) + 1
     tui.click(model_col, row + 1)
     tui.pump(1.0)
