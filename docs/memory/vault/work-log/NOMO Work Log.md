@@ -11482,3 +11482,32 @@ vlastni live spinner), doplnit `chat_base_visible: true` do trich E0063 fixture
 (tests.rs:239,677,747). Vysledek: cargo check rc=0, cargo test 667/667, build
 rc=0, jejich r_tool_activity_verify.py PASS 80x40 i 40x12. Branch zustava
 read-only, zadny push do ni.
+
+## 2026-12-13 - security fix, r59 driver, doc-truth a gate lekce
+
+**7d884673 security:** Authorization hlavicky se maskuji cele (Basic/Bearer/
+Digest/JSON) - genericky assignment driv maskoval jen schema a token za nim
+zustaval viditelny. Test pinoval stary TS artifact; nyni dokumentovana
+divergence od TS (viditelny credential je disclosure). Cargo 654/654.
+
+**r59 driver:** dot agentuv live-run-state lead (Esc stop) posunul model chip
+do druheho segmentu; hit-test funguje (klik na skutecny chip otevira picker).
+Driver nyni hleda model jako posledni slovo segmentu pred "N tokens";
+prochazi na main, dot i merged binary.
+
+**doc-truth:** matrix legend odkazovala neexistujici
+`scripts/rust-tui-pty/rNN_verify.py`; prepsano na token a `r52_verify.py`
+bez slash. doc-truth 9/9.
+
+**Gate lekce:** gate-final zdendil CARGO_TARGET_DIR=/tmp/nomo-merge-target
+z persistentni shell session, takze TUI battery testovala merged binary
+(dot branch) misto main (668 testu, r59 fail). Vysledek gate-final je pro
+main neplatny. Cisty gate musi bezet s fresh CARGO_TARGET_DIR a bez
+NOMO_TUI_RS_BIN v prostredi.
+
+**Dots caveat:** 5861d850 redaguje diff pred splitem; multiline key blok
+zkolabuje a cisla radku se posunou (empiricky +11 vs +14). Fix patri do
+merged resultu nebo dot agentovi.
+
+**Open evidence:** pet preference legacy-only VOID_ startup restoration
+nema PTY driver; r51 seeduje jen NOMO_DATA_DIR.
