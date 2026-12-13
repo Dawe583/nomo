@@ -140,6 +140,7 @@ import {
   type AgentCancelResult,
 } from "./agent-runners/agent-runner.ts";
 import {
+  HOST_CLI_LIMITS,
   HOST_RUN_SYSTEM_PROMPT,
   hostRunMetrics,
   type HostRunMetrics,
@@ -894,6 +895,7 @@ type ActiveAgentRunnerRun = {
   ambiguous: boolean;
   cancelResult?: "confirmed" | "unknown";
   cancelPromise?: Promise<AgentCancelResult>;
+  stopRecord?: Promise<AgentCancelResult>;
 };
 /**
  * The consent snapshot of one host-delegated run.
@@ -923,6 +925,7 @@ type ActiveHostRun = {
   ambiguous: boolean;
   cancelResult?: "confirmed" | "unknown";
   cancelPromise?: Promise<AgentCancelResult>;
+  stopRecord?: Promise<AgentCancelResult>;
 };
 /** The host id must be a short lower-case token; it becomes a model prefix. */
 const HOST_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -3649,11 +3652,42 @@ export class Workbench {
     return this.view(session);
   }
   async cancelAgentRun(sessionId: string): Promise<AgentCancelResult> {
-    const host = this.activeHostRuns.get(sessionId);
-    if (host) return this.cancelHostRun(host);
-    const active = this.activeAgentRuns.get(sessionId);
+    const active = this.activeHostRuns.get(sessionId) ?? this.activeAgentRuns.get(sessionId);
     if (!active) throw new Error("Agent run is not active.");
+    // Share the signed receipt, not just the adapter call. Install it before
+    // abort listeners can finish the stream or ask to stop the same run again.
+    if (active.stopRecord) return active.stopRecord;
+    if (active.session.view.status !== "running") return "unknown";
+    active.stopRecord = "grantId" in active
+      ? this.cancelMediatedRun(active)
+      : this.cancelHostRun(active);
     active.session.controller.abort();
+    return active.stopRecord;
+  }
+  // Match the built-in adapters' Stop grace, even for injected runners.
+  // Only the winning result owns a receipt; a late reply cannot rewrite it.
+  private async requestRunnerStop(
+    runner: AgentRunner,
+    runId: string,
+  ): Promise<AgentCancelResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => runner.cancel(runId)),
+        new Promise<AgentCancelResult>((resolve) => {
+          timer = setTimeout(() => resolve("unknown"), HOST_CLI_LIMITS.cancelGraceMs);
+        }),
+      ]);
+    } catch {
+      return "unknown";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  private async cancelMediatedRun(
+    active: ActiveAgentRunnerRun,
+  ): Promise<AgentCancelResult> {
+    const sessionId = active.session.view.id;
     if (!active.handle) {
       active.cancelResult = "unknown";
       active.session.view = { ...active.session.view, status: "unknown" };
@@ -3667,9 +3701,7 @@ export class Workbench {
       this.persist();
       return "unknown";
     }
-    active.cancelPromise ??= Promise.resolve()
-      .then(() => active.runner.cancel(active.handle!.id))
-      .catch((): AgentCancelResult => "unknown");
+    active.cancelPromise ??= this.requestRunnerStop(active.runner, active.handle.id);
     const result = await active.cancelPromise;
     active.cancelResult = result;
     active.session.view = {
@@ -3697,7 +3729,6 @@ export class Workbench {
     active: ActiveHostRun,
   ): Promise<AgentCancelResult> {
     const { session, prepared } = active;
-    session.controller.abort();
     const record = async (result: AgentCancelResult) => {
       active.cancelResult = result;
       session.view = {
@@ -3723,10 +3754,17 @@ export class Workbench {
       return result;
     };
     if (!active.handle) return record("unknown");
-    active.cancelPromise ??= Promise.resolve()
-      .then(() => active.runner.cancel(active.handle!.id))
-      .catch((): AgentCancelResult => "unknown");
+    active.cancelPromise ??= this.requestRunnerStop(active.runner, active.handle.id);
     return record(await active.cancelPromise);
+  }
+  // Drain the stream first: the adapter may need it to finish cancellation.
+  // Never publish success if the requested stop could not be recorded.
+  private async joinRunnerStop(active: ActiveHostRun | ActiveAgentRunnerRun) {
+    try {
+      await active.stopRecord;
+    } catch {
+      active.ambiguous = true;
+    }
   }
   /**
    * The host loop: observe a host run and record it as a session.
@@ -3766,9 +3804,7 @@ export class Workbench {
       });
       active.handle = handle;
       if (session.controller.signal.aborted && !active.cancelPromise) {
-        active.cancelPromise = Promise.resolve()
-          .then(() => active.runner.cancel(handle.id))
-          .catch((): AgentCancelResult => "unknown");
+        active.cancelPromise = this.requestRunnerStop(active.runner, handle.id);
         active.cancelResult = await active.cancelPromise;
       }
       for await (const event of validateAgentRunEvents(
@@ -3805,6 +3841,7 @@ export class Workbench {
       }
       if (!terminal)
         throw new Error("Host runner ended without a terminal event.");
+      if (active.stopRecord) await this.joinRunnerStop(active);
       if (active.ambiguous) finalStatus = "unknown";
       else if (
         active.cancelResult === "confirmed" ||
@@ -3829,6 +3866,7 @@ export class Workbench {
           .catch((): AgentCancelResult => "unknown");
       if (active.cancelPromise)
         active.cancelResult = await active.cancelPromise;
+      if (active.stopRecord) await this.joinRunnerStop(active);
       if (!started)
         failureMessage =
           error instanceof Error && error.message.length > 0
@@ -4015,17 +4053,19 @@ export class Workbench {
       const handle = await active.runner.start(input);
       active.handle = handle;
       if (session.controller.signal.aborted && !active.cancelPromise) {
-        active.cancelPromise = Promise.resolve()
-          .then(() => active.runner.cancel(handle.id))
-          .catch((): AgentCancelResult => "unknown");
+        active.cancelPromise = this.requestRunnerStop(active.runner, handle.id);
         active.cancelResult = await active.cancelPromise;
-        await this.commitWorkspace(
-          session,
-          this.workspace(session.view.id),
-          "agent_runner.cancel",
-          { runnerId: prepared.description.id, result: active.cancelResult },
-          active.cancelResult,
-        );
+        // A Stop before start() returned already recorded "unknown".
+        // Keep new evidence (a real confirmation), not a duplicate guess.
+        const recorded = await active.stopRecord?.catch(() => undefined);
+        if (recorded !== active.cancelResult)
+          await this.commitWorkspace(
+            session,
+            this.workspace(session.view.id),
+            "agent_runner.cancel",
+            { runnerId: prepared.description.id, result: active.cancelResult },
+            active.cancelResult,
+          );
       }
       await mediateAgentRunEvents(
         handle,
@@ -4047,6 +4087,7 @@ export class Workbench {
         },
       );
       if (!terminal) throw new Error("Agent runner ended without a terminal event.");
+      if (active.stopRecord) await this.joinRunnerStop(active);
       if (terminal.message) appendOutput(terminal.message);
       if (active.ambiguous) finalStatus = "unknown";
       else if (active.cancelResult === "confirmed" || terminal.status === "cancelled")
@@ -4062,6 +4103,7 @@ export class Workbench {
           .catch((): AgentCancelResult => "unknown");
       if (active.cancelPromise)
         active.cancelResult = await active.cancelPromise;
+      if (active.stopRecord) await this.joinRunnerStop(active);
       finalStatus = active.ambiguous
         ? "unknown"
         : active.cancelResult === "confirmed"
