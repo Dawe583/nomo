@@ -22,6 +22,7 @@ const zero = {
   unboundedConcurrency: 0,
   writeOverlaps: 0,
   invalidAssignments: 0,
+  orderingViolations: 0,
 };
 
 test("a valid two-worker task passes every parallel check", () => {
@@ -81,6 +82,33 @@ test("a done assignment without acceptance evidence is counted exactly like a no
   assert.equal(checkWorkGraph(graph).doneWithoutEvidence, 1);
   worker.acceptanceEvidence = ["cargo test observed 12/12"];
   assert.equal(checkWorkGraph(graph).doneWithoutEvidence, 0);
+});
+
+test("an active assignment depending on unfinished work is an ordering violation", () => {
+  const graph = fixture("valid-two-worker.json");
+  const [a, b] = graph.nodes[0].parallel.assignments;
+  // Both active, b ordered behind a: the write-path overlap this licenses is
+  // fine only because a finishes first - so an active b with a unfinished is
+  // the exact violation the rule exists for.
+  b.status = "active";
+  a.allowedPaths = ["packages/shared/**"];
+  b.allowedPaths = ["packages/shared/**"];
+  b.dependsOn = ["task-two-worker/worker-alpha"];
+  const result = checkWorkGraph(graph);
+  assert.equal(result.orderingViolations, 1);
+  assert.equal(result.writeOverlaps, 0);
+  // Once the dependency finishes, the same shape is exactly the licensed one.
+  a.status = "done";
+  a.acceptanceEvidence = ["alpha tests green"];
+  const settled = checkWorkGraph(graph);
+  assert.equal(settled.orderingViolations, 0);
+});
+
+test("a ready assignment depending on unfinished work is merely queued", () => {
+  const graph = fixture("valid-two-worker.json");
+  const [, b] = graph.nodes[0].parallel.assignments;
+  b.dependsOn = ["task-two-worker/worker-alpha"];
+  assert.equal(checkWorkGraph(graph).orderingViolations, 0);
 });
 
 test("an active assignment without an owner is invalid", () => {

@@ -81,8 +81,9 @@ that subagents start only when the user asks.
 exist only under a valid user-scoped authorization, active children never exceed
 the authorized bound, two concurrent-eligible assignments never share a write
 path unless a dependency orders them, a done assignment carries acceptance
-evidence, an active one carries an owner, and assignment ids are unique across
-the graph and namespaced under their parent.
+evidence, an active one carries an owner, an active assignment never depends on
+unfinished work (a ready one is merely queued), and assignment ids are unique
+across the graph and namespaced under their parent.
 
 Resume behavior: a resumed session reads the parent node, treats `active` and
 `ready` assignments as its outstanding work, and never restarts a `done` child

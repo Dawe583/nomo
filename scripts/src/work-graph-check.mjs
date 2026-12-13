@@ -129,6 +129,27 @@ export function checkWorkGraph(graph) {
       if (missing.length > 0 || badStatus || noOwner || outsideNamespace) invalidAssignments += 1;
     }
   }
+  // Ordering violations: an active assignment must never depend on
+  // unfinished work - it is already writing, so the sequencing its
+  // dependency promises is broken right now. A ready assignment with
+  // unfinished dependencies is merely queued, not a violation. Without
+  // this rule the dependency that licenses a write-path overlap below is
+  // decorative - both writers could be live at once.
+  const statusById = new Map();
+  for (const node of nodes) statusById.set(node.id, node.status);
+  for (const { assignment } of allAssignments) statusById.set(assignment.id, assignment.status);
+  const unfinishedDependency = (entry) =>
+    asArray(entry.dependsOn).some((id) => {
+      const status = statusById.get(id);
+      return status !== undefined && status !== "done";
+    });
+  let orderingViolations = 0;
+  for (const { assignment } of allAssignments) {
+    if (assignment.status === "active" && unfinishedDependency(assignment)) {
+      orderingViolations += 1;
+    }
+  }
+
   // Write-path uniqueness across every pair of concurrent-eligible assignments
   // in the graph, unordered pairs only: an overlap ordered by a dependency in
   // either direction is evidence-based sequencing, not a collision.
@@ -147,7 +168,7 @@ export function checkWorkGraph(graph) {
       if (collision) writeOverlaps += 1;
     }
   }
-  return { duplicates, dangling, doneWithoutEvidence, unboundedConcurrency, writeOverlaps, invalidAssignments };
+  return { duplicates, dangling, doneWithoutEvidence, unboundedConcurrency, writeOverlaps, invalidAssignments, orderingViolations };
 }
 
 export function main(argv) {
@@ -165,7 +186,7 @@ export function main(argv) {
   }
   const result = checkWorkGraph(graph);
   console.log(
-    `graph-check: duplicate ids ${result.duplicates} / dangling deps ${result.dangling} / done without evidence ${result.doneWithoutEvidence} / unbounded concurrency ${result.unboundedConcurrency} / write overlaps ${result.writeOverlaps} / invalid assignments ${result.invalidAssignments}`,
+    `graph-check: duplicate ids ${result.duplicates} / dangling deps ${result.dangling} / done without evidence ${result.doneWithoutEvidence} / unbounded concurrency ${result.unboundedConcurrency} / write overlaps ${result.writeOverlaps} / invalid assignments ${result.invalidAssignments} / ordering violations ${result.orderingViolations}`,
   );
   return Object.values(result).every((count) => count === 0) ? 0 : 1;
 }
