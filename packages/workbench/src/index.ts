@@ -587,6 +587,21 @@ export function denialText(
       : "Change the connector policy or ask the operator to approve this class.";
   return `NOMO denied ${tool} (${klass}) by ${basis}.${why} ${remedy} Do not retry with reworded arguments.`;
 }
+// A signed workspace override may predate the current entry shape. Leave
+// malformed input on the original ranking path, including its errors.
+function hasRankingText(entries: readonly HarnessEntry[]): boolean {
+  for (const entry of entries) {
+    if (
+      typeof entry?.id !== "string" ||
+      typeof entry.title !== "string" ||
+      typeof entry.tool !== "string" ||
+      typeof entry.klass !== "string" ||
+      typeof entry.content !== "string"
+    ) return false;
+  }
+  return true;
+}
+
 /**
  * The learned-entry block for one prompt, or "" when there is nothing to add.
  *
@@ -605,7 +620,13 @@ function retrievalPrompt(
   query: string,
   settings: HarnessSettings,
 ) {
-  const ranked = rankEntries(entries, queryTermsFrom({ user: query }), {
+  // No terms means no indexing or scoring. rankEntries still checks both
+  // bounds, and the caller still records the verified candidate count.
+  const terms = settings.contextEntryLimit === 0 &&
+    typeof query === "string" && Array.isArray(entries) && hasRankingText(entries)
+    ? new Map<string, number>()
+    : queryTermsFrom({ user: query });
+  const ranked = rankEntries(entries, terms, {
     perKindLimit: settings.contextEntryLimit,
     contentChars: settings.contextCharsPerEntry,
   });

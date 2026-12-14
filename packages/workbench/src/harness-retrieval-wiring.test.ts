@@ -1,9 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { retrievalContext } from "./index.ts";
-import { MAX_RECORDED_IDS } from "./harness-ranking.ts";
+import { MAX_RECORDED_IDS, rankingCacheStats, resetRankingCache } from "./harness-ranking.ts";
 import { isolatedWorkbench } from "./test-fixture.ts";
-import { HARNESS_SETTINGS } from "./harness-settings.ts";
+import { defaultHarnessSettings, HARNESS_SETTINGS } from "./harness-settings.ts";
+import type { HarnessEntry } from "./learned-harness.ts";
 import type { RefinementProposal } from "./refine-pass.ts";
 
 /**
@@ -187,6 +188,7 @@ test("an entry limit of zero keeps the harness out of the prompt entirely", asyn
 
   app.patchHarnessSettings({ contextEntryLimit: 0 });
   assert.equal(app.harnessSettings().contextEntryLimit, 0);
+  resetRankingCache();
 
   bodies.length = 0;
   app.send(session.id, "Why does the same postgres migration keep stalling?");
@@ -197,6 +199,30 @@ test("an entry limit of zero keeps the harness out of the prompt entirely", asyn
     !followup.includes("learned-entry digest"),
     "a zero limit must not be an off-by-one: nothing reaches the prompt",
   );
+  const record = app.get(session.id)!.events
+    .filter((event) => event.type === "harness.retrieval").at(-1)?.payload;
+  assert.equal(record?.candidates, 1, "the verified lesson still counts as a candidate");
+  assert.equal(record?.ranked, 0);
+  assert.deepEqual(record?.included, []);
+  assert.deepEqual(record?.dropped, []);
+  assert.deepEqual(rankingCacheStats(), { builds: 0, hits: 0 });
+
+  app.patchHarnessSettings({ contextEntryLimit: HARNESS_SETTINGS.contextEntryLimit.default });
+  bodies.length = 0;
+  app.send(session.id, "Review the postgres migration again.");
+  await app.settled();
+  assert.ok(bodies.map(systemTexts).join("\n").includes(LESSON));
+  assert.equal(rankingCacheStats().builds, 1);
+});
+
+test("zero does not hide malformed ranking input or invalid bounds", () => {
+  const settings = { ...defaultHarnessSettings(), contextEntryLimit: 0 };
+  assert.throws(() => retrievalContext([], "migration", {
+    ...settings,
+    contextCharsPerEntry: 0,
+  }), /contentChars/);
+  const malformed = { id: "missing-title" } as HarnessEntry;
+  assert.throws(() => retrievalContext([malformed], "migration", settings), TypeError);
 });
 
 test("the retrieval block is removed from the stored conversation", async (t) => {
