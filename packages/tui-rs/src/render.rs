@@ -2232,6 +2232,16 @@ pub fn status_strip_targeted(
     motion_frame: u64,
     run_elapsed_secs: Option<u64>,
 ) -> (String, Vec<(usize, usize, StripChip)>) {
+    status_strip_layout(state, symbols, motion_frame, run_elapsed_secs, None)
+}
+
+fn status_strip_layout(
+    state: &ClientState,
+    symbols: &Symbols,
+    motion_frame: u64,
+    run_elapsed_secs: Option<u64>,
+    running_width: Option<usize>,
+) -> (String, Vec<(usize, usize, StripChip)>) {
     let sep = match symbols.newline {
         '^' => " - ",
         _ => " · ",
@@ -2267,10 +2277,27 @@ pub fn status_strip_targeted(
             .unwrap_or_default();
         // Global Escape stops a running session, not an awaiting-approval hold.
         let stop = if state.status == "running" { " / Esc stop" } else { "" };
-        format!(
+        let lead = format!(
             "{spinner} \u{25cf} {phase}{dots}{elapsed}{stop}",
             dots = motion_dots(motion_frame),
-        )
+        );
+        // The clock starts on the second paint. Drop decoration before it
+        // pushes the last word of the stop shortcut outside the terminal.
+        // If the lead alone overflows, every chip is already off screen.
+        if let Some(width) = running_width {
+            if !stop.is_empty() && visible_len(&lead) > width {
+                let mut compact = phase;
+                if visible_len(&compact) + elapsed.len() + stop.len() <= width {
+                    compact.push_str(&elapsed);
+                }
+                if visible_len(&compact) + visible_len(&spinner) + 1 + stop.len() <= width {
+                    compact = format!("{spinner} {compact}");
+                }
+                let text = compact_alert_row(&compact, stop.trim_start(), width, symbols);
+                return (text, Vec::new());
+            }
+        }
+        lead
     } else {
         state.status.clone()
     };
@@ -4712,17 +4739,29 @@ fn frame_lines_impl(
     // the muted foreground on top when color is on.
     // Scrolled-up position joins the strip exactly the TypeScript
     // `History a-b/c` way: present only off-bottom, gone when following.
-    let strip_text = if clamped_scroll > 0 && !lines.is_empty() {
-        format!(
-            "{} · History {}-{}/{}",
-            status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs),
-            start + 1,
-            end,
-            lines.len()
+    // Only the global running view promotes Escape. A focused buffer,
+    // a search or a modal retains its own keyboard hints.
+    let mut strip_text = if state.has_active_session()
+        && state.status == "running"
+        && options.chat_base_visible
+        && options.search.is_none()
+        && composer.is_none()
+        && !options.editing
+    {
+        status_strip_layout(
+            state,
+            symbols,
+            options.motion_frame,
+            options.run_elapsed_secs,
+            Some(columns.saturating_sub(1)),
         )
+        .0
     } else {
         status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs)
     };
+    if clamped_scroll > 0 && !lines.is_empty() {
+        strip_text.push_str(&format!(" · History {}-{}/{}", start + 1, end, lines.len()));
+    }
     let mut status_cell = FrameRow::plain(pad(
         &format!(" {strip_text}"),
         columns,

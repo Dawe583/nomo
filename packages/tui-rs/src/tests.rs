@@ -1726,6 +1726,65 @@ fn status_strip_exact_width_at_matrix_sizes() {
 }
 
 #[test]
+fn timed_run_keeps_the_stop_hint_whole_without_displacing_input() {
+    let mut state = fixture_state();
+    let mut options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS,
+        scroll: 0,
+        composer: None,
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+        notice: None,
+        toast_rows: &[],
+        rail_rows: &[],
+        rail_width: 0,
+        pet_card_open: false,
+        chat_base_visible: true,
+        search: None,
+        search_hits: None,
+        editing: false,
+        dismissed_run_error_seq: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
+    };
+    let strip = |state: &ClientState, options: &FrameOptions, columns| {
+        let frame = frame_lines(columns, 12, state, options);
+        assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+        frame[11].text.trim().to_string()
+    };
+    for frame in [0, 3, 6] {
+        options.motion_frame = frame;
+        for secs in [0, 9, 10, 99, 100, 3600] {
+            options.run_elapsed_secs = Some(secs);
+            let narrow = strip(&state, &options, 40);
+            assert!(narrow.ends_with("/ Esc stop"), "{narrow}");
+            assert!(narrow.contains("Waiting for provider"), "{narrow}");
+            if secs < 100 {
+                assert!(narrow.contains(&format!(" {secs}s")), "{narrow}");
+            }
+            let wide = strip(&state, &options, 80);
+            assert!(wide.contains("/ Esc stop fixture-model"), "{wide}");
+        }
+    }
+
+    options.chat_base_visible = false;
+    assert!(!strip(&state, &options, 40).contains("Esc stop"));
+    options.chat_base_visible = true;
+    let input = Composer::new();
+    options.search = Some(&input);
+    assert!(!strip(&state, &options, 40).contains("Esc stop"));
+    options.search = None;
+    options.composer = Some(&input);
+    options.editing = true;
+    assert!(!strip(&state, &options, 40).contains("Esc stop"));
+    options.composer = None;
+    options.editing = false;
+    for status in ["idle", "queued", "awaiting-approval", "failed"] {
+        state.status = status.to_string();
+        assert!(!strip(&state, &options, 40).contains("Esc stop"), "{status}");
+    }
+}
+
+#[test]
 fn status_strip_content_is_honest() {
     let mut state = fixture_state();
     let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
