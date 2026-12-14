@@ -6162,7 +6162,7 @@ pub fn overlay_palette_panel(
         return;
     }
     let inner_width = 58usize.min(columns.saturating_sub(6));
-    let max_visible = rows_count.saturating_sub(10).min(filtered.len().max(1));
+    let max_visible = rows_count.saturating_sub(10).min(filtered.len()).max(1);
     let half = max_visible / 2;
     let mut start = panel.selected.saturating_sub(half);
     if start + max_visible > filtered.len() {

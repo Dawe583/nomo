@@ -2912,6 +2912,45 @@ fn palette_overlay_exact_width_and_empty_honesty() {
 }
 
 #[test]
+fn short_palette_keeps_the_selected_result_below_the_filter() {
+    let commands = [
+        palette_command("diff", "First"),
+        palette_command("diff-next", "Next"),
+    ];
+    let mut panel = PalettePanel::new();
+    panel.type_char('d');
+    let filtered = panel.filtered(&commands);
+    panel.move_down(filtered.len());
+    for rows in 8..=10 {
+        for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            let mut frame: Vec<_> = (0..rows)
+                .map(|_| crate::render::FrameRow::plain(" ".repeat(24)))
+                .collect();
+            overlay_palette_panel(
+                &mut frame,
+                24,
+                rows,
+                &panel,
+                &filtered,
+                false,
+                symbols,
+                crate::theme::UiTheme::default(),
+            );
+            let filter = format!("/d{}", symbols.cursor);
+            assert!(
+                frame.windows(2).any(|pair| {
+                    pair[0].text.contains(filter.as_str())
+                        && pair[1].text.contains(symbols.select_marker)
+                        && pair[1].text.contains("/diff-next")
+                }),
+                "selected row missing in 24x{rows}"
+            );
+            assert!(frame.iter().all(|row| visible_len(&row.text) == 24));
+        }
+    }
+}
+
+#[test]
 fn palette_selection_moves_within_filtered() {
     let commands = vec![
         palette_command("a", "first"),
