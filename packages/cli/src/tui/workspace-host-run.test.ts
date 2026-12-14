@@ -140,6 +140,12 @@ test("/connect registers the host runner and a prompt becomes a hostOnly session
   const tools = ledgerTools(ledger?.entries);
   assert.ok(tools.includes("host_runner.start"));
   assert.ok(tools.includes("host_runner.terminal"));
+
+  // A completed session is still selected, but stopRun would be a no-op.
+  await f.ui.command("/stop");
+  assert.equal(f.ui.notice, "Stop not sent. Check /runs.");
+  const after = await f.app.ledger(session.workspace);
+  assert.deepEqual(after?.entries, ledger?.entries);
   assert.equal(
     tools.some((tool) => tool.startsWith("agent_runner.")),
     false,

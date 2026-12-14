@@ -880,8 +880,19 @@ def scenario_error(tui):
     tui.assert_frame_fits()
 
 
-def scenario_cancel(tui):
-    """Escape cancels only the selected run; the other conversation is intact."""
+def expect_stop_request(tui):
+    # A keypress requests cancellation. Only the later session state can
+    # tell us whether the run actually stopped.
+    notice = "Stop requested. A dispatched tool may still complete."
+    tui.expect_notice(notice)
+    if tui.rows >= 40:
+        tui.expect(notice)
+    if tui.rows >= 20:
+        tui.expect("[PENDING] Stop requested. Check /runs.")
+
+
+def scenario_cancel(tui, key="\x1b"):
+    """Request a stop only for the selected run; keep the other conversation intact."""
     snapshot = tui.wait(
         lambda state: len(state.get("sessions", [])) == 2, what="both sessions"
     )
@@ -894,9 +905,8 @@ def scenario_cancel(tui):
     tui.wait(lambda state: state.get("running") is True, what="the run")
     if tui.rows >= 40:
         tui.expect("Esc stop", timeout=10)
-    tui.send("\x1b")
-    if tui.rows >= 40:
-        tui.expect("Run stopped. A dispatched tool may still complete.")
+    tui.send(key)
+    expect_stop_request(tui)
     cancelled = tui.wait(
         lambda state: state["sessions"][0]["status"] != "running",
         what="the cancellation",
@@ -918,8 +928,6 @@ def scenario_cancel(tui):
     tui.wait_idle()
     if tui.transcript_visible:
         tui.expect("Streamed answer arrived.")
-
-    # Ctrl+C cancellation is covered by the termination matrix at every size.
 
 
 def scenario_resize(tui):
@@ -955,8 +963,7 @@ def scenario_resize(tui):
     if tui.transcript_visible:
         tui.expect("Slow start")
     tui.send("\x1b")
-    if tui.rows >= 40:
-        tui.expect("Run stopped. A dispatched tool may still complete.")
+    expect_stop_request(tui)
     tui.wait_idle()
 
 
@@ -1299,7 +1306,14 @@ def main():
         run("Tools panel, list and detail", scenario_tools)
         run("Approval hold, denial and release", scenario_approval, mode="approval")
         run("Provider error stays visible and usable", scenario_error)
-        run("Cancellation keeps the other conversation", scenario_cancel, mode="cancel")
+        run("Escape keeps the other conversation", scenario_cancel, mode="cancel")
+        # A raw Ctrl+C key cancels a run. External SIGINT exits the process.
+        run(
+            "Ctrl+C keeps the other conversation",
+            lambda tui: scenario_cancel(tui, "\x03"),
+            mode="cancel",
+            sizes=((80, 24),),
+        )
         run("Resize during draft and during a run", scenario_resize)
         run("Usage, Ledger and Settings keyboard control", scenario_panels)
         run("Reviewed Undo ignores bracketed paste", scenario_undo)
@@ -1308,8 +1322,6 @@ def main():
         termination_case(120, 40, "SIGHUP")
         termination_case(80, 24, "fatal")
         termination_case(80, 24, "exit")
-        # The termination matrix sends two SIGINTs within 800 ms at every
-        # size, which is the same restore contract as the Ctrl+C key path.
         scenario_double_ctrl_d()
     finally:
         shutil.rmtree(SCRATCH, ignore_errors=True)

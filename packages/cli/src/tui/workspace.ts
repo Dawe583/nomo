@@ -9614,12 +9614,15 @@ ${(doc.content ?? "").slice(0, 2000)}`;
       return;
     }
     if (cmd === "stop") {
-      if (!this.sessionId) throw Error("Select a running conversation.");
-      // A host session stops through Workbench like any other run, so the
-      // cancellation and whatever it could prove land in the same ledger.
-      const hostOnly = this.session()?.hostOnly === true;
-      this.workbench.stopRun(this.sessionId);
-      this.notice = hostOnly
+      const session = this.session();
+      if (!session) throw Error("Select a running conversation.");
+      // stopRun is a no-op outside these states, including an unknown outcome.
+      if (session.status !== "running" && session.status !== "queued") {
+        this.notice = "Stop not sent. Check /runs.";
+        return;
+      }
+      this.workbench.stopRun(session.id);
+      this.notice = session.hostOnly
         ? "Host stop requested. The host owns its process; its outcome may stay unproven."
         : "Stop requested. A dispatched tool may still complete; /runs shows the confirmed state.";
       return;

@@ -2236,14 +2236,15 @@ export async function runWorkspaceTui(
           const session = ui.session();
           if (session?.status === "running") {
             app.cancel(session.id);
-            // A tool already dispatched may still complete after the cancel.
-            // That is the one case where the operator has to keep looking, so
-            // it gets a sticky toast rather than a notice the next key
-            // overwrites.
-            ui.announce(
-              "run-stopped",
+            // cancel() can return before the runner confirms. Keep the
+            // follow-up short enough for the sticky toast, even after the
+            // next keypress replaces the longer notice.
+            ui.notice = "Stop requested. A dispatched tool may still complete.";
+            ui.notify(
+              "run-stop-requested",
               "pending",
-              "Run stopped. A dispatched tool may still complete.",
+              "Stop requested. Check /runs.",
+              0,
             );
           } else {
             if (key.name === "escape") input.editing = false;

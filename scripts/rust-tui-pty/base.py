@@ -1215,7 +1215,7 @@ def scenario_cancel(tui):
         tui.expect("Esc stop", timeout=10)
     tui.send("\x1b")
     if tui.rows >= 40:
-        tui.expect("Run stopped. A dispatched tool may still complete.")
+        tui.expect("Stop requested. A dispatched tool may still complete. Check /runs.")
     cancelled = tui.wait(
         lambda state: state["sessions"][0]["status"] != "running",
         what="the cancellation",
@@ -1275,7 +1275,7 @@ def scenario_resize(tui):
         tui.expect("Slow start")
     tui.send("\x1b")
     if tui.rows >= 40:
-        tui.expect("Run stopped. A dispatched tool may still complete.")
+        tui.expect("Stop requested. A dispatched tool may still complete. Check /runs.")
     tui.wait_idle()
 
 

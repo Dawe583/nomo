@@ -199,6 +199,18 @@ pub enum SlashAction {
 const UNSUPPORTED_NOTE: &str =
     "is not available in the Rust frontend yet, use nomo tui (TypeScript) for it";
 
+/// Workbench.stopRun only accepts a running session or a queued run.
+/// The latter is not the local draft queue handled by /cancel.
+pub fn stop_refusal(state: &ClientState) -> Option<&'static str> {
+    if !state.has_active_session() {
+        Some("no active session, nothing to stop")
+    } else if matches!(state.status.as_str(), "running" | "queued") {
+        None
+    } else {
+        Some("Stop not sent. Check /runs.")
+    }
+}
+
 /// Decide what a composer submit means. `text` is the raw composer buffer.
 pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> SlashAction {
     if !text.starts_with('/') || text.len() == 1 {
@@ -388,19 +400,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 SlashAction::OpenApprovals
             }
         }
-        "stop" => {
-            if state.has_active_session() && matches!(state.status.as_str(), "running" | "working")
-            {
-                SlashAction::StopRun
-            } else if !state.has_active_session() {
-                SlashAction::Notice("no active session, nothing to stop".to_string())
-            } else {
-                SlashAction::Notice(format!(
-                    "nothing is running, session status is {}",
-                    state.status
-                ))
-            }
-        }
+        "stop" => match stop_refusal(state) {
+            Some(message) => SlashAction::Notice(message.to_string()),
+            None => SlashAction::StopRun,
+        },
         "bottom" => SlashAction::ScrollBottom,
         "chat" => SlashAction::ClosePanels,
         "help" => SlashAction::OpenHelp,

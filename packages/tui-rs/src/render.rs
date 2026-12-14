@@ -2030,6 +2030,9 @@ pub fn run_phase(state: &ClientState) -> Option<String> {
     if !run_active(state) {
         return None;
     }
+    if state.status == "queued" {
+        return Some("Queued".to_string());
+    }
     let last = state.transcript.iter().rev().find(|event| {
         !matches!(event.wire_type.as_str(), "run.status" | "usage")
             && !event.wire_type.starts_with("harness.")
@@ -2223,7 +2226,11 @@ pub fn status_strip_targeted(
     // Active runs lead with the braille spinner and the live phase, exactly
     // the TypeScript status row: `⠋ ● phase... 12s / Esc stop`. The phase
     // text needs no animation to be useful; the spinner and dots move.
-    let lead = if run_active(state) {
+    let lead = if state.status == "queued" {
+        // Escape still closes a draft; only the explicit stop command or
+        // the global s shortcut should remove work that has not started.
+        format!("Queued{sep}/stop")
+    } else if run_active(state) {
         let waiting = waiting_on_approval(state);
         // The spinners come from the motion module exactly like the
         // TypeScript status row: the glyphs are byte-identical to the local
@@ -4412,6 +4419,8 @@ fn frame_lines_impl(
             } else {
                 "/approvals".to_string()
             }
+        } else if state.status == "queued" {
+            "/stop queued run".to_string()
         } else if state.status == "failed" {
             "Esc dismiss".to_string()
         } else if run_active(state) {

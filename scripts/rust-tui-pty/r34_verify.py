@@ -216,12 +216,32 @@ try:
         check("/runs panel still shows running", "running" in tui.text(), tui.dump()[-1200:])
         tui.send("\x1b")
         tui.pump(0.5)
+
+        # Sending run.stop is not a terminal receipt. Check the visible
+        # request and the independent Workbench outcome separately.
+        tui.send("s")
+        tui.pump(0.4)
+        check("s requests a stop without claiming completion",
+              "Stop requested. A dispatched tool may still complete. Check /runs." in tui.text()
+              and "Run stopped." not in tui.text(), tui.dump()[-900:])
+        active = {row["runId"] for row in runs_truth if row["state"] == "running"}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            runs = tui.state().get("runs", [])
+            stopped = {row["runId"] for row in runs
+                       if row["status"] == "cancelled" and row["state"] == "stopped"}
+            if active <= stopped:
+                break
+            tui.pump(0.1)
+        check("Workbench confirms the selected stop and keeps the failed run",
+              bool(active) and active <= stopped and any(row["state"] == "failed" for row in runs),
+              "runs=%s" % runs)
     else:
         check("runs truth available for assertions", False, "probe never reported runs")
 
     tui.assert_frame_fits()
 
-    # The slow run is still active, so q is the clean client quit path here.
+    # q exits the client after the stop.
     tui.type("q")
     deadline = time.monotonic() + 10
     rc = None

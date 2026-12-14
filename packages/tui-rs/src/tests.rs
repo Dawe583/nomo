@@ -1811,6 +1811,18 @@ fn attachment_chip_names_only_managed_document_paths() {
 }
 
 #[test]
+fn queued_run_names_the_explicit_stop_command_not_escape_or_provider_activity() {
+    let mut state = fixture_state();
+    state.status = "queued".to_string();
+    for (width, height) in [(40, 12), (80, 24), (120, 40)] {
+        let frame = frame_of(&state, width, height, 0).join("\n");
+        assert!(frame.contains("Queued") && frame.contains("/stop"), "{frame}");
+        assert!(!frame.contains("Esc stop") && !frame.contains("Waiting for provider"), "{frame}");
+    }
+    assert_eq!(crate::render::run_phase(&state).as_deref(), Some("Queued"));
+}
+
+#[test]
 fn status_strip_shows_the_queue_chip_only_while_a_prompt_waits() {
     // The `⚑ 1 queued` chip mirrors the client-side queue exactly: present
     // while a prompt waits for the run to settle, absent otherwise.
@@ -2661,22 +2673,49 @@ fn slash_panel_commands_map_to_actions() {
 }
 
 #[test]
-fn slash_stop_only_when_running() {
-    let mut state = fixture_state(); // status running
-    assert!(matches!(
-        interpret("/stop", &state, false),
-        SlashAction::StopRun
-    ));
-    state.status = "idle".to_string();
-    match interpret("/stop", &state, false) {
-        SlashAction::Notice(note) => assert!(note.contains("nothing is running")),
-        _ => panic!("idle session must not stop"),
+fn slash_stop_matches_workbench_running_and_queued_states() {
+    let mut state = fixture_state();
+    for status in ["running", "queued"] {
+        state.status = status.to_string();
+        assert!(matches!(interpret("/stop", &state, false), SlashAction::StopRun));
+    }
+    for status in ["idle", "cancelled", "unknown", "working"] {
+        state.status = status.to_string();
+        assert!(matches!(
+            interpret("/stop", &state, false),
+            SlashAction::Notice(note) if note == "Stop not sent. Check /runs."
+        ));
+        let mut wire = Vec::new();
+        assert_eq!(crate::request_stop(&mut wire, &state, 80).unwrap(), "Stop not sent. Check /runs.");
+        assert!(wire.is_empty());
     }
     let empty = ClientState::new();
     assert!(matches!(
         interpret("/stop", &empty, false),
         SlashAction::Notice(_)
     ));
+}
+
+#[test]
+fn stop_reports_only_a_sent_request_and_preserves_the_session() {
+    let mut state = fixture_state();
+    for (status, width, expected) in [
+        ("running", 40, "Stop requested. Tools may finish."),
+        ("running", 80, "Stop requested. A dispatched tool may still complete. Check /runs."),
+        ("queued", 80, "Stop requested. Check /runs."),
+    ] {
+        state.status = status.to_string();
+        let mut wire = Vec::new();
+        assert_eq!(crate::request_stop(&mut wire, &state, width).unwrap(), expected);
+        assert_eq!(state.status, status);
+        let sent: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(sent["intent"]["type"], "run.stop");
+        assert_eq!(sent["intent"]["sessionId"], "sess-1");
+    }
+    state.session_id = " ".to_string();
+    let mut wire = Vec::new();
+    assert!(crate::request_stop(&mut wire, &state, 80).unwrap().starts_with("Stop not sent."));
+    assert!(wire.is_empty());
 }
 
 #[test]

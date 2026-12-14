@@ -592,7 +592,7 @@ fn now_millis() -> u64 {
 /// other tone lives the default four seconds.
 ///
 /// Which outcomes earn the second home follows the five TS production
-/// precedents (saved, undo-done, run-stopped, cancel-failed,
+/// precedents (saved, undo-done, run-stop-requested, cancel-failed,
 /// refresh-failed): consequential ASYNCHRONOUS operational outcomes -
 /// completions, acceptances and refusals that arrive over the wire after
 /// the operator's keystroke, plus stale or impossible async answers. Pure
@@ -618,6 +618,32 @@ fn emit(stdout: &mut impl Write, line: Option<String>) -> Result<(), Box<dyn std
         stdout.flush()?;
     }
     Ok(())
+}
+
+/// run.stop has no acknowledgement. A successful write proves only that
+/// the request was sent; the workbench projection supplies the outcome.
+fn request_stop(
+    stdout: &mut impl Write,
+    app: &ClientState,
+    columns: u16,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if let Some(message) = slash::stop_refusal(app) {
+        return Ok(message.to_string());
+    }
+    let Some(line) = run_stop_intent(&app.session_id) else {
+        return Ok("Stop not sent. Select a session.".to_string());
+    };
+    emit(stdout, Some(line))?;
+    let full = "Stop requested. A dispatched tool may still complete. Check /runs.";
+    let width = columns as usize;
+    let notice = if app.status == "queued" {
+        "Stop requested. Check /runs."
+    } else if width > full.len() + 2 * render::chat_panel_margin_x(width) {
+        full
+    } else {
+        "Stop requested. Tools may finish."
+    };
+    Ok(notice.to_string())
 }
 
 /// Wrapped line contribution of rows appended at the tail. Assistant rows
@@ -5846,11 +5872,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // TypeScript shouldCancelActiveRun cascade:
                                 // the composer keeps the text, cancelling
                                 // never costs the draft.
-                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                notice = Some(
-                                    "Run stopped. A dispatched tool may still complete."
-                                        .to_string(),
-                                );
+                                notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                             } else {
                                 composer = None;
                                 suggestions_dismissed = false;
@@ -5862,11 +5884,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // Ctrl+C prefers the run over the text,
                                 // exactly the TypeScript order: cancel first,
                                 // the composer keeps everything.
-                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                notice = Some(
-                                    "Run stopped. A dispatched tool may still complete."
-                                        .to_string(),
-                                );
+                                notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                             } else if !buffer.text.is_empty() {
                                 // Clear-first exactly like TS: the text
                                 // drops, the draft save rides the loop sync,
@@ -6082,8 +6100,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                     }
                                     SlashAction::StopRun => {
-                                        emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                        notice = Some("run.stop sent".to_string());
+                                        notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                                     }
                                     SlashAction::ScrollBottom => {
                                         scroll = 0;
@@ -8104,10 +8121,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // Ctrl+C prefers cancelling the active run over
                             // quitting, exactly the TypeScript
                             // shouldCancelActiveRun order.
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                            notice = Some(
-                                "Run stopped. A dispatched tool may still complete.".to_string(),
-                            );
+                            notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
+                            redraw = true;
                         } else {
                             // Empty hands: the first press arms the exit,
                             // the second inside 800 ms quits, exactly the
@@ -8649,9 +8664,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('s') => {
-                        if app.has_active_session() {
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                        }
+                        notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
+                        redraw = true;
                     }
                     KeyCode::Char('[') | KeyCode::Char(']') => {
                         let forward = key.code == KeyCode::Char(']');
@@ -8727,10 +8741,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             dismissed_run_error = Some((app.session_id.clone(), seq));
                             redraw = true;
                         } else if app.has_active_session() && app.status == "running" {
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                            notice = Some(
-                                "Run stopped. A dispatched tool may still complete.".to_string(),
-                            );
+                            notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                             redraw = true;
                         }
                     }
