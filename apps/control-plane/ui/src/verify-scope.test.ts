@@ -95,3 +95,23 @@ test("a corrupt cache reads as empty, never throws", () => {
   store.setItem("nomo-ledger-verify", "{broken");
   assert.equal(readCachedVerify(store, "workspace=a"), undefined);
 });
+
+test("a verification response names its key inside verificationKey", () => {
+  const verificationKey = { keyId: "ed25519:01ab", source: "pinned-env" };
+  const response = {
+    verified: true, signed: true, integrity: true,
+    checked: 1, head: "sha256:aa", verificationKey,
+  };
+  assert.equal(verifyScope(response)?.keyId, verificationKey.keyId);
+  assert.equal(verifyScope({ verificationKey })?.proof, "unknown");
+  assert.equal(verifyScope({ ...response, signed: false })?.proof, "failed");
+});
+
+test("key IDs support legacy aliases without displaying malformed values", () => {
+  assert.equal(verifyScope({ key_id: "legacy" })?.keyId, "legacy");
+  const verificationKey = { keyId: "current" };
+  assert.equal(verifyScope({ keyId: "legacy", verificationKey })?.keyId, "current");
+  for (const keyId of [undefined, null, false, 1, {}, ["id"], "", "  "]) {
+    assert.equal(verifyScope({ verificationKey: { keyId } })?.keyId, undefined);
+  }
+});

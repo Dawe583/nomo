@@ -2212,6 +2212,20 @@ pub fn failed_run_rail_row<'a>(
         .filter(|row| row.wire_type == "run.error" && dismissed_seq != Some(row.seq))
 }
 
+/// A one-row composer has no top rail. Reserve the complete action on
+/// the right, and shorten only the preview, never a keyboard shortcut.
+fn compact_alert_row(fact: &str, action: &str, columns: usize, symbols: &Symbols) -> String {
+    let room = columns.saturating_sub(visible_len(action) + 1);
+    let preview = if visible_len(fact) > room {
+        let marker = if symbols.ascii { "..." } else { "…" };
+        let head = fit(fact, room.saturating_sub(visible_len(marker)), symbols);
+        format!("{}{marker}", head.trim_end())
+    } else {
+        fact.to_string()
+    };
+    format!("{} {action}", pad(&preview, room, symbols))
+}
+
 pub fn status_strip_targeted(
     state: &ClientState,
     symbols: &Symbols,
@@ -2251,8 +2265,10 @@ pub fn status_strip_targeted(
         let elapsed = run_elapsed_secs
             .map(|secs| format!(" {secs}s"))
             .unwrap_or_default();
+        // Global Escape stops a running session, not an awaiting-approval hold.
+        let stop = if state.status == "running" { " / Esc stop" } else { "" };
         format!(
-            "{spinner} \u{25cf} {phase}{dots}{elapsed} / Esc stop",
+            "{spinner} \u{25cf} {phase}{dots}{elapsed}{stop}",
             dots = motion_dots(motion_frame),
         )
     } else {
@@ -4484,6 +4500,7 @@ fn frame_lines_impl(
         }
     };
     let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
+    let compact_alerts = composer_chrome_rows(rows) == 1 && options.chat_base_visible;
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
@@ -4514,46 +4531,47 @@ fn frame_lines_impl(
             ),
             (None, None) => {
                 if let Some(first) = pending.first() {
+                    let count = pending.len();
+                    let total = state.approvals.len().max(count);
+                    let pulse = crate::motion::approval_pulse(
+                        crate::motion::Motion::new(options.motion_frame, true, false),
+                        symbols,
+                    );
+                    let band = format!(
+                        "{pulse} approval pending: {} ({count}/{total}) · a approve · d deny",
+                        first.tool,
+                    );
+                    // Lowercase a decides immediately. Spell out Shift for
+                    // the review-only route when the decision keys cannot fit.
+                    let text = if compact_alerts && visible_len(&band) > columns {
+                        compact_alert_row(
+                            &format!("Approval {count}/{total} {}", first.tool),
+                            "Shift+A review",
+                            columns,
+                            symbols,
+                        )
+                    } else {
+                        band
+                    };
                     (
                         "Approval",
                         "a approve \u{b7} d deny",
                         Tone::Warning,
-                        format!(
-                            // The leading marker is the TS approvalPulse
-                            // (workspace.ts:15752 replaces the banner's [!]
-                            // with it): pulse, never blink, because blink
-                            // reads as an alarm. One cell in every frame,
-                            // so the band never rewraps as it breathes.
-                            "{} approval pending: {} ({}/{}) · a approve · d deny",
-                            crate::motion::approval_pulse(
-                                crate::motion::Motion::new(options.motion_frame, true, false),
-                                symbols,
-                            ),
-                            first.tool,
-                            pending.len(),
-                            state.approvals.len().max(pending.len())
-                        ),
+                        text,
                         Some(Tone::Warning),
                     )
                 } else if let Some(failed) = failed_row {
-                    (
-                        // The rail says Error in words and repeats the
-                        // provider's message, exactly the TypeScript failed
-                        // rail: the failure must survive a monochrome
-                        // terminal and a colour blind reader, so the tone is
-                        // never the only signal.
-                        "Error",
-                        "Esc dismiss",
-                        Tone::Error,
-                        format!(
-                            "! {}",
-                            crate::rail::sanitize_text(&failed.text)
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        ),
-                        Some(Tone::Error),
-                    )
+                    let message = crate::rail::sanitize_text(&failed.text)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let hint = "Esc dismiss";
+                    let text = if compact_alerts {
+                        compact_alert_row(&format!("Error: {message}"), hint, columns, symbols)
+                    } else {
+                        format!("! {message}")
+                    };
+                    ("Error", hint, Tone::Error, text, Some(Tone::Error))
                 } else {
                     (
                         "Draft",

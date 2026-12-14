@@ -13123,6 +13123,41 @@ fn failed_run_rail_row_ignores_non_error_tail() {
 }
 
 #[test]
+fn compact_alerts_reserve_the_action_before_fitting_the_detail() {
+    let mut approval = state_with_holds(&["notes.save"]);
+    approval.status = "awaiting-approval".to_string();
+    let failure = state_with_error_tail("The service is temporarily unavailable. Try again later.");
+    for rows in [12, 15] {
+        let waiting = frame_of(&approval, 40, rows, 0);
+        let review = waiting[rows - 2].trim();
+        assert!(review.contains("Approval 1/1 notes.save"), "{review}");
+        assert!(review.ends_with("Shift+A review"), "{review}");
+        assert!(!waiting[rows - 1].contains("Esc"), "no stop while awaiting approval");
+
+        let failed = frame_of(&failure, 40, rows, 0);
+        let error = failed[rows - 2].trim();
+        assert!(error.starts_with("Error: The service"), "{error}");
+        assert!(error.ends_with("Esc dismiss"), "{error}");
+        assert!(failed.iter().any(|row| row.contains("Try again later.")));
+        for frame in [&waiting, &failed] {
+            assert_eq!(frame.len(), rows);
+            assert!(frame.iter().all(|row| visible_len(row) == 40));
+        }
+    }
+
+    let pending = state_with_holds(&["日報保存を続ける資料の下書き", "notes.save"]);
+    let frame = frame_of(&pending, 40, 12, 0);
+    assert!(frame[10].contains("Approval 2/2 日報") && frame[10].contains('…'));
+    assert!(frame[10].trim_end().ends_with("Shift+A review"));
+    assert_eq!(visible_len(&frame[10]), 40);
+    assert!(frame[11].contains("Esc stop"), "running still supports stop");
+
+    let wide = frame_of(&approval, 80, 12, 0);
+    assert!(wide[10].contains("a approve") && wide[10].contains("d deny"));
+    assert!(!wide[11].contains("Esc stop"));
+}
+
+#[test]
 fn composer_box_names_error_rail_in_words() {
     // The rail says Error in words and repeats the provider's message: the
     // failure must survive a monochrome terminal, colour is never the only

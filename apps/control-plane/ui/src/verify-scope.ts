@@ -36,12 +36,10 @@ export function verifyScope(data: Row | undefined): VerifyScope | undefined {
           )
         : "";
   const checked = typeof data.checked === "number" ? data.checked : undefined;
-  const keyId =
-    typeof data.keyId === "string"
-      ? data.keyId
-      : typeof data.key_id === "string"
-        ? data.key_id
-        : undefined;
+  // Both verification routes nest the ID; older responses used flat fields.
+  const keyId = [data.verificationKey?.keyId, data.keyId, data.key_id].find(
+    (id): id is string => typeof id === "string" && id.trim() !== "",
+  );
   const verified =
     typeof data.verified === "boolean"
       ? data.verified
