@@ -53,4 +53,53 @@ test("freeze authenticates reviewed measurements, keeps splits disjoint and expo
   await assert.rejects(freezeCorpus({ ...manifest, runs: [runs[1], runs[2]] }, entries, publicKey), /inconsistent evaluation/);
   const leaked = { ...runs[1], attribution: { ...runs[0].attribution, run: 2 } };
   await assert.rejects(freezeCorpus({ ...manifest, runs: [runs[0], leaked] }, entries, publicKey), /crosses dataset splits/);
+
+  // A caller changing the input while the first read is pending must not
+  // redirect the second read, change a split or alter the frozen identity.
+  const changing = structuredClone(manifest);
+  const seen = [];
+  const pending = freezeCorpus(changing, async (id) => {
+    seen.push(id);
+    assert.notEqual(id, "unreviewed");
+    return entries(id);
+  }, publicKey);
+  changing.runs[0].split = "held-out";
+  changing.runs[1].ledger = "unreviewed";
+  changing.runs[1].attribution.run++;
+  assert.deepEqual(await pending, corpus);
+  assert.deepEqual(seen, ["alpha", "beta"]);
+
+  const supplied = Buffer.from(publicKey);
+  const samePin = freezeCorpus(manifest, entries, supplied);
+  supplied.fill(0);
+  assert.deepEqual(await samePin, corpus);
+});
+
+test("refuse an invalid review in full before opening any selected ledger", async () => {
+  const key = signer();
+  const pin = await key.publicKey(await key.currentKeyId());
+  const row = (caseId, split) => ({
+    ledger: caseId, head: "a".repeat(64), split, gateDigest: `sha256:${"b".repeat(64)}`,
+    attribution: { caseId, variantId: `sha256:${"c".repeat(64)}`, run: 1 },
+  });
+  const a = row("alpha", "train");
+  const b = row("beta", "held-out");
+  let reads = 0;
+  const read = async () => { reads++; return []; };
+  for (const runs of [
+    [a, { ...b, ledger: "" }],
+    [a, { ...b, head: "not-a-head" }],
+    [a, { ...b, gateDigest: "not-a-digest" }],
+    [a, { ...b, split: "unknown" }],
+    [a, { ...b, attribution: { ...b.attribution, run: 0 } }],
+    [a, { ...b, attribution: { ...b.attribution, variantId: "unknown" } }],
+    [a, { ...b, split: "train" }],
+    [{ ...a, split: "held-out" }, b],
+    [a, b, a],
+    [a, b, { ...a, split: "held-out", attribution: { ...a.attribution, run: 2 } }],
+    [a, b, { ...row("gamma", "train"), extra: true }],
+  ]) {
+    await assert.rejects(freezeCorpus({ schema: "nomo.corpus-review.v1", runs }, read, pin));
+  }
+  assert.equal(reads, 0);
 });

@@ -20,34 +20,49 @@ export async function freezeCorpus(manifest, readEntries, publicKey) {
   return (await verifyCorpus(manifest, readEntries, publicKey)).corpus;
 }
 
-// Keep the original measurements available for comparison without changing
-// the frozen v1 projection or reading a ledger again after verification.
-async function verifyCorpus(manifest, readEntries, publicKey) {
-  if (!(publicKey instanceof Uint8Array)) throw new Error("trusted public key required");
+// Finish validation and detach every selection before the first ledger read.
+// An invalid final row must not cause earlier snapshots to be opened.
+function reviewPlan(manifest) {
   if (!exact(manifest, ["schema", "runs"]) || manifest.schema !== "nomo.corpus-review.v1" ||
       !Array.isArray(manifest.runs) || manifest.runs.length < 2 || manifest.runs.length > 100) {
     throw new Error("invalid corpus review manifest");
   }
   const splits = new Map();
   const runs = new Set();
-  const rows = [];
-  const measurements = new Map();
+  const plan = [];
   for (const selection of manifest.runs) {
-    if (!exact(selection, ["ledger", "head", "attribution", "split", "gateDigest"]) ||
-        typeof selection.ledger !== "string" || selection.ledger.length === 0 ||
-        typeof selection.head !== "string" || !hash.test(selection.head) ||
-        typeof selection.gateDigest !== "string" || !digest.test(selection.gateDigest) ||
-        !["train", "held-out"].includes(selection.split)) throw new Error("invalid reviewed run");
-    const selected = evalCaseAttribution(selection.attribution);
+    if (!exact(selection, ["ledger", "head", "attribution", "split", "gateDigest"]))
+      throw new Error("invalid reviewed run");
+    const { ledger, head, attribution, split, gateDigest } = selection;
+    if (typeof ledger !== "string" || ledger.length === 0 ||
+        typeof head !== "string" || !hash.test(head) ||
+        typeof gateDigest !== "string" || !digest.test(gateDigest) ||
+        !["train", "held-out"].includes(split)) throw new Error("invalid reviewed run");
+    const selected = evalCaseAttribution(attribution);
     const key = identity(selected);
     if (!digest.test(selected.variantId) || runs.has(key)) throw new Error("invalid or duplicate run identity");
-    if (splits.has(selected.caseId) && splits.get(selected.caseId) !== selection.split)
+    if (splits.has(selected.caseId) && splits.get(selected.caseId) !== split)
       throw new Error("case crosses dataset splits");
     runs.add(key);
-    splits.set(selected.caseId, selection.split);
-    const entries = await readEntries(selection.ledger);
-    const proof = await verifyChain(entries, { publicKey });
-    if (!proof.ok || proof.head !== selection.head) throw new Error("reviewed signed ledger head mismatch");
+    splits.set(selected.caseId, split);
+    plan.push({ ledger, head, split, gateDigest, selected, key });
+  }
+  if (new Set(splits.values()).size !== 2) throw new Error("train and held-out cases required");
+  return plan;
+}
+
+// Keep the original measurements available for comparison without changing
+// the frozen v1 projection or reading a ledger again after verification.
+async function verifyCorpus(manifest, readEntries, publicKey) {
+  if (!(publicKey instanceof Uint8Array)) throw new Error("trusted public key required");
+  const plan = reviewPlan(manifest);
+  const pin = new Uint8Array(publicKey);
+  const rows = [];
+  const measurements = new Map();
+  for (const { ledger, head, split, gateDigest, selected, key } of plan) {
+    const entries = await readEntries(ledger);
+    const proof = await verifyChain(entries, { publicKey: pin });
+    if (!proof.ok || proof.head !== head) throw new Error("reviewed signed ledger head mismatch");
     const attributed = entries.filter(({ body }) =>
       body?.harnessEval !== undefined && identity(evalCaseAttribution(body.harnessEval)) === key);
     const gates = attributed.filter(({ body }) => body.tool === "harness.eval-gate" && body.outcome === "exited");
@@ -57,7 +72,7 @@ async function verifyCorpus(manifest, readEntries, publicKey) {
     const [record] = rewards;
     const reward = rewardRecord(record.body);
     if (gate.seq >= record.seq || gate.workspace !== record.workspace ||
-        gate.body.commandDigest !== selection.gateDigest ||
+        gate.body.commandDigest !== gateDigest ||
         gate.body.passed !== reward.passed ||
         gate.body.decision !== (reward.passed ? "eval-gate:passed" : "eval-gate:failed") ||
         reward.caseId !== selected.caseId || reward.variantId !== selected.variantId ||
@@ -68,16 +83,15 @@ async function verifyCorpus(manifest, readEntries, publicKey) {
     measurements.set(record.hash, reward);
     rows.push({
       ...selected,
-      split: selection.split,
+      split,
       passed: reward.passed,
       reward: reward.reward,
       ledgerHead: proof.head,
-      gateDigest: selection.gateDigest,
+      gateDigest,
       gateReceipt: gate.hash,
       rewardReceipt: record.hash,
     });
   }
-  if (new Set(splits.values()).size !== 2) throw new Error("train and held-out cases required");
   rows.sort((a, b) => identity(a) < identity(b) ? -1 : 1);
   const corpus = { schema: "nomo.corpus.v1", runs: rows };
   const frozen = { ...corpus, digest: `sha256:${await sha256Hex(canonicalJson(corpus))}` };

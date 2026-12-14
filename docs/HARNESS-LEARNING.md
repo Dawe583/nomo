@@ -116,10 +116,13 @@ ledger snapshots in private storage. The manifest has schema
 - `gateDigest`: the reviewed `sha256:` digest from the verifier receipt.
 
 Run `node scripts/src/harness-corpus-freeze.mjs <review.json> <trusted-spki-base64-file>`.
-The public key must come from an independent trusted source. The command
-verifies the selected heads, signatures, case and gate identity, and reward
-recomputation. It emits one digest-bound metadata corpus on success. It
-refuses duplicate runs, shared case IDs across splits and unmeasured rewards.
+The public key must come from an independent trusted source. Before opening
+any selected ledger, freeze and comparison check the entire manifest for
+valid fields, unique runs and disjoint, nonempty train and held-out splits.
+They copy the reviewed selections and pinned key bytes for this operation.
+This does not freeze files on disk. Verifying heads, signatures, gate identity
+and reward recomputation still requires reading the snapshots. Freeze emits
+one digest-bound metadata corpus on success and refuses unmeasured rewards.
 The operator owns review and consent. Prompts, replies, labels and tool payloads
 belong in a separate, explicitly reviewed training dataset if needed. Corpus
 freeze alone cannot turn aggregate measurements into SFT examples, preference
