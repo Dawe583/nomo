@@ -53,6 +53,29 @@ TypeScript frontend je v deprecation horizonu jednoho release cycle: zůstává
 plně funkční jako fallback, nové operátorské povrchy se už pro něj neimplementují,
 a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 
+**Kontrola po aktualizaci.** V interaktivním terminálu spusť
+`nomo tui --view help`. Má se otevřít nápověda, ze které se klávesou `Esc`
+vrátíš do chatu. Nepřidávej `--once`: ověřil bys jen TypeScript, ne klienta
+v Rustu.
+
+Pokud se místo nápovědy otevře rovnou chat, může CLI spouštět staršího
+klienta. Po neúspěšném sestavení může zůstat původní binárka. Je-li klon
+aktuální, `nomo update` sestavení neopakuje. Na macOS nebo Linuxu spusť
+následující příkazy z kořene klonu, který používáš. V novém klonu nejdřív
+nainstaluj závislosti podle oddílu [Spuštění](#spuštění).
+
+```sh
+cargo build --locked --release --manifest-path packages/tui-rs/Cargo.toml \
+  --target-dir packages/tui-rs/target &&
+  NOMO_TUI_RS_BIN="$PWD/packages/tui-rs/target/release/nomo-tui" \
+    ./nomo tui --view help
+```
+
+Cesta v `NOMO_TUI_RS_BIN` má přednost před sestaveními `debug` i `release`.
+Příklad ji nastaví jen pro toto spuštění. Pokud nápověda funguje jen takto,
+ověř, že `nomo` používá stejný klon, a starou cestu v nastavení shellu oprav
+nebo odstraň.
+
 Wave-4 parita (2026-12-10, vlna r47+): stavový pruh nese animovaný spinner a
 fázový popisek běhu (`Waiting for approval` s těžkým caution spinnerem při
 čekání na rozhodnutí), kontextový meter se čtvercovými bloky (`ctx ▰▰▱ 45%`),
