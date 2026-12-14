@@ -7557,7 +7557,7 @@ pub(crate) fn tail_fit(value: &str, width: usize, symbols: &Symbols) -> String {
 
 /// Keep the distinguishing end of a label. For scoped IDs the namespace
 /// and trailing complete components are more useful than a clipped prefix.
-fn picker_label(value: &str, width: usize, symbols: &Symbols, is_id: bool) -> String {
+pub(crate) fn picker_label(value: &str, width: usize, symbols: &Symbols, is_id: bool) -> String {
     if visible_len(value) <= width {
         return fit(value, width, symbols);
     }
@@ -9880,29 +9880,162 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
     }
 }
 
-/// Sessions browser overlay (r45): identical chrome to the usage overlay,
-/// the browser is a windowed reading surface too. The content carries its
-/// own cursor-visible window and hint bar (the TS chrome), so the overlay
-/// scroll stays pinned at zero and the position indicator reads the
-/// content's own length honestly.
+/// Sessions owns a cursor window, not a paged document. Keep actions out
+/// of the body budget: a second Enter can open a different conversation.
 pub fn overlay_browser_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
-    content: &[String],
-    scroll: usize,
+    state: &ClientState,
+    browser: &crate::slash::SessionBrowser,
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    overlay_paged_panel(
-        frame,
-        columns,
-        rows_count,
-        "sessions",
-        icon(symbols, "\u{25a4}", "o"),
-        content,
-        scroll,
-        symbols,
-        theme,
-    )
+    use crate::slash::{
+        browser_model, browser_row_line, flatten_browser, session_browser_hint,
+        session_inspector_lines, session_section_chevron, BrowserRow, SessionSection,
+    };
+    if columns < 30 || rows_count < 8 {
+        return;
+    }
+    let inner = 96usize.min(columns - 6);
+    let width = inner - 2;
+    let chrome = PanelChrome::new(inner, symbols, theme);
+    let model = browser_model(state, &browser.filter);
+    let flat = flatten_browser(&model, &browser.collapsed);
+    let cursor = browser.cursor.min(flat.len().saturating_sub(1));
+    let current = flat.get(cursor);
+    let sep = icon(symbols, " · ", " | ");
+    let mut rows = Vec::new();
+    let mut title = "SESSIONS".to_string();
+    let hint;
+    if let Some(id) = browser.inspecting.as_deref() {
+        let heading = format!("SESSIONS{sep}conversation");
+        if visible_len(&heading) + 5 <= inner {
+            title = heading;
+        }
+        // A fresh snapshot can move or remove the selected row while
+        // inspecting it. Never offer "open" for the wrong conversation.
+        if matches!(current, Some(BrowserRow::Entry(entry)) if entry.id == id) {
+            let body = session_inspector_lines(state, id, width, rows_count - 4, symbols);
+            for (index, line) in body.iter().enumerate() {
+                let style = if index == 0 {
+                    theme.styled(Tone::Accent, Modifier::BOLD)
+                } else if line == "recent events" {
+                    theme.style(Tone::Info)
+                } else {
+                    theme.style(Tone::Fg)
+                };
+                rows.push(chrome.row_styled(&[(" ", Style::default()), (line, style)]));
+            }
+            let wide = "Enter opens this conversation in Chat.  Esc back";
+            let short = "Enter open in Chat  Esc back";
+            hint = if wide.len() <= width {
+                wide
+            } else if short.len() <= width {
+                short
+            } else {
+                "Enter open  Esc back"
+            }
+            .to_string();
+        } else {
+            rows.push(chrome.plain(" Selection changed.", Tone::Info));
+            hint = "Esc back".to_string();
+        }
+    } else {
+        let running = model
+            .iter()
+            .filter(|(section, _)| *section == SessionSection::Active)
+            .flat_map(|(_, entries)| entries.iter())
+            .filter(|entry| {
+                let key = entry.status.to_lowercase();
+                key.contains("run") || key.contains("active")
+            })
+            .count();
+        let attention = model
+            .iter()
+            .filter(|(section, _)| *section == SessionSection::Attention)
+            .map(|(_, entries)| entries.len())
+            .sum::<usize>();
+        let shown: usize = model.iter().map(|(_, entries)| entries.len()).sum();
+        let count = if shown == 1 { "conversation" } else { "conversations" };
+        let short = format!("SESSIONS{sep}{shown} {count}");
+        let full = format!("{short}{sep}{running} running{sep}{attention} attention");
+        title = if shown > 0 && visible_len(&full) + 5 <= inner {
+            full
+        } else if visible_len(&short) + 5 <= inner {
+            short
+        } else {
+            format!("SESSIONS {shown}")
+        };
+
+        let filtering = !browser.filter.is_empty();
+        let filter = if filtering {
+            format!("filter: {}{}", tail_fit(&browser.filter, width - 9, symbols), symbols.cursor)
+        } else {
+            "type to filter".to_string()
+        };
+        rows.push(chrome.plain(&format!(" {filter}"), Tone::Info));
+        rows.push(chrome.divider());
+
+        let expanded = |section: &SessionSection| {
+            !browser.collapsed.contains(&format!("section:{}", section.word()))
+        };
+        let available = (rows_count - 6).min(18);
+        let start = (cursor + 1).saturating_sub(available);
+        for (index, row) in flat.iter().enumerate().skip(start).take(available) {
+            let selected = cursor == index;
+            let marker = if selected { icon(symbols, "› ", "> ") } else { "  " };
+            let (line, tone) = match row {
+                BrowserRow::Section { id, count } => {
+                    let arrow = session_section_chevron(expanded(id), symbols.ascii);
+                    (format!("{arrow} {} ({count})", id.word()), Tone::Info)
+                }
+                BrowserRow::Entry(entry) => (
+                    browser_row_line(entry, width - 2, symbols.ascii, symbols),
+                    Tone::Fg,
+                ),
+            };
+            let style = if selected {
+                theme.styled(Tone::Accent, Modifier::BOLD)
+            } else {
+                theme.style(tone)
+            };
+            rows.push(chrome.row_styled(&[(" ", Style::default()), (marker, style), (&line, style)]));
+        }
+
+        if let Some(row) = current {
+            let action = match row {
+                BrowserRow::Section { id, .. } if expanded(id) => "collapse",
+                BrowserRow::Section { .. } => "expand",
+                BrowserRow::Entry(_) => "inspect",
+            };
+            hint = session_browser_hint(width, symbols.ascii, action, filtering);
+        } else if filtering {
+            let text = format!("No matches for {}.", browser.filter);
+            let message = if visible_len(&text) <= width { &text } else { "No matches" };
+            rows.push(chrome.plain(&format!(" {message}"), Tone::Fg));
+            let wide = "Backspace edits the filter. Esc clears it.";
+            let short = "Backspace edit  Esc clear";
+            hint = if wide.len() <= width {
+                wide
+            } else if short.len() <= width {
+                short
+            } else {
+                "Backspace  Esc clear"
+            }
+            .to_string();
+        } else {
+            let message = if width >= 33 { "No sessions yet. /new starts one." } else { "No sessions yet." };
+            rows.push(chrome.plain(&format!(" {message}"), Tone::Muted));
+            hint = "Esc close".to_string();
+        }
+        // Keep the search and key rows stationary as groups fold and
+        // queries narrow. No placeholder page count for a fixed cursor.
+        rows.resize(2 + available.min(state.sessions.len() + 4), chrome.blank());
+    }
+    rows.push(chrome.divider());
+    rows.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
+    clear_picker_page(frame, columns, rows_count);
+    render_panel(frame, columns, rows_count, &chrome, icon(symbols, "▤", "o"), &title, rows);
 }

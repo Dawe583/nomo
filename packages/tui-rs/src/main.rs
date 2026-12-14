@@ -3006,30 +3006,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(panel) = browser.as_ref() {
-                // The browser projects its own cursor-visible window and
-                // hint bar into the content, the overlay chrome only frames
-                // it. inner width and area mirror the usage chrome exactly:
-                // 72-cell inner (or narrower), rows minus the eight-frame
-                // margin for the visible area, minus the hint bar.
-                let inner_width = 72usize.min((size.0 as usize).saturating_sub(6));
-                let area = (size.1 as usize).saturating_sub(8).max(1);
-                // The content totals summary + windowed rows + hint: the
-                // row area is the overlay viewport minus those two chrome
-                // lines exactly, so the hint never falls off the panel.
-                let content = slash::browser_panel_lines(
-                    &app,
-                    panel,
-                    inner_width,
-                    area.saturating_sub(2).max(1),
-                    symbols.ascii,
-                    &symbols,
-                );
                 render::overlay_browser_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    &content,
-                    0,
+                    &app,
+                    panel,
                     &symbols,
                     ui_theme,
                 );

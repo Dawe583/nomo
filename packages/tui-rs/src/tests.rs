@@ -10557,6 +10557,23 @@ fn browser_section_jumps_land_on_the_nearest_heading_and_wrap() {
 }
 
 #[test]
+fn browser_rows_distinguish_sibling_titles_before_spending_cells_on_facts() {
+    let mut entry = browser_model(&browser_state(), "")[0].1[0].clone();
+    let prefix = "Výzkum atmosféry: srovnání sad dlouhodobých výsledků pro obě pracoviště";
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for suffix in ["Plzeň-17", "Plzeň-18", "履歴-19"] {
+            entry.title = format!("{prefix} {suffix}");
+            for width in [28, 68] {
+                let row = browser_row_line(&entry, width, symbols.ascii, symbols);
+                assert!(visible_len(&row) <= width, "{row}");
+                assert!(!row.contains(":…") && !row.contains(":.."), "{row}");
+                assert!(row.contains("Výzkum") && row.contains(suffix), "{row}");
+            }
+        }
+    }
+}
+
+#[test]
 fn row_line_drops_facts_before_the_title() {
     let state = browser_state();
     let model = browser_model(&state, "");
@@ -10570,14 +10587,76 @@ fn row_line_drops_facts_before_the_title() {
 }
 
 #[test]
-fn hint_bar_degrades_exactly_like_ts() {
-    let full = session_browser_hint(60, false);
-    assert_eq!(full, "\u{2191}\u{2193} move · Enter inspect · g group · esc chat");
-    let ascii = session_browser_hint(60, true);
+fn browser_actions_describe_the_selected_row_and_filter() {
+    let full = session_browser_hint(60, false, "inspect", false);
+    assert_eq!(full, "Up/Down move  [ ] groups  Enter inspect  Esc close");
+    let ascii = session_browser_hint(32, true, "expand", true);
     assert!(ascii.starts_with("^v"), "the ascii preset has no arrow shapes");
-    let short = session_browser_hint(20, false);
+    assert!(ascii.contains("Enter expand") && ascii.ends_with("Esc clear"));
+    let heading = session_browser_hint(32, false, "collapse", false);
+    assert!(heading.contains("Enter collapse") && heading.ends_with("Esc close"));
+    let short = session_browser_hint(20, false, "inspect", false);
     assert!(visible_len(&short) <= 20);
     assert!(short.contains("Enter"), "Enter stays spelled at every width");
+}
+
+#[test]
+fn browser_viewport_keeps_identity_and_actions_visible_without_chat() {
+    let state = browser_state();
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (80, 24), (120, 40)] {
+            let paint = |browser: &SessionBrowser| {
+                let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); rows];
+                crate::render::overlay_browser_panel(
+                    &mut frame, columns, rows, &state, browser, symbols, crate::theme::UiTheme::default(),
+                );
+                for line in &frame {
+                    assert_eq!(visible_len(&line.text), columns);
+                    assert!(!line.text.contains('='), "the transcript bled into the browser");
+                }
+                frame.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n")
+            };
+            let mut browser = SessionBrowser::new(&state);
+            let list = paint(&browser);
+            assert!(list.contains("pinned-5") && list.contains("Enter inspect"), "{list}");
+            browser.inspecting = Some("pinned-5".to_string());
+            let other = paint(&browser);
+            for fact in ["pinned-5", "idle", "fixture-model", "Enter open", "Chat", "Esc back"] {
+                assert!(other.contains(fact), "missing {fact}: {other}");
+            }
+            assert!(other.contains("current chat only") || other.contains("other conversations"));
+            // A snapshot may reorder the selected row while inspecting.
+            browser.cursor = 2;
+            let changed = paint(&browser);
+            assert!(changed.contains("Esc back") && !changed.contains("Enter"));
+            browser.inspecting = Some("parent-1".to_string());
+            let active = paint(&browser);
+            assert!(active.contains("running") && active.contains("No retained events."));
+            browser.inspecting = None;
+            browser.cursor = 0;
+            assert!(paint(&browser).contains("Enter collapse"));
+        }
+    }
+}
+
+#[test]
+fn browser_title_wraps_only_as_needed_and_small_inspectors_keep_id_suffixes() {
+    let title = "Výzkum atmosféry: srovnání sad dlouhodobých výsledků pro obě pracoviště a pozorování Plzeň-18";
+    let id = "session-local-workspace-2026-12-14-testgroup-beta-18";
+    let mut state = ClientState::new();
+    let data = browser_snapshot()
+        .replace("parent-1", id)
+        .replace("\"model\":\"fixture-model\"", &format!("\"title\":\"{title}\",\"model\":\"studio/test/sonata-v18\""));
+    apply_line(&mut state, &data);
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let smallest = session_inspector_lines(&state, id, 22, 4, symbols);
+        assert!(smallest[1].ends_with("beta-18"), "{smallest:?}");
+        assert!(smallest[3].ends_with("sonata-v18"), "{smallest:?}");
+        let medium = session_inspector_lines(&state, id, 72, 20, symbols);
+        assert!(medium[1].starts_with("  ") && medium[1].ends_with("Plzeň-18"), "{medium:?}");
+        let desktop = session_inspector_lines(&state, id, 94, 36, symbols);
+        assert_eq!(desktop[0], title);
+    }
 }
 
 #[test]
@@ -10762,14 +10841,14 @@ fn run_inspector_states_wire_scope_limit_for_foreign_runs() {
 fn session_inspector_carries_parent_and_children_facts() {
     let mut state = browser_state();
     state.session_id = "parent-1".to_string();
-    let lines = session_inspector_lines(&state, "child-4", false);
+    let lines = session_inspector_lines(&state, "child-4", 94, 20, &UNICODE_SYMBOLS);
     let text = lines.join("\n");
     assert!(text.contains("parent       parent-1"), "the parent fact rides: {text}");
     assert!(
         text.contains("Events for other conversations are not in the client transcript window"),
         "the events honesty for non-active sessions: {text}"
     );
-    let parent_lines = session_inspector_lines(&state, "parent-1", false);
+    let parent_lines = session_inspector_lines(&state, "parent-1", 94, 20, &UNICODE_SYMBOLS);
     let parent_text = parent_lines.join("\n");
     assert!(parent_text.contains("3 spawned"), "the child count is the full wire count: {parent_text}");
     assert!(parent_text.contains("created      unknown"), "the wire carries no timestamps");

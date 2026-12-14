@@ -3494,61 +3494,73 @@ pub fn flatten_browser(
     rows
 }
 
-/// One browser row line, TS sessionRowLine exactly: glyph, title, then the
-/// facts that still fit joined by middle dots, child count dropping first,
-/// then tokens, then the model. The title never drops in the first pass;
-/// the second pass truncates it once eight cells of room remain.
+/// Natural-language titles use an omission between whole words; scoped
+/// identifiers instead retain their namespace and final components.
+fn browser_title(title: &str, width: usize, symbols: &crate::render::Symbols) -> String {
+    use crate::render::{picker_label, visible_len};
+    if visible_len(title) > width {
+        if let Some((head, last)) = title.rsplit_once(' ') {
+            let room = width.saturating_sub(visible_len(last) + 1);
+            if room >= 8 && !last.is_empty() {
+                let dots = if symbols.ascii { ".." } else { "…" };
+                let excerpt = settings_excerpt(head, room, symbols);
+                let prefix = excerpt.trim_end_matches(dots).trim_end_matches([':', ',', ';', '—']);
+                let words = match prefix.rsplit_once(' ') {
+                    Some((words, last)) if last.chars().count() == 1 => words,
+                    _ => prefix,
+                };
+                return format!("{}{dots} {last}", words.trim_end());
+            }
+        }
+    }
+    picker_label(title, width, symbols, !title.contains(' '))
+}
+
+/// Keep whole facts only when they leave the title intact. If a title
+/// itself is too long, retain its distinguishing end before adding metadata.
 pub fn browser_row_line(
     entry: &BrowserEntry,
     width: usize,
     ascii: bool,
     symbols: &crate::render::Symbols,
 ) -> String {
+    use crate::render::{fit, visible_len};
     let icons = session_row_icons(ascii);
-    let cells = width.max(1);
-    let head = format!("{} ", entry.glyph);
-    let mut facts: Vec<String> = Vec::new();
-    if !entry.model.is_empty() {
-        facts.push(format!("{} {}", icons.model, entry.model));
-    }
-    if !entry.tokens.is_empty() {
-        facts.push(format!("{} {}", icons.tokens, entry.tokens));
-    }
-    if entry.children > 0 {
-        facts.push(format!("{} {}", icons.children, entry.children));
-    }
-    let title_width = crate::render::visible_len(&entry.title);
-    let head_width = crate::render::visible_len(&head);
-    // First pass: the whole title stays while facts drop from the tail.
-    for keep in (0..=facts.len()).rev() {
-        let tail = if keep == 0 {
-            String::new()
-        } else {
-            format!(" · {}", facts[..keep].join(" · "))
-        };
-        let room = cells as isize - head_width as isize - crate::render::visible_len(&tail) as isize;
-        if room >= title_width as isize {
-            return format!("{}{}{}", head, entry.title, tail);
+    let status = if ascii {
+        match entry.glyph {
+            '●' => '*',
+            '×' => 'x',
+            '◐' => '!',
+            '▸' => '+',
+            _ => 'o',
         }
+    } else {
+        entry.glyph
+    };
+    let head = fit(&format!("{status} "), width, symbols);
+    let room = width.saturating_sub(visible_len(&head));
+    let title = browser_title(&entry.title, room, symbols);
+    let mut line = format!("{head}{title}");
+    if visible_len(&entry.title) > room {
+        return line;
     }
-    // Second pass: shorten the title until a readable fragment fits.
-    for keep in (0..=facts.len()).rev() {
-        let tail = if keep == 0 {
-            String::new()
-        } else {
-            format!(" · {}", facts[..keep].join(" · "))
-        };
-        let room = cells as isize - head_width as isize - crate::render::visible_len(&tail) as isize;
-        if room >= 8 {
-            return format!(
-                "{}{}{}",
-                head,
-                crate::render::fit(&entry.title, room.max(0) as usize, symbols),
-                tail
-            );
+    let children = entry.children.to_string();
+    let sep = if ascii { " | " } else { " · " };
+    for (icon, value) in [
+        (icons.model, entry.model.as_str()),
+        (icons.tokens, entry.tokens.as_str()),
+        (icons.children, if entry.children > 0 { children.as_str() } else { "" }),
+    ] {
+        if value.is_empty() {
+            continue;
         }
+        let fact = format!("{sep}{icon} {value}");
+        if visible_len(&line) + visible_len(&fact) > width {
+            break;
+        }
+        line.push_str(&fact);
     }
-    crate::render::fit(&format!("{}{}", head, entry.title), cells, symbols)
+    line
 }
 
 /// The chevron in front of a section heading, TS sessionSectionChevron
@@ -3567,30 +3579,23 @@ pub fn session_section_chevron(expanded: bool, ascii: bool) -> &'static str {
     }
 }
 
-/// The one-line key bar, TS sessionBrowserHint exactly: the variants drop
-/// from the tail so a narrow frame still reads a whole phrase. The ascii
-/// preset prints ^v because it has no arrow shapes; Enter stays spelled in
-/// both presets.
-pub fn session_browser_hint(width: usize, ascii: bool) -> String {
-    let cells = width.max(1);
-    let arrows = if ascii { "^v" } else { "\u{2191}\u{2193}" };
-    let variants = [
-        format!("{arrows} move · Enter inspect · g group · esc chat"),
-        format!("{arrows} move · Enter inspect · g group · esc"),
-        format!("{arrows} move · Enter inspect · esc chat"),
-        format!("{arrows} move · Enter inspect"),
-        format!("{arrows} Enter inspect"),
-        format!("{arrows} Enter"),
-    ];
-    for line in &variants {
-        if crate::render::visible_len(line) <= cells {
-            return line.clone();
-        }
-    }
-    // The shortest variant always fits the minimum overlay width; a
-    // narrower frame truncates rather than panicking.
-    let last = variants[variants.len() - 1].clone();
-    last.chars().take(cells).collect()
+/// The key handler folds a heading, inspects an entry, and clears a
+/// nonempty query before closing. Do not promise inspection on a group.
+pub fn session_browser_hint(width: usize, ascii: bool, action: &str, filtering: bool) -> String {
+    let arrows = if ascii { "^v" } else { "↑↓" };
+    let esc = if filtering { "Esc clear" } else { "Esc close" };
+    let group = if action == "inspect" { "" } else { "g or " };
+    [
+        format!("Up/Down move  [ ] groups  {group}Enter {action}  {esc}"),
+        format!("{arrows} move  Enter {action}  {esc}"),
+        format!("{arrows}  Enter {action}  {esc}"),
+        format!("Enter {action}  {esc}"),
+        format!("Enter {action}  Esc"),
+        "Enter  Esc".to_string(),
+    ]
+    .into_iter()
+    .find(|line| crate::render::visible_len(line) <= width)
+    .unwrap_or_default()
 }
 
 /// The browser's mutable panel state: expansion is inverted storage (the
@@ -3740,183 +3745,100 @@ fn browser_event_line(row: &crate::state::TranscriptRow) -> String {
     }
 }
 
-/// The conversation inspector for the browser's narrow layout, mirroring
-/// the TS sessionInspectorSpec fields the wire can honestly carry. The
-/// created timestamp reads unknown because the wire summary never carries
-/// it (exactly the TS word for an unparseable timestamp); elapsed is
-/// absent for the same reason, phrased like TS phrases a missing
-/// measurement. Recent events exist only for the active session in this
-/// client (the transcript is session-scoped) and only inside the retained
-/// window; every other session says so in words instead of implying an
-/// empty history.
-pub fn session_inspector_lines(state: &ClientState, session_id: &str, ascii: bool) -> Vec<String> {
-    let icons = session_row_icons(ascii);
-    let Some(session) = state.sessions.iter().find(|row| row.id == session_id) else {
-        return vec!["session no longer in the wire list".to_string()];
-    };
-    let title = state.session_label(&session.id).to_string();
-    let section = session_section(
-        &session.status,
-        session.archived == Some(true),
-        session.parent_id.as_deref(),
-    );
-    let glyph = session_row_glyph(&session.status, section);
-    let mut rows = vec![title, session.id.clone(), String::new()];
-    rows.push("conversation".to_string());
-    rows.push(format!("{glyph} status       {}", session.status));
-    rows.push(format!(
-        "{} model        {}",
-        icons.model,
-        if session.model.is_empty() {
-            "not set"
-        } else {
-            session.model.as_str()
-        }
-    ));
-    rows.push(format!(
-        "{} created      unknown",
-        icons.created
-    ));
-    rows.push(format!(
-        "{} tokens       {} run tokens",
-        icons.tokens, session.run_token_count
-    ));
-    if parent_present(session.parent_id.as_deref()) {
-        // TS borrows the network icon for the parent fact; it is one cell
-        // in the unicode preset and falls back to n in ascii.
-        let parent_icon = if ascii { "n" } else { "\u{2194}" };
-        let parent = session.parent_id.as_deref().unwrap_or("");
-        rows.push(format!("{parent_icon} parent       {parent}"));
-    }
-    let children = state
-        .sessions
-        .iter()
-        .filter(|candidate| candidate.parent_id.as_deref() == Some(session.id.as_str()))
-        .count();
-    if children > 0 {
-        rows.push(format!("{} children     {children} spawned", icons.children));
-    }
-    rows.push(String::new());
-    rows.push("recent events".to_string());
-    if state.session_id == session.id && !state.transcript.is_empty() {
-        let events: Vec<String> = state
-            .transcript
-            .iter()
-            .filter(|row| row.kind != "usage")
-            .rev()
-            .take(5)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(browser_event_line)
-            .collect();
-        if events.is_empty() {
-            rows.push("No retained events.".to_string());
-        } else {
-            rows.extend(events);
-        }
-    } else if state.session_id == session.id {
-        rows.push("No retained events.".to_string());
-    } else {
-        rows.push(
-            "Events for other conversations are not in the client transcript window.".to_string(),
-        );
-    }
-    rows.push(String::new());
-    rows.push("Enter opens this conversation in Chat.".to_string());
-    rows
-}
-
-/// The whole browser panel content: summary, windowed rows with the cursor
-/// marker, and the hint bar, mirroring the TS chrome. The window keeps the
-/// cursor visible exactly like TS (start = cursor - area + 1 once the
-/// cursor passes the area). When the inspector is open it replaces the
-/// list, the narrow-layout TS contract.
-pub fn browser_panel_lines(
+/// The inspector has no independent scroll command: arrows navigate the
+/// list instead. Reserve the identity, status and model first. Only the
+/// active conversation may draw retained event metadata; never event text.
+pub fn session_inspector_lines(
     state: &ClientState,
-    browser: &SessionBrowser,
+    session_id: &str,
     width: usize,
-    area: usize,
-    ascii: bool,
+    budget: usize,
     symbols: &crate::render::Symbols,
 ) -> Vec<String> {
-    let model = browser_model(state, &browser.filter);
-    let flat = flatten_browser(&model, &browser.collapsed);
-    let running = model
-        .iter()
-        .filter(|(section, _)| *section == SessionSection::Active)
-        .flat_map(|(_, entries)| entries.iter())
-        .filter(|entry| {
-            let key = entry.status.to_lowercase();
-            key.contains("run") || key.contains("active")
-        })
-        .count();
-    let attention = model
-        .iter()
-        .filter(|(section, _)| *section == SessionSection::Attention)
-        .map(|(_, entries)| entries.len())
-        .sum::<usize>();
-    let shown: usize = model.iter().map(|(_, entries)| entries.len()).sum();
-    let summary = if shown == 0 {
-        "SESSIONS · 0 conversations".to_string()
-    } else {
-        format!(
-            "SESSIONS · {} {} · {} running · {} attention",
-            shown,
-            if shown == 1 { "conversation" } else { "conversations" },
-            running,
-            attention
-        )
+    use crate::render::{picker_label, tail_fit, visible_len, wrap_words};
+    let Some(session) = state.sessions.iter().find(|row| row.id == session_id) else {
+        return vec!["Session unavailable".to_string()];
     };
-    let mut rows = vec![summary];
-    if shown == 0 {
-        if !browser.filter.is_empty() {
-            rows.push(format!("No matches for {}.", browser.filter));
-            rows.push("Backspace edits the filter. Esc clears it.".to_string());
+    let title = state.session_label(session_id);
+    let full = width >= 50 && budget >= 12;
+    let icons = session_row_icons(symbols.ascii);
+    let mut rows = Vec::new();
+    if title != session_id {
+        let wrapped = if budget >= 9 && visible_len(title) > width && title.contains(' ') {
+            wrap_words(title, width.saturating_sub(2), symbols)
         } else {
-            rows.push("No sessions yet. /new starts one.".to_string());
+            Vec::new()
+        };
+        if wrapped.len() == 2 {
+            rows.push(wrapped[0].clone());
+            rows.push(format!("  {}", wrapped[1]));
+        } else {
+            rows.push(browser_title(title, width, symbols));
         }
-        return rows;
     }
-    if let Some(inspecting) = browser.inspecting.as_deref() {
-        rows.push(String::new());
-        rows.extend(session_inspector_lines(state, inspecting, ascii));
-        return rows;
-    }
-    let area = area.max(1);
-    let cursor = browser.cursor.min(flat.len().saturating_sub(1));
-    let start = if cursor < area {
-        0
-    } else {
-        (cursor + 1).saturating_sub(area).min(flat.len().saturating_sub(1))
+    let mut field = |icon: &str, key: &str, value: &str, is_id: bool| {
+        let prefix = if full {
+            format!("{icon} {key:<12} ")
+        } else {
+            format!("{key:<8} ")
+        };
+        let room = width.saturating_sub(visible_len(&prefix));
+        // At the minimum width a namespace can crowd the actual ID out.
+        let shown = if is_id && room < 20 {
+            tail_fit(value, room, symbols)
+        } else {
+            picker_label(value, room, symbols, is_id)
+        };
+        rows.push(format!("{prefix}{shown}"));
     };
-    let end = (start + area).min(flat.len());
-    let row_width = width.saturating_sub(2).max(1);
-    for (index, row) in flat.iter().enumerate().take(end).skip(start) {
-        // TS exactly: › marks the cursor, ▸ marks a spawned child, the two
-        // shapes never share a meaning on one row.
-        let marker = if index == cursor { "\u{203a} " } else { "  " };
-        match row {
-            BrowserRow::Section { id, count } => {
-                let key = format!("section:{}", id.word());
-                let expanded = !browser.collapsed.contains(&key);
-                rows.push(format!(
-                    "{}{} {} ({count})",
-                    marker,
-                    session_section_chevron(expanded, ascii),
-                    id.word()
-                ));
-            }
-            BrowserRow::Entry(entry) => {
-                rows.push(format!(
-                    "{}{}",
-                    marker,
-                    browser_row_line(entry, row_width, ascii, symbols)
-                ));
+    field(" ", "id", session_id, true);
+    field(" ", "status", &session.status, false);
+    let model = if session.model.is_empty() { "not set" } else { &session.model };
+    field(icons.model, "model", model, true);
+    if full {
+        // The summary wire carries no creation timestamp.
+        field(icons.created, "created", "unknown", false);
+    }
+    field(icons.tokens, "tokens", &format!("{} run tokens", session.run_token_count), false);
+    if let Some(parent) = session.parent_id.as_deref().filter(|id| !id.is_empty()) {
+        field(if symbols.ascii { "n" } else { "↔" }, "parent", parent, true);
+    }
+    let children = state.sessions.iter()
+        .filter(|candidate| candidate.parent_id.as_deref() == Some(session_id))
+        .count();
+    if children > 0 {
+        field(icons.children, "children", &format!("{children} spawned"), false);
+    }
+    if rows.len() >= budget {
+        rows.truncate(budget);
+        return rows;
+    }
+    if rows.len() + 1 < budget {
+        rows.push("recent events".into());
+    }
+    if state.session_id == session_id {
+        let room = (budget - rows.len()).min(5);
+        let events: Vec<_> = state.transcript.iter()
+            .filter(|row| row.kind != "usage")
+            .rev().take(room).map(browser_event_line).collect();
+        if events.is_empty() {
+            rows.push("No retained events.".into());
+        } else {
+            for event in events.iter().rev() {
+                let text = if symbols.ascii { event.replacen(" · ", " | ", 1) } else { event.clone() };
+                rows.push(settings_excerpt(&text, width, symbols));
             }
         }
+    } else {
+        let message = "Events for other conversations are not in the client transcript window.";
+        rows.push(if visible_len(message) <= width {
+            message.into()
+        } else if width >= 27 {
+            "Events: current chat only.".into()
+        } else {
+            "Events not loaded.".into()
+        });
     }
-    rows.push(session_browser_hint(width, ascii));
     rows
 }
 
