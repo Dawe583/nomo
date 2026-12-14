@@ -2328,6 +2328,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Mirror the slot after dispatch: both the chip and recovery key
         // should disappear in the same frame the queued prompt leaves.
         app.queued_prompt_waiting = queued_prompt.is_some();
+        app.fresh_start_pending = fresh_start_armed;
         // Project offer auto-open: only when no panel or editor is open and
         // the operator has not dismissed this root. Re-offers after a server
         // restart re-appear because the dismissal latch is keyed by root and

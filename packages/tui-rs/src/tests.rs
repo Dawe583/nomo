@@ -7324,6 +7324,62 @@ fn queue_admission_never_replaces_a_prompt_or_accepts_a_partial_merge() {
 }
 
 #[test]
+fn busy_enter_hints_distinguish_local_queue_from_send_without_changing_escape() {
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (80, 24), (120, 40)] {
+            let paint = |state: &ClientState, text: &str, editing: bool| {
+                let draft = composer_at(text, text.len());
+                let frame = frame_lines(columns, rows, state, &FrameOptions {
+                    symbols,
+                    scroll: 0,
+                    composer: Some(&draft),
+                    theme: crate::theme::UiTheme::default(),
+                    notice: None,
+                    toast_rows: &[],
+                    rail_rows: &[],
+                    rail_width: 0,
+                    pet_card_open: false,
+                    chat_base_visible: true,
+                    search: None,
+                    search_hits: None,
+                    editing,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: None,
+                });
+                assert_eq!(frame.len(), rows);
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                rows_text(&frame)
+            };
+            for status in ["running", "queued"] {
+                let mut state = fixture_state();
+                state.status = status.into();
+                let text = paint(&state, "Follow up", false);
+                assert!(text.contains("Enter queue") && !text.contains("Enter send"), "{text}");
+                assert!(text.contains(if status == "running" { "Esc stop" } else { "Esc close" }));
+                if status == "queued" {
+                    assert!(text.lines().any(|row| row.contains("Draft") && row.contains("Enter queue")));
+                }
+                assert!(paint(&state, "next\\", false).contains("Enter newline"));
+                assert!(paint(&state, "document", true).contains("Enter newline"));
+                assert!(!paint(&state, " /new", false).contains("Enter queue"));
+                state.queued_prompt_waiting = true;
+                let full = paint(&state, "Second", false);
+                assert!(full.contains("Alt+Up restore") && !full.contains("Enter queue"));
+                state.queued_prompt_waiting = false;
+                state.fresh_start_pending = true;
+                assert!(paint(&state, "Fresh", false).contains("Enter send"));
+                state.fresh_start_pending = false;
+                state.status = "idle".into();
+                assert!(paint(&state, "Now", false).contains("Enter send"));
+            }
+            let pending = paint(&state_with_holds(&["write_file"]), "Draft", false);
+            assert!(pending.contains("/approvals") && pending.contains("Enter queue"));
+        }
+    }
+}
+
+#[test]
 fn queued_draft_keeps_recovery_keys_and_notices_above_the_bottom_edge() {
     let mut state = fixture_state();
     state.pet_enabled = true;

@@ -4277,6 +4277,24 @@ fn frame_lines_impl(
     out.push(header);
     // Hints: width-tiered and context-sensitive. The essentials survive at
     // 40 columns; wider terminals earn the rest.
+    let plain_draft = composer.filter(|draft| {
+        !options.editing && !draft.text.trim_start().starts_with('/')
+    });
+    // Mirror unmodified Enter, not Esc: a queued run accepts a follow-up
+    // locally even though Esc only closes the composer in that state.
+    let enter_hint = if plain_draft.is_some_and(|draft| {
+        draft.cursor == draft.text.len() && draft.text.ends_with('\\')
+    }) {
+        Some("newline")
+    } else if plain_draft.is_some()
+        && !state.fresh_start_pending
+        && state.has_active_session()
+        && matches!(state.status.as_str(), "running" | "queued")
+    {
+        Some("queue")
+    } else {
+        None
+    };
     let hint_context = HintContext {
         running: escape_stops_run(state),
         pending_approvals: state.pending_approvals().len(),
@@ -4284,9 +4302,8 @@ fn frame_lines_impl(
         editing: options.editing,
         search: options.search.is_some(),
         activity_hidden: state.hide_tool_activity,
-        restore_queued: state.queued_prompt_waiting
-            && !options.editing
-            && composer.is_some_and(|buffer| !buffer.text.trim_start().starts_with('/')),
+        restore_queued: state.queued_prompt_waiting && plain_draft.is_some(),
+        enter_hint,
     };
     let (hints, hint_spans) =
         global_hints_styled(columns, hint_context, options.theme);
@@ -4708,10 +4725,15 @@ fn frame_lines_impl(
             } else {
                 "Tab complete".to_string()
             }
-        } else if wide {
-            "Enter send \u{b7} Ctrl+J new line".to_string()
+        } else if options.editing || enter_hint == Some("newline") {
+            "Enter newline".to_string()
         } else {
-            "Enter send".to_string()
+            let action = enter_hint.unwrap_or("send");
+            if wide {
+                format!("Enter {action} \u{b7} Ctrl+J new line")
+            } else {
+                format!("Enter {action}")
+            }
         }
     };
     let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
@@ -5304,7 +5326,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "settings", keys: "Enter / Space", action: "edit the selected row value" },
     KeyHelp { context: "settings", keys: "Left/Right", action: "adjust a numeric row within its wire bounds" },
     KeyHelp { context: "settings", keys: "Ctrl+Left/Right", action: "filter cursor, or jump row groups when the filter is empty" },
-    KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
+    KeyHelp { context: "composer", keys: "Enter", action: "queue one follow-up if running or queued; otherwise send" },
     KeyHelp { context: "composer", keys: "Tab", action: "complete the selected slash command suggestion" },
     KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited; otherwise stash the draft (again restores)" },
     KeyHelp { context: "composer", keys: "Ctrl+R", action: "prefill /find on an empty draft (prompt-history rotation is not ported)" },
@@ -5377,6 +5399,8 @@ pub struct HintContext {
     pub activity_hidden: bool,
     /// Restore takes priority over an unavailable second send.
     pub restore_queued: bool,
+    /// Plain-draft Enter override; absent keeps the normal send hint.
+    pub enter_hint: Option<&'static str>,
 }
 
 /// Short, truthful hint chips in priority order. The essentials (`?`,
@@ -5392,7 +5416,11 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     }
     if context.composer {
         return vec![
-            if context.restore_queued { ("Alt+Up", "restore") } else { ("Enter", "send") },
+            if context.restore_queued {
+                ("Alt+Up", "restore")
+            } else {
+                ("Enter", context.enter_hint.unwrap_or("send"))
+            },
             ("Esc", if context.running { "stop" } else { "close" }),
             ("Tab", "complete"),
             ("Ctrl+P", "cmds"),

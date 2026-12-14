@@ -401,6 +401,8 @@ pub struct ClientState {
     /// TypeScript queuedPrompt mirror. Sampled after dispatch so the strip
     /// and the composer recovery hint always describe the same slot.
     pub queued_prompt_waiting: bool,
+    /// Display only: /new and /clear bypass follow-up queueing on Enter.
+    pub fresh_start_pending: bool,
     /// The composer attachment chip (`@path` names of managed documents in
     /// the draft), mirrored by the event loop exactly like the queue chip.
     pub attachment_chip: Option<String>,
