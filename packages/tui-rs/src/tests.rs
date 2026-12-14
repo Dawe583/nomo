@@ -12370,6 +12370,61 @@ fn paint_model_panel(
 }
 
 #[test]
+fn model_picker_keeps_similar_ids_and_real_pane_controls_visible() {
+    use crate::render::{model_rows_for_provider, FrameRow, ModelPickerScope, Symbols};
+
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
+    let mut catalog = state.model_catalog.take().unwrap();
+    catalog[0].name = "Studio Česká knihovna pro dlouhé dokumenty a vzdálený výzkum Plzeň".into();
+    for (model, version) in catalog[0].models.iter_mut().zip(["v17", "v18"]) {
+        model.id = format!("studio/část-česká/knihovna/autumn/production/assistant-generations/parallel/sonata-{version}");
+        model.name = format!("Přehled 履歴 {version}");
+        model.input_price = Some("$2.35/M".into());
+        model.output_price = Some("$11.90/M".into());
+    }
+    let paint = |picker: &ModelPicker, width: usize, height: usize, symbols: &Symbols| {
+        let rows = model_rows_for_provider(&catalog, picker.provider);
+        let mut frame: Vec<_> = (0..height).map(|_| FrameRow::plain("=".repeat(width))).collect();
+        overlay_model_panel(
+            &mut frame, width, height, picker, &picker.filtered(&rows), Some(&catalog),
+            symbols, crate::theme::UiTheme::default(),
+        );
+        for row in &frame {
+            assert_eq!(visible_len(&row.text), width);
+            assert!(row.spans.iter().all(|(_, _, style)| style.bg.is_none()));
+        }
+        frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n")
+    };
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (width, height) in [(40, 12), (80, 24), (120, 40)] {
+            let mut picker = ModelPicker::for_catalog(
+                ModelPickerScope::Default, &catalog, &catalog[0].models[1].id,
+            );
+            let text = paint(&picker, width, height, symbols);
+            assert!(text.contains("sonata-v17") && text.contains("sonata-v18"), "{text}");
+            assert!(text.contains("Přehled 履歴 v18") && text.contains("Plzeň"), "{text}");
+            assert!(text.contains("Enter select") && text.contains("Esc close"), "{text}");
+            assert!(!text.lines().any(|line| line.contains('=') && !line.chars().all(|c| c == '=')), "{text}");
+            if width >= 80 {
+                assert!(text.contains("$2.35/M in / $11.90/M out"), "{text}");
+            }
+            picker.filter = "does-not-match".into();
+            let empty = paint(&picker, width, height, symbols);
+            assert!(empty.contains("No models match") && empty.contains("Esc clear"), "{empty}");
+            assert!(!empty.contains("Enter"), "{empty}");
+            picker.clear_filter();
+            picker.toggle_pane();
+            let providers = paint(&picker, width, height, symbols);
+            assert!(providers.contains("Enter models") && !providers.contains("type to filter"), "{providers}");
+            picker.select_provider(1, &crate::render::provider_entries(&catalog));
+            let idle = paint(&picker, width, height, symbols);
+            assert!(!idle.contains("Enter") && idle.contains("Esc close"), "{idle}");
+        }
+    }
+}
+
+#[test]
 fn model_panel_matches_the_omp_selector_visual_contract() {
     use crate::render::{ModelPicker, ModelPickerScope};
     let mut state = ClientState::new();

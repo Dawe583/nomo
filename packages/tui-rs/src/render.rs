@@ -6595,7 +6595,7 @@ pub fn overlay_settings_edit(
     }
     let footer = if visible_len(&fields[6]) <= width { &fields[6] } else { "Enter apply  Esc back" };
     content.push(chrome.plain(&format!(" {footer}"), Tone::Fg));
-    clear_settings_page(frame, columns, rows_count);
+    clear_picker_page(frame, columns, rows_count - 1);
     render_panel(
         frame,
         columns,
@@ -7555,25 +7555,81 @@ pub(crate) fn tail_fit(value: &str, width: usize, symbols: &Symbols) -> String {
     format!("{marker}{rest}")
 }
 
-/// The selected model's detail strip: full id, provider, context window,
-/// output bound, provider-reported prices and capabilities. Missing fields
-/// are omitted, never rendered as zero or "unknown".
+/// Keep the distinguishing end of a label. For scoped IDs the namespace
+/// and trailing complete components are more useful than a clipped prefix.
+fn picker_label(value: &str, width: usize, symbols: &Symbols, is_id: bool) -> String {
+    if visible_len(value) <= width {
+        return fit(value, width, symbols);
+    }
+    if !is_id {
+        if let Some((head, last)) = value.rsplit_once(' ') {
+            let room = width.saturating_sub(visible_len(last) + 1);
+            if room >= 8 && !last.is_empty() {
+                return format!("{} {last}", crate::slash::settings_excerpt(head, room, symbols));
+            }
+        }
+        return crate::slash::settings_excerpt(value, width, symbols);
+    }
+    let delimiter = if value.contains('/') { '/' } else { '-' };
+    if let Some((first, _)) = value.split_once(delimiter) {
+        let dots = icon(symbols, "…", "...");
+        let prefix = format!("{first}{delimiter}{dots}{delimiter}");
+        let room = width.saturating_sub(visible_len(&prefix));
+        let mut start = value.len();
+        for (index, _) in value.rmatch_indices(delimiter) {
+            if visible_len(&value[index + 1..]) > room {
+                break;
+            }
+            start = index + 1;
+        }
+        if start < value.len() {
+            return format!("{prefix}{}", &value[start..]);
+        }
+    }
+    tail_fit(value, width, symbols)
+}
+
+/// Separate the searchable name from the exact selected ID. On short
+/// screens the list carries the ID and this strip only adds the name.
 fn model_detail_rows(
-    row: Option<&ModelRow>,
+    row: &ModelRow,
     catalog: &[WireProviderCatalog],
-    theme: UiTheme,
-) -> (FrameRow, FrameRow) {
-    let Some(row) = row else {
-        return (
-            styled_segments(&[(" no model selected", theme.style(Tone::Muted))]),
-            styled_segments(&[("", Style::default())]),
-        );
-    };
+    chrome: &PanelChrome<'_>,
+    compact: bool,
+) -> Vec<FrameRow> {
     let entry = model_entry_for_row(catalog, row);
-    let id = row
-        .model_id
-        .clone()
-        .unwrap_or_else(|| row.display.clone());
+    let id = row.model_id.as_deref().unwrap_or(&row.display);
+    let width = chrome.inner_width - 2;
+    let symbols = chrome.symbols;
+    let theme = chrome.theme;
+    let mut lines = Vec::new();
+    if let Some(model) = entry.filter(|model| model.name != id && !model.name.is_empty()) {
+        let name = picker_label(&model.name, width, symbols, false);
+        lines.push(chrome.plain(&format!(" {name}"), Tone::Info));
+    }
+    if compact {
+        return lines;
+    }
+    // A continuation starts at a complete path segment and hangs under
+    // the ID. If even two lines cannot hold it, use the same explicit
+    // elision as the list, never a partial unmarked identifier.
+    let id_width = visible_len(id);
+    let split = if id_width > width && id_width <= 2 * width - 2 {
+        id.rmatch_indices('/').find(|(i, _)| {
+            let first = visible_len(&id[..i + 1]);
+            first <= width && id_width - first + 2 <= width
+        })
+    } else {
+        None
+    };
+    if let Some((index, _)) = split {
+        let (head, tail) = id.split_at(index + 1);
+        lines.push(chrome.plain(&format!(" {head}"), Tone::Fg));
+        lines.push(chrome.plain(&format!("   {tail}"), Tone::Fg));
+    } else {
+        let id = picker_label(id, width, symbols, true);
+        lines.push(chrome.plain(&format!(" {id}"), Tone::Fg));
+    }
     let mut facts: Vec<(String, Style)> = Vec::new();
     if let Some(entry) = entry {
         if let Some(window) = entry.context_window {
@@ -7597,46 +7653,33 @@ fn model_detail_rows(
         }
         if let Some(capabilities) = entry.capabilities.as_ref() {
             if !capabilities.is_empty() {
-                facts.push((capabilities.join(" "), theme.style(Tone::Fg)));
+                facts.extend(capabilities.iter().cloned().map(|label| (label, theme.style(Tone::Fg))));
             }
         }
     }
-    let line1: Vec<(String, Style)> = vec![
-        (" ".to_string(), Style::default()),
-        (id, theme.styled(Tone::Fg, Modifier::BOLD)),
-        (format!(" \u{00b7} {}", row.provider_name), theme.style(Tone::Muted)),
-    ];
-    let line2: Vec<(String, Style)> = if facts.is_empty() {
-        vec![(" no wire metadata".to_string(), theme.style(Tone::Muted))]
+    // The price pair, bounds and capability labels are complete facts;
+    // never print just a currency sign or half a price.
+    if facts.is_empty() {
+        lines.push(chrome.plain(" no wire metadata", Tone::Muted));
     } else {
-        let mut parts: Vec<(String, Style)> = vec![(" ".to_string(), Style::default())];
-        for (index, (fact, style)) in facts.into_iter().enumerate() {
-            if index > 0 {
-                parts.push((" \u{00b7} ".to_string(), theme.style(Tone::Muted)));
+        let mut used = 0;
+        let mut parts = vec![(" ", Style::default())];
+        let sep = icon(symbols, " · ", " | ");
+        for (fact, style) in &facts {
+            let length = visible_len(fact) + if used == 0 { 0 } else { visible_len(sep) };
+            if used + length <= width {
+                if used > 0 {
+                    parts.push((sep, theme.style(Tone::Muted)));
+                }
+                parts.push((fact.as_str(), *style));
+                used += length;
             }
-            parts.push((fact, style));
         }
-        parts
-    };
-    let mut line1_row = FrameRow::plain(String::new());
-    for (text, style) in line1 {
-        let start = line1_row.text.len();
-        line1_row.text.push_str(&text);
-        let end = line1_row.text.len();
-        if style != Style::default() && end > start {
-            line1_row.spans.push((start, end, style));
+        if used > 0 {
+            lines.push(chrome.row_styled(&parts));
         }
     }
-    let mut line2_row = FrameRow::plain(String::new());
-    for (text, style) in line2 {
-        let start = line2_row.text.len();
-        line2_row.text.push_str(&text);
-        let end = line2_row.text.len();
-        if style != Style::default() && end > start {
-            line2_row.spans.push((start, end, style));
-        }
-    }
-    (line1_row, line2_row)
+    lines
 }
 
 /// Overlay the model picker: a styled header, a dedicated search bar, the
@@ -7658,17 +7701,15 @@ pub fn overlay_model_panel(
         return;
     }
     let wide = columns >= 88;
-    let inner_width = if wide {
-        92usize.min(columns.saturating_sub(6))
-    } else {
-        62usize.min(columns.saturating_sub(6))
-    };
-    if inner_width < 16 {
-        return;
-    }
+    let inner_width = 96usize.min(columns - 6);
+    let provider_width = if wide { 24 } else { inner_width };
+    let model_width = if wide { inner_width - provider_width - 1 } else { inner_width };
+    let focus_providers = picker.focused == PickerPane::Providers;
     let providers = provider_entries(catalog.unwrap_or(&[]));
     let catalog_rows = catalog.unwrap_or(&[]);
     let scope_label = match picker.scope {
+        ModelPickerScope::Default if inner_width < 25 => "new sessions",
+        ModelPickerScope::Session if inner_width < 30 => "this chat",
         ModelPickerScope::Default => "model (new sessions)",
         ModelPickerScope::Session => "model (this conversation)",
     };
@@ -7677,11 +7718,17 @@ pub fn overlay_model_panel(
         .unwrap_or("no provider");
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let compact = rows_count < 16;
-    let fixed = if compact { 7 } else { 10 };
-    let body_rows = rows_count
-        .saturating_sub(fixed)
-        .max(1)
-        .min(if compact { 4 } else { 12 });
+    let selected = filtered.get(picker.selected).copied();
+    let details = if rows_count >= 12 && !focus_providers {
+        selected.map(|row| model_detail_rows(row, catalog_rows, &chrome, compact)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // Two borders, status, search, heading, lower rule and footer.
+    // At eight rows drop the search rule, never the active choice.
+    let search_rule = rows_count > 8;
+    let fixed = 7 + usize::from(search_rule) + details.len();
+    let body_rows = rows_count.saturating_sub(fixed).clamp(1, if compact { 4 } else { 12 });
 
     // Pane contents, windowed around each selection. Provider rows are the
     // honest catalog entries; model rows are the filtered slice the caller
@@ -7689,7 +7736,7 @@ pub fn overlay_model_panel(
     let mut provider_body: Vec<FrameRow> = Vec::new();
     if providers.is_empty() {
         provider_body.push(styled_segments(&[(
-            " no providers on the wire",
+            if provider_width < 26 { " No providers" } else { " no providers on the wire" },
             theme.style(Tone::Muted),
         )]));
     } else {
@@ -7699,7 +7746,7 @@ pub fn overlay_model_panel(
         }
         for (index, provider) in providers.iter().enumerate().skip(start).take(body_rows) {
             let selected = index == picker.provider;
-            let marker = if selected {
+            let marker = if selected && focus_providers {
                 symbols.select_marker
             } else {
                 ' '
@@ -7714,6 +7761,8 @@ pub fn overlay_model_panel(
             } else {
                 Style::default()
             };
+            let count = format!(" ({})", provider.model_count);
+            let name = picker_label(&provider.name, provider_width.saturating_sub(6 + visible_len(&count)), symbols, false);
             provider_body.push(styled_segments(&[
                 (" ", Style::default()),
                 (format!("{marker} ").as_str(), marker_style),
@@ -7726,7 +7775,7 @@ pub fn overlay_model_panel(
                     }),
                 ),
                 (
-                    format!(" {}", provider.name).as_str(),
+                    format!(" {name}").as_str(),
                     if selected {
                         theme.styled(Tone::Accent, Modifier::BOLD)
                     } else {
@@ -7734,7 +7783,7 @@ pub fn overlay_model_panel(
                     },
                 ),
                 (
-                    format!(" ({})", provider.model_count).as_str(),
+                    &count,
                     theme.style(Tone::Muted),
                 ),
             ]));
@@ -7744,14 +7793,14 @@ pub fn overlay_model_panel(
     let mut model_body: Vec<FrameRow> = Vec::new();
     match catalog {
         None | Some([]) => model_body.push(styled_segments(&[(
-            " no model catalog on the wire",
+            if model_width < 30 { " No catalog" } else { " no model catalog on the wire" },
             theme.style(Tone::Muted),
         )])),
         Some(_) if filtered.is_empty() => {
             let message = if picker.filter.is_empty() {
-                " no models under this provider"
+                if model_width < 31 { " No models" } else { " no models under this provider" }
             } else {
-                " No models match the current filter."
+                if model_width < 37 { " No models match" } else { " No models match the current filter." }
             };
             model_body.push(styled_segments(&[(message, theme.style(Tone::Muted))]));
         }
@@ -7768,7 +7817,7 @@ pub fn overlay_model_panel(
                 .take(body_rows)
             {
                 let selected = index == picker.selected;
-                let marker = if selected {
+                let marker = if selected && !focus_providers {
                     symbols.select_marker
                 } else {
                     ' '
@@ -7791,102 +7840,97 @@ pub fn overlay_model_panel(
                 } else {
                     segments.push(("  ".to_string(), Style::default()));
                 }
-                let id = row
-                    .model_id
-                    .clone()
-                    .unwrap_or_else(|| row.display.clone());
+                let id = row.model_id.as_deref().unwrap_or(&row.display);
+                let label = picker_label(id, model_width - 6, symbols, true);
+                let mut room = (model_width - 6).saturating_sub(visible_len(&label));
                 segments.push((
-                    id,
+                    label,
                     if selected {
                         theme.styled(Tone::Accent, Modifier::BOLD)
                     } else {
                         theme.style(Tone::Fg)
                     },
                 ));
-                match model_entry_for_row(catalog_rows, row) {
-                    Some(entry) => {
-                        if let Some(window) = entry.context_window {
-                            segments.push((
-                                format!("  {}", humanize_context(window)),
-                                theme.style(Tone::Muted),
-                            ));
-                        }
-                        for (badge, tone) in model_capability_badges(entry, symbols) {
-                            segments.push((format!(" {badge}"), theme.style(tone)));
-                        }
-                        if let Some(input) = entry.input_price.as_deref() {
-                            segments.push((format!("  {input}"), theme.style(Tone::Info)));
-                        }
+                let mut append = |text: String, tone| {
+                    let cells = visible_len(&text);
+                    if cells <= room {
+                        segments.push((text, theme.style(tone)));
+                        room -= cells;
                     }
-                    None => segments.push((
-                        format!("  {}", row.display),
-                        theme.style(Tone::Muted),
-                    )),
+                };
+                if let Some(entry) = model_entry_for_row(catalog_rows, row) {
+                    if let Some(window) = entry.context_window {
+                        append(format!("  {}", humanize_context(window)), Tone::Muted);
+                    }
+                    for (badge, tone) in model_capability_badges(entry, symbols) {
+                        append(format!(" {badge}"), tone);
+                    }
+                    if let Some(input) = entry.input_price.as_deref() {
+                        append(format!("  {input}"), Tone::Info);
+                    }
                 }
                 model_body.push(styled_segments(&segments.iter().map(|(text, style)| (text.as_str(), *style)).collect::<Vec<_>>()));
             }
         }
     }
 
-    // Header status row: provider pill, attached count, catalog size.
+    // Keep the selected provider and the newest typed characters readable.
     let attached = providers.iter().filter(|provider| provider.attached).count();
-    let model_word = if filtered.len() == 1 { "model" } else { "models" };
-    let status = format!(
-        " provider [{provider_label}] \u{00b7} {attached}/{} attached \u{00b7} {} {model_word}",
-        providers.len(),
-        filtered.len()
-    );
-    let mut content: Vec<FrameRow> = Vec::new();
-    content.push(chrome.row_styled(&[(
-        &status,
-        theme.style(if providers.is_empty() { Tone::Muted } else { Tone::Info }),
-    )]));
-
-    // Dedicated search bar: the typed needle stays visible at every width,
-    // with a live match badge right-aligned.
-    let total_models = catalog_rows
-        .get(picker.provider)
-        .map(|provider| provider.models.len())
-        .unwrap_or(filtered.len())
-        .max(filtered.len());
-    let badge = format!("{}/{}", filtered.len(), total_models);
-    let search_icon = icon(symbols, "\u{2315}", "/");
-    let cursor = symbols.cursor.to_string();
-    let placeholder = picker.filter.is_empty();
-    let query_room = inner_width
-        .saturating_sub(visible_len(search_icon) + 4 + visible_len(&badge) + 1)
-        .max(4);
-    let query = if placeholder {
-        "type to filter".to_string()
+    let summary = if inner_width >= 52 || inner_width >= 34 && visible_len(provider_label) + 16 <= inner_width {
+        format!("  {attached}/{} attached", providers.len())
     } else {
-        tail_fit(&picker.filter, query_room, symbols)
+        String::new()
     };
-    let left_used = visible_len(search_icon) + 4 + visible_len(&query);
-    let gap = inner_width.saturating_sub(left_used + visible_len(&badge) + 1);
+    let label_room = inner_width.saturating_sub(2 + visible_len(&summary));
+    let provider = picker_label(provider_label, label_room, symbols, false);
+    let mut content = vec![chrome.row_styled(&[
+        (" ", Style::default()),
+        (&pad(&provider, label_room, symbols), theme.style(Tone::Info)),
+        (&summary, theme.style(Tone::Muted)),
+    ])];
+
+    let total_models = catalog_rows.get(picker.provider).map_or(0, |p| p.models.len()).max(filtered.len());
+    let badge = format!("{}/{}", filtered.len(), total_models);
+    let search = icon(symbols, "⌕ ", "/ ");
+    let query_room = inner_width.saturating_sub(3 + visible_len(search) + 1 + visible_len(&badge));
+    let placeholder = picker.filter.is_empty();
+    let (prefix, query, cursor) = if focus_providers {
+        // This pane cannot accept typing. Keep an existing filter visible
+        // without drawing an insertion caret or inviting an ignored key.
+        let query = if !placeholder {
+            format!("filter: {}", tail_fit(&picker.filter, query_room.saturating_sub(5), symbols))
+        } else if providers.get(picker.provider).is_some_and(|p| !p.attached) {
+            if inner_width < 24 { "Offline" } else { "Not connected" }.to_string()
+        } else {
+            if inner_width < 24 { "Models" } else { "Available models" }.to_string()
+        };
+        ("", query, String::new())
+    } else {
+        let query = if placeholder {
+            if query_room >= 14 { "type to filter" } else { "filter" }.to_string()
+        } else {
+            tail_fit(&picker.filter, query_room, symbols)
+        };
+        (search, query, symbols.cursor.to_string())
+    };
+    let used = visible_len(prefix) + visible_len(&query) + visible_len(&cursor) + visible_len(&badge);
     content.push(chrome.row_styled(&[
         (" ", Style::default()),
-        (search_icon, theme.style(Tone::Accent)),
-        (" /", theme.style(Tone::Muted)),
-        (
-            &query,
-            if placeholder {
-                theme.style(Tone::Muted)
-            } else {
-                theme.style(Tone::Fg)
-            },
-        ),
+        (prefix, theme.style(Tone::Accent)),
+        (&query, theme.style(if placeholder { Tone::Muted } else { Tone::Fg })),
         (&cursor, theme.style(Tone::Accent)),
-        (&" ".repeat(gap), Style::default()),
+        (&" ".repeat(inner_width.saturating_sub(used + 2)), Style::default()),
         (&badge, theme.style(Tone::Info)),
     ]));
-    content.push(chrome.divider());
+    if search_rule {
+        content.push(chrome.divider());
+    }
 
     // Pane headers: the focused pane is accent bold, the other muted.
     let providers_header = format!(" providers ({})", providers.len());
     let models_header = format!(" models ({})", filtered.len());
     if wide {
-        let left_width = 24usize.min(inner_width.saturating_sub(12)).max(16);
-        let focus_providers = picker.focused == PickerPane::Providers;
+        let left_width = provider_width;
         content.push(chrome.two_pane_row(
             &[(
                 &providers_header,
@@ -7920,11 +7964,15 @@ pub fn overlay_model_panel(
         }
         content.push(chrome.split_divider(left_width, false));
     } else {
-        let focus_providers = picker.focused == PickerPane::Providers;
-        let header = if focus_providers {
-            format!("{providers_header} \u{00b7} Tab: models")
+        let (pane, other) = if focus_providers {
+            (providers_header, "models")
         } else {
-            format!("{models_header} \u{00b7} Tab: providers")
+            (models_header, "providers")
+        };
+        let header = if inner_width >= 32 {
+            format!("{pane}  Tab: {other}")
+        } else {
+            if focus_providers { " providers  Tab" } else { " models  Tab" }.to_string()
         };
         content.push(chrome.row_styled(&[(
             &header,
@@ -7945,34 +7993,39 @@ pub fn overlay_model_panel(
         content.push(chrome.divider());
     }
 
-    if !compact {
-        let selected = filtered.get(picker.selected).copied();
-        let (line1, line2) = model_detail_rows(selected, catalog_rows, theme);
-        content.push(chrome.wrap_inner(line1));
-        content.push(chrome.wrap_inner(line2));
-    }
+    content.extend(details);
 
-    let hints = if symbols.ascii {
-        [
-            "Tab | Up/Down | type | Enter | Esc",
-            "Tab pane | Up/Down move | type filter | Enter select | Esc close",
-            "Tab pane | Up/Down move | PgUp/PgDn page | Home/End ends | type filter | Enter select | Esc close",
-        ]
+    // Mirror the real key routes. Enter does nothing on a disconnected
+    // provider or a miss; Esc only clears a query on the models side.
+    let action = if focus_providers {
+        if total_models > 0 { "Enter models  " } else { "" }
+    } else if picker.chosen_model(filtered).is_some() {
+        "Enter select  "
     } else {
-        [
-            "Tab \u{00b7} \u{2191}\u{2193} \u{00b7} type \u{00b7} Enter \u{00b7} Esc",
-            "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
-            "Tab pane \u{00b7} \u{2191}\u{2193} move \u{00b7} PgUp/PgDn page \u{00b7} Home/End ends \u{00b7} type filter \u{00b7} Enter select \u{00b7} Esc close",
-        ]
+        ""
     };
-    let hints = hints
-        .iter()
-        .rev()
-        .find(|hint| visible_len(hint) + 1 <= inner_width)
-        .copied()
-        .unwrap_or(hints[0]);
-    content.push(chrome.plain(&format!(" {hints}"), Tone::Muted));
+    let escape = if !focus_providers && !placeholder { "Esc clear" } else { "Esc close" };
+    let movement = if focus_providers && !providers.is_empty() || !focus_providers && !filtered.is_empty() {
+        "Up/Down  "
+    } else {
+        ""
+    };
+    let page = if movement.is_empty() { "" } else { "PgUp/PgDn  Home/End  " };
+    let hints = [
+        format!("Tab pane  {movement}{page}{action}{escape}"),
+        format!("Tab pane  {movement}{action}{escape}"),
+        format!("{movement}{action}{escape}"),
+        format!("{action}{escape}"),
+        if action.is_empty() { escape.to_string() } else { "Enter  Esc".to_string() },
+    ];
+    let hint = hints.iter().find(|line| visible_len(line) + 2 <= inner_width)
+        .map_or(escape, String::as_str);
+    content.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
 
+    // A full-height picker also owns the last row: no stray footer
+    // characters may survive outside its lower corners.
+    let reserve_status = usize::from(content.len() + 2 < rows_count);
+    clear_picker_page(frame, columns, rows_count - reserve_status);
     render_panel(
         frame,
         columns,
@@ -8243,8 +8296,8 @@ pub fn settings_row_hit(
     row_lines.iter().position(|&start| line == start || (offset > 0 && line == start + 1))
 }
 
-fn clear_settings_page(frame: &mut [FrameRow], columns: usize, rows_count: usize) {
-    for row in frame.iter_mut().take(rows_count - 1) {
+fn clear_picker_page(frame: &mut [FrameRow], columns: usize, rows_count: usize) {
+    for row in frame.iter_mut().take(rows_count) {
         *row = FrameRow::plain(" ".repeat(columns));
     }
 }
@@ -8292,7 +8345,7 @@ pub fn overlay_settings_panel(
     rows.push(chrome.plain(&format!(" {}", content[content.len() - 1]), Tone::Fg));
     // Settings owns the page. Don't leave slivers of Chat in the side
     // gutters; retain the live status strip below the panel.
-    clear_settings_page(frame, columns, rows_count);
+    clear_picker_page(frame, columns, rows_count - 1);
     render_panel(frame, columns, rows_count, &chrome, icon(symbols, "⚙", "*"), "HARNESS SETTINGS", rows);
 }
 
