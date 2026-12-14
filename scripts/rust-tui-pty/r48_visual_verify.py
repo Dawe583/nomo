@@ -52,7 +52,7 @@ def check(label, condition, detail=""):
 class Tui:
     """One production-chain client in a PTY at a fixed size."""
 
-    def __init__(self, columns, rows, color=True):
+    def __init__(self, columns, rows, color=True, *, view=None):
         self.columns = columns
         self.rows = rows
         self.directory = Path(tempfile.mkdtemp(prefix="nomo-r48-case-"))
@@ -77,8 +77,7 @@ class Tui:
             str(module.FIXTURE_PATH),
             "packages/cli/bin/nomo.mjs",
             "tui",
-            "--frontend",
-            "rust",
+            *(["--view", view] if view is not None else ["--frontend", "rust"]),
         ]
         pid, fd = pty.fork()
         if pid == 0:
@@ -196,6 +195,26 @@ def header_hints(columns, rows):
     finally:
         tui.quit()
         tui.close()
+
+
+# Exercise the default launcher without typing any shortcut to open the view.
+tui = Tui(100, 30, color=False, view="approvals")
+try:
+    check(
+        "--view approvals opens the Rust panel on startup",
+        tui.boot() and tui.settle_splash() and "no pending approvals" in tui.text(),
+        tui.text(),
+    )
+    tui.send("\x1b")
+    tui.pump(0.5)
+    check(
+        "Esc dismisses the initial panel and returns to chat",
+        "no pending approvals" not in tui.text() and "? help" in tui.text(),
+        tui.text(),
+    )
+finally:
+    tui.quit()
+    tui.close()
 
 
 # ---------------------------------------------------------------------------

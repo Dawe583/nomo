@@ -19,6 +19,7 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Workbench } from "../../../workbench/src/index.ts";
+import type { WorkspaceTab } from "./workspace.ts";
 import { createTuiTransportServer } from "../../../workbench/src/tui-transport-server.ts";
 
 /** The crate root the binary search is relative to. Both profiles are probed
@@ -149,6 +150,7 @@ export function runRustFrontend(
   env: NodeJS.ProcessEnv,
   options: {
     readonly initialSessionId?: string;
+    readonly initialView?: Exclude<WorkspaceTab, "chat" | "mcp">;
     readonly projectOffer?: {
       readonly root: string;
       readonly skills: readonly {
@@ -177,7 +179,8 @@ export function runRustFrontend(
   // child's diagnostics (and its stderr UI fallback) are operator-facing and
   // never protocol data. The child takes over the terminal itself through
   // /dev/tty, so this process must not touch the terminal at all while it runs.
-  const child = spawn(binary, [], {
+  const args = options.initialView ? ["--view", options.initialView] : [];
+  const child = spawn(binary, args, {
     stdio: ["pipe", "pipe", "inherit"],
     env: { ...env },
   });

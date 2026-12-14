@@ -1010,6 +1010,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         std::process::exit(2);
     }
+    let mut args = std::env::args().skip(1);
+    let mut initial_view = if args.next().as_deref() == Some("--view") {
+        Some(args.next().ok_or("--view requires a value")?)
+    } else {
+        None
+    };
     install_panic_hook();
     // The signal disposition installs before the input thread starts - the
     // ordering is the contract the crate test asserts through this comment
@@ -2429,6 +2435,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         scroll = scroll.min(max_scroll);
 
+        // A startup view is a one-shot request, not a keypress. Wait for
+        // the first snapshot and its session reset; project access always
+        // gets the first decision. Closing a panel must not reopen it.
+        if app.connected && !project_panel_open {
+            if let Some(view) = initial_view.take() {
+                match view.as_str() {
+                    "chat" => {}
+                    "sessions" => browser = Some(slash::SessionBrowser::new(&app)),
+                    "runs" => runs_panel_scroll = Some(0),
+                    "documents" => documents_panel_scroll = Some(0),
+                    "ledger" => ledger_panel_scroll = Some(0),
+                    "approvals" => approvals_panel = Some(ApprovalsPanel::new()),
+                    "policy" => policy_panel_scroll = Some(0),
+                    "tools" => tools_panel_scroll = Some(0),
+                    // The workspace status tab shows subsystem health, not /status.
+                    "status" => health_panel_scroll = Some(0),
+                    "models" => {
+                        model_picker = Some(render::ModelPicker::for_catalog(
+                            render::ModelPickerScope::Default,
+                            app.model_catalog.as_deref().unwrap_or(&[]),
+                            app.pending_model.as_deref().unwrap_or(&app.model),
+                        ));
+                    }
+                    "usage" if app.usage_panel.is_some() => usage_panel_scroll = Some(0),
+                    "usage" => detail_panel = Some(("usage".to_string(), slash::usage_lines(&app), 0)),
+                    "help" => help_scroll = Some(0),
+                    _ => return Err("unsupported initial TUI view".into()),
+                }
+                redraw = true;
+            }
+        }
+
         // Scrollback paging: hitting the oldest retained row with more
         // history available requests exactly one older page.
         if scroll >= max_scroll
@@ -3152,6 +3190,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // the regions cannot overlap: the rail owns body rows, the
                 // stack owns the strip beneath them.
                 if matches!(mouse.kind, MouseEventKind::Down(_)) {
+                    if !app.connected {
+                        initial_view = None;
+                    }
                     if let Some(toast_index) = render::toast_hit(
                         size.0 as usize,
                         size.1 as usize,
@@ -3555,6 +3596,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                // A slow first snapshot must not steal focus from an early action.
+                if !app.connected {
+                    initial_view = None;
+                }
                 // The splash is dismissed by any key. The key keeps its
                 // normal meaning, so the dismissal is one redraw rather
                 // than a swallowed keystroke, exactly the TypeScript

@@ -11,6 +11,7 @@ import { readProjectSkills } from "../../../workbench/src/project-skills.ts";
 import { Workbench } from "../../../workbench/src/index.ts";
 import { LocalStorage } from "../../../workbench/src/storage.ts";
 import {
+  WORKSPACE_TABS,
   WorkspaceTui,
   workspaceTab,
   commandSuggestions,
@@ -1273,7 +1274,7 @@ export async function runWorkspaceTui(
     if (arg === "--once") once = true;
     else if (arg === "--help") {
       console.log(
-        "nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view chat|sessions|documents|ledger|approvals|policy|tools|models|usage|help] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]\n  Default frontend is rust; --once and --import-provider run on the TypeScript frontend (use --frontend ts to pick it explicitly).",
+        `nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view ${WORKSPACE_TABS.join("|")}] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]\n  Default frontend is rust; --once, --import-provider and --view mcp run on the TypeScript frontend (use --frontend ts to pick it explicitly).`,
       );
       return 0;
     } else if (arg === "--frontend") {
@@ -1320,29 +1321,27 @@ export async function runWorkspaceTui(
   // TUI entry point directly sees the same settings an operator configured
   // under the old names.
   Object.assign(env, normalizeOwnedEnv(env));
-  if (frontend === "rust" && !frontendExplicit && (source !== undefined || once)) {
-    // The rust frontend is the default, not a cage: an operator who never
-    // asked for it explicitly still gets the feature they typed, on the
-    // frontend that implements it. The notice is printed rather than silent
-    // because a fallback the operator cannot see is a silent downgrade.
+  // Keep the first unsupported option in priority order, both for the
+  // default's visible fallback and for an explicit Rust request's refusal.
+  const tsOnlyFlag =
+    source !== undefined
+      ? "--import-provider"
+      : once
+        ? "--once"
+        : tab === "mcp"
+          ? "--view mcp"
+          : undefined;
+  if (frontend === "rust" && tsOnlyFlag) {
+    if (frontendExplicit)
+      throw Error(
+        `${tsOnlyFlag} is not supported by the Rust frontend; use --frontend ts for this flag.`,
+      );
     console.error(
-      `note: ${source !== undefined ? "--import-provider" : "--once"} runs on the TypeScript frontend; the rust frontend is the default but does not implement this flag.`,
+      `note: ${tsOnlyFlag} runs on the TypeScript frontend; the rust frontend is the default but does not implement this flag.`,
     );
     frontend = "ts";
   }
   if (frontend === "rust") {
-    // Flags that only the TypeScript workspace implements are refused rather
-    // than silently dropped when the operator explicitly asked for rust:
-    // an operator who passed them expects them in force, and the refusal
-    // names the way out.
-    for (const [name, active] of [
-      ["--import-provider", source !== undefined],
-      ["--once", once],
-    ] as const)
-      if (active)
-        throw Error(
-          `${name} is not supported by the Rust frontend; use --frontend ts for this flag.`,
-        );
     if (!interactive) {
       console.error(
         "The Rust frontend requires an interactive TTY; it owns the terminal itself.",
@@ -1379,6 +1378,7 @@ export async function runWorkspaceTui(
     )
       throw Error(`unknown session ${sessionId}`);
     const frontendHandle = runRustFrontend(app, env, {
+      ...(tab === "chat" || tab === "mcp" ? {} : { initialView: tab }),
       ...(sessionId === undefined ? {} : { initialSessionId: sessionId }),
       ...(rustProjectRoot === undefined
         ? {}
