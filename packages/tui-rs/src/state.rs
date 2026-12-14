@@ -396,8 +396,8 @@ pub struct ClientState {
     /// on the wire: it names the machine the TUI runs on, not the session.
     pub location: Option<String>,
     /// One client-side queued prompt is waiting for the run to settle, the
-    /// TypeScript queuedPrompt mirror exactly. Written by the event loop at
-    /// the queue mutation sites, read only for the strip chip.
+    /// TypeScript queuedPrompt mirror. Sampled after dispatch so the strip
+    /// and the composer recovery hint always describe the same slot.
     pub queued_prompt_waiting: bool,
     /// The composer attachment chip (`@path` names of managed documents in
     /// the draft), mirrored by the event loop exactly like the queue chip.

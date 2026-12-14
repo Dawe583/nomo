@@ -103,6 +103,7 @@
 //!   Alt+Shift+C     copy the draft: OS clipboard first, OSC52 terminal
 //!                   fallback; the outcome notice rides the notice band
 //!   Ctrl+Q          queue the draft while a run is active, one maximum
+//!   Alt+Up/Shift+Up restore the queued prompt before the draft
 //!
 //! Slash commands (composer submits starting with / are intercepted before
 //! any intent is created, they never reach the model):
@@ -664,6 +665,22 @@ fn take_utf16_units(text: &str, max: usize) -> String {
         units += cost;
     }
     text[..end].to_string()
+}
+
+const QUEUED_NOTICE: &str = "Run is active. The prompt is queued and sends when it stops.";
+
+/// Enter and Ctrl+Q share one local slot. Reject before closing the editor:
+/// Alt+Up can join two valid drafts into one that exceeds the wire limit.
+fn queue_prompt(slot: &mut Option<String>, prompt: &str) -> Result<(), &'static str> {
+    if slot.is_some() {
+        return Err("A prompt is already queued.");
+    }
+    let candidate = take_utf16_units(prompt, render::COMPOSER_MAX_UNITS);
+    if candidate.len() != prompt.len() {
+        return Err("Over 32000. Draft kept, not queued.");
+    }
+    *slot = Some(candidate);
+    Ok(())
 }
 
 /// Composer draft rows at this terminal size: one when the composer is
@@ -1505,10 +1522,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             Vec::new()
         };
-        // The strip chip mirrors the queue uniformly instead of editing
-        // every mutation site: the loop head is the one place the mirror
-        // cannot drift.
-        app.queued_prompt_waiting = queued_prompt.is_some();
         // The attachment chip scans the live draft exactly the TypeScript
         // way: only `@path` mentions naming a managed document count, so a
         // draft full of unknown @mentions shows nothing rather than lying.
@@ -2230,6 +2243,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        // Mirror the slot after dispatch: both the chip and recovery key
+        // should disappear in the same frame the queued prompt leaves.
+        app.queued_prompt_waiting = queued_prompt.is_some();
         // Project offer auto-open: only when no panel or editor is open and
         // the operator has not dismissed this root. Re-offers after a server
         // restart re-appear because the dismissal latch is keyed by root and
@@ -5919,6 +5935,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestions_dismissed = false;
                             suggestion_selection = 0;
                             let prompt = buffer.text.trim().to_string();
+                            let action = slash::interpret(&prompt, &app, fresh_start_armed);
+                            let follow_up = !prompt.is_empty()
+                                && matches!(action, SlashAction::Passthrough)
+                                && !fresh_start_armed
+                                && app.has_active_session()
+                                && matches!(app.status.as_str(), "running" | "queued");
+                            if follow_up {
+                                if let Err(message) = queue_prompt(&mut queued_prompt, &prompt) {
+                                    // Keep the original cursor, whitespace, undo and saved draft.
+                                    notice = Some(message.to_string());
+                                    redraw = true;
+                                    continue;
+                                }
+                            }
                             composer = None;
                             // Submission clears the draft to the empty
                             // string rather than deleting the entry,
@@ -5934,48 +5964,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 draft_dirty = true;
                             }
                             if !prompt.is_empty() {
-                                match slash::interpret(&prompt, &app, fresh_start_armed) {
+                                match action {
                                     SlashAction::Passthrough => {
-                                        // The queue decision mirrors TS
-                                        // exactly: while the active session
-                                        // is busy (running/queued) a
-                                        // follow-up prompt queues client-
-                                        // side, at most ONE, the second
-                                        // refuses with the TS wording. The
-                                        // server would reject the send with
-                                        // "not ready for another message"
-                                        // anyway; the queue is the honest
-                                        // client parity surface, not a wire
-                                        // behavior change.
-                                        let session_busy = app.has_active_session()
-                                            && !fresh_start_armed
-                                            && matches!(app.status.as_str(), "running" | "queued");
-                                        if session_busy {
-                                            if queued_prompt.is_some() {
-                                                notice = Some(
-                                                    "A prompt is already queued. Restore or cancel it before queueing another."
-                                                        .to_string(),
-                                                );
-                                            } else {
-                                                let capped: String =
-                                                    take_utf16_units(&prompt, 32000);
-                                                if capped.len() < prompt.len() {
-                                                    notice = Some(
-                                                        "the prompt exceeds 32000 characters, only the cap was queued"
-                                                            .to_string(),
-                                                    );
-                                                } else {
-                                                    notice = Some(
-                                                        "Run is active. The prompt is queued and sends when it stops."
-                                                            .to_string(),
-                                                    );
-                                                }
-                                                queued_prompt = Some(capped);
-                                                history.push(prompt.clone());
-                                                if history.len() > HISTORY_CAP {
-                                                    let drop = history.len() - HISTORY_CAP;
-                                                    history.drain(..drop);
-                                                }
+                                        if follow_up {
+                                            notice = Some(QUEUED_NOTICE.to_string());
+                                            history.push(prompt);
+                                            if history.len() > HISTORY_CAP {
+                                                let drop = history.len() - HISTORY_CAP;
+                                                history.drain(..drop);
                                             }
                                         } else {
                                             let key = next_idempotency_key();
@@ -7975,21 +7971,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     "No run is active - press Enter to send the prompt."
                                         .to_string(),
                                 );
-                            } else if queued_prompt.is_some() {
-                                notice = Some(
-                                    "A prompt is already queued. Restore or cancel it before queueing another."
-                                        .to_string(),
-                                );
+                            } else if let Err(message) = queue_prompt(&mut queued_prompt, &draft) {
+                                notice = Some(message.to_string());
                             } else {
-                                let capped: String = take_utf16_units(&draft, 32000);
-                                queued_prompt = Some(capped);
+                                // As on Enter, reopening a successful queued draft must
+                                // not duplicate the prompt when Alt+Up restores it.
+                                if editing.is_none() && !draft.starts_with('/') {
+                                    draft_set_keyed(
+                                        &mut draft_store,
+                                        &composer_draft_key,
+                                        String::new(),
+                                    );
+                                    draft_dirty = true;
+                                }
                                 composer = None;
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
-                                notice = Some(
-                                    "Run is active. The prompt is queued and sends when it stops."
-                                        .to_string(),
-                                );
+                                notice = Some(QUEUED_NOTICE.to_string());
                             }
                         }
                         KeyCode::Char(ch)

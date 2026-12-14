@@ -241,7 +241,7 @@ pub struct Composer {
 // would strangle multibyte input to a third of the wire allowance, and a
 // codepoint cap would let astral characters (two UTF-16 units each) slip a
 // buffer the server then refuses.
-const COMPOSER_MAX_UNITS: usize = 32000;
+pub(crate) const COMPOSER_MAX_UNITS: usize = 32000;
 const KILL_RING_CAP: usize = 16;
 
 fn composer_word_char(ch: char) -> bool {
@@ -4284,6 +4284,9 @@ fn frame_lines_impl(
         editing: options.editing,
         search: options.search.is_some(),
         activity_hidden: state.hide_tool_activity,
+        restore_queued: state.queued_prompt_waiting
+            && !options.editing
+            && composer.is_some_and(|buffer| !buffer.text.trim_start().starts_with('/')),
     };
     let (hints, hint_spans) =
         global_hints_styled(columns, hint_context, options.theme);
@@ -4410,7 +4413,7 @@ fn frame_lines_impl(
     });
     let pet_tool_name = pet_tool_name.map(tool_label);
     let pet_tool_name = pet_tool_name.as_deref();
-    let pet_bubble_rows = crate::pet::composer_pet_bubble(
+    let mut pet_bubble_rows = crate::pet::composer_pet_bubble(
         crate::pet::ComposerPetBubbleInput {
             state: pet_state,
             context: crate::pet::PetContext {
@@ -4439,17 +4442,17 @@ fn frame_lines_impl(
     // accounting where shownToastRows and the notice band both come out of
     // availableBodyRows.
     let band_rows = usize::from(options.notice.is_some()) + options.toast_rows.len();
-    let budget = body_budget_with_bands_and_draft(
-        terminal_columns,
-        rows,
-        band_rows,
-        draft_rows,
-    )
-    // The pet bubble rows are composer chrome exactly like the TypeScript
-    // accounting, so they cost transcript rows here and the frame total
-    // stays invariant. The bubble's own height gate keeps this positive.
-    .saturating_sub(pet_bubble_rows.len())
-    .max(1);
+    // A tall restored draft and the optional NIB bubble used to push
+    // "not queued" off the bottom. Keep the notice and one transcript
+    // row, then the odd-height draft window, then the decorative bubble.
+    let available = body_budget_with_bands(terminal_columns, rows, band_rows).max(1);
+    let draft_rows = draft_rows.min(available);
+    let draft_rows = draft_rows - usize::from(draft_rows % 2 == 0);
+    let room = available - (draft_rows - 1);
+    if pet_bubble_rows.len() >= room {
+        pet_bubble_rows.clear();
+    }
+    let budget = room - pet_bubble_rows.len();
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
     // and role spans; scroll math uses the same rows the renderer draws, so
@@ -4691,6 +4694,8 @@ fn frame_lines_impl(
             }
         } else if state.status == "failed" {
             "Esc dismiss".to_string()
+        } else if hint_context.restore_queued {
+            "1 queued".to_string()
         } else if escape_stops_run(state) {
             if wide && !state.hide_tool_activity {
                 "Esc stop \u{b7} Ctrl+O detail".to_string()
@@ -5315,6 +5320,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "composer", keys: "bracketed paste", action: "insert at the cursor" },
     KeyHelp { context: "composer", keys: "Alt+Shift+C", action: "copy the draft to the clipboard (OS first, OSC52 fallback)" },
     KeyHelp { context: "composer", keys: "Ctrl+Q", action: "queue the draft while a run is active" },
+    KeyHelp { context: "composer", keys: "Alt+Up / Shift+Up", action: "move the queued prompt above the draft without sending" },
     KeyHelp { context: "sessions", keys: "Up/Down Ctrl+P/N", action: "move the cursor, clamped, never wrapping" },
     KeyHelp { context: "sessions", keys: "type", action: "printable characters narrow the list, the TS type-to-filter" },
     KeyHelp { context: "sessions", keys: "Backspace", action: "edit the filter" },
@@ -5369,6 +5375,8 @@ pub struct HintContext {
     /// Ctrl+Shift+O hides tool rows; the chip row names the way back,
     /// exactly the TypeScript `Activity hidden` affordance.
     pub activity_hidden: bool,
+    /// Restore takes priority over an unavailable second send.
+    pub restore_queued: bool,
 }
 
 /// Short, truthful hint chips in priority order. The essentials (`?`,
@@ -5384,7 +5392,7 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     }
     if context.composer {
         return vec![
-            ("Enter", "send"),
+            if context.restore_queued { ("Alt+Up", "restore") } else { ("Enter", "send") },
             ("Esc", if context.running { "stop" } else { "close" }),
             ("Tab", "complete"),
             ("Ctrl+P", "cmds"),

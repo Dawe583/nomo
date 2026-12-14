@@ -214,8 +214,16 @@ try:
         text[-400:],
     )
 
+    check(
+        "refusal leaves the second draft editable and shows the recovery key",
+        "second would-be prompt" in text and "Alt+Up restore" in text,
+        text[-500:],
+    )
+
     # --- /queue overlay shows the pending text --------------------------------
-    tui.type("i")
+    # The refused draft still owns the keyboard. Clear this fixture line
+    # explicitly; opening another composer would type an i into that draft.
+    tui.send("\x15")  # Ctrl+U
     tui.pump(0.3)
     tui.type("/queue")
     tui.send("\r")

@@ -2186,6 +2186,11 @@ fn hint_chips_match_the_key_catalog() {
         },
         HintContext {
             composer: true,
+            restore_queued: true,
+            ..Default::default()
+        },
+        HintContext {
+            composer: true,
             editing: true,
             ..Default::default()
         },
@@ -7203,6 +7208,67 @@ fn slash_busy_status_names_match_the_wire() {
     assert!(!busy.contains(&"idle"));
     assert!(!busy.contains(&"paused"));
     assert!(!busy.contains(&"unknown"));
+}
+
+#[test]
+fn queue_admission_never_replaces_a_prompt_or_accepts_a_partial_merge() {
+    let mut slot = None;
+    crate::queue_prompt(&mut slot, "first").unwrap();
+    let message = crate::queue_prompt(&mut slot, "another").unwrap_err();
+    assert!(message.contains("already queued"));
+    assert_eq!(slot.as_deref(), Some("first"));
+
+    // Count the blank-line join and both units of the final astral character.
+    let first = slot.take().unwrap();
+    let next = format!("{}🙂", "ž".repeat(31991));
+    let merged = crate::state::queue_restore_merge(&first, &next);
+    assert_eq!(merged.encode_utf16().count(), 32000);
+    for too_long in [format!("{merged}x"), format!("x{merged}")] {
+        assert!(crate::queue_prompt(&mut slot, &too_long).is_err());
+        assert_eq!(slot, None);
+    }
+    crate::queue_prompt(&mut slot, &merged).unwrap();
+    assert_eq!(slot.as_deref(), Some(merged.as_str()));
+}
+
+#[test]
+fn queued_draft_keeps_recovery_keys_and_notices_above_the_bottom_edge() {
+    let mut state = fixture_state();
+    state.pet_enabled = true;
+    state.pet_placement = crate::pet::PetPlacement::Auto;
+    state.queued_prompt_waiting = true;
+    let mut draft = Composer::new();
+    draft.set(&format!("{}tail", "wrapped draft\n".repeat(20)));
+    let mut slot = Some("first".to_string());
+    let refused = crate::queue_prompt(&mut slot, &draft.text).unwrap_err();
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (80, 23), (80, 24), (120, 40)] {
+            let frame = frame_lines(columns, rows, &state, &FrameOptions {
+                symbols,
+                scroll: 0,
+                composer: Some(&draft),
+                theme: crate::theme::UiTheme::default(),
+                notice: Some(refused),
+                toast_rows: &[],
+                rail_rows: &[],
+                rail_width: 0,
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
+            });
+            assert_eq!(frame.len(), rows);
+            assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+            for marker in ["Alt+Up restore", "Esc stop", "tail", refused] {
+                assert!(frame.iter().any(|r| r.text.contains(marker)), "{columns}x{rows}: {marker}");
+            }
+            assert!(frame.iter().all(|r| !r.text.contains("Enter send")));
+        }
+    }
 }
 
 #[test]
