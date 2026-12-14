@@ -1327,6 +1327,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // closes it nor resets its scroll. `S` opens (lowercase s stops the
     // active run), Esc or `S` closes.
     let mut settings_panel_scroll: Option<usize> = None;
+    // Wheel input can scroll freely. Navigation and resize reveal the
+    // selected pair during the next paint without a second projection.
+    let mut follow_setting = true;
     // The unified settings row cursor: numeric limits first, then
     // selections, the order settings_row_infos returns. j/k move it with
     // scroll-follow, e opens the edit prompt; scroll keys still scroll.
@@ -2951,14 +2954,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(settings_at) = settings_panel_scroll {
+            if let Some(mut settings_at) = settings_panel_scroll {
                 let count = slash::settings_row_infos_filtered(&app, &settings_query).len();
                 let effective = if count == 0 {
                     None
                 } else {
                     Some(settings_selected.unwrap_or(0).min(count - 1))
                 };
-                let (content, _) = slash::settings_panel_render(&app, effective, &settings_query);
+                let (content, starts) = slash::settings_panel_view(
+                    &app, effective, &settings_query, size.0 as usize, &symbols,
+                );
+                if follow_setting {
+                    // The pinned filter is not part of the scroll offset.
+                    let visible = render::settings_body_rows(size.1 as usize);
+                    if let Some(&line) = effective.and_then(|index| starts.get(index)) {
+                        let label = line - 1;
+                        let end = label + visible.min(2);
+                        if end <= visible {
+                            settings_at = 0;
+                        } else if label < settings_at {
+                            settings_at = label;
+                        } else if end > settings_at + visible {
+                            settings_at = end - visible;
+                        }
+                    }
+                    follow_setting = false;
+                }
+                settings_at = settings_at.min(render::settings_max_scroll(size.1 as usize, content.len()));
+                settings_panel_scroll = Some(settings_at);
                 render::overlay_settings_panel(
                     &mut lines,
                     size.0 as usize,
@@ -3348,9 +3371,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // a second click on the same row inside 450 ms
                         // applies exactly once, like Enter.
                         if settings_panel_scroll.is_some() {
-                            let content_len =
-                                slash::settings_panel_lines(&app, &settings_query).len();
-                            let (_, row_lines) = slash::settings_panel_render(
+                            let (content, row_lines) = slash::settings_panel_render(
                                 &app,
                                 settings_selected,
                                 &settings_query,
@@ -3358,7 +3379,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(index) = render::settings_row_hit(
                                 size.0 as usize,
                                 size.1 as usize,
-                                content_len,
+                                content.len(),
                                 settings_panel_scroll.unwrap_or(0),
                                 &row_lines,
                                 mouse.row as usize,
@@ -3613,8 +3634,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if let Some(at) = settings_panel_scroll {
                             let max_scroll = {
                                 let rows = slash::settings_panel_lines(&app, &settings_query).len();
-                                let visible = (size.1 as usize).saturating_sub(8).max(1);
-                                rows.saturating_sub(visible)
+                                render::settings_max_scroll(size.1 as usize, rows)
                             };
                             if up {
                                 settings_panel_scroll = Some(at.saturating_sub(3));
@@ -4454,6 +4474,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     };
 
                     let row_count = slash::settings_row_infos_filtered(&app, &settings_query).len();
+                    follow_setting = matches!(
+                        &action,
+                        SettingsKey::Select(_) | SettingsKey::SelectPage(_)
+                            | SettingsKey::SelectEdge(_) | SettingsKey::GroupJump(_)
+                    );
                     match action {
                         SettingsKey::Close => {
                             settings_panel_scroll = None;
@@ -4558,30 +4583,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     (current + delta as usize).min(row_count - 1)
                                 };
                                 settings_selected = Some(next);
-                                let (_, row_lines) = slash::settings_panel_render(
-                                    &app,
-                                    settings_selected,
-                                    &settings_query,
-                                );
-                                if let Some(start) = row_lines.get(next) {
-                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
-                                    let at = settings_panel_scroll.as_mut().expect("checked");
-                                    if next + 1 == row_count {
-                                        // The last row selected: land on the
-                                        // true bottom so the trailing footer
-                                        // rows are inside the viewport too.
-                                        let rows = slash::settings_panel_lines(
-                                            &app,
-                                            &settings_query,
-                                        )
-                                        .len();
-                                        *at = rows.saturating_sub(visible);
-                                    } else if *start < *at {
-                                        *at = *start;
-                                    } else if *start >= *at + visible {
-                                        *at = start.saturating_sub(visible - 1);
-                                    }
-                                }
                             }
                         }
                         SettingsKey::SelectPage(direction) => {
@@ -4596,60 +4597,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     (current + 8).min(row_count - 1)
                                 };
                                 settings_selected = Some(next);
-                                let (_, row_lines) = slash::settings_panel_render(
-                                    &app,
-                                    settings_selected,
-                                    &settings_query,
-                                );
-                                if let Some(start) = row_lines.get(next) {
-                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
-                                    let at = settings_panel_scroll.as_mut().expect("checked");
-                                    if next + 1 == row_count {
-                                        // The last row selected: land on the
-                                        // true bottom so the trailing footer
-                                        // rows are inside the viewport too.
-                                        let rows = slash::settings_panel_lines(
-                                            &app,
-                                            &settings_query,
-                                        )
-                                        .len();
-                                        *at = rows.saturating_sub(visible);
-                                    } else if *start < *at {
-                                        *at = *start;
-                                    } else if *start >= *at + visible {
-                                        *at = start.saturating_sub(visible - 1);
-                                    }
-                                }
                             }
                         }
                         SettingsKey::SelectEdge(first) => {
                             if row_count > 0 {
                                 let next = if first { 0 } else { row_count - 1 };
                                 settings_selected = Some(next);
-                                let (_, row_lines) = slash::settings_panel_render(
-                                    &app,
-                                    settings_selected,
-                                    &settings_query,
-                                );
-                                if let Some(start) = row_lines.get(next) {
-                                    let visible = (size.1 as usize).saturating_sub(8).max(1);
-                                    let at = settings_panel_scroll.as_mut().expect("checked");
-                                    if next + 1 == row_count {
-                                        // The last row selected: land on the
-                                        // true bottom so the trailing footer
-                                        // rows are inside the viewport too.
-                                        let rows = slash::settings_panel_lines(
-                                            &app,
-                                            &settings_query,
-                                        )
-                                        .len();
-                                        *at = rows.saturating_sub(visible);
-                                    } else if *start < *at {
-                                        *at = *start;
-                                    } else if *start >= *at + visible {
-                                        *at = start.saturating_sub(visible - 1);
-                                    }
-                                }
                             }
                         }
                         SettingsKey::Adjust(direction) => {
@@ -8859,6 +8812,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Resize(columns, rows) => {
                 size = (columns, rows);
+                follow_setting = true;
                 let width = render::transcript_width(columns as usize);
                 max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
                     .saturating_sub(body_budget_with_bands_and_draft(size.0 as usize, rows as usize, band_rows, draft_rows_for(&composer, size.0 as usize, rows as usize)));

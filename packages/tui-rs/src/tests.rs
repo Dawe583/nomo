@@ -6247,6 +6247,84 @@ fn settings_selection_cursor_marks_unified_rows() {
 }
 
 #[test]
+fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
+    let state = settings_state_full();
+    for query in ["", "reviewer", "zzzz-no-such-setting"] {
+        let (content, starts) = settings_panel_render(&state, Some(0), query);
+        let mut frame = vec![crate::render::FrameRow::plain("x".repeat(80)); 12];
+        crate::render::overlay_settings_panel(
+            &mut frame, 80, 12, &content, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+        );
+        let contains = |needle: &str| frame.iter().any(|row| row.text.contains(needle));
+        if query.is_empty() {
+            assert!(contains("Output tokens per request") && contains("4096"));
+        } else {
+            assert!(contains("filter: ") && contains("Esc clear"));
+        }
+        if starts.is_empty() {
+            assert!(contains("No settings match") && !contains("Enter edit"));
+        } else {
+            assert!(contains("▸") && contains("Enter edit"));
+        }
+    }
+}
+
+#[test]
+fn settings_compact_rows_preserve_values_actions_and_click_targets() {
+    let mut state = settings_state_full();
+    let panel = state.settings_panel.as_mut().unwrap();
+    panel.numeric[0].value = 8192.0;
+    panel.numeric[0].changed = true;
+    panel.text[0].value = format!("studio/{}/souhrn-v72", "ověření/".repeat(12));
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let (lines, starts) = crate::slash::settings_panel_view(&state, Some(0), "", 40, symbols);
+        assert!(lines.iter().all(|line| visible_len(line) <= 32));
+        assert!(lines[starts[0]].contains("8192"));
+        assert!(lines[starts[0] + 1].contains("256-32768"));
+        assert!(lines[starts[0] + 1].contains("changed"));
+        assert!(lines[starts[1] + 1].ends_with("/souhrn-v72"));
+        assert!(lines[starts[1] + 1].contains("studio/"));
+        let mut frame = vec![crate::render::FrameRow::plain("x".repeat(40)); 12];
+        crate::render::overlay_settings_panel(
+            &mut frame, 40, 12, &lines, usize::MAX, symbols, crate::theme::UiTheme::default(),
+        );
+        let hit = |row| crate::render::settings_row_hit(
+            40, 12, lines.len(), usize::MAX, &starts, row, 12,
+        );
+        let label = frame.iter().position(|row| row.text.contains("Reviewer model")).unwrap();
+        assert_eq!(hit(label), Some(1));
+        assert_eq!(hit(label + 1), Some(1));
+        assert_eq!(hit(label - 1), None);
+        assert_eq!(hit(1), None);
+        assert_eq!(hit(9), None);
+    }
+}
+
+#[test]
+fn settings_long_editor_keeps_actions_and_caret_at_both_ends() {
+    let mut buffer = Composer::new();
+    buffer.set(&format!("studio/{}/souhrn-v72", "ověření/".repeat(13)));
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for end in [true, false] {
+            buffer.cursor = if end { buffer.text.len() } else { 0 };
+            let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(40)); 12];
+            crate::render::overlay_settings_edit(
+                &mut frame, 40, 12, "Reviewer model", "refinementModel", false,
+                &buffer, symbols, crate::theme::UiTheme::default(),
+            );
+            let caret = if end {
+                format!("souhrn-v72{}", symbols.cursor)
+            } else {
+                format!("{}studio/", symbols.cursor)
+            };
+            assert!(frame.iter().any(|row| row.text.contains(&caret)));
+            assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
+            assert!(frame.iter().all(|row| visible_len(&row.text) == 40));
+        }
+    }
+}
+
+#[test]
 fn settings_footer_guides_the_write_flow() {
     let state = settings_state_full();
     let lines = crate::slash::settings_panel_lines(&state, "");

@@ -6511,19 +6511,18 @@ pub fn settings_edit_lines(
 ) -> Vec<String> {
     let mut rows = vec![format!("EDIT {}", label), format!("setting {key}")];
     if numeric {
-        rows.push("numeric limit, the server validates against the registry bounds".to_string());
+        rows.push("numeric limit, checked on apply".to_string());
     } else {
-        rows.push("selection, empty input clears to the unset default".to_string());
+        rows.push("empty input clears selection".to_string());
     }
     rows.push(String::new());
-    rows.push(format!("▏{}", buffer.display(symbols)));
+    rows.push(buffer.display(symbols));
     rows.push(String::new());
-    rows.push("Enter apply · Esc cancel".to_string());
+    rows.push(icon(symbols, "Enter apply · Esc cancel", "Enter apply | Esc cancel").to_string());
     rows
 }
 
-/// Small modal overlay for the settings edit prompt. Same chrome discipline
-/// as the undo confirmation: hard-wrapped inside the panel width.
+/// Keep the active value and the real edit controls together, even at 40 × 12.
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_settings_edit(
     frame: &mut [FrameRow],
@@ -6539,29 +6538,64 @@ pub fn overlay_settings_edit(
     if columns < 30 || rows_count < 10 {
         return;
     }
-    let inner_width = 56usize.min(columns.saturating_sub(6));
-    let content_width = inner_width.saturating_sub(1).max(1);
+    let inner_width = 64usize.min(columns.saturating_sub(6));
+    let width = inner_width.saturating_sub(2);
     let chrome = PanelChrome::new(inner_width, symbols, theme);
-    let mut content: Vec<FrameRow> = Vec::new();
-    for (index, row) in settings_edit_lines(label, key, numeric, buffer, symbols)
-        .iter()
-        .enumerate()
-    {
-        let tone = match index {
-            0 => Tone::Accent,
-            1 => Tone::Muted,
-            4 => Tone::Info,
-            6 => Tone::Muted,
-            _ => Tone::Fg,
-        };
-        if row.is_empty() {
-            content.push(chrome.blank());
-            continue;
-        }
-        for piece in wrap_words(row, content_width, symbols) {
-            content.push(chrome.plain(&format!(" {piece}"), tone));
-        }
+    let fields = settings_edit_lines(label, key, numeric, buffer, symbols);
+    let mut content = Vec::new();
+    for (field, tone) in fields[..3].iter().zip([Tone::Accent, Tone::Muted, Tone::Fg]) {
+        let line = crate::slash::settings_excerpt(field, width, symbols);
+        content.push(chrome.plain(&format!(" {line}"), tone));
     }
+
+    // Preserve every input character (including spaces) and prefer model-id
+    // boundaries. Don't locate the cursor by glyph: '|' can be real input.
+    let mut remaining = fields[4].as_str();
+    let mut before_caret = buffer.text[..buffer.cursor].chars().count();
+    let mut caret = 0;
+    let mut parts = Vec::new();
+    while !remaining.is_empty() {
+        let head = fit(remaining, width - 2, symbols);
+        let mut end = head.len();
+        if end < remaining.len() {
+            if let Some((prefix, _)) = head.rsplit_once('/') {
+                let next = remaining[prefix.len() + 1..].split('/').next().unwrap_or("");
+                if !prefix.is_empty() && visible_len(next) <= width - 2 {
+                    end = prefix.len() + 1;
+                }
+            }
+        }
+        let (part, rest) = remaining.split_at(end);
+        let count = part.chars().count();
+        if before_caret >= count {
+            caret = parts.len() + 1;
+            before_caret -= count;
+        } else {
+            before_caret = 0;
+        }
+        parts.push(part);
+        remaining = rest;
+    }
+    // Drop decorative space before input, never the action row or caret.
+    let capacity = rows_count.saturating_sub(2 + content.len() + 1).max(1);
+    let start = (caret + 1).saturating_sub(capacity);
+    if parts.len() < capacity {
+        content.push(chrome.blank());
+    }
+    for (index, part) in parts.iter().skip(start).take(capacity).enumerate() {
+        let clipped = (index == 0 && start > 0) || (index + 1 == capacity && start + capacity < parts.len());
+        let prefix = if clipped {
+            if symbols.ascii { '+' } else { '…' }
+        } else if index == 0 {
+            symbols.select_marker
+        } else {
+            ' '
+        };
+        content.push(chrome.plain(&format!(" {prefix} {part}"), Tone::Info));
+    }
+    let footer = if visible_len(&fields[6]) <= width { &fields[6] } else { "Enter apply  Esc back" };
+    content.push(chrome.plain(&format!(" {footer}"), Tone::Fg));
+    clear_settings_page(frame, columns, rows_count);
     render_panel(
         frame,
         columns,
@@ -7502,7 +7536,7 @@ fn model_entry_for_row<'a>(
 /// newest typed characters are what the operator is checking, so a narrow
 /// search bar elides the head with a single ellipsis instead of hiding the
 /// needle.
-fn tail_fit(value: &str, width: usize, symbols: &Symbols) -> String {
+pub(crate) fn tail_fit(value: &str, width: usize, symbols: &Symbols) -> String {
     let total = visible_len(value);
     if total <= width {
         return value.to_string();
@@ -8166,13 +8200,22 @@ pub fn minimap_scroll_at_row(
     maximum_offset - top
 }
 
-/// Hit-test a click inside the settings overlay against the selectable
-/// rows, exactly the TypeScript `rowHitTargets` publication for the panel:
-/// the geometry mirrors `overlay_paged_panel` (centered panel, top border,
-/// windowed content rows), and a row answers for both of its content lines
-/// - the label and the description under it. Returns the selection index in
-/// the same filtered space `settings_row_infos_filtered` orders, never a
-/// content-line index.
+/// Shared by the projector, panel chrome and mouse hit testing.
+pub(crate) fn settings_width(columns: usize) -> usize {
+    96usize.min(columns.saturating_sub(6))
+}
+
+pub(crate) fn settings_body_rows(rows: usize) -> usize {
+    // Two borders, filter, footer, two dividers and the live status strip.
+    rows.saturating_sub(7).max(1)
+}
+
+pub(crate) fn settings_max_scroll(rows: usize, content_len: usize) -> usize {
+    content_len.saturating_sub(2 + settings_body_rows(rows))
+}
+
+/// A setting always owns a label and a hanging detail. The pinned filter,
+/// dividers and footer never activate a setting.
 pub fn settings_row_hit(
     columns: usize,
     rows_count: usize,
@@ -8185,40 +8228,27 @@ pub fn settings_row_hit(
     if columns < 30 || rows_count < 8 {
         return None;
     }
-    let inner_width = 72usize.min(columns.saturating_sub(6));
-    let panel_width = inner_width + 2;
-    if panel_width > columns {
+    let panel_width = settings_width(columns) + 2;
+    let left = (columns - panel_width) / 2;
+    if mouse_column <= left || mouse_column >= left + panel_width - 1 {
         return None;
     }
-    let left_pad = (columns - panel_width) / 2;
-    // Inside the panel borders exactly: the chrome cells themselves are
-    // not part of any row target.
-    if mouse_column <= left_pad || mouse_column >= left_pad + panel_width - 1 {
+    let visible = settings_body_rows(rows_count);
+    let top = rows_count.saturating_sub(visible + 6) / 2;
+    let offset = mouse_row.checked_sub(top + 3)?;
+    if offset >= visible {
         return None;
     }
-    let visible_rows = rows_count.saturating_sub(8).max(1);
-    let max_scroll = content_len.saturating_sub(visible_rows);
-    let start = scroll.min(max_scroll);
-    let position_row = usize::from(content_len > visible_rows);
-    let total = 1 + visible_rows + position_row + 1;
-    let top = rows_count.saturating_sub(total) / 2;
-    for (index, line) in row_lines.iter().enumerate() {
-        // The label line and its description line both select the row,
-        // exactly the TypeScript row-spanning hit target.
-        for offset in 0..=1usize {
-            let candidate = line + offset;
-            if candidate < start || candidate >= start + visible_rows {
-                continue;
-            }
-            if top + 1 + (candidate - start) == mouse_row {
-                return Some(index);
-            }
-        }
-    }
-    None
+    let line = 1 + scroll.min(settings_max_scroll(rows_count, content_len)) + offset;
+    row_lines.iter().position(|&start| line == start || (offset > 0 && line == start + 1))
 }
 
-/// Settings panel overlay: identical chrome to the usage overlay.
+fn clear_settings_page(frame: &mut [FrameRow], columns: usize, rows_count: usize) {
+    for row in frame.iter_mut().take(rows_count - 1) {
+        *row = FrameRow::plain(" ".repeat(columns));
+    }
+}
+
 pub fn overlay_settings_panel(
     frame: &mut [FrameRow],
     columns: usize,
@@ -8228,17 +8258,42 @@ pub fn overlay_settings_panel(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    overlay_paged_panel(
-        frame,
-        columns,
-        rows_count,
-        "settings",
-        icon(symbols, "\u{2699}", "*"),
-        content,
-        scroll,
-        symbols,
-        theme,
-    )
+    if columns < 30 || rows_count < 8 || content.len() < 2 {
+        return;
+    }
+    let chrome = PanelChrome::new(settings_width(columns), symbols, theme);
+    let visible = settings_body_rows(rows_count);
+    let start = 1 + scroll.min(settings_max_scroll(rows_count, content.len()));
+    let mut rows = vec![chrome.plain(&format!(" {}", content[0]), Tone::Info), chrome.divider()];
+    let body = &content[start..content.len() - 1];
+    for (offset, line) in body.iter().take(visible).enumerate() {
+        // Never start with a detail whose label has scrolled out of view.
+        // Its replaced heading is not a hit target (see settings_row_hit).
+        let line = if offset == 0 && line.starts_with("   ") {
+            content[..start].iter().rev()
+                .find(|row| matches!(row.as_str(), "run limits" | "selections"))
+                .unwrap_or(line)
+        } else {
+            line
+        };
+        let style = if line.starts_with(symbols.select_marker) {
+            theme.styled(Tone::Accent, Modifier::BOLD)
+        } else if matches!(line.as_str(), "run limits" | "selections") {
+            theme.style(Tone::Info)
+        } else if line.starts_with("   ") {
+            theme.style(Tone::Muted)
+        } else {
+            theme.style(Tone::Fg)
+        };
+        rows.push(chrome.row_styled(&[(" ", Style::default()), (line, style)]));
+    }
+    rows.resize(2 + visible, chrome.blank());
+    rows.push(chrome.divider());
+    rows.push(chrome.plain(&format!(" {}", content[content.len() - 1]), Tone::Fg));
+    // Settings owns the page. Don't leave slivers of Chat in the side
+    // gutters; retain the live status strip below the panel.
+    clear_settings_page(frame, columns, rows_count);
+    render_panel(frame, columns, rows_count, &chrome, icon(symbols, "⚙", "*"), "HARNESS SETTINGS", rows);
 }
 
 /// Documents panel overlay: identical chrome to the usage overlay, the

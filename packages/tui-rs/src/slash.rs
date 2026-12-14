@@ -2744,131 +2744,171 @@ pub fn settings_row_infos_filtered(state: &ClientState, query: &str) -> Vec<Sett
         .collect()
 }
 
-/// The full rendering: content rows plus, for every selectable setting,
-/// the content line index where its row starts. `selected` is the index
-/// into the FILTERED row space exactly like the TypeScript panel, the row
-/// gains the cursor marker in place of the leading glyph spacing, never
-/// widening. The query filters rows with the fuzzy scorer; a section with
-/// no matching row collapses whole, header included.
+/// Keep whole words where possible; a long identifier may not have spaces.
+pub(crate) fn settings_excerpt(text: &str, width: usize, symbols: &crate::render::Symbols) -> String {
+    use crate::render::{fit, visible_len};
+    if visible_len(text) <= width {
+        return fit(text, width, symbols);
+    }
+    let dots = if symbols.ascii { ".." } else { "…" };
+    let room = width.saturating_sub(visible_len(dots));
+    let head = fit(text, room, symbols);
+    let whole = if text.get(head.len()..).is_some_and(|tail| tail.starts_with(' ')) {
+        &head
+    } else {
+        head.rsplit_once(' ').map_or(head.as_str(), |(words, _)| words)
+    };
+    format!("{}{}", whole.trim_end(), fit(dots, width, symbols))
+}
+
+/// Keep the provider and model name when the middle of a scoped id is elided.
+fn settings_model_id(value: &str, width: usize, symbols: &crate::render::Symbols) -> String {
+    use crate::render::{tail_fit, visible_len};
+    if visible_len(value) > width {
+        if let (Some((first, _)), Some((_, last))) = (value.split_once('/'), value.rsplit_once('/')) {
+            let dots = if symbols.ascii { ".." } else { "…" };
+            for short in [format!("{first}/{dots}/{last}"), format!("{dots}/{last}")] {
+                if visible_len(&short) <= width {
+                    return short;
+                }
+            }
+        }
+    }
+    tail_fit(value, width, symbols)
+}
+
+/// The first and last rows stay pinned. Each filtered setting occupies
+/// exactly two body lines for both presets, so hit testing never depends on
+/// label length or the selected value.
+pub fn settings_panel_view(
+    state: &ClientState,
+    selected: Option<usize>,
+    query: &str,
+    columns: usize,
+    symbols: &crate::render::Symbols,
+) -> (Vec<String>, Vec<usize>) {
+    use crate::render::{pad, settings_width, tail_fit, visible_len};
+    let width = settings_width(columns).saturating_sub(2);
+    let visible = settings_visible_indexes(state, query);
+    let position = if visible.is_empty() {
+        String::new()
+    } else {
+        format!("{}/{}", selected.unwrap_or(0).min(visible.len() - 1) + 1, visible.len())
+    };
+    let room = width.saturating_sub(visible_len(&position) + 1);
+    let filter = if query.is_empty() {
+        "type filter".to_string()
+    } else {
+        format!("filter: {}", tail_fit(query, room.saturating_sub(8), symbols))
+    };
+    let mut rows = vec![format!("{} {position}", pad(&filter, room, symbols))];
+    let mut row_lines = Vec::new();
+    let escape = if query.is_empty() { "Esc close" } else { "Esc clear" };
+    let Some(panel) = state.settings_panel.as_ref().filter(|_| !visible.is_empty()) else {
+        let message = match state.settings_panel.as_ref() {
+            None => "No settings surface on the wire.",
+            Some(p) if p.numeric.is_empty() && p.text.is_empty() => "No harness settings reported.",
+            _ => "No settings match this filter.",
+        };
+        rows.extend(crate::render::wrap_words(message, width, symbols));
+        rows.push(escape.to_string());
+        return (rows, row_lines);
+    };
+
+    let numeric_len = panel.numeric.len();
+    let mut section = "";
+    let indent = "   ";
+    let detail_width = width.saturating_sub(3);
+    for (index, &unified) in visible.iter().enumerate() {
+        let group = if unified < numeric_len { "run limits" } else { "selections" };
+        if section != group {
+            section = group;
+            rows.push(section.to_string());
+        }
+        let marker = if selected == Some(index) { symbols.select_marker } else { ' ' };
+        row_lines.push(rows.len());
+        let changed = |flag| match (flag, symbols.ascii) {
+            (false, _) => "",
+            (true, true) => "  changed",
+            (true, false) => " ·changed",
+        };
+        if let Some(row) = panel.numeric.get(unified) {
+            let value = format_number(row.value);
+            let default = format_number(row.default);
+            let bounds = format!("{}-{}", format_number(row.min), format_number(row.max));
+            let flag = changed(row.changed);
+            let facts = format!("default {default}  {bounds}{flag}");
+            // Reserve stable columns for the current value, default and
+            // bounds. Move secondary facts below at compact widths.
+            let table = format!("{value:>8}  default {default:<6}  {bounds}{flag}");
+            let wide = width >= 68 && visible_len(&table) + 22 <= width;
+            let right = if wide { table } else { value };
+            let slot = if wide { 44.max(visible_len(&right)) } else { visible_len(&right) };
+            let room = width.saturating_sub(3 + slot);
+            let label = settings_excerpt(row.label.trim(), room, symbols);
+            rows.push(format!("{marker} {} {right}", pad(&label, room, symbols)));
+            let detail = if wide {
+                let consumer = format!("  [{}]", row.consumer);
+                let prose = settings_excerpt(&row.description, detail_width, symbols);
+                // Only show a consumer tag when the entire tag fits.
+                if visible_len(&prose) + visible_len(&consumer) <= detail_width {
+                    format!("{prose}{consumer}")
+                } else {
+                    prose
+                }
+            } else if visible_len(&facts) <= detail_width {
+                facts
+            } else {
+                let short = format!("def {default}  {bounds}{flag}");
+                if visible_len(&short) <= detail_width {
+                    short
+                } else {
+                    // Drop secondary facts whole; never imply a smaller bound.
+                    let bounds_and_flag = format!("{bounds}{flag}");
+                    if visible_len(&bounds_and_flag) <= detail_width {
+                        bounds_and_flag
+                    } else {
+                        bounds
+                    }
+                }
+            };
+            rows.push(format!("{indent}{detail}"));
+        } else {
+            let row = &panel.text[unified - numeric_len];
+            let flag = changed(row.changed);
+            let label = settings_excerpt(&row.label, detail_width.saturating_sub(visible_len(flag)), symbols);
+            rows.push(format!("{marker} {label}{flag}"));
+            let value = if row.value.is_empty() {
+                settings_excerpt("(unset, the conversation's own model)", detail_width, symbols)
+            } else {
+                // Model ids often share a long prefix. Keep the distinguishing suffix.
+                settings_model_id(&row.value, detail_width, symbols)
+            };
+            rows.push(format!("{indent}{value}"));
+        }
+    }
+
+    let adjust = if visible[selected.unwrap_or(0).min(visible.len() - 1)] < numeric_len {
+        "Left/Right adjust  "
+    } else {
+        ""
+    };
+    let footer = [
+        format!("Up/Down select  {adjust}Enter edit  {escape}"),
+        format!("Up/Down  Enter edit  {escape}"),
+        format!("Enter edit  {escape}"),
+    ];
+    rows.push(footer.into_iter().find(|line| visible_len(line) <= width).unwrap_or_else(|| escape.to_string()));
+    (rows, row_lines)
+}
+
+/// The plain projection uses the same fixed row indexes as the live view.
 pub fn settings_panel_render(
     state: &ClientState,
     selected: Option<usize>,
     query: &str,
 ) -> (Vec<String>, Vec<usize>) {
-    let mut rows = vec!["HARNESS SETTINGS".to_string(), String::new()];
-    let mut row_lines: Vec<usize> = Vec::new();
-    let Some(panel) = state.settings_panel.as_ref() else {
-        rows.push("No settings surface on the wire.".to_string());
-        rows.push("The panel appears when the server projects harness settings.".to_string());
-        return (rows, row_lines);
-    };
-    if panel.numeric.is_empty() && panel.text.is_empty() {
-        rows.push("No harness settings reported.".to_string());
-        rows.push("The server projected an empty settings table.".to_string());
-        return (rows, row_lines);
-    }
-    // The filter query rides the header exactly like the TypeScript panel
-    // title row, so the operator always sees what the list is filtered by.
-    if !query.trim().is_empty() {
-        rows.push(format!("filter: {query}"));
-        rows.push(String::new());
-    }
-    let visible = settings_visible_indexes(state, query);
-    if visible.is_empty() {
-        // TS verbatim: the filtered surface names the empty outcome rather
-        // than rendering a header over nothing.
-        rows.push("No settings match this filter.".to_string());
-        rows.push(String::new());
-        rows.push("type filter · Esc clears the filter".to_string());
-        return (rows, row_lines);
-    }
-    let numeric_len = panel.numeric.len();
-    let numeric_visible: Vec<usize> = visible
-        .iter()
-        .copied()
-        .filter(|index| *index < numeric_len)
-        .collect();
-    let text_visible: Vec<usize> = visible
-        .iter()
-        .copied()
-        .filter(|index| *index >= numeric_len)
-        .collect();
-    if !numeric_visible.is_empty() {
-        rows.push("run limits".to_string());
-        rows.push("  label                          value     default   bounds".to_string());
-        rows.push("  ─────────────────────────────  ────────  ────────  ─────────────".to_string());
-    }
-    for unified in &visible {
-        if *unified >= numeric_len {
-            continue;
-        }
-        let row = &panel.numeric[*unified];
-        // The cursor addresses the filtered vector position, exactly the
-        // TypeScript visibleSettingsControls indexing.
-        let filtered_position = visible.iter().position(|u| u == unified).unwrap_or(0);
-        let value = format_number(row.value);
-        let default = format_number(row.default);
-        let marking = if row.changed { " ·changed" } else { "" };
-        row_lines.push(rows.len());
-        // The cursor marker reuses the icon slot's leading cell: the row
-        // stays exactly as wide, and the icon still rides after it.
-        rows.push(format!(
-            "{}{} {:<28} {:>8}  {:>8}  {}-{}{}",
-            if selected == Some(filtered_position) {
-                "▸"
-            } else {
-                " "
-            },
-            row.icon,
-            row.label,
-            value,
-            default,
-            format_number(row.min),
-            format_number(row.max),
-            marking
-        ));
-        rows.push(format!("      {} [{}]", row.description, row.consumer));
-    }
-    if !text_visible.is_empty() {
-        rows.push(String::new());
-        rows.push("selections".to_string());
-    }
-    for unified in &visible {
-        if *unified < numeric_len {
-            continue;
-        }
-        let row = &panel.text[*unified - numeric_len];
-        let filtered_position = visible.iter().position(|u| u == unified).unwrap_or(0);
-        let display = if row.value.is_empty() {
-            "(unset, the conversation's own model)".to_string()
-        } else {
-            row.value.clone()
-        };
-        let marking = if row.changed { " ·changed" } else { "" };
-        row_lines.push(rows.len());
-        rows.push(format!(
-            "{}{} {:<28} {}{}",
-            if selected == Some(filtered_position) {
-                "▸"
-            } else {
-                " "
-            },
-            row.icon,
-            row.label,
-            display,
-            marking
-        ));
-        rows.push(format!("      {} [{}]", row.description, row.consumer));
-    }
-    rows.push(String::new());
-    // The TypeScript navigation help honestly compressed to one line:
-    // printable keys filter, the arrows move the selection, Enter edits,
-    // Left/Right adjust, Esc clears the filter before it closes the panel.
-    rows.push(
-        "type filter · Up/Down select · Left/Right adjust · Enter edit · Esc clear/close"
-            .to_string(),
-    );
-    (rows, row_lines)
+    settings_panel_view(state, selected, query, 80, &crate::render::UNICODE_SYMBOLS)
 }
 
 /// Content rows without selection tracking, the plain surface.
