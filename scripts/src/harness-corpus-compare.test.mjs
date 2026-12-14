@@ -37,6 +37,9 @@ async function fixture(t, change = () => ({})) {
       const workspace = `private-ledger-${runs.length}`;
       const patch = change(runs.length);
       const attribution = { caseId, variantId, run, ...patch.attribution };
+      if (patch.otherCase) {
+        await store.append({ workspace, harnessEval: { ...attribution, caseId: patch.otherCase }, tool: "fixture" });
+      }
       const gateDigest = patch.gateDigest ?? digest("c");
       const passed = variantId === baseline ? before : after;
       await store.append({
@@ -154,6 +157,7 @@ test("plan errors take precedence over a missing key in every comparison mode", 
     reject(["--check-plan", args[0], reference], reason);
     reject(["--check-plan", args[0], reference, "--coverage"], reason);
     reject([args[0], missing, reference], reason);
+    reject([args[0], missing, reference, "--train-only"], reason);
   }
   await save(runs.slice(0, -1));
   reject([args[0], missing, baseline, "--ballot"], /missing partner/i);
@@ -169,6 +173,55 @@ test("verification uses the original plan, not an edited preview or a reread man
   await save(runs.slice(0, -1));
   assert.equal((await plan.verify(args[1])).corpus.digest, expected);
   refuse(); // A new command must check the changed manifest.
+});
+
+test("train-only verifies the training pairs without requiring or reporting held-out evidence", async (t) => {
+  const { args, dir, runs, report, save, refuse } = await fixture(t);
+  const full = report();
+  const expected = {
+    schema: "nomo.train-comparison.v1", heldOutVerified: false,
+    baseline, candidate, weights: full.weights, train: full.splits.train,
+  };
+  assert.deepEqual(report("--train-only"), expected);
+  const withheld = runs.map((row) => row.split === "train" ? row : {
+    ...row, ledger: join(dir, "private-withheld.jsonl"), head: "e".repeat(64),
+  });
+  await save(withheld.toReversed());
+  assert.deepEqual(report("--train-only"), expected);
+  refuse();
+  refuse("--ballot");
+
+  // A mutated preview or a reread of the manifest cannot redirect verification.
+  const plan = await readReviewPlan(args[0]);
+  for (const row of plan.runs) row.split = "train";
+  await save(withheld.slice(1));
+  await assert.rejects(plan.verifyTrain(withheld.at(-1).ledger), /separate snapshots/);
+  const training = await plan.verifyTrain(args[1]);
+  assert.equal(training.runs.length, 6);
+  assert.ok(training.runs.every((row) => row.split === "train"));
+  assert.equal(Object.hasOwn(training, "corpus"), false);
+  refuse("--train-only");
+});
+
+test("train-only rejects unauthenticated, mixed or incompatible training evidence", async (t) => {
+  const { runs, save, refuse } = await fixture(t);
+  const replace = (i, patch) => runs.map((row, j) => i === j ? { ...row, ...patch } : row);
+  for (const rows of [
+    replace(0, { head: "0".repeat(64) }),
+    replace(0, { split: "held-out" }),
+    replace(7, { ledger: runs[0].ledger }),
+    replace(7, { head: runs[0].head }),
+  ]) {
+    await save(rows);
+    refuse("--train-only");
+  }
+  const mixed = await fixture(t, (i) => i === 0 ? { otherCase: "gamma" } : {});
+  mixed.report(); // Ordinary full comparison can verify a chain with other runs.
+  mixed.refuse("--train-only");
+  const incompatible = await fixture(t, (i) => i === 1 ? {
+    reward: { weights: { breach: 0, cost: 0, latency: 1 } },
+  } : {});
+  incompatible.refuse("--train-only");
 });
 
 test("signed comparison pairs retries by run, weights cases equally and isolates held-out data", async (t) => {
@@ -256,6 +309,10 @@ test("usage errors cannot fall back to an unreviewed comparison", () => {
     ["--check-plan", "review", baseline, "--coverage", "--ballot"],
     ["--check-plan", "review", baseline, "--coverage", "--preferences", "ballot", "signature", "pin"],
     ["--check-plan", "review", baseline, "--coverage", "--coverage"],
+    ["--train-only", "review", baseline], ["--check-plan", "review", baseline, "--train-only"],
+    ["review", "key", baseline, "--train-only", "--ballot"],
+    ["review", "key", baseline, "--train-only", "--preferences", "ballot", "signature", "pin"],
+    ["review", "key", baseline, "--preferences", "ballot", "signature", "--train-only"],
   ]) {
     const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
     assert.equal(result.status, 2);

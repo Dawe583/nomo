@@ -165,7 +165,25 @@ paths or scores are printed. One case cannot yield a comparison interval, no
 matter how often it was run. Counts do not establish independence or show how
 many cases have a measured value for each metric.
 
-To compare the signed measurements, run:
+To review variants **before looking at held-out results**, keep the snapshots
+for the two splits separate. Use the same complete, reviewed manifest:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" --train-only
+```
+
+This checks the pair plan for both splits but verifies only train snapshots.
+Held-out files may stay offline. The private `nomo.train-comparison.v1` report
+contains the train outcomes, deltas and pairs (including train IDs and receipt
+hashes), with `heldOutVerified: false`. There is no full corpus digest or
+ballot. The command neither selects a variant nor trains a model.
+
+The command refuses shared snapshot paths or heads across splits and train
+snapshots containing a declared held-out case ID in `harnessEval` or a
+top-level `caseId`. It reads whole train snapshots and does not resolve file
+aliases or detect related tasks. Review the split and isolate files yourself.
+
+Once the choice is fixed, compare **both** splits with all snapshots available:
 
 ```sh
 node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE"

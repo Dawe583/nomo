@@ -81,9 +81,9 @@ function planCoverage(pairs) {
   };
 }
 
-function compare({ corpus, measurements }, baseline) {
-  const { candidate, pairs } = pairRuns(corpus.runs, baseline);
-  const weights = measurements.get(corpus.runs[0].rewardReceipt).weights;
+function compareRuns({ runs, measurements }, baseline) {
+  const { candidate, pairs } = pairRuns(runs, baseline);
+  const weights = measurements.get(runs[0].rewardReceipt).weights;
   const splits = { train: [], "held-out": [] };
   for (const [a, b] of pairs) {
     const before = measurements.get(a.rewardReceipt);
@@ -105,7 +105,7 @@ function compare({ corpus, measurements }, baseline) {
     });
   }
   return {
-    schema: "nomo.corpus-comparison.v1", corpusDigest: corpus.digest, baseline, candidate, weights,
+    baseline, candidate, weights,
     splits: { train: summarise(splits.train), "held-out": summarise(splits["held-out"]) },
   };
 }
@@ -177,9 +177,10 @@ async function main(argv) {
   const [manifest, key, baseline, mode, ...files] = checkOnly ? [args[1], null, args[2]] : args;
   if (!baseline || args.includes("--coverage") ||
       (checkOnly && (args.length !== 3 || baseline.startsWith("-"))) ||
-      ![undefined, "--ballot", "--preferences"].includes(mode) ||
+      [manifest, key, baseline, ...files].includes("--train-only") ||
+      ![undefined, "--train-only", "--ballot", "--preferences"].includes(mode) ||
       files.length !== (mode === "--preferences" ? 3 : 0)) {
-    console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
+    console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--train-only | --ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
     console.error("   or: node scripts/src/harness-corpus-compare.mjs --check-plan <review.json> <baseline-sha256> [--coverage]");
     return 2;
   }
@@ -203,14 +204,27 @@ async function main(argv) {
     return 1;
   }
   try {
+    if (mode === "--train-only") {
+      const { candidate, weights, splits } = compareRuns(await plan.verifyTrain(key), baseline);
+      console.log(JSON.stringify({
+        schema: "nomo.train-comparison.v1", heldOutVerified: false,
+        baseline, candidate, weights, train: splits.train,
+      }));
+      return 0;
+    }
     const reviewed = await plan.verify(key);
-    const report = compare(reviewed, baseline);
+    const report = {
+      schema: "nomo.corpus-comparison.v1", corpusDigest: reviewed.corpus.digest,
+      ...compareRuns({ runs: reviewed.corpus.runs, measurements: reviewed.measurements }, baseline),
+    };
     if (mode === "--preferences")
       report.preferences = await preferences(report, reviewed.publicKey, files);
     console.log(JSON.stringify(mode === "--ballot" ? blankBallot(report) : report));
     return 0;
   } catch {
-    console.error("Comparison refused. Check signatures, matching runs, gates, weights and ballot.");
+    console.error(mode === "--train-only"
+      ? "Training comparison refused. Use separate snapshots and check train signatures, gates and weights."
+      : "Comparison refused. Check signatures, matching runs, gates, weights and ballot.");
     return 1;
   }
 }

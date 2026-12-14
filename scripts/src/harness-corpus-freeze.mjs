@@ -54,7 +54,7 @@ function reviewPlan(manifest) {
 
 // Keep the original measurements available for comparison without changing
 // the frozen v1 projection or reading a ledger again after verification.
-async function verifyPlan(plan, readEntries, publicKey) {
+async function verifyRuns(plan, readEntries, publicKey, excludedCases) {
   const pin = new Uint8Array(publicKey);
   const rows = [];
   const measurements = new Map();
@@ -62,6 +62,9 @@ async function verifyPlan(plan, readEntries, publicKey) {
     const entries = await readEntries(ledger);
     const proof = await verifyChain(entries, { publicKey: pin });
     if (!proof.ok || proof.head !== head) throw new Error("reviewed signed ledger head mismatch");
+    if (excludedCases && entries.some(({ body }) =>
+      excludedCases.has(body?.harnessEval?.caseId) || excludedCases.has(body?.caseId)))
+      throw new Error("training snapshot also contains a held-out case");
     const attributed = entries.filter(({ body }) =>
       body?.harnessEval !== undefined && identity(evalCaseAttribution(body.harnessEval)) === key);
     const gates = attributed.filter(({ body }) => body.tool === "harness.eval-gate" && body.outcome === "exited");
@@ -92,7 +95,13 @@ async function verifyPlan(plan, readEntries, publicKey) {
     });
   }
   rows.sort((a, b) => identity(a) < identity(b) ? -1 : 1);
-  const corpus = { schema: "nomo.corpus.v1", runs: rows };
+  return { runs: rows, measurements };
+}
+
+// Only a full, two-split verification can produce a frozen corpus.
+async function verifyPlan(plan, readEntries, publicKey) {
+  const { runs, measurements } = await verifyRuns(plan, readEntries, publicKey);
+  const corpus = { schema: "nomo.corpus.v1", runs };
   const frozen = { ...corpus, digest: `sha256:${await sha256Hex(canonicalJson(corpus))}` };
   return { corpus: frozen, measurements };
 }
@@ -128,6 +137,19 @@ export async function readReviewPlan(manifestPath) {
   const plan = reviewPlan(parseReviewJson(await readReviewBytes(manifestPath)));
   return {
     runs: plan.map(({ selected, split, gateDigest }) => ({ ...selected, split, gateDigest })),
+    async verifyTrain(publicKeyPath) {
+      const train = plan.filter((row) => row.split === "train");
+      const held = plan.filter((row) => row.split === "held-out");
+      // Reject declared overlap without opening either snapshot. Do not
+      // resolve real paths or otherwise probe held-out files.
+      const heldPaths = new Set(held.map((row) => resolve(row.ledger)));
+      const heldHeads = new Set(held.map((row) => row.head));
+      if (heldPaths.has(resolve(publicKeyPath)) ||
+          train.some(({ ledger, head }) => heldPaths.has(resolve(ledger)) || heldHeads.has(head)))
+        throw new Error("use separate snapshots for train and held-out evidence");
+      const excludedCases = new Set(held.map((row) => row.selected.caseId));
+      return verifyRuns(train, readLedgerEntries, await readReviewKey(publicKeyPath), excludedCases);
+    },
     async verify(publicKeyPath) {
       const publicKey = await readReviewKey(publicKeyPath);
       return { ...await verifyPlan(plan, readLedgerEntries, publicKey), publicKey };
