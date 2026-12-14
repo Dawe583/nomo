@@ -1001,7 +1001,7 @@ impl Composer {
 /// True while the composer buffer still holds the exact recalled entry:
 /// typing or horizontal cursor movement into an edited buffer ends history
 /// navigation without any extra state to keep in sync.
-pub fn history_active(buffer: &Composer, history: &[String]) -> bool {
+pub fn history_active(buffer: &Composer, history: &[&str]) -> bool {
     buffer
         .history_index
         .and_then(|index| history.get(index))
@@ -1010,7 +1010,7 @@ pub fn history_active(buffer: &Composer, history: &[String]) -> bool {
 
 /// Recall the next older entry. Only valid when the buffer is empty or
 /// history navigation is active; the caller decides eligibility.
-pub fn history_up(buffer: &mut Composer, history: &[String]) {
+pub fn history_up(buffer: &mut Composer, history: &[&str]) {
     if history.is_empty() {
         return;
     }
@@ -1018,18 +1018,18 @@ pub fn history_up(buffer: &mut Composer, history: &[String]) {
         Some(index) => index.saturating_sub(1),
         None => history.len() - 1,
     };
-    buffer.set(&history[next]);
+    buffer.set(history[next]);
     buffer.history_index = Some(next);
 }
 
 /// Recall the next newer entry; past the newest, the buffer empties and
 /// navigation ends. No-op when navigation is not active.
-pub fn history_down(buffer: &mut Composer, history: &[String]) {
+pub fn history_down(buffer: &mut Composer, history: &[&str]) {
     let Some(index) = buffer.history_index else {
         return;
     };
     if index + 1 < history.len() {
-        buffer.set(&history[index + 1]);
+        buffer.set(history[index + 1]);
         buffer.history_index = Some(index + 1);
     } else {
         buffer.set("");

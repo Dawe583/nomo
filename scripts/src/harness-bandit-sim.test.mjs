@@ -25,3 +25,40 @@ test("usage errors are nonzero and no simulation output is printed", () => {
   assert.equal(run.status, 2);
   assert.match(run.stderr, /usage: node scripts\/src\/harness-bandit-sim\.mjs/);
 });
+
+test("interleaved seeds replay every budget prefix through both stop conditions", () => {
+  // Each call starts a fresh history. Compare the full posterior at each
+  // prefix, not just the winning arm or the rounded regret in the report.
+  const replay = (seed) => Array.from({ length: 8 }, (_, index) => {
+    const { state, regret } = simulate({ seed, budgetTokens: (index + 1) * 1000 });
+    return { state, regret };
+  });
+  const seven = replay(7);
+  const fortyTwo = replay(42);
+  assert.deepEqual(replay(7), seven);
+  assert.deepEqual(replay(42), fortyTwo);
+  assert.equal(seven.at(-1).state.stopReason, "budget");
+  assert.equal(fortyTwo.at(-1).state.stopReason, "separated");
+});
+
+test("the CLI honors --seed and reproduces the same report in fresh processes", () => {
+  const report = (seed) => {
+    const run = spawnSync(process.execPath, [script, "--seed", String(seed), "--budget", "1000"], {
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  const seven = report(7);
+  const fortyTwo = report(42);
+  assert.equal(report(7), seven);
+  assert.equal(report(42), fortyTwo);
+
+  // The first draws differ. Ignoring --seed would also be repeatable.
+  assert.match(seven, /compaction-75\s+1\s/);
+  assert.match(seven, /compaction-150\s+0\s/);
+  assert.match(fortyTwo, /compaction-150\s+1\s/);
+  assert.match(fortyTwo, /compaction-75\s+0\s/);
+  assert.match(seven, /regret=0\.00 spentTokens=1000 budgetTokens=1000 stop=budget/);
+  assert.match(fortyTwo, /regret=0\.50 spentTokens=1000 budgetTokens=1000 stop=budget/);
+});

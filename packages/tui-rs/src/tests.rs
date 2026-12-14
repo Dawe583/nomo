@@ -1419,12 +1419,65 @@ fn composer_yank_pop_cycles_within_the_utf16_unit_budget() {
 }
 
 #[test]
+fn prompt_recall_is_session_local_with_one_global_limit() {
+    use crate::{HistoryOwner, PromptHistory, HISTORY_CAP};
+    let mut history = PromptHistory::default();
+    let mut state = fixture_state();
+    let mut buffer = Composer::new();
+    history.push(HistoryOwner::Session(state.session_id.clone()), "first".into());
+    assert!(apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1"))));
+    history_up(&mut buffer, &history.for_session(&state.session_id));
+    assert!(buffer.text.is_empty());
+    history.push(HistoryOwner::Session(state.session_id.clone()), "second".into());
+    assert!(apply_line(&mut state, &snapshot_envelope("sess-1", Some("sess-2"))));
+    history_up(&mut buffer, &history.for_session(&state.session_id));
+    assert_eq!(buffer.text, "first");
+    for n in 2..=HISTORY_CAP {
+        history.push(HistoryOwner::Session("sess-3".into()), n.to_string());
+    }
+    assert!(history.for_session("sess-1").is_empty());
+    assert_eq!(history.for_session("sess-2"), ["second"]);
+    assert_eq!(history.for_session("sess-3").len(), HISTORY_CAP - 1);
+}
+
+#[test]
+fn new_prompt_recall_requires_a_confirmed_destination() {
+    use crate::{HistoryOwner, PromptHistory};
+    let mut history = PromptHistory::default();
+    let mut state = fixture_state();
+    for key in ["created", "refused", "other"] {
+        history.push(
+            HistoryOwner::Creating { key: key.into(), from: state.session_id.clone() },
+            format!("prompt-{key}"),
+        );
+    }
+    assert!(history.for_session(&state.session_id).is_empty());
+    assert!(apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1"))));
+    let event = serde_json::json!({
+        "version": 1, "event": {"type": "transcript.appended", "sessionId": "sess-2",
+        "event": {"seq": 1, "kind": "user", "text": format!("{}prompt-created", crate::slash::PLAN_PROMPT_PREFIX),
+                  "at": "2026-01-01T00:00:00.000Z"}}
+    });
+    apply_line(&mut state, &event.to_string());
+    // A delayed acknowledgement without a changed target cannot bind
+    // this text back to the originating session, even on an exact match.
+    history.push(
+        HistoryOwner::Creating { key: "stale".into(), from: state.session_id.clone() },
+        "prompt-created".into(),
+    );
+    history.resolve_creation("stale", Some(&state));
+    history.resolve_creation("refused", None);
+    history.resolve_creation("other", Some(&state));
+    history.resolve_creation("unknown", Some(&state));
+    assert!(history.for_session(&state.session_id).is_empty());
+    history.resolve_creation("created", Some(&state));
+    assert_eq!(history.for_session(&state.session_id), ["prompt-created"]);
+    assert!(history.for_session("sess-1").is_empty());
+}
+
+#[test]
 fn history_navigation_up_down_and_reset() {
-    let history = vec![
-        "first".to_string(),
-        "second".to_string(),
-        "third".to_string(),
-    ];
+    let history = ["first", "second", "third"];
     let mut buffer = Composer::new();
     // Up recalls newest first, then walks backwards
     history_up(&mut buffer, &history);
@@ -1451,7 +1504,7 @@ fn history_navigation_up_down_and_reset() {
 #[test]
 fn history_active_ends_when_entry_is_edited() {
     use crate::render::history_active;
-    let history = vec!["recalled".to_string()];
+    let history = ["recalled"];
     let mut buffer = Composer::new();
     history_up(&mut buffer, &history);
     assert!(history_active(&buffer, &history));

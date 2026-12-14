@@ -262,6 +262,61 @@ use state::ClientState;
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
 const HISTORY_CAP: usize = 100;
 
+enum HistoryOwner {
+    Session(String),
+    Creating { key: String, from: String },
+}
+
+/// One bounded ring of local input. Session views borrow only their own
+/// entries; switching never copies transcript text into the composer.
+#[derive(Default)]
+struct PromptHistory(std::collections::VecDeque<(HistoryOwner, String)>);
+
+impl PromptHistory {
+    fn push(&mut self, owner: HistoryOwner, prompt: String) {
+        if self.0.len() == HISTORY_CAP {
+            self.0.pop_front();
+        }
+        self.0.push_back((owner, prompt));
+    }
+
+    fn for_session(&self, id: &str) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter_map(|(owner, text)| match owner {
+                HistoryOwner::Session(session) if session == id => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // session.create publishes the new projection before its keyed
+    // acknowledgement. Never guess a destination on refusal or mismatch.
+    fn resolve_creation(&mut self, key: &str, state: Option<&ClientState>) {
+        self.0.retain_mut(|(owner, prompt)| {
+            let HistoryOwner::Creating { key: pending, from } = owner else {
+                return true;
+            };
+            if pending != key {
+                return true;
+            }
+            let Some(app) = state else { return false };
+            if !app.has_active_session()
+                || app.session_id == *from
+                || !app.transcript.iter().any(|row| {
+                    row.kind == "user"
+                        && (row.text == *prompt
+                            || row.text.strip_prefix(slash::PLAN_PROMPT_PREFIX) == Some(prompt.as_str()))
+                })
+            {
+                return false;
+            }
+            *owner = HistoryOwner::Session(app.session_id.clone());
+            true
+        });
+    }
+}
+
 /// The catalog one picker frame sees. Session scope restricts the wire
 /// catalog to the provider that created the session (TS
 /// workspace-runner.ts:2591); default scope is the full catalog. Paint and
@@ -1385,7 +1440,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut search_state: Option<search::Search> = None;
     let mut search_hits: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut quit = false;
-    let mut history: Vec<String> = Vec::new();
+    let mut prompt_history = PromptHistory::default();
     let mut markdown_cache = render::MarkdownCache::new();
     let mut redraw = true;
     // Motion frame counter and run-clock origin: the tick loop advances the
@@ -1908,6 +1963,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         protocol::ServerEvent::IntentAccepted(key) => {
+                            prompt_history.resolve_creation(key, Some(&app));
                             if undo_overlay
                                 .as_ref()
                                 .map(|overlay| overlay.in_flight)
@@ -2085,6 +2141,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 announce!(notice, toasts, "undo", crate::toast::ToastKind::Danger, format!("undo refused: {message}"));
                             }
                             if let Some(key) = idempotency_key.as_deref() {
+                                prompt_history.resolve_creation(key, None);
                                 if settings_patches_pending.remove(key) {
                                     // The validation message is the server
                                     // truth, bounds and key names included.
@@ -2365,6 +2422,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // drain, so the open composer adopts the incoming session's
             // draft verbatim and the key follows.
             if let Some(buffer) = composer.as_mut() {
+                buffer.history_index = None;
                 if editing.is_none() {
                     let key = draft_key_for(&app);
                     let restored = draft_store
@@ -5816,6 +5874,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(buffer) = composer.as_mut() {
+                    let history = if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                        prompt_history.for_session(&app.session_id)
+                    } else {
+                        Vec::new()
+                    };
                     let nav_active = history_active(buffer, &history);
                     // Slash completion reads the candidate list the last
                     // painted frame built for this exact draft: one scan per
@@ -6049,11 +6112,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                     );
                                                 }
                                                 queued_prompt = Some(capped);
-                                                history.push(prompt.clone());
-                                                if history.len() > HISTORY_CAP {
-                                                    let drop = history.len() - HISTORY_CAP;
-                                                    history.drain(..drop);
-                                                }
+                                                prompt_history.push(
+                                                    HistoryOwner::Session(app.session_id.clone()),
+                                                    prompt,
+                                                );
                                             }
                                         } else {
                                             let key = next_idempotency_key();
@@ -6072,9 +6134,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             // The armed fresh-start flag routes
                                             // this prompt to session.create even
                                             // while a session is active.
-                                            let line = if app.has_active_session()
-                                                && !fresh_start_armed
-                                            {
+                                            let submit_to_active = app.has_active_session()
+                                                && !fresh_start_armed;
+                                            let line = if submit_to_active {
                                                 prompt_submit_intent(&app.session_id, &outgoing, &key)
                                             } else {
                                                 session_create_intent(
@@ -6087,12 +6149,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             };
                                             match line {
                                                 Some(_) => {
+                                                    let owner = if submit_to_active {
+                                                        HistoryOwner::Session(app.session_id.clone())
+                                                    } else {
+                                                        HistoryOwner::Creating {
+                                                            key,
+                                                            from: app.session_id.clone(),
+                                                        }
+                                                    };
                                                     fresh_start_armed = false;
-                                                    history.push(prompt.clone());
-                                                    if history.len() > HISTORY_CAP {
-                                                        let drop = history.len() - HISTORY_CAP;
-                                                        history.drain(..drop);
-                                                    }
+                                                    prompt_history.push(owner, prompt);
                                                     emit(&mut protocol_out, line)?;
                                                 }
                                                 None => {
