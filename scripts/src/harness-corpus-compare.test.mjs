@@ -17,10 +17,9 @@ const digest = (hex) => `sha256:${hex.repeat(64)}`;
 const baseline = digest("a");
 const candidate = digest("b");
 
-async function fixture(t, change = () => ({})) {
+async function fixture(t, change = () => ({}), privateKey = generateKeyPairSync("ed25519").privateKey) {
   const dir = await mkdtemp(join(tmpdir(), "nomo-compare-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const { privateKey } = generateKeyPairSync("ed25519");
   const key = keyProviderFromPkcs8(privateKey.export({ format: "der", type: "pkcs8" }));
   const store = jsonlStore(key, { dir });
   const publicKey = await key.publicKey(await key.currentKeyId());
@@ -41,7 +40,7 @@ async function fixture(t, change = () => ({})) {
         await store.append({ workspace, harnessEval: { ...attribution, caseId: patch.otherCase }, tool: "fixture" });
       }
       const gateDigest = patch.gateDigest ?? digest("c");
-      const passed = variantId === baseline ? before : after;
+      const passed = patch.passed ?? (variantId === baseline ? before : after);
       await store.append({
         workspace, harnessEval: attribution, tool: "harness.eval-gate", outcome: "exited",
         decision: passed ? "eval-gate:passed" : "eval-gate:failed",
@@ -224,6 +223,48 @@ test("train-only rejects unauthenticated, mixed or incompatible training evidenc
   incompatible.refuse("--train-only");
 });
 
+test("choice pins bind one side of the reviewed plan before held-out snapshots are available", async (t) => {
+  const { dir, runs, report, save, refuse } = await fixture(t);
+  const train = report("--train-only");
+  const offline = runs.map((row) => row.split === "train" ? row : {
+    ...row, ledger: join(dir, "private-withheld.jsonl"),
+  });
+  await save(offline);
+  const { choicePins, ...preview } = report("--train-only", "--choice-pins");
+  assert.deepEqual(preview, train);
+  assert.deepEqual(Object.keys(choicePins).sort(), ["baseline", "candidate"]);
+  assert.notEqual(choicePins.baseline, choicePins.candidate);
+  refuse("--check-choice", candidate, choicePins.candidate); // A pin is not evidence.
+
+  await save(runs.toReversed());
+  assert.deepEqual(report("--train-only", "--choice-pins").choicePins, choicePins);
+  const full = report();
+  for (const [variantId, pin] of [[candidate, choicePins.candidate], [baseline, choicePins.baseline]]) {
+    assert.match(pin, /^sha256:[a-f0-9]{64}$/);
+    assert.deepEqual(report("--check-choice", variantId, pin), { ...full, checkedChoice: { variantId, pin } });
+  }
+  refuse("--check-choice", baseline, choicePins.candidate);
+  refuse("--check-choice", candidate, choicePins.candidate.slice(0, -1));
+  refuse("--check-choice", digest("e"), choicePins.candidate);
+});
+
+test("choice pins reject a different signed holdout even when the train report is identical", async (t) => {
+  const { runs, report, save, refuse, privateKey } = await fixture(t);
+  const preview = report("--train-only");
+  const pin = report("--train-only", "--choice-pins").choicePins.candidate;
+  assert.equal(report("--check-choice", candidate, pin).splits["held-out"].outcomes.bothPassed, 1);
+  const replacement = await fixture(t, (i) => i === 7 ? { passed: false } : {}, privateKey);
+  await save([...runs.slice(0, -2), ...replacement.runs.slice(-2)]);
+  assert.deepEqual(report("--train-only"), preview);
+  assert.equal(report().splits["held-out"].outcomes.lost, 1);
+  refuse("--check-choice", candidate, pin);
+
+  // The original signatures and heads alone cannot bind a case to a split.
+  await save(runs.map((row) => ({ ...row, split: row.split === "train" ? "held-out" : "train" })));
+  report();
+  refuse("--check-choice", candidate, pin);
+});
+
 test("signed comparison pairs retries by run, weights cases equally and isolates held-out data", async (t) => {
   const { runs, report, save, args } = await fixture(t);
   const corpus = JSON.parse(execFileSync(process.execPath, [freeze, ...args]));
@@ -313,6 +354,11 @@ test("usage errors cannot fall back to an unreviewed comparison", () => {
     ["review", "key", baseline, "--train-only", "--ballot"],
     ["review", "key", baseline, "--train-only", "--preferences", "ballot", "signature", "pin"],
     ["review", "key", baseline, "--preferences", "ballot", "signature", "--train-only"],
+    ["review", "key", baseline, "--choice-pins"],
+    ["review", "key", baseline, "--check-choice", candidate],
+    ["review", "key", baseline, "--train-only", "--check-choice", candidate, digest("c")],
+    ["review", "key", baseline, "--check-choice", candidate, digest("c"), "--ballot"],
+    ["review", "key", baseline, "--preferences", "ballot", "signature", "--choice-pins"],
   ]) {
     const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
     assert.equal(result.status, 2);

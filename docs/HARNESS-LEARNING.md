@@ -183,7 +183,30 @@ snapshots containing a declared held-out case ID in `harnessEval` or a
 top-level `caseId`. It reads whole train snapshots and does not resolve file
 aliases or detect related tasks. Review the split and isolate files yourself.
 
-Once the choice is fixed, compare **both** splits with all snapshots available:
+To detect a change between selection and evaluation, ask for **choice pins**
+on the train pass:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" --train-only --choice-pins
+```
+
+Choose using train only. Before viewing held-out results, record the full
+chosen variant ID and its matching `choicePins.baseline` or `choicePins.candidate`
+in an independent, trusted location. Use that saved pair, not a regenerated pin:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" --check-choice "$CHOSEN" "$PIN"
+```
+
+A pin binds the ledger public key, baseline, chosen variant and every declared
+case, variant, run, split, gate digest and snapshot head. File locations and
+row order can change. A mismatch stops before snapshot reads. A match still
+requires both splits to verify and adds `checkedChoice` to the full report.
+Pins do not sign or timestamp your choice, prove what executable ran or
+validate human preferences. Retaining both pins does not fix a choice.
+
+Without a saved pin, the ordinary comparison verifies **both** splits but
+cannot tell if the plan changed since selection:
 
 ```sh
 node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE"

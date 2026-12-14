@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertJsonEvidenceLexemes, canonicalJson, utf8Evidence } from "../../packages/ledger/src/canonical.ts";
-import { sha256Hex } from "../../packages/ledger/src/sign.ts";
+import { canonicalDigest, sha256Hex } from "../../packages/ledger/src/sign.ts";
 import { readLedgerEntries, verifyChain } from "../../packages/ledger/src/verify.ts";
 import { publicKeyFromSpkiBase64 } from "../../packages/ledger/src/verify-key.ts";
 import { evalCaseAttribution } from "../../packages/workbench/src/harness-eval-tools.ts";
@@ -130,6 +130,18 @@ export async function readReviewKey(path) {
   return publicKeyFromSpkiBase64(utf8Evidence(await readReviewBytes(path, 4096)).trim());
 }
 
+// Bind the reviewed identities, not their storage paths or the order in
+// which they were listed. A declared head is not evidence until verified.
+function choicePin(plan, publicKey, baseline, variantId) {
+  const runs = plan.toSorted((a, b) => a.key < b.key ? -1 : 1)
+    .map(({ selected, head, gateDigest, split }) => ({ ...selected, head, gateDigest, split }));
+  const binding = {
+    schema: "nomo.comparison-choice.v1", baseline, variantId,
+    ledgerSpki: Buffer.from(publicKey).toString("base64"), runs,
+  };
+  return `sha256:${canonicalDigest(binding)}`;
+}
+
 // Comparison can check pair coverage without touching a key or ledger.
 // Only detached metadata leaves this function. Verification uses the same
 // private plan, never a second read of a possibly changed manifest.
@@ -137,7 +149,7 @@ export async function readReviewPlan(manifestPath) {
   const plan = reviewPlan(parseReviewJson(await readReviewBytes(manifestPath)));
   return {
     runs: plan.map(({ selected, split, gateDigest }) => ({ ...selected, split, gateDigest })),
-    async verifyTrain(publicKeyPath) {
+    async verifyTrain(publicKeyPath, { baseline, candidate } = {}) {
       const train = plan.filter((row) => row.split === "train");
       const held = plan.filter((row) => row.split === "held-out");
       // Reject declared overlap without opening either snapshot. Do not
@@ -148,10 +160,21 @@ export async function readReviewPlan(manifestPath) {
           train.some(({ ledger, head }) => heldPaths.has(resolve(ledger)) || heldHeads.has(head)))
         throw new Error("use separate snapshots for train and held-out evidence");
       const excludedCases = new Set(held.map((row) => row.selected.caseId));
-      return verifyRuns(train, readLedgerEntries, await readReviewKey(publicKeyPath), excludedCases);
-    },
-    async verify(publicKeyPath) {
       const publicKey = await readReviewKey(publicKeyPath);
+      const result = await verifyRuns(train, readLedgerEntries, publicKey, excludedCases);
+      if (baseline !== undefined) {
+        result.choicePins = {
+          baseline: choicePin(plan, publicKey, baseline, baseline),
+          candidate: choicePin(plan, publicKey, baseline, candidate),
+        };
+      }
+      return result;
+    },
+    async verify(publicKeyPath, expected) {
+      const { baseline, variantId, pin } = expected ?? {};
+      const publicKey = await readReviewKey(publicKeyPath);
+      if (expected !== undefined && pin !== choicePin(plan, publicKey, baseline, variantId))
+        throw new Error("review choice does not match");
       return { ...await verifyPlan(plan, readLedgerEntries, publicKey), publicKey };
     },
   };
