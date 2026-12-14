@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { proposalEdits } from "./harness-proposals.ts";
+import { proposalEdits, proposalReviewText } from "./harness-proposals.ts";
 
 /**
  * The operator's view of a harness proposal.
@@ -20,6 +20,43 @@ const memory = {
   derivedFromSeq: [1, 2],
   reason: "the pattern repeats",
 };
+
+test("a reloaded row keeps the proposal's explanation, digest and citations", () => {
+  const digest = "a".repeat(64);
+  const summary = "Approval pattern";
+  const explanation = {
+    rationale: "The newer evidence supports this lesson.",
+    expectedOutcome: "Fewer repeated checks.",
+  };
+  // GET returns the digest and summary on the row, but the explanation
+  // belongs to the exact proposal under review.
+  const response = JSON.parse(JSON.stringify({
+    proposals: [{
+      digest, atSeq: 3, summary, addendum: "",
+      proposal: { summary, ...explanation, edits: [memory] },
+    }],
+  }));
+  const [row] = response.proposals;
+  assert.deepEqual(proposalReviewText(row), explanation);
+  assert.equal(row.digest, digest);
+  assert.equal(proposalEdits(row.proposal)[0]!.records, "1, 2");
+});
+
+test("missing or malformed proposal text is omitted independently", () => {
+  const empty = { rationale: "", expectedOutcome: "" };
+  assert.deepEqual(proposalReviewText(undefined), empty);
+  assert.deepEqual(proposalReviewText({ rationale: "not nested", proposal: null }), empty);
+  for (const invalid of [undefined, null, false, 1, [], {}, "  \t"]) {
+    assert.deepEqual(
+      proposalReviewText({ proposal: { rationale: invalid, expectedOutcome: "Outcome" } }),
+      { rationale: "", expectedOutcome: "Outcome" },
+    );
+    assert.deepEqual(
+      proposalReviewText({ proposal: { rationale: "Reason", expectedOutcome: invalid } }),
+      { rationale: "Reason", expectedOutcome: "" },
+    );
+  }
+});
 
 test("an edit keeps every field the operator decides on", () => {
   const edits = proposalEdits({ edits: [memory] });

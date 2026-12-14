@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type Row } from "./api";
 import { Dialog, ErrorBox, useApi, useText } from "./ui";
-import { proposalEdits } from "./harness-proposals";
+import { proposalEdits, proposalReviewText } from "./harness-proposals";
 
 /**
  * The harness proposals of this conversation, and the decision.
@@ -30,6 +30,7 @@ export function HarnessProposals({ sessionId }: { sessionId?: string }) {
     ? (query.data.proposals as Row[])
     : [];
   if (!sessionId || !proposals.length) return null;
+  const { rationale, expectedOutcome } = proposalReviewText(open);
 
   async function decide(digest: string, action: "approve" | "reject") {
     if (action === "reject" && !reason.trim()) {
@@ -86,10 +87,10 @@ export function HarnessProposals({ sessionId }: { sessionId?: string }) {
             )}{" "}
             <code>{open.digest}</code>
           </p>
-          {open.rationale && <p className="approval-rationale">{open.rationale}</p>}
-          {open.expectedOutcome && (
+          {rationale && <p className="approval-rationale">{rationale}</p>}
+          {expectedOutcome && (
             <p className="muted">
-              {t("Očekávaný výsledek", "Expected outcome")}: {open.expectedOutcome}
+              {t("Očekávaný výsledek", "Expected outcome")}: {expectedOutcome}
             </p>
           )}
           {proposalEdits(open.proposal).map((edit, index) => (

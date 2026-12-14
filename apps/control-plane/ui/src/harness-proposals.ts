@@ -21,6 +21,16 @@ export type ProposalEditView = {
   readonly records: string;
 };
 
+/** The pending row carries the digest; its nested proposal carries the explanation. */
+export function proposalReviewText(row: Row | undefined) {
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value : "";
+  return {
+    rationale: text(row?.proposal?.rationale),
+    expectedOutcome: text(row?.proposal?.expectedOutcome),
+  };
+}
+
 /**
  * The edits of a proposal, in the shape the panel reads them.
  *
