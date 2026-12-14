@@ -10297,6 +10297,36 @@ fn browser_cursor_clamps_never_wraps() {
 }
 
 #[test]
+fn browser_section_jumps_land_on_the_nearest_heading_and_wrap() {
+    let state = browser_state();
+    let mut browser = SessionBrowser::new(&state);
+    let jump = |browser: &mut SessionBrowser, direction| {
+        browser.cycle_section(direction, &state);
+        match &browser.rows(&state)[browser.cursor] {
+            BrowserRow::Section { id, .. } => *id,
+            other => panic!("expected a heading, got {other:?}"),
+        }
+    };
+
+    // The browser opens on a conversation, not its heading.
+    assert_eq!(jump(&mut browser, 1), SessionSection::Attention);
+    assert!(!browser.collapsed.contains("section:attention"));
+    browser.move_cursor(1, &state);
+    assert_eq!(jump(&mut browser, -1), SessionSection::Attention);
+    assert_eq!(jump(&mut browser, -1), SessionSection::Active);
+    assert_eq!(jump(&mut browser, -1), SessionSection::Archived);
+    browser.move_cursor(1, &state);
+    assert_eq!(jump(&mut browser, 1), SessionSection::Active);
+    assert_eq!(jump(&mut browser, -1), SessionSection::Archived);
+    assert_eq!(jump(&mut browser, 1), SessionSection::Active);
+
+    browser.filter = "zzz-no-match".to_string();
+    browser.cycle_section(1, &state);
+    browser.cycle_section(-1, &state);
+    assert_eq!(browser.cursor, 0);
+}
+
+#[test]
 fn row_line_drops_facts_before_the_title() {
     let state = browser_state();
     let model = browser_model(&state, "");

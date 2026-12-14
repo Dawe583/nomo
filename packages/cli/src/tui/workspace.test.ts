@@ -96,6 +96,7 @@ import {
   todoProgressBar,
   todoRailLines,
 } from "./todo.ts";
+import { flattenTree } from "./widgets.ts";
 import { petPreferencePath } from "./pet.ts";
 import { getPalette } from "./theme.ts";
 import {
@@ -6232,6 +6233,47 @@ test("the inspector threshold is 120 terminal columns", () => {
   assert.equal(wide.sideBySide, true);
   assert.ok(wide.inspectorWidth >= 28 && wide.inspectorWidth <= 40);
   assert.equal(wide.listWidth + 3 + wide.inspectorWidth, 120);
+});
+
+test("sessions browser section jumps land on the nearest heading and wrap", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "nomo-tui-sessions-jump-"));
+  const app = new Workbench({ NOMO_DATA_DIR: root });
+  t.after(async () => {
+    await app.shutdown();
+    await rm(root, { recursive: true, force: true });
+  });
+  t.mock.method(app, "list", () => [
+    sessionFixture({ id: "local" }),
+    sessionFixture({ id: "failed", status: "failed" }),
+    sessionFixture({ id: "old", archived: true }),
+  ]);
+  const ui = new WorkspaceTui(app, { NOMO_DATA_DIR: root });
+  ui.sessionId = "local";
+  ui.choose("sessions");
+  ui.items();
+  const jump = (direction: number) => {
+    assert.equal(ui.cycleSessionGroup(direction), true);
+    const { nodes, state } = ui.groupTree!;
+    return flattenTree(nodes, state)[state.cursor]?.id;
+  };
+
+  // The browser opens on a conversation, not its heading.
+  assert.equal(jump(1), "section:attention");
+  assert.ok(ui.groupTree!.state.expanded.has("section:attention"));
+  ui.moveTreeCursor(1);
+  assert.equal(jump(-1), "section:attention");
+  assert.equal(jump(-1), "section:active");
+  assert.equal(jump(-1), "section:archived");
+  ui.moveTreeCursor(1);
+  assert.equal(jump(1), "section:active");
+  assert.equal(jump(-1), "section:archived");
+  assert.equal(jump(1), "section:active");
+  assert.equal(ui.sessionId, "local");
+
+  ui.filter = "zzz-no-match";
+  ui.items();
+  assert.equal(ui.cycleSessionGroup(1), false);
+  assert.equal(ui.cycleSessionGroup(-1), false);
 });
 
 test("the sessions browser holds every terminal size it is opened in", async (t) => {

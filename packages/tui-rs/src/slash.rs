@@ -3639,18 +3639,17 @@ impl SessionBrowser {
         if positions.is_empty() {
             return;
         }
-        let current = positions
-            .iter()
-            .position(|index| *index >= self.cursor)
-            .unwrap_or(0);
+        // Skip the current heading, not the next one after a conversation.
         let next = if direction < 0 {
-            if current == 0 {
-                positions.len() - 1
-            } else {
-                current - 1
-            }
+            positions
+                .iter()
+                .rposition(|&index| index < self.cursor)
+                .unwrap_or(positions.len() - 1)
         } else {
-            (current + 1) % positions.len()
+            positions
+                .iter()
+                .position(|&index| index > self.cursor)
+                .unwrap_or(0)
         };
         self.cursor = positions[next];
         if let Some(BrowserRow::Section { id, .. }) = self.rows(state).get(self.cursor) {

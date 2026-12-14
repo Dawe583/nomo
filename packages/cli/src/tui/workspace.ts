@@ -4799,17 +4799,12 @@ export class WorkspaceTui {
       node.hasChildren ? [{ node, index }] : [],
     );
     if (!headings.length) return false;
-    const current = headings.findIndex(
-      (heading) => heading.index >= tree.state.cursor,
-    );
-    const step = direction < 0 ? -1 : 1;
-    const target =
-      current < 0
-        ? direction < 0
-          ? headings.length - 1
-          : 0
-        : (current + step + headings.length) % headings.length;
-    const heading = headings[target]!;
+    // Skip the current heading, not the next one after a conversation.
+    if (direction < 0) headings.reverse();
+    const heading =
+      headings.find(({ index }) =>
+        direction < 0 ? index < tree.state.cursor : index > tree.state.cursor,
+      ) ?? headings[0]!;
     const expanded = new Set(tree.state.expanded);
     expanded.add(heading.node.id);
     tree.state = { expanded, cursor: heading.index };
