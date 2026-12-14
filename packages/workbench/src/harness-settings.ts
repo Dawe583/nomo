@@ -254,7 +254,7 @@ export const HARNESS_SETTINGS: {
   contextEntryLimit: {
     label: "Learned entries per kind in a prompt",
     description:
-      "How many learned entries of one kind may reach a prompt. Zero keeps the harness out of the prompt entirely.",
+      "0 skips ranked entries, not skills. Signed history stays.",
     consumerFile: "index.ts",
     consumers: ["retrievalContext"],
     default: 3,
@@ -276,7 +276,7 @@ export const HARNESS_SETTINGS: {
   refinementEnabled: {
     label: "Harness refinement",
     description:
-      "Whether the harness may spend a model call reviewing what it learned. Zero switches it off entirely.",
+      "Off stops new reviews. Prompts can still use stored entries.",
     consumerFile: "index.ts",
     consumers: ["resolveRefineGates"],
     default: 1,
@@ -309,7 +309,7 @@ export const HARNESS_SETTINGS: {
   refinementLensCount: {
     label: "Review lenses",
     description:
-      "How many independent reviews one harness round pays for. Every lens must approve before anything is recorded; 1 is today's behavior.",
+      "One call per lens. A proposal needs every lens to approve.",
     consumerFile: "index.ts",
     consumers: ["serveHarnessBoundary"],
     default: 1,

@@ -37,6 +37,31 @@ Both paths clamp rather than refuse an out-of-range value, and both refuse an
 unknown key by name. A misspelled limit that returned success would read to an
 operator as applied while changing nothing.
 
+## Stop reviews, limit prompts, or inspect what stays
+
+- `/settings refinementEnabled 0` stops new harness model reviews. Existing
+  entries can still reach prompts.
+- `/settings contextEntryLimit 0` omits ranked entries from prompts. It does
+  not stop reviews. Approved workspace skills can still appear as guidance
+  even with both settings at zero.
+
+A review round can make one model call per lens (`refinementLensCount`).
+All lenses must approve before a proposal goes to you. NOMO records reported
+token usage even if a lens declines.
+
+Neither setting erases signed history or turns off local recording. For
+example, a turn can still record a `harness.retrieval` event with a request
+digest, candidate count and zero included entries. That count excludes
+separately supplied skill guidance.
+
+To inspect active entries, run `nomo harness entries --session <id>` for the
+workspace and `nomo harness global` for operator-wide promotions. A workspace
+[rollback](HARNESS-LEARNING.md#loop) does not end a separate promotion.
+Both rollback and [demotion](HARNESS-LEARNING.md#operator-scope-promotions)
+append signed records. An empty list is not proof of erasure.
+[Recovery collection](HANDBOOK.md#4-install) manages recovery artifacts,
+not harness history.
+
 ## The settings
 
 | key                   | default | range            | what it governs                                              |
@@ -48,7 +73,7 @@ operator as applied while changing nothing.
 | `maxRequestBytes`     | 65536   | 1024 to 10485760 | largest request body the control plane accepts               |
 | `maxRunTimeoutMs`     | 600000  | 1000 to 86400000 | wall-clock ceiling for one run                               |
 | `maxToolCallsPerTurn` | 32      | 1 to 256         | tool calls one provider reply may request                    |
-| `refinementEnabled` | 1 | 0 to 1 | whether the harness may spend a model call reviewing what it learned (0 switches it off) |
+| `refinementEnabled` | 1 | 0 to 1 | whether a new harness model review may start (0 = no) |
 | `refinementTurnInterval` | 25 | 1 to 1000 | settled turns that must pass before an armed trigger can pay for a review |
 | `refinementCooldownMs` | 1200000 | 0 to 86400000 | how long a review attempt blocks the next one; zero means no wait |
 | `refinementLensCount` | 1 | 1 to 3 | independent reviews one harness round pays for; every lens must approve |
@@ -59,7 +84,7 @@ operator as applied while changing nothing.
 | `maxContinuations`    | 3       | 0 to 20          | how many times a run may continue after a hold approval      |
 | `maxRunTokens`        | 0       | 0 to 1000000     | total token budget for one run (0 = unlimited)               |
 | `retryMaxDelayMs`     | 60000   | 1000 to 600000   | ceiling on the exponential backoff between provider retries  |
-| `contextEntryLimit`   | 3       | 0 to 20          | learned entries per kind that reach a prompt (0 = none)     |
+| `contextEntryLimit`   | 3       | 0 to 20          | ranked entries per kind in a prompt (0 = none, skills separate) |
 | `contextCharsPerEntry`| 240     | 40 to 4000       | characters of each retrieved entry a prompt shows            |
 | `providerRequestTimeoutMs` | 60000 | 1000 to 600000 | per-request HTTP timeout for provider completions during a run |
 | `toolRequestTimeoutMs` | 180000 | 1000 to 600000   | per-request timeout for MCP tool calls over the stdio proxy  |

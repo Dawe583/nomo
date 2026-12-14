@@ -848,11 +848,11 @@ nomo replay --ledger <path> --snapshot-dir <dir> --seq <n> [--dry-run] [--key ba
 nomo replay --list-connectors
 nomo agent --model <id> [--prompt <text>]
 nomo harness list --session <id>
-nomo harness approve --session <id> <digest-or-prefix>
-nomo harness reject --session <id> <digest-or-prefix> --reason <text>
-nomo harness rollback --session <id> <digest-or-prefix>
-nomo harness promote --session <id> <digest-or-prefix>
-nomo harness demote <promotion-digest-or-prefix>
+nomo harness approve --session <id> <digest>
+nomo harness reject --session <id> <digest> --reason <text>
+nomo harness rollback --session <id> <digest>
+nomo harness promote --session <id> <digest>
+nomo harness demote <digest>
 nomo harness global
 nomo harness ratchet --session <id> [<digest-or-prefix>]
 nomo harness run-eval --case <id> --variant <id> --run <n> (--prompt <text> | --prompt-file <path>) [--model <id>] [--agent <id>] [--idempotency-key <key>]
@@ -904,21 +904,20 @@ Notes that save time:
   proposal without citing newer signed records is refused before reaching the
   ledger. The web panel's harness shelf shows the same three guardrails, so an
   operator who never opens a terminal sees them too.
-- `nomo harness promote` carries the entries one activated refinement
-  produced into every conversation, as a second operator decision on top of
-  the approval. Every conversation, branch and subagent signs into its own
-  chain, so without it an approved lesson is read only by the conversation
-  that approved it. The promotion is signed into the operator chain
-  (`nomo-operator-harness`), every run reads it back from the verified chain
-  and marks it `every conversation` in the learned-entry digest, and
-  `nomo harness demote` ends it from the next run on. `nomo harness global`
-  lists every promotion, standing or demoted. A refinement that is promoted
-  cannot be rolled back until its promotion is demoted, and a pending,
-  rejected or rolled back refinement cannot be promoted. Like every learned
-  entry, a promoted one never reaches a policy decision. Over HTTP the same
-  decisions are `POST /api/sessions/:id/harness/proposals/:digest/promote`,
-  `GET /api/harness/promotions` and
-  `POST /api/harness/promotions/:digest/demote`.
+- `nomo harness promote` makes the approved lessons from an activation
+  available for retrieval in other conversations. It does not guarantee
+  inclusion in a prompt or change policy. Pending, rejected and rolled-back
+  proposals cannot be promoted. The operator chain (`nomo-operator-harness`)
+  records each promotion.
+  `nomo harness global` lists only active promoted lessons, not digests or
+  history. Keep the full proposal digest: approve, reject, rollback, promote
+  and demote require all 64 lowercase hexadecimal characters.
+  `nomo harness rollback` undoes a workspace change without ending a separate
+  promotion. Use `nomo harness demote <digest>` to end that promotion. Both
+  actions append signed records rather than erasing history.
+  The HTTP routes are `GET /api/harness/global`,
+  `POST /api/sessions/:id/harness/promotions/:digest/promote` and
+  `POST /api/sessions/:id/harness/promotions/:digest/demote`.
 - `nomo goal start` records one objective, a token budget and up to four
   completion gates for a session that is idle, then hands the continuation to
   the workbench. A gate is one exact command from the runtime's
