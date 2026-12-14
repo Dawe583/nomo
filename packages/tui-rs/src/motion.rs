@@ -34,6 +34,17 @@ use crate::theme::{Tone, UiTheme};
 /// The workspace motion budget: at most one animation frame per 100 ms.
 pub const MOTION_TICK_MS: u64 = 100;
 
+/// Match /config at launch: an explicitly set current name wins even
+/// when empty. Monochrome terminals can still animate.
+pub fn enabled_from_env(env: &[(String, String)]) -> bool {
+    let get = |name: &str| {
+        env.iter()
+            .find_map(|(key, value)| (key == name).then_some(value.as_str()))
+    };
+    let preference = get("NOMO_TUI_MOTION").or_else(|| get("VOID_TUI_MOTION"));
+    get("TERM") != Some("dumb") && preference != Some("0")
+}
+
 /// The motion frame for elapsed time under the shared 100 ms budget,
 /// exactly the TypeScript `motionFrameAt`.
 pub fn motion_frame_at(elapsed_ms: u64) -> u64 {

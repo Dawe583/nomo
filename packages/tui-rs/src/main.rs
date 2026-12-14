@@ -1446,6 +1446,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Motion frame counter and run-clock origin: the tick loop advances the
     // frame only while a run is active, so idle sessions never repaint and
     // the braille spinner/dots freeze exactly where the run stopped.
+    let motion_enabled = motion::enabled_from_env(&env);
     let mut motion_frame: u64 = 0;
     let mut run_started: Option<std::time::Instant> = None;
     let mut exit_error: Option<String> = None;
@@ -3229,7 +3230,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // zero wakeups beyond the poll itself and the frame stays
             // frozen.
             if render::run_active(&app) {
-                motion_frame = motion_frame.wrapping_add(1);
+                // Freeze decoration, not the elapsed clock or live status.
+                if motion_enabled {
+                    motion_frame = motion_frame.wrapping_add(1);
+                }
                 redraw = true;
             } else if notice.is_some() || !toasts.is_empty() || pet_splash_until.is_some() {
                 redraw = true;

@@ -13075,6 +13075,30 @@ fn config_entries_never_print_secret_values() {
 }
 
 #[test]
+fn motion_respects_the_launch_override_independently_of_color() {
+    let check = |pairs: &[(&str, &str)], expected: bool| {
+        let env: Vec<_> = pairs
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        let lookup = |key: &str| {
+            env.iter().find(|(name, _)| name == key).map(|(_, v)| v.clone())
+        };
+        let entries = crate::slash::config_entries_from(&lookup, "/fixture", false, false);
+        let (_, value, _) = entries.iter().find(|(name, _, _)| name == "tui-motion").unwrap();
+        assert_eq!(crate::motion::enabled_from_env(&env), expected, "{pairs:?}");
+        assert_eq!(value, if expected { "on" } else { "off" }, "{pairs:?}");
+    };
+    check(&[], true);
+    check(&[("NO_COLOR", "1")], true);
+    check(&[("NOMO_TUI_MOTION", "0")], false);
+    check(&[("VOID_TUI_MOTION", "0")], false);
+    check(&[("VOID_TUI_MOTION", "0"), ("NOMO_TUI_MOTION", "1")], true);
+    check(&[("VOID_TUI_MOTION", "0"), ("NOMO_TUI_MOTION", "")], true);
+    check(&[("NOMO_TUI_MOTION", "1"), ("TERM", "dumb")], false);
+}
+
+#[test]
 fn config_entries_motion_source_combines_term() {
     // TERM=dumb forces motion off and the source joins both causes with
     // the TypeScript `+` exactly.
