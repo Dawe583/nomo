@@ -507,7 +507,7 @@ export function Ledger() {
   return (
     <>
       <ErrorBox error={error} />
-      <LedgerVerify key="ledger-verify" query={query} />
+      <LedgerVerify key={"ledger-verify:" + query} query={query} />
       <DataTable
         key={"ledger-feed:" + filterQuery}
         endpoint={"/api/feed?" + filterQuery}

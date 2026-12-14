@@ -92,6 +92,16 @@ fn frame_rows_of(
     rows: usize,
     scroll: usize,
 ) -> Vec<crate::render::FrameRow> {
+    frame_rows_with_composer(state, columns, rows, scroll, None)
+}
+
+fn frame_rows_with_composer(
+    state: &ClientState,
+    columns: usize,
+    rows: usize,
+    scroll: usize,
+    composer: Option<&Composer>,
+) -> Vec<crate::render::FrameRow> {
     frame_lines(
         columns,
         rows,
@@ -99,7 +109,7 @@ fn frame_rows_of(
         &FrameOptions {
             symbols: &UNICODE_SYMBOLS,
             scroll,
-            composer: None,
+            composer,
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
@@ -817,6 +827,36 @@ fn empty_state_shows_waiting_surface_honestly() {
         .iter()
         .any(|row| row.contains("waiting for server snapshot")));
     assert!(!frame.iter().any(|row| row.contains("fixture-model")));
+}
+
+#[test]
+fn first_prompt_guide_fits_and_follows_focus_without_color() {
+    let mut state = ClientState::new();
+    state.connected = true;
+    state.status = "no-session".to_string();
+    let mut draft = Composer::new();
+    draft.set("Plan tomorrow");
+    for (columns, rows) in [(40, 12), (80, 24), (120, 40)] {
+        let idle = frame_rows_of(&state, columns, rows, 0);
+        let writing = frame_rows_with_composer(&state, columns, rows, 0, Some(&draft));
+        for frame in [&idle, &writing] {
+            assert_eq!(frame.len(), rows);
+            assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+            assert!(!frame.iter().any(|row| row.text.contains("press i and Enter")
+                || row.text.contains("no activity yet")
+                || row.text.contains("user ● assistant")));
+        }
+        let has_plain = |frame: &[crate::render::FrameRow], text: &str| {
+            frame.iter().any(|row| row.text.trim() == text && row.spans.is_empty())
+        };
+        assert!(has_plain(&idle, "Start a conversation"));
+        assert!(has_plain(&idle, "i  Write a prompt    Enter  Send"));
+        assert!(has_plain(&writing, "Ctrl+J  New line    Esc  Close"));
+        assert!(!writing.iter().any(|row| row.text.contains("Write a prompt")));
+    }
+    for other in [ClientState::new(), fixture_state(), state_with_rows(1)] {
+        assert!(!frame_of(&other, 80, 24, 0).iter().any(|row| row.contains("Start a conversation")));
+    }
 }
 
 #[test]

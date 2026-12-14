@@ -1200,9 +1200,8 @@ pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
 // Chat activity strip (r41), mirroring TS activity.ts exactly except for
 // motion: the rust client has no motion frame, so the empty-state breath
 // dot, the pacing sparkline pulse and the gap sparkline row are absent.
-// Static rendering only, divergence recorded. Three rows render above the
-// transcript in every frame: the mark strip, the summary sentence and the
-// legend, never replacing transcript rows.
+// Static rendering only. The first-prompt guide borrows the same three
+// rows as the mark strip, summary and legend, never transcript rows.
 // ---------------------------------------------------------------------------
 
 /// A silence longer than this draws a visible break, mirroring TS
@@ -4075,35 +4074,78 @@ fn frame_lines_impl(
     }
     out.push(hint_row);
 
-    // Chat activity strip (r41): strip, summary and legend rows above the
-    // transcript exactly like TS renderActivity atop the chat tab. The
-    // strip width follows the transcript body width minus the gutter, so
-    // marks line up with the rows they summarize. The strip carries the
-    // rule tone, its sentences stay muted.
-    let mut strip = FrameRow::plain(pad(
-        &format!(
-            "  {}",
-            activity_strip_row(&state.transcript, body_width, symbols.ascii)
-        ),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut strip, options.theme.style(Tone::Rule));
-    out.push(strip);
-    let mut summary = FrameRow::plain(pad(
-        &format!("  {}", activity_summary_row(&state.transcript)),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut summary, options.theme.style(Tone::Muted));
-    out.push(summary);
-    let mut legend = FrameRow::plain(pad(
-        &format!("  {}", activity_legend_row(symbols.ascii)),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut legend, options.theme.style(Tone::Muted));
-    out.push(legend);
+    // Reuse the three activity rows before the first prompt. The viewport,
+    // scroll positions and hit targets must not jump when a session opens.
+    let first_prompt = sessionless
+        && state.connected
+        && state.status == "no-session"
+        && state.transcript.is_empty()
+        && state.partial_answer.is_empty()
+        && hint_context.pending_approvals == 0
+        && options.chat_base_visible
+        && !options.editing
+        && options.search.is_none();
+    if first_prompt {
+        let theme = options.theme;
+        let heading = if theme.color {
+            theme.styled(Tone::Fg, Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let key = theme.style(Tone::Accent);
+        let text = theme.style(Tone::Fg);
+        let (title, first, action, next, second) = match composer {
+            Some(buffer) if buffer.text.trim_start().starts_with('/') => {
+                ("Commands", "Tab", "Complete", "Enter", "Run")
+            }
+            Some(_) => ("Write your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
+            None => ("Start a conversation", "i", "Write a prompt", "Enter", "Send"),
+        };
+        let actions = [
+            ("  ", text), (first, key), ("  ", text), (action, text),
+            ("    ", text), (next, key), ("  ", text), (second, text),
+        ];
+        // Below the 40-column tier, drop the secondary action as a unit.
+        let steps = if actions.iter().map(|(s, _)| visible_len(s)).sum::<usize>() <= columns {
+            styled_segments(&actions)
+        } else {
+            styled_segments(&actions[..4])
+        };
+        let label = styled_segments(&[("  ", text), (title, heading)]);
+        out.push(FrameRow::plain(" ".repeat(columns)));
+        out.push(pad_rich(&label, columns, symbols));
+        out.push(pad_rich(&steps, columns, symbols));
+    } else {
+        // Chat activity strip (r41): strip, summary and legend rows above the
+        // transcript exactly like TS renderActivity atop the chat tab. The
+        // strip width follows the transcript body width minus the gutter, so
+        // marks line up with the rows they summarize. The strip carries the
+        // rule tone, its sentences stay muted.
+        let mut strip = FrameRow::plain(pad(
+            &format!(
+                "  {}",
+                activity_strip_row(&state.transcript, body_width, symbols.ascii)
+            ),
+            columns,
+            symbols,
+        ));
+        paint_whole(&mut strip, options.theme.style(Tone::Rule));
+        out.push(strip);
+        let mut summary = FrameRow::plain(pad(
+            &format!("  {}", activity_summary_row(&state.transcript)),
+            columns,
+            symbols,
+        ));
+        paint_whole(&mut summary, options.theme.style(Tone::Muted));
+        out.push(summary);
+        let mut legend = FrameRow::plain(pad(
+            &format!("  {}", activity_legend_row(symbols.ascii)),
+            columns,
+            symbols,
+        ));
+        paint_whole(&mut legend, options.theme.style(Tone::Muted));
+        out.push(legend);
+    }
 
     // The pet placement is decided once per frame, before the budget: the
     // bubble's row count feeds the same composer chrome accounting the
@@ -4212,7 +4254,7 @@ fn frame_lines_impl(
             if state.has_active_session() {
                 "no transcript rows yet".to_string()
             } else {
-                "no active session, press i and Enter to create one".to_string()
+                String::new()
             }
         } else {
             "waiting for server snapshot on stdin".to_string()
