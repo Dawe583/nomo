@@ -6003,13 +6003,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestions_dismissed = false;
                             suggestion_selection = 0;
                             let prompt = buffer.text.trim().to_string();
-                            composer = None;
-                            // Submission clears the draft to the empty
-                            // string rather than deleting the entry,
-                            // exactly the TypeScript `drafts[session] = ""`;
-                            // a `/` command never touched the store, so it
-                            // never clears it either.
-                            if !prompt.starts_with('/') {
+                            let session_busy = app.has_active_session()
+                                && !fresh_start_armed
+                                && matches!(app.status.as_str(), "running" | "queued");
+                            let queue_full = session_busy && queued_prompt.is_some();
+                            // A refused follow-up is not a submission. Keep the
+                            // original editor (including cursor and whitespace)
+                            // and its saved draft, just as Ctrl+Q does.
+                            let keep_draft = queue_full && !prompt.is_empty() && !prompt.starts_with('/');
+                            if !keep_draft {
+                                composer = None;
+                            }
+                            // Submission clears the saved value, not the key.
+                            // Slash commands never touch the draft store.
+                            if !keep_draft && !prompt.starts_with('/') {
                                 draft_set_keyed(
                                     &mut draft_store,
                                     &composer_draft_key,
@@ -6020,22 +6027,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if !prompt.is_empty() {
                                 match slash::interpret(&prompt, &app, fresh_start_armed) {
                                     SlashAction::Passthrough => {
-                                        // The queue decision mirrors TS
-                                        // exactly: while the active session
-                                        // is busy (running/queued) a
-                                        // follow-up prompt queues client-
-                                        // side, at most ONE, the second
-                                        // refuses with the TS wording. The
-                                        // server would reject the send with
-                                        // "not ready for another message"
-                                        // anyway; the queue is the honest
-                                        // client parity surface, not a wire
-                                        // behavior change.
-                                        let session_busy = app.has_active_session()
-                                            && !fresh_start_armed
-                                            && matches!(app.status.as_str(), "running" | "queued");
+                                        // Only one follow-up can wait for the active run.
                                         if session_busy {
-                                            if queued_prompt.is_some() {
+                                            if queue_full {
                                                 notice = Some(
                                                     "A prompt is already queued. Restore or cancel it before queueing another."
                                                         .to_string(),

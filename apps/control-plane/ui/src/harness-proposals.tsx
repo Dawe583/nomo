@@ -2,7 +2,14 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type Row } from "./api";
 import { Dialog, ErrorBox, useApi, useText } from "./ui";
-import { proposalEdits, proposalReviewText } from "./harness-proposals";
+import {
+  openProposalReview,
+  proposalEdits,
+  proposalReviewText,
+  updateProposalReview,
+  type ProposalReview,
+  type ProposalReviewChange,
+} from "./harness-proposals";
 
 /**
  * The harness proposals of this conversation, and the decision.
@@ -20,43 +27,49 @@ import { proposalEdits, proposalReviewText } from "./harness-proposals";
 export function HarnessProposals({ sessionId }: { sessionId?: string }) {
   const t = useText(),
     client = useQueryClient();
-  const [open, setOpen] = useState<Row>();
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState<unknown>(),
-    [reason, setReason] = useState("");
+  const [review, setReview] = useState<ProposalReview>();
+  const [busy, setBusy] = useState(false);
   const path = "/api/sessions/" + sessionId + "/harness/proposals";
   const query = useApi(path, !!sessionId, 5000);
   const proposals = Array.isArray(query.data?.proposals)
     ? (query.data.proposals as Row[])
     : [];
   if (!sessionId || !proposals.length) return null;
+  const open = review?.row;
+  const { reason = "", error } = review ?? {};
   const { rationale, expectedOutcome } = proposalReviewText(open);
+
+  function update(change: ProposalReviewChange) {
+    if (!review) return;
+    setReview((current) =>
+      updateProposalReview(current, review.instance, change),
+    );
+  }
 
   async function decide(digest: string, action: "approve" | "reject") {
     if (action === "reject" && !reason.trim()) {
-      setError(
-        t(
+      update({
+        error: t(
           "Zamítnutí vyžaduje krátký důvod pro auditní záznam.",
           "Denials require a short reason for the audit record.",
         ),
-      );
+      });
       return;
     }
     setBusy(true);
-    setError(undefined);
+    update({ error: undefined });
     try {
       await api(
         path + "/" + digest + "/" + action,
         "POST",
         action === "reject" ? { reason } : undefined,
       );
-      setOpen(undefined);
-      setReason("");
+      update("close");
       await client.invalidateQueries({ queryKey: [path] });
     } catch (failure) {
       // The server's own sentence, kept whole: a conflict is a conflict, and
       // the operator has to read why.
-      setError(failure);
+      update({ error: failure });
     } finally {
       setBusy(false);
     }
@@ -70,7 +83,7 @@ export function HarnessProposals({ sessionId }: { sessionId?: string }) {
             {t("Harness navrhuje změnu", "The harness proposes a change")}:{" "}
             <strong>{proposal.summary}</strong>
           </span>
-          <button onClick={() => setOpen(proposal)}>
+          <button onClick={() => setReview(openProposalReview(proposal))}>
             {t("Zkontrolovat a rozhodnout", "Review and decide")}
           </button>
         </div>
@@ -78,7 +91,7 @@ export function HarnessProposals({ sessionId }: { sessionId?: string }) {
       {open && (
         <Dialog
           title={t("Návrh harnesse", "Harness proposal")}
-          close={() => setOpen(undefined)}
+          close={() => update("close")}
         >
           <p className="muted">
             {t(
@@ -132,7 +145,7 @@ export function HarnessProposals({ sessionId }: { sessionId?: string }) {
           <input
             id="harness-reject-reason"
             value={reason}
-            onChange={(event) => setReason(event.target.value)}
+            onChange={(event) => update({ reason: event.target.value })}
             placeholder={t(
               "Proč tento návrh neplatí",
               "Why this proposal does not hold",

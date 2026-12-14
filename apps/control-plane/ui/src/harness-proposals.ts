@@ -21,6 +21,33 @@ export type ProposalEditView = {
   readonly records: string;
 };
 
+/** A draft belongs to one opening, even if a cached row is opened again. */
+export type ProposalReview = {
+  readonly row: Row;
+  readonly instance: symbol;
+  readonly reason: string;
+  readonly error?: unknown;
+};
+
+export type ProposalReviewChange =
+  | "close"
+  | { reason: string }
+  | { error: unknown };
+
+export function openProposalReview(row: Row): ProposalReview {
+  return { row, instance: Symbol(), reason: "" };
+}
+
+export function updateProposalReview(
+  current: ProposalReview | undefined,
+  instance: symbol,
+  change: ProposalReviewChange,
+): ProposalReview | undefined {
+  // A decision may settle after the operator has moved to another review.
+  if (current?.instance !== instance) return current;
+  return change === "close" ? undefined : { ...current, ...change };
+}
+
 /** The pending row carries the digest; its nested proposal carries the explanation. */
 export function proposalReviewText(row: Row | undefined) {
   const text = (value: unknown) =>

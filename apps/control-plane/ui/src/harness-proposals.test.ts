@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { proposalEdits, proposalReviewText } from "./harness-proposals.ts";
+import {
+  openProposalReview,
+  proposalEdits,
+  proposalReviewText,
+  updateProposalReview,
+} from "./harness-proposals.ts";
 
 /**
  * The operator's view of a harness proposal.
@@ -100,4 +105,37 @@ test("an edit with an absent field shows an empty value, never undefined", () =>
   assert.equal(edits[0]!.id, "");
   assert.equal(edits[0]!.body, "");
   assert.equal(edits[0]!.records, "");
+});
+
+test("a failed decision keeps the current review's draft until it closes", () => {
+  const row = { digest: "a".repeat(64) };
+  const review = openProposalReview(row);
+  const draft = updateProposalReview(review, review.instance, { reason: "A only" });
+  const error = new Error("Try again");
+  const failed = updateProposalReview(draft, review.instance, { error });
+  assert.equal(failed?.row, row);
+  assert.equal(failed?.reason, "A only");
+  assert.equal(failed?.error, error);
+  const retry = updateProposalReview(failed, review.instance, { error: undefined });
+  assert.equal(retry?.reason, "A only");
+  assert.equal(retry?.error, undefined);
+  assert.equal(updateProposalReview(retry, review.instance, "close"), undefined);
+});
+
+test("late decisions cannot close or overwrite another opening, even of the same row", () => {
+  const row = { digest: "a".repeat(64) };
+  const previous = openProposalReview(row);
+  const closed = updateProposalReview(previous, previous.instance, "close");
+  const failure = { error: new Error("Earlier decision failed") };
+  assert.equal(updateProposalReview(closed, previous.instance, failure), undefined);
+
+  for (const next of [row, { digest: "b".repeat(64) }]) {
+    const fresh = openProposalReview(next);
+    assert.equal(fresh.reason, "");
+    assert.equal(fresh.error, undefined);
+    const draft = updateProposalReview(fresh, fresh.instance, { reason: "New draft" });
+    assert.equal(draft?.reason, "New draft");
+    assert.equal(updateProposalReview(draft, previous.instance, "close"), draft);
+    assert.equal(updateProposalReview(draft, previous.instance, failure), draft);
+  }
 });

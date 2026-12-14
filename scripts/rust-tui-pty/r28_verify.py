@@ -100,6 +100,13 @@ class ForkTui:
     def text(self):
         return self.screen.text()
 
+    def wait_text(self, needle, timeout=2):
+        # Do not sleep through the busy window before the next keystroke.
+        deadline = time.monotonic() + timeout
+        while needle not in self.text() and time.monotonic() < deadline:
+            self.pump(0.05)
+        return self.text()
+
     def send(self, data):
         os.write(self.master, data if isinstance(data, bytes) else data.encode())
 
@@ -190,8 +197,7 @@ try:
     tui.pump(0.3)
     tui.type("queued follow-up probe")
     tui.send("\r")
-    tui.pump(1.0)
-    text = tui.text()
+    text = tui.wait_text("Run is active. The prompt is queued")
     queued_notice = "Run is active. The prompt is queued and sends when it stops." in text
     check(
         "the queue notice mirrors TS verbatim while the run is active",
@@ -205,8 +211,7 @@ try:
     tui.type("i")
     tui.type("second would-be prompt")
     tui.send("\r")
-    tui.pump(0.8)
-    text = tui.text()
+    text = tui.wait_text("A prompt is already queued")
     refused = "A prompt is already queued" in text
     check(
         "a second queue attempt refuses with the TS wording",
@@ -214,16 +219,26 @@ try:
         text[-400:],
     )
 
+    check(
+        "refusing a second prompt leaves the draft in the composer",
+        "second would-be prompt" in text,
+        text[-600:],
+    )
+
+    # Stash the unsent draft from the still-open composer before inspecting
+    # the queue. Ctrl+C would stop the active run.
+    tui.send("\x13")  # Ctrl+S
+    text = tui.wait_text("Stashed.")
+    check("the refused draft can still be stashed", "Stashed." in text, text[-400:])
+
     # --- /queue overlay shows the pending text --------------------------------
-    tui.type("i")
-    tui.pump(0.3)
     tui.type("/queue")
     tui.send("\r")
-    tui.pump(1.0)
+    text = tui.wait_text("Pending: queued follow-up probe")
     check(
         "the queue surface carries the pending text verbatim",
-        "queued follow-up probe" in tui.text(),
-        tui.text()[-500:],
+        "Pending: queued follow-up probe" in text,
+        text[-500:],
     )
     tui.send("\x1b")
     tui.pump(0.4)
