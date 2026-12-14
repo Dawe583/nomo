@@ -44,9 +44,9 @@
 //!    never worth losing the composer over (the assignment's failure-
 //!    tolerance requirement). Save errors are reported to the caller.
 //! 3. CONCURRENCY: TS uses a pid lock file plus a revision hash that refuses
-//!    writes after another runtime changed the file. This port relies on
-//!    atomic rename only: last writer wins, no locking. Documented, accepted
-//!    for a per-user composer convenience.
+//!    writes after another runtime changed the file. Rust windows serialize
+//!    saves and merge only their own edits. Last save wins for the SAME
+//!    session; another window's draft becomes visible on restart, not live.
 //!
 //! Atomicity IS preserved and strengthened where TS was already strong:
 //! writes go to a unique temp file in the same directory, are fsynced, then
@@ -56,15 +56,17 @@
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// File the drafts map is persisted to inside the store directory.
 pub const DRAFTS_FILE_NAME: &str = "drafts.json";
+const LOCK_FILE_NAME: &str = ".drafts.lock";
 
 /// Key used for the composer before any session exists, mirroring the TS
 /// `ui.sessionId ?? "new"` fallback (workspace-runner.ts:1560).
@@ -72,10 +74,48 @@ pub const NEW_SESSION_KEY: &str = "new";
 
 /// On-disk format: a flat JSON object `{"drafts": {"new": "...", "<id>": ...}}`.
 /// `BTreeMap` keeps keys sorted so the file diff is stable across saves.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct DraftsFile {
     #[serde(default)]
     drafts: BTreeMap<String, String>,
+}
+
+impl DraftsFile {
+    fn read(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Lock a stable, empty sibling: the atomic rename replaces drafts.json's
+/// inode. Never unlink the lock file; closing the handle releases the lock,
+/// even if a writer crashes. A suspended writer must not freeze the terminal.
+fn lock_drafts(dir: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(LOCK_FILE_NAME))?;
+    let deadline = Instant::now() + Duration::from_millis(50);
+    loop {
+        // Use the trait explicitly: the std namesake needs Rust 1.89.
+        match fs4::FileExt::try_lock(&file) {
+            Ok(()) => return Ok(file),
+            Err(fs4::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "busy; edit again"));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(fs4::TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 /// Per-session composer draft store. Load once at boot, mutate in memory,
@@ -85,6 +125,7 @@ struct DraftsFile {
 pub struct DraftStore {
     path: PathBuf,
     drafts: BTreeMap<String, String>,
+    dirty: BTreeSet<String>,
 }
 
 impl DraftStore {
@@ -131,12 +172,12 @@ impl DraftStore {
     /// still writes to the right place.
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(DRAFTS_FILE_NAME);
-        let drafts = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<DraftsFile>(&bytes).ok())
-            .map(|file| file.drafts)
-            .unwrap_or_default();
-        DraftStore { path, drafts }
+        let drafts = DraftsFile::read(&path).unwrap_or_default().drafts;
+        DraftStore {
+            path,
+            drafts,
+            dirty: BTreeSet::new(),
+        }
     }
 
     /// Load from the environment-resolved default directory.
@@ -161,8 +202,9 @@ impl DraftStore {
     /// The TS `/`-prefix exclusion is deliberately not enforced here - it is
     /// composer logic (workspace-runner.ts:1559) owned by the integration.
     pub fn set(&mut self, session_id: Option<&str>, value: impl Into<String>) {
-        self.drafts
-            .insert(Self::key_for(session_id).to_string(), value.into());
+        let key = Self::key_for(session_id);
+        self.dirty.insert(key.to_string());
+        self.drafts.insert(key.to_string(), value.into());
     }
 
     /// Clear a draft the way submission does in TS: the key stays, the value
@@ -180,7 +222,7 @@ impl DraftStore {
     /// rename over the target, fsync the directory on unix. A crash at any
     /// point leaves either the old file or nothing - never a torn file.
     /// The temp file is unlinked on every failure path.
-    pub fn save(&self) -> io::Result<()> {
+    pub fn save(&mut self) -> io::Result<()> {
         let dir = self
             .path
             .parent()
@@ -193,17 +235,21 @@ impl DraftStore {
             let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
         }
 
+        // A window can stay open across many saves by another client.
+        // Never replay its entire boot snapshot over a newer file.
+        let _lock = lock_drafts(&dir)?;
+        let mut latest = DraftsFile::read(&self.path)?;
+        for key in &self.dirty {
+            latest.drafts.insert(key.clone(), self.drafts[key].clone());
+        }
+        let body = serde_json::to_vec(&latest).map_err(io::Error::other)?;
+
         static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
         let tmp = dir.join(format!(
             ".drafts.json.tmp.{}.{}",
             std::process::id(),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-
-        let body = serde_json::to_vec(&DraftsFile {
-            drafts: self.drafts.clone(),
-        })
-        .map_err(io::Error::other)?;
 
         let write_result = (|| -> io::Result<()> {
             let mut options = fs::OpenOptions::new();
@@ -231,6 +277,8 @@ impl DraftStore {
 
         if write_result.is_err() {
             let _ = fs::remove_file(&tmp);
+        } else {
+            self.dirty.clear();
         }
         write_result
     }
@@ -360,6 +408,73 @@ mod tests {
     }
 
     #[test]
+    fn stale_window_saves_only_its_own_edits() {
+        let tmp = TempDir::new("two-windows");
+        let mut a = DraftStore::load(&tmp.0);
+        let mut b = DraftStore::load(&tmp.0);
+        a.set(Some("a"), "žluťoučký kůň\n📝");
+        a.save().unwrap();
+        b.set(Some("b"), "other window");
+        b.save().unwrap();
+        let saved = DraftStore::load(&tmp.0);
+        assert_eq!(saved.get(Some("a")), Some("žluťoučký kůň\n📝"));
+        assert_eq!(saved.get(Some("b")), Some("other window"));
+
+        // A later edit must not replay a previously saved key or undo a clear.
+        b.clear(Some("a"));
+        b.save().unwrap();
+        a.set(None, "next prompt");
+        a.save().unwrap();
+        let saved = DraftStore::load(&tmp.0);
+        assert_eq!(saved.get(Some("a")), Some(""));
+        assert_eq!(saved.get(Some("b")), Some("other window"));
+        assert_eq!(saved.get(None), Some("next prompt"));
+    }
+
+    #[test]
+    fn concurrent_windows_keep_both_drafts() {
+        let tmp = TempDir::new("parallel");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for key in ["a", "b"] {
+                let mut store = DraftStore::load(&tmp.0);
+                let ready = &barrier;
+                scope.spawn(move || {
+                    store.set(Some(key), key);
+                    ready.wait();
+                    store.save().unwrap();
+                });
+            }
+        });
+        let saved = DraftStore::load(&tmp.0);
+        assert_eq!(saved.get(Some("a")), Some("a"));
+        assert_eq!(saved.get(Some("b")), Some("b"));
+    }
+
+    #[test]
+    fn busy_save_preserves_the_file_and_pending_edits_for_retry() {
+        let tmp = TempDir::new("busy");
+        let mut store = DraftStore::load(&tmp.0);
+        store.set(Some("a"), "original");
+        store.save().unwrap();
+        let lock = lock_drafts(&tmp.0).unwrap();
+        store.set(Some("b"), "pending");
+        let error = store.save().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(error.to_string(), "busy; edit again");
+        assert_eq!(DraftStore::load(&tmp.0).get(Some("b")), None);
+        drop(lock);
+
+        let mut other = DraftStore::load(&tmp.0);
+        other.set(Some("a"), "newer");
+        other.save().unwrap();
+        store.save().unwrap();
+        let saved = DraftStore::load(&tmp.0);
+        assert_eq!(saved.get(Some("a")), Some("newer"));
+        assert_eq!(saved.get(Some("b")), Some("pending"));
+    }
+
+    #[test]
     fn submission_clears_to_empty_string_not_absent() {
         let tmp = TempDir::new("clear");
         let mut store = DraftStore::load(&tmp.0);
@@ -412,8 +527,13 @@ mod tests {
         store.save().unwrap();
         store.set(None, "two");
         store.save().unwrap();
-        let entries: Vec<_> = fs::read_dir(&tmp.0).unwrap().collect();
-        assert_eq!(entries.len(), 1, "temp files must never linger");
+        let mut entries: Vec<_> = fs::read_dir(&tmp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, [LOCK_FILE_NAME, DRAFTS_FILE_NAME]);
+        assert_eq!(fs::metadata(tmp.0.join(LOCK_FILE_NAME)).unwrap().len(), 0);
         assert_eq!(DraftStore::load(&tmp.0).get(None), Some("two"));
     }
 
@@ -458,11 +578,9 @@ mod tests {
         let mut store = DraftStore::load(&tmp.0);
         store.set(None, "secret draft");
         store.save().unwrap();
-        let mode = fs::metadata(tmp.0.join(DRAFTS_FILE_NAME))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+        for name in [DRAFTS_FILE_NAME, LOCK_FILE_NAME] {
+            let mode = fs::metadata(tmp.0.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }
