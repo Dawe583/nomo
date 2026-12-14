@@ -7376,12 +7376,6 @@ export class Workbench {
       return { applied: [], awaitingApproval: [] };
 
     const workspace = session.view.workspace;
-    // A settled rejection is a decision, not a suggestion. A proposal that
-    // cites nothing recorded after it would spend an approval round to re-ask
-    // a question the operator already answered.
-    const settled = mineRefinementOutcomes(this.evidence[workspace] ?? []);
-    const repeated = repeatsSettledProposal(proposal, settled);
-    if (repeated) throw new Error(repeatRefusal(repeated));
     return this.locked(async () => {
       // branch() uses this same lock. Check after acquiring it, so a branch
       // queued ahead of this proposal makes the stale review fail closed.
@@ -7392,7 +7386,12 @@ export class Workbench {
       )
         throw new Error("The branch moved while the Harness review was in flight.");
       const proof = await this.ledger(workspace);
-      const verifiedSeqs = new Set((proof?.entries ?? []).map((entry) => entry.seq));
+      const entries = proof?.entries ?? [];
+      // A rejection or rollback may have settled while this review waited.
+      // Check decisions and citations against the same verified snapshot.
+      const repeated = repeatsSettledProposal(proposal, mineRefinementOutcomes(entries));
+      if (repeated) throw new Error(repeatRefusal(repeated));
+      const verifiedSeqs = new Set(entries.map((entry) => entry.seq));
       for (const edit of proposal.edits)
         for (const seq of edit.derivedFromSeq)
           if (!verifiedSeqs.has(seq))

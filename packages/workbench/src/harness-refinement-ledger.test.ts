@@ -90,6 +90,64 @@ test("a memory proposal stays inert until its exact digest is approved", async (
   );
 });
 
+test("proposal appends honor settled edits in the locked ledger snapshot", async (t) => {
+  const { app, session } = await fixture(t);
+  const original = proposal();
+  // Only the serialized read sees the decision. Model the append boundary in
+  // memory, without scheduling concurrent requests or writing a decision.
+  const internals = app as unknown as {
+    locked: (run: () => Promise<unknown>) => Promise<unknown>;
+    commitWorkspace: (...args: unknown[]) => Promise<void>;
+  };
+  const events: string[] = [];
+  const entries: { seq: number; body: unknown }[] = [{ seq: 1, body: {} }];
+  t.mock.method(internals, "locked", async (run: () => Promise<unknown>) => {
+    events.push("lock");
+    try {
+      return await run();
+    } finally {
+      events.push("release");
+    }
+  });
+  t.mock.method(app, "ledger", async (workspace: string) => {
+    assert.equal(workspace, session.workspace);
+    events.push("read");
+    return { entries };
+  });
+  t.mock.method(internals, "commitWorkspace", async (...args: unknown[]) => {
+    const [, , tool, , decision] = args;
+    assert.equal(tool, "harness.proposal");
+    events.push(String(decision));
+  });
+
+  const { proposalDigest: digest } = await app.refineHarness(session.id, original);
+  assert.ok(digest);
+  assert.deepEqual(events.splice(0), ["lock", "read", "proposal:created", "release"]);
+  entries.push(
+    { seq: 2, body: { decision: "proposal:created", harnessProposal: { digest, proposal: original } } },
+    { seq: 3, body: { decision: "proposal:rejected", harnessProposal: { digest, status: "rejected" } } },
+    { seq: 4, body: { tool: "void_workspace_write" } },
+  );
+
+  // A later record is not enough: the reviewer must actually cite it.
+  await assert.rejects(
+    app.refineHarness(session.id, original),
+    /already rejected this refinement at sequence 3/,
+  );
+  assert.deepEqual(events.splice(0), ["lock", "read", "release"]);
+  const citing = (seq: number) => ({
+    ...original,
+    edits: original.edits.map((edit) => ({ ...edit, derivedFromSeq: [seq] })),
+  });
+  await assert.rejects(app.refineHarness(session.id, citing(5)), /unverified workspace sequence 5/);
+  assert.deepEqual(events.splice(0), ["lock", "read", "release"]);
+  const updated = await app.refineHarness(session.id, citing(4));
+  assert.deepEqual(events, ["lock", "read", "proposal:created", "release"]);
+  assert.notEqual(updated.proposalDigest, digest);
+  assert.deepEqual(updated.applied, []);
+  assert.equal(updated.awaitingApproval.length, 1);
+});
+
 test("a review waiting for the workspace lock is refused after a branch move", async (t) => {
   const { app, session } = await fixture(t);
   const before = await app.ledger(session.workspace);
