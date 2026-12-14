@@ -53,6 +53,7 @@ const RUST_PALETTE = [
   ["exit", "Save and quit"],
   ["quit", "Save and quit"],
   ["status", "Connection, session and usage detail"],
+  ["config", "Resolved paths and flags"],
   ["cost", "Token usage and cost"],
   ["usage", "Model usage"],
   ["ledger", "Ledger chain evidence"],

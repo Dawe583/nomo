@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -77,4 +84,13 @@ test("equal mtimes resolve to release, the optimized artifact", (t) => {
 test("neither profile exists resolves to undefined", (t) => {
   const root = crateTree(t, {});
   assert.equal(resolveRustBinary({}, root), undefined);
+});
+
+test("Rust Ctrl+P offers /config but not the TS-only /providers", () => {
+  // Check the private wire catalog, not the broader TS command registry.
+  const source = readFileSync(new URL("./rust-frontend.ts", import.meta.url), "utf8");
+  const catalog = source.match(/const RUST_PALETTE\s*=\s*\[([\s\S]*?)\]\s*as const/)?.[1];
+  assert.ok(catalog, "Rust wire palette not found");
+  assert.match(catalog, /^\s*\[\s*["']config["']\s*,/m);
+  assert.doesNotMatch(catalog, /^\s*\[\s*["']providers["']\s*,/m);
 });
