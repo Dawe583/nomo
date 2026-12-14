@@ -64,6 +64,23 @@ function pairRuns(runs, baseline) {
   return { candidate, pairs };
 }
 
+// Count selected pairs, not the highest run number. Case IDs are grouping
+// keys only: neither they nor individual run numbers belong in the plan.
+function planCoverage(pairs) {
+  const summary = (split) => {
+    const rows = pairs.filter(([a]) => a.split === split);
+    const cases = Map.groupBy(rows, ([a]) => a.caseId);
+    const casesByPairCount = {};
+    for (const { length } of cases.values())
+      casesByPairCount[length] = (casesByPairCount[length] ?? 0) + 1;
+    return { pairs: rows.length, distinctCases: cases.size, casesByPairCount };
+  };
+  return {
+    schema: "nomo.comparison-coverage.v1", evidenceVerified: false,
+    splits: { train: summary("train"), "held-out": summary("held-out") },
+  };
+}
+
 function compare({ corpus, measurements }, baseline) {
   const { candidate, pairs } = pairRuns(corpus.runs, baseline);
   const weights = measurements.get(corpus.runs[0].rewardReceipt).weights;
@@ -153,20 +170,27 @@ async function preferences(report, ledgerKey, [path, signaturePath, reviewerPath
   };
 }
 
-async function main(args) {
-  const checkOnly = args[0] === "--check-plan";
+async function main(argv) {
+  const checkOnly = argv[0] === "--check-plan";
+  const coverage = checkOnly && argv.at(-1) === "--coverage";
+  const args = coverage ? argv.slice(0, -1) : argv;
   const [manifest, key, baseline, mode, ...files] = checkOnly ? [args[1], null, args[2]] : args;
-  if (!baseline || (checkOnly && (args.length !== 3 || baseline.startsWith("-"))) ||
+  if (!baseline || args.includes("--coverage") ||
+      (checkOnly && (args.length !== 3 || baseline.startsWith("-"))) ||
       ![undefined, "--ballot", "--preferences"].includes(mode) ||
       files.length !== (mode === "--preferences" ? 3 : 0)) {
     console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
-    console.error("   or: node scripts/src/harness-corpus-compare.mjs --check-plan <review.json> <baseline-sha256>");
+    console.error("   or: node scripts/src/harness-corpus-compare.mjs --check-plan <review.json> <baseline-sha256> [--coverage]");
     return 2;
   }
   let plan;
   try {
     plan = await readReviewPlan(manifest);
     const { pairs } = pairRuns(plan.runs, baseline);
+    if (coverage) {
+      console.log(JSON.stringify(planCoverage(pairs)));
+      return 0;
+    }
     if (checkOnly) {
       const counts = { train: 0, "held-out": 0 };
       for (const [a] of pairs) counts[a.split]++;

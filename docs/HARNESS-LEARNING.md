@@ -150,6 +150,21 @@ The check does not verify signatures, rewards, weights or consent and cannot
 produce a ballot. Every comparison mode repeats these checks on the supplied
 manifest before reading the key and snapshots.
 
+To see whether a large pair count comes from many cases or repeated runs
+of just a few, add `--coverage`:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs --check-plan review.json "$BASELINE" --coverage
+```
+
+This manifest-only view (`nomo.comparison-coverage.v1`) reports `pairs`,
+`distinctCases` and `casesByPairCount` per split. For example, `{"1":2,"4":1}`
+means two cases have one selected pair each and one case has four: six pairs
+but only three distinct case IDs. Gaps in run numbers add no pairs. No case IDs,
+paths or scores are printed. One case cannot yield a comparison interval, no
+matter how often it was run. Counts do not establish independence or show how
+many cases have a measured value for each metric.
+
 To compare the signed measurements, run:
 
 ```sh

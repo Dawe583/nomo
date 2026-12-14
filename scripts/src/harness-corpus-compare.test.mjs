@@ -90,6 +90,49 @@ test("the manifest-only plan counts pairs without a key or snapshots and is neve
   assert.match(ambiguous.stderr, /plan refused/i);
 });
 
+test("coverage distinguishes equal pair totals with different case and retry counts", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "nomo-coverage-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const review = join(dir, "review.json");
+  const pair = (split, caseId, run) => [baseline, candidate].map((variantId) => ({
+    ledger: join(dir, "absent.jsonl"), head: "e".repeat(64), split,
+    attribution: { caseId, variantId, run }, gateDigest: digest("c"),
+  }));
+  const save = (runs) => writeFile(review, JSON.stringify({ schema: "nomo.corpus-review.v1", runs }));
+  const check = (...flags) => {
+    const run = spawnSync(process.execPath, [compare, "--check-plan", review, baseline, ...flags], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr, "");
+    return run.stdout;
+  };
+  // Sparse run numbers count only the pairs actually selected.
+  const numbers = [1, 3, 7, 100];
+  const train = numbers.flatMap((run, i) => pair("train", i ? "alpha" : "beta", run));
+  const held = (ids) => numbers.flatMap((run, i) => pair("held-out", ids[i], run));
+  const distinct = [...train, ...held(["a", "b", "c", "d"])];
+  await save(distinct);
+  const plain = check();
+  const wide = check("--coverage");
+  assert.deepEqual(JSON.parse(wide), {
+    schema: "nomo.comparison-coverage.v1", evidenceVerified: false,
+    splits: {
+      train: { pairs: 4, distinctCases: 2, casesByPairCount: { 1: 1, 3: 1 } },
+      "held-out": { pairs: 4, distinctCases: 4, casesByPairCount: { 1: 4 } },
+    },
+  });
+  await save(distinct.toReversed());
+  assert.equal(check("--coverage"), wide);
+  for (const [ids, distinctCases, casesByPairCount] of [
+    [["a", "a", "a", "a"], 1, { 4: 1 }],
+    [["a", "a", "b", "b"], 2, { 2: 2 }],
+  ]) {
+    await save([...train, ...held(ids)]);
+    assert.equal(check(), plain);
+    const coverage = JSON.parse(check("--coverage"));
+    assert.deepEqual(coverage.splits["held-out"], { pairs: 4, distinctCases, casesByPairCount });
+  }
+});
+
 test("plan errors take precedence over a missing key in every comparison mode", async (t) => {
   const { args, dir, runs, save } = await fixture(t);
   const missing = join(dir, "private-missing.spki");
@@ -109,6 +152,7 @@ test("plan errors take precedence over a missing key in every comparison mode", 
   ]) {
     await save(rows);
     reject(["--check-plan", args[0], reference], reason);
+    reject(["--check-plan", args[0], reference, "--coverage"], reason);
     reject([args[0], missing, reference], reason);
   }
   await save(runs.slice(0, -1));
@@ -207,6 +251,11 @@ test("usage errors cannot fall back to an unreviewed comparison", () => {
     [], ["review", "key", baseline, "--preferences"], ["review", "key", baseline, "--invalid"],
     ["--check-plan", "review"], ["--check-plan", "review", baseline, "--ballot"],
     ["--check-plan", "review", baseline, "--preferences", "ballot", "signature", "pin"],
+    ["--coverage", "review", baseline], ["--check-plan", "--coverage", baseline],
+    ["review", "key", baseline, "--coverage"], ["--check-plan", "review", "--coverage"],
+    ["--check-plan", "review", baseline, "--coverage", "--ballot"],
+    ["--check-plan", "review", baseline, "--coverage", "--preferences", "ballot", "signature", "pin"],
+    ["--check-plan", "review", baseline, "--coverage", "--coverage"],
   ]) {
     const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
     assert.equal(result.status, 2);
