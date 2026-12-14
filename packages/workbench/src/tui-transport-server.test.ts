@@ -1,12 +1,16 @@
 import test from "node:test";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, readdir, rm, stat } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 
+import { execFileSync } from "node:child_process";
+import type { AgentRunner } from "./agent-runners/agent-runner.ts";
+import { HOST_CLI_LIMITS } from "./agent-runners/host-cli.ts";
+import { PROJECT_CHANGES_TOOL } from "./project-workspace.ts";
 import { isolatedWorkbench } from "./test-fixture.ts";
 import { entryHash, GENESIS_PREV } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
@@ -645,6 +649,125 @@ test("run.stop cancels a running session and the state transition streams back",
     "the unknown-session stop rejection",
   );
 });
+
+// An adapter stream can end before a pending Stop, or fail before the
+// operator presses Stop. Both paths must share one cancellation deadline.
+for (const kind of ["host", "agent"] as const) {
+  for (const ending of ["eof", "throw"] as const) {
+    for (const order of ["automatic", "stop-first", "cleanup-first"] as const) {
+      test(`run.stop after stream loss: ${kind} ${ending} ${order}`, async (t) => {
+        function gate() {
+          let open!: () => void;
+          const wait = new Promise<void>((resolve) => { open = resolve; });
+          return { open, wait };
+        }
+        const ready = gate(), finish = gate(), cancelling = gate(), reply = gate();
+        const host = kind === "host";
+        let calls = 0;
+        let signal!: AbortSignal;
+        const runner: AgentRunner = {
+          describe: () => ({
+            id: host ? "host-fixture" : "fixture", displayName: "Fixture", provider: "fixture",
+            endpoint: "https://fixture.invalid/v1", dataTransfer: "remote",
+            dataSent: ["task", "system-prompt"], profiles: ["safe"], execution: "local",
+            toolAccess: host ? "unmediated" : "mediated",
+            workspaceMode: host ? "opaque" : "approved-copy", cancellation: "may-be-unknown",
+          }),
+          async start(input) {
+            signal = input.signal;
+            const events = (async function* () {
+              ready.open();
+              await finish.wait;
+              if (ending === "throw") throw new Error("fixture stream closed");
+            })();
+            return { id: "interrupted", events, async respondToTool() { assert.fail("unexpected tool"); } };
+          },
+          async cancel() {
+            calls++;
+            cancelling.open();
+            await reply.wait;
+            return "confirmed";
+          },
+        };
+        const fixture = await isolatedWorkbench(t, async () => assert.fail("unexpected provider"), {
+          NOMO_PERMISSION_MODE: "normal",
+        }, {
+          configure: false, agentRunners: host ? [] : [runner],
+          beforeShutdown() { finish.open(); reply.open(); },
+        });
+        const { app } = fixture;
+        const task = "Return one result";
+        const session = await (async () => {
+          if (host) {
+            app.registerHostRunner(runner);
+            const preview = await app.prepareHostRun({
+              sourceId: "fixture", host: "fixture", task, cwdDigest: "sha256:" + "0".repeat(64),
+            });
+            return app.startHostRun({ consentId: preview.id, consentDigest: preview.consentDigest });
+          }
+          app.upsertAgent({
+            id: "reader", name: "Reader", systemPrompt: "Read the confirmed project copy only.",
+            allowedTools: [PROJECT_CHANGES_TOOL.name], policyProfile: "default",
+            maxTurns: 2, maxContextTokens: 8192,
+          });
+          const dir = mkdtempSync(joinPath(tmpdir(), "nomo-interrupted-"));
+          t.after(() => rm(dir, { recursive: true, force: true }));
+          execFileSync("git", ["init", "--quiet"], { cwd: dir, stdio: "ignore" });
+          await app.confirmProjectAccess(dir, []);
+          const preview = await app.prepareAgentRun({
+            runnerId: "fixture", task, profileId: "reader", runnerProfileId: "safe",
+          });
+          return app.startAgentRun({ consentId: preview.id, consentDigest: preview.consentDigest });
+        })();
+        await ready.wait;
+        const peer = connect(app);
+        t.after(() => peer.close());
+        const stop = async () => {
+          peer.intent({ type: "run.stop", sessionId: session.id });
+          peer.intent({ type: "run.stop", sessionId: session.id });
+          await setImmediate();
+          assert.equal(signal.aborted, true);
+        };
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        if (order === "stop-first") await stop();
+        finish.open();
+        await cancelling.wait;
+        t.mock.timers.tick(1000);
+        if (order === "cleanup-first") await stop();
+        t.mock.timers.tick(HOST_CLI_LIMITS.cancelGraceMs - 1001);
+        await setImmediate();
+        assert.equal(app.get(session.id)?.status, "running");
+        t.mock.timers.tick(1);
+        await setImmediate();
+        // Assert before releasing a late confirmation. The shutdown hook
+        // releases it even on the old path so the regression cannot hang.
+        assert.equal(app.get(session.id)?.status, "unknown");
+        await app.settled();
+        assert.equal(app.running(), false);
+        reply.open();
+        await setImmediate();
+        assert.equal(calls, 1);
+        assert.equal(app.get(session.id)?.status, "unknown");
+        const statuses = peer.envelopes.flatMap(({ event }) =>
+          event.type === "snapshot" ? [event.snapshot.session?.status] :
+          event.type === "session.updated" ? [event.session.status] : []);
+        assert.equal(statuses.at(-1), "unknown");
+        const ledger = await app.ledger(session.workspace);
+        assert.equal(ledger?.result.ok, true);
+        assert.deepEqual(ledger?.entries.map((entry) => {
+          const body = entry.body as Record<string, unknown>;
+          return [body.tool, body.decision];
+        }), [
+          [`${kind}_runner.start`, "allow"],
+          ...(order === "automatic" ? [] : [[`${kind}_runner.cancel`, "unknown"]]),
+          [`${kind}_runner.terminal`, "unknown"],
+        ]);
+        peer.close();
+        assert.deepEqual((await fixture.restart().ledger(session.workspace))?.entries, ledger?.entries);
+      });
+    }
+  }
+}
 
 test("approval.decide accepts truthfully and rejects a decided or unknown hold", async (t) => {
   const profile = {
