@@ -7,7 +7,7 @@
 //!   simply remains an open block (there is no close-state to flicker into)
 //! - inline spans in prose: **bold**, *italic*, _italic_, `code`, parsed
 //!   left-to-right, NON-NESTED: markers inside a styled span are literal
-//!   text; unmatched markers render literally
+//!   text; unmatched markers and underscores inside identifiers stay literal
 //! - ATX headers #..####, the line keeps its marker verbatim and renders
 //!   bold; no reflow change
 //! - lists `- `/`* `/`N. `, marker verbatim, line treated as prose
@@ -96,6 +96,32 @@ pub fn parse_inline(line: &str) -> Runs {
         haystack[from..].find(marker).map(|at| from + at)
     }
 
+    // A single underscore must face content inside and a word boundary
+    // outside. Otherwise identifiers change both on screen and on copy.
+    fn underscore_edge(outside: Option<char>, inside: Option<char>) -> bool {
+        inside.is_some_and(|c| c != '_' && !c.is_whitespace())
+            && outside.is_none_or(|c| {
+                c.is_whitespace() || (c != '_' && !c.is_alphanumeric() && char_cells(c) > 0)
+            })
+    }
+
+    fn close_underscore(line: &str, from: usize) -> Option<usize> {
+        for (offset, _) in line[from..].match_indices('_') {
+            let at = from + offset;
+            let before = line[..at].chars().next_back();
+            let after = line[at + 1..].chars().next();
+            if underscore_edge(after, before) {
+                return Some(at);
+            }
+            // A new opener owns its own span: "_private and _ready_".
+            // Stopping here also avoids rescanning unmatched openers.
+            if underscore_edge(before, after) {
+                break;
+            }
+        }
+        None
+    }
+
     while i < line.len() {
         let rest = &line[i..];
         // Links first: [text](url)
@@ -138,25 +164,24 @@ pub fn parse_inline(line: &str) -> Runs {
                 }
             }
         }
-        // Italic *...* or _..._ (single marker; ** handled above)
-        for marker in ["*", "_"] {
-            if rest.starts_with(marker) && !rest.starts_with(&format!("{marker}{marker}")) {
-                if let Some(at) = close(line, i + 1, marker) {
-                    if at > i + 1 {
-                        flush(&mut runs, &mut plain);
-                        runs.push((line[i + 1..at].to_string(), italic_style()));
-                        i = at + 1;
-                        break;
-                    }
-                }
-            }
+        let italic_end = if rest.starts_with('*') && !rest.starts_with("**") {
+            close(line, i + 1, "*")
+        } else if rest.starts_with('_')
+            && underscore_edge(line[..i].chars().next_back(), rest[1..].chars().next())
+        {
+            close_underscore(line, i + 1)
+        } else {
+            None
+        };
+        if let Some(at) = italic_end {
+            flush(&mut runs, &mut plain);
+            runs.push((line[i + 1..at].to_string(), italic_style()));
+            i = at + 1;
+            continue;
         }
-        if i < line.len() && &line[i..] == rest {
-            // No marker consumed: accumulate one char literally.
-            let ch = rest.chars().next().expect("non-empty rest");
-            plain.push(ch);
-            i += ch.len_utf8();
-        }
+        let ch = rest.chars().next().expect("non-empty rest");
+        plain.push(ch);
+        i += ch.len_utf8();
     }
     flush(&mut runs, &mut plain);
     if runs.is_empty() {
@@ -639,3 +664,48 @@ fn clip_line(line: &str, width: usize) -> String {
     out
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prose_preserves_identifiers_verbatim() {
+        for line in [
+            "NOMO_TUI_COLOR",
+            "číslo_objednávky_id",
+            "cafe\u{301}_suffix_",
+            "first_name and last_name",
+            "src/api_v1/user_service.rs",
+            "__init__.py",
+            "_leading_name and trailing_name_2",
+            "x _ y _ z",
+        ] {
+            assert_eq!(parse_inline(line), [(line.to_owned(), Style::default())]);
+        }
+    }
+
+    #[test]
+    fn real_emphasis_keeps_inner_underscores_and_neighboring_names() {
+        assert_eq!(
+            parse_inline("user_id (_net_total_czk_), _hotovo_."),
+            [
+                ("user_id (".to_owned(), Style::default()),
+                ("net_total_czk".to_owned(), italic_style()),
+                ("), ".to_owned(), Style::default()),
+                ("hotovo".to_owned(), italic_style()),
+                (".".to_owned(), Style::default()),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unmatched_prefix_cannot_steal_a_later_emphasis_span() {
+        assert_eq!(
+            parse_inline("_private_name and _hotovo_"),
+            [
+                ("_private_name and ".to_owned(), Style::default()),
+                ("hotovo".to_owned(), italic_style()),
+            ]
+        );
+    }
+}
