@@ -17,7 +17,8 @@ export const exact = (value, keys) =>
   Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 export async function freezeCorpus(manifest, readEntries, publicKey) {
-  return (await verifyCorpus(manifest, readEntries, publicKey)).corpus;
+  if (!(publicKey instanceof Uint8Array)) throw new Error("trusted public key required");
+  return (await verifyPlan(reviewPlan(manifest), readEntries, publicKey)).corpus;
 }
 
 // Finish validation and detach every selection before the first ledger read.
@@ -53,9 +54,7 @@ function reviewPlan(manifest) {
 
 // Keep the original measurements available for comparison without changing
 // the frozen v1 projection or reading a ledger again after verification.
-async function verifyCorpus(manifest, readEntries, publicKey) {
-  if (!(publicKey instanceof Uint8Array)) throw new Error("trusted public key required");
-  const plan = reviewPlan(manifest);
+async function verifyPlan(plan, readEntries, publicKey) {
   const pin = new Uint8Array(publicKey);
   const rows = [];
   const measurements = new Map();
@@ -122,10 +121,22 @@ export async function readReviewKey(path) {
   return publicKeyFromSpkiBase64(utf8Evidence(await readReviewBytes(path, 4096)).trim());
 }
 
+// Comparison can check pair coverage without touching a key or ledger.
+// Only detached metadata leaves this function. Verification uses the same
+// private plan, never a second read of a possibly changed manifest.
+export async function readReviewPlan(manifestPath) {
+  const plan = reviewPlan(parseReviewJson(await readReviewBytes(manifestPath)));
+  return {
+    runs: plan.map(({ selected, split, gateDigest }) => ({ ...selected, split, gateDigest })),
+    async verify(publicKeyPath) {
+      const publicKey = await readReviewKey(publicKeyPath);
+      return { ...await verifyPlan(plan, readLedgerEntries, publicKey), publicKey };
+    },
+  };
+}
+
 export async function readReviewedCorpus(manifestPath, publicKeyPath) {
-  const manifest = parseReviewJson(await readReviewBytes(manifestPath));
-  const publicKey = await readReviewKey(publicKeyPath);
-  return { ...await verifyCorpus(manifest, readLedgerEntries, publicKey), publicKey };
+  return (await readReviewPlan(manifestPath)).verify(publicKeyPath);
 }
 
 async function main([manifestPath, publicKeyPath, ...extra]) {

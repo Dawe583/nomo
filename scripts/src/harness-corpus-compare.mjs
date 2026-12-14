@@ -4,7 +4,7 @@ import { canonicalJson } from "../../packages/ledger/src/canonical.ts";
 import { verifySignature } from "../../packages/ledger/src/sign.ts";
 import { SCORE_GUARDRAILS, summariseCases } from "../../packages/workbench/src/harness-scores.ts";
 import {
-  exact, parseReviewJson, readReviewBytes, readReviewKey, readReviewedCorpus,
+  exact, parseReviewJson, readReviewBytes, readReviewKey, readReviewPlan,
 } from "./harness-corpus-freeze.mjs";
 
 const metrics = ["passed", "reward", "costUsd", "latencyMs", "approvalMs", ...SCORE_GUARDRAILS];
@@ -40,22 +40,35 @@ function summarise(pairs) {
   return { outcomes, delta, pairs };
 }
 
-function compare({ corpus, measurements }, baseline) {
-  const variants = new Set(corpus.runs.map((row) => row.variantId));
-  if (variants.size !== 2 || !variants.has(baseline)) throw new Error("expected two variants");
+class PairingError extends Error {}
+
+// Apply the same rules to manifest selections and to verified receipt rows.
+function pairRuns(runs, baseline) {
+  const variants = new Set(runs.map((row) => row.variantId));
+  if (variants.size !== 2 || !variants.has(baseline))
+    throw new PairingError("Expected two variants including the specified baseline.");
   variants.delete(baseline);
   const [candidate] = variants;
-  const weights = measurements.get(corpus.runs[0].rewardReceipt).weights;
-  const splits = { train: [], "held-out": [] };
   const gates = new Map();
-  const groups = Map.groupBy(corpus.runs, (row) => JSON.stringify([row.caseId, row.run]));
+  const pairs = [];
+  const groups = Map.groupBy(runs, (row) => JSON.stringify([row.caseId, row.run]));
   for (const rows of groups.values()) {
     const a = rows.find((row) => row.variantId === baseline);
     const b = rows.find((row) => row.variantId === candidate);
-    if (!a || !b || a.gateDigest !== b.gateDigest) throw new Error("unmatched evaluation");
-    if (gates.has(a.caseId) && gates.get(a.caseId) !== a.gateDigest)
-      throw new Error("inconsistent gate across retries");
+    if (!a || !b) throw new PairingError("Missing partner for a case and run.");
+    if (a.gateDigest !== b.gateDigest || (gates.has(a.caseId) && gates.get(a.caseId) !== a.gateDigest))
+      throw new PairingError("Use one gate digest per case across both variants and all retries.");
     gates.set(a.caseId, a.gateDigest);
+    pairs.push([a, b]);
+  }
+  return { candidate, pairs };
+}
+
+function compare({ corpus, measurements }, baseline) {
+  const { candidate, pairs } = pairRuns(corpus.runs, baseline);
+  const weights = measurements.get(corpus.runs[0].rewardReceipt).weights;
+  const splits = { train: [], "held-out": [] };
+  for (const [a, b] of pairs) {
     const before = measurements.get(a.rewardReceipt);
     const after = measurements.get(b.rewardReceipt);
     if (after.baselineVariantId !== null && after.baselineVariantId !== baseline)
@@ -140,20 +153,42 @@ async function preferences(report, ledgerKey, [path, signaturePath, reviewerPath
   };
 }
 
-const [manifest, key, baseline, mode, ...files] = process.argv.slice(2);
-if (!baseline || ![undefined, "--ballot", "--preferences"].includes(mode) ||
-    files.length !== (mode === "--preferences" ? 3 : 0)) {
-  console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
-  process.exitCode = 2;
-} else {
+async function main(args) {
+  const checkOnly = args[0] === "--check-plan";
+  const [manifest, key, baseline, mode, ...files] = checkOnly ? [args[1], null, args[2]] : args;
+  if (!baseline || (checkOnly && (args.length !== 3 || baseline.startsWith("-"))) ||
+      ![undefined, "--ballot", "--preferences"].includes(mode) ||
+      files.length !== (mode === "--preferences" ? 3 : 0)) {
+    console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
+    console.error("   or: node scripts/src/harness-corpus-compare.mjs --check-plan <review.json> <baseline-sha256>");
+    return 2;
+  }
+  let plan;
   try {
-    const reviewed = await readReviewedCorpus(manifest, key);
+    plan = await readReviewPlan(manifest);
+    const { pairs } = pairRuns(plan.runs, baseline);
+    if (checkOnly) {
+      const counts = { train: 0, "held-out": 0 };
+      for (const [a] of pairs) counts[a.split]++;
+      console.log(JSON.stringify({ schema: "nomo.comparison-plan.v1", evidenceVerified: false, pairs: counts }));
+      return 0;
+    }
+  } catch (error) {
+    const detail = error instanceof PairingError ? error.message : "Check the review manifest, run identities and splits.";
+    console.error(`Comparison plan refused. ${detail}`);
+    return 1;
+  }
+  try {
+    const reviewed = await plan.verify(key);
     const report = compare(reviewed, baseline);
     if (mode === "--preferences")
       report.preferences = await preferences(report, reviewed.publicKey, files);
     console.log(JSON.stringify(mode === "--ballot" ? blankBallot(report) : report));
+    return 0;
   } catch {
     console.error("Comparison refused. Check signatures, matching runs, gates, weights and ballot.");
-    process.exitCode = 1;
+    return 1;
   }
 }
+
+process.exitCode = await main(process.argv.slice(2));

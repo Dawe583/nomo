@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { keyProviderFromPkcs8 } from "../../packages/ledger/src/sign.ts";
 import { jsonlStore } from "../../packages/ledger/src/store.ts";
 import { rewardRecord } from "../../packages/workbench/src/harness-scores.ts";
+import { readReviewPlan } from "./harness-corpus-freeze.mjs";
 
 const compare = fileURLToPath(new URL("harness-corpus-compare.mjs", import.meta.url));
 const freeze = fileURLToPath(new URL("harness-corpus-freeze.mjs", import.meta.url));
@@ -66,6 +67,65 @@ async function fixture(t, change = () => ({})) {
   };
   return { runs, save, report, refuse, dir, args, privateKey };
 }
+
+test("the manifest-only plan counts pairs without a key or snapshots and is never a report", async (t) => {
+  const { args, dir, runs, save, refuse } = await fixture(t);
+  const rows = runs.map((row) => ({ ...row, ledger: join(dir, "absent.jsonl") }));
+  await save(rows.toReversed());
+  const check = () => spawnSync(process.execPath, [compare, "--check-plan", args[0], baseline], { encoding: "utf8" });
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(JSON.parse(result.stdout), {
+    schema: "nomo.comparison-plan.v1", evidenceVerified: false, pairs: { train: 3, "held-out": 1 },
+  });
+  refuse();
+  refuse("--ballot");
+
+  // A plan must use the same strict JSON reader, not a second permissive parser.
+  await writeFile(args[0], `{"schema":"nomo.corpus-review.v1","runs":[],"runs":${JSON.stringify(rows)}}`);
+  const ambiguous = check();
+  assert.equal(ambiguous.status, 1);
+  assert.equal(ambiguous.stdout, "");
+  assert.match(ambiguous.stderr, /plan refused/i);
+});
+
+test("plan errors take precedence over a missing key in every comparison mode", async (t) => {
+  const { args, dir, runs, save } = await fixture(t);
+  const missing = join(dir, "private-missing.spki");
+  const reject = (argv, reason) => {
+    const run = spawnSync(process.execPath, [compare, ...argv], { encoding: "utf8" });
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, "");
+    assert.match(run.stderr, reason);
+    assert.doesNotMatch(run.stderr, /private-|alpha|gamma|sha256:|node:internal/);
+  };
+  for (const [rows, reference, reason] of [
+    [runs, digest("f"), /two variants/i],
+    [runs.slice(0, -1), baseline, /missing partner/i],
+    [[...runs.slice(0, -1), { ...runs.at(-1), gateDigest: digest("e") }], baseline, /gate digest/i],
+    [runs.map((row) => row.attribution.run === 2 ? { ...row, gateDigest: digest("e") } : row), baseline, /gate digest/i],
+    [[...runs, runs[0]], baseline, /plan refused/i],
+  ]) {
+    await save(rows);
+    reject(["--check-plan", args[0], reference], reason);
+    reject([args[0], missing, reference], reason);
+  }
+  await save(runs.slice(0, -1));
+  reject([args[0], missing, baseline, "--ballot"], /missing partner/i);
+  reject([args[0], missing, baseline, "--preferences", missing, missing, missing], /missing partner/i);
+});
+
+test("verification uses the original plan, not an edited preview or a reread manifest", async (t) => {
+  const { args, report, runs, save, refuse } = await fixture(t);
+  const expected = report().corpusDigest;
+  const plan = await readReviewPlan(args[0]);
+  plan.runs[0].run++;
+  plan.runs[0].split = "held-out";
+  await save(runs.slice(0, -1));
+  assert.equal((await plan.verify(args[1])).corpus.digest, expected);
+  refuse(); // A new command must check the changed manifest.
+});
 
 test("signed comparison pairs retries by run, weights cases equally and isolates held-out data", async (t) => {
   const { runs, report, save, args } = await fixture(t);
@@ -143,7 +203,11 @@ test("strict review files reject ambiguous or oversized input before producing a
 });
 
 test("usage errors cannot fall back to an unreviewed comparison", () => {
-  for (const args of [[], ["review", "key", baseline, "--preferences"], ["review", "key", baseline, "--invalid"]]) {
+  for (const args of [
+    [], ["review", "key", baseline, "--preferences"], ["review", "key", baseline, "--invalid"],
+    ["--check-plan", "review"], ["--check-plan", "review", baseline, "--ballot"],
+    ["--check-plan", "review", baseline, "--preferences", "ballot", "signature", "pin"],
+  ]) {
     const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
     assert.equal(result.status, 2);
     assert.equal(result.stdout, "");

@@ -137,15 +137,31 @@ digest per case, including retries. Use the same reward weights throughout.
 Match task inputs and verifier versions during review: a command digest
 does not prove the executable or task content stayed the same.
 
+To check pair coverage before opening any ledgers or key files, run:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs --check-plan review.json "$BASELINE"
+```
+
+This reads only the manifest. A valid plan prints the pair count for each
+split (including retries) and `evidenceVerified: false`. Exit 0 here means
+the selections pair up, not that any snapshot exists or is authentic.
+The check does not verify signatures, rewards, weights or consent and cannot
+produce a ballot. Every comparison mode repeats these checks on the supplied
+manifest before reading the key and snapshots.
+
+To compare the signed measurements, run:
+
 ```sh
 node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE"
 ```
 
 This read-only command verifies the original signed snapshots as for freeze.
-It never accepts a report in place of the ledgers. Both commands require
-unambiguous UTF-8 JSON (up to 1 MiB) and an independently pinned base64
-Ed25519 SPKI file (up to 4 KiB). A refused comparison exits 1 without a
-partial report; incorrect usage exits 2.
+It never accepts a report in place of the ledgers. All modes require
+unambiguous UTF-8 JSON (up to 1 MiB). Freeze and signed comparison also
+require an independently pinned base64 Ed25519 SPKI file (up to 4 KiB).
+A refused plan or comparison exits 1 without a partial report; incorrect
+usage exits 2.
 
 `nomo.corpus-comparison.v1` separates train and held-out results. Outcomes
 count paired runs gained, lost, both passed or both failed. Deltas are

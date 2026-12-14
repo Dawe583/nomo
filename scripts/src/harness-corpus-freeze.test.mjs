@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, hash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { keyProviderFromPkcs8 } from "../../packages/ledger/src/sign.ts";
 import { jsonlStore } from "../../packages/ledger/src/store.ts";
-import { rewardRecord } from "../../packages/workbench/src/harness-scores.ts";
+import { rewardIngestionProvenance, rewardRecord } from "../../packages/workbench/src/harness-scores.ts";
 import { freezeCorpus } from "./harness-corpus-freeze.mjs";
+import { replayRewards } from "./harness-replay.mjs";
 
 const signer = () => keyProviderFromPkcs8(
   generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }),
@@ -73,6 +74,28 @@ test("freeze authenticates reviewed measurements, keeps splits disjoint and expo
   const samePin = freezeCorpus(manifest, entries, supplied);
   supplied.fill(0);
   assert.deepEqual(await samePin, corpus);
+
+  await t.test("a signed file import can replay but cannot replace the original held-out reward", async () => {
+    // Keep the key, gate, attribution and score identical. Sign a separate
+    // snapshot whose only new evidence is the reward's file provenance.
+    const [train, held] = manifest.runs;
+    const [gate, original] = await entries(held.ledger);
+    const imported = jsonlStore(key, { dir: join(dir, "imported") });
+    await imported.append(gate.body);
+    const rewardIngestion = rewardIngestionProvenance({
+      fileDigest: hash("sha256", JSON.stringify(rewardRecord(original.body)) + "\n"),
+      index: 0, count: 1,
+    });
+    const receipt = await imported.append({ ...original.body, rewardIngestion });
+    const snapshot = await Array.fromAsync(imported.read(held.ledger));
+    assert.equal(snapshot[0].hash, gate.hash);
+    const replay = replayRewards(snapshot.map((row) => JSON.stringify(row)).join("\n"));
+    assert.equal(replay.matched, 1);
+
+    const review = { ...manifest, runs: [train, { ...held, head: receipt.hash }] };
+    const read = (id) => id === held.ledger ? snapshot : entries(id);
+    await assert.rejects(freezeCorpus(review, read, publicKey), /inconsistent evaluation evidence/);
+  });
 });
 
 test("refuse an invalid review in full before opening any selected ledger", async () => {
