@@ -621,6 +621,83 @@ fn emit(stdout: &mut impl Write, line: Option<String>) -> Result<(), Box<dyn std
     Ok(())
 }
 
+const STOP_REQUESTED: &str = "Stop requested. Tools may still run.";
+const STOP_UNCONFIRMED: &str = "Stop unconfirmed. Tools may run.";
+const STOPPED: &str = "Run stopped. A dispatched tool may still complete.";
+
+/// A stop intent has no acknowledgement. Only the selected session's
+/// projection can confirm the outcome, never the successful write itself.
+struct StopNotice {
+    run_id: Option<String>,
+    text: &'static str,
+}
+
+fn request_stop(
+    stdout: &mut impl Write,
+    app: &ClientState,
+    notice: &mut Option<String>,
+    stop: &mut Option<StopNotice>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(line) = run_stop_intent(&app.session_id) else {
+        *stop = None;
+        *notice = Some("Stop not sent. Invalid session.".into());
+        return Ok(());
+    };
+    emit(stdout, Some(line))?;
+    // The global s binding can also be used outside an active run. Do
+    // not attribute an already cancelled session to this new keystroke.
+    if matches!(app.status.as_str(), "running" | "working") {
+        *stop = Some(StopNotice {
+            run_id: app.selected_run_id.clone(),
+            text: STOP_REQUESTED,
+        });
+        *notice = Some(STOP_REQUESTED.into());
+    }
+    Ok(())
+}
+
+fn refresh_stop_notice(
+    app: &ClientState,
+    switched: bool,
+    notice: &mut Option<String>,
+    stop: &mut Option<StopNotice>,
+) {
+    let Some(active) = stop.as_mut() else { return };
+    // Never overwrite another notice. A pending request may outlive
+    // the notice timer, but expiry alone cannot turn it into success.
+    if notice.as_deref().is_some_and(|text| text != active.text)
+        || (notice.is_none() && active.text != STOP_REQUESTED)
+    {
+        *stop = None;
+        return;
+    }
+    let next = if switched || active.run_id != app.selected_run_id {
+        None
+    } else {
+        match (active.text, app.status.as_str()) {
+            (STOP_REQUESTED, "running" | "working" | "stopping") => Some(STOP_REQUESTED),
+            // Two missing IDs do not identify a run. Keep showing the
+            // projected status, but never claim this request succeeded.
+            (STOP_REQUESTED | STOPPED, "cancelled" | "stopped")
+                if active.run_id.as_deref().is_some_and(|id| !id.trim().is_empty()) =>
+            {
+                Some(STOPPED)
+            }
+            (_, "unknown") => Some(STOP_UNCONFIRMED),
+            _ => None,
+        }
+    };
+    if let Some(text) = next {
+        if active.text != text {
+            active.text = text;
+            *notice = Some(text.into());
+        }
+    } else {
+        *stop = None;
+        *notice = None;
+    }
+}
+
 /// Wrapped line contribution of rows appended at the tail. Assistant rows
 /// use the markdown pipeline so anchoring math matches what is painted;
 /// other roles use the plain legacy wrap. Empty rows contribute nothing.
@@ -1259,6 +1336,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut fresh_start_armed = false;
     // One-line notice shown in the composer row after slash interception.
     let mut notice: Option<String> = None;
+    let mut stop_notice: Option<StopNotice> = None;
     // The notice lives at most NOTICE_TTL_MS, exactly the TypeScript default
     // toast lifetime: before this clock the band cost one transcript row
     // forever because nothing ever cleared it.
@@ -1374,6 +1452,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // (raise, overwrite, clear) and an expired notice disappears on the
         // next repaint, exactly the TypeScript toast expiry pass.
         if notice != notice_shadow {
+            if stop_notice.as_ref().is_some_and(|stop| notice.as_deref() != Some(stop.text)) {
+                stop_notice = None;
+            }
             notice_at = if notice.is_some() {
                 Some(std::time::Instant::now())
             } else {
@@ -2149,6 +2230,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if app.apply(event) {
                         session_changed = true;
                     }
+                    refresh_stop_notice(&app, session_changed, &mut notice, &mut stop_notice);
                     updated = true;
                 }
                 Input::Malformed => {
@@ -2402,7 +2484,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     scroll,
                     composer: composer.as_ref(),
                     theme: ui_theme,
-                    notice: notice.as_deref(),
+                    notice: match notice.as_deref() {
+                        Some(STOPPED) if size.0 < 56 => Some("Run stopped. Tools may finish."),
+                        other => other,
+                    },
                     toast_rows: &toast_rows,
                     rail_rows: &rail_rows,
                     rail_width,
@@ -5841,11 +5926,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // TypeScript shouldCancelActiveRun cascade:
                                 // the composer keeps the text, cancelling
                                 // never costs the draft.
-                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                notice = Some(
-                                    "Run stopped. A dispatched tool may still complete."
-                                        .to_string(),
-                                );
+                                request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
                             } else {
                                 composer = None;
                                 suggestions_dismissed = false;
@@ -5857,11 +5938,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // Ctrl+C prefers the run over the text,
                                 // exactly the TypeScript order: cancel first,
                                 // the composer keeps everything.
-                                emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                notice = Some(
-                                    "Run stopped. A dispatched tool may still complete."
-                                        .to_string(),
-                                );
+                                request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
                             } else if !buffer.text.is_empty() {
                                 // Clear-first exactly like TS: the text
                                 // drops, the draft save rides the loop sync,
@@ -6057,8 +6134,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                     }
                                     SlashAction::StopRun => {
-                                        emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                                        notice = Some("run.stop sent".to_string());
+                                        request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
                                     }
                                     SlashAction::ScrollBottom => {
                                         scroll = 0;
@@ -8081,10 +8157,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // Ctrl+C prefers cancelling the active run over
                             // quitting, exactly the TypeScript
                             // shouldCancelActiveRun order.
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                            notice = Some(
-                                "Run stopped. A dispatched tool may still complete.".to_string(),
-                            );
+                            request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
+                            redraw = true;
                         } else {
                             // Empty hands: the first press arms the exit,
                             // the second inside 800 ms quits, exactly the
@@ -8618,7 +8692,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     KeyCode::Char('s') => {
                         if app.has_active_session() {
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
+                            request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
+                            redraw = true;
                         }
                     }
                     KeyCode::Char('[') | KeyCode::Char(']') => {
@@ -8691,10 +8766,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             dismissed_run_error = Some((app.session_id.clone(), seq));
                             redraw = true;
                         } else if app.has_active_session() && app.status == "running" {
-                            emit(&mut protocol_out, run_stop_intent(&app.session_id))?;
-                            notice = Some(
-                                "Run stopped. A dispatched tool may still complete.".to_string(),
-                            );
+                            request_stop(&mut protocol_out, &app, &mut notice, &mut stop_notice)?;
                             redraw = true;
                         }
                     }

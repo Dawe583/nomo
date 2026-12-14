@@ -425,6 +425,98 @@ fn session_select_and_run_stop_shapes() {
 }
 
 #[test]
+fn stop_without_run_identity_never_confirms_an_unrelated_session_status() {
+    for (status, expected) in [
+        ("running", Some(crate::STOP_REQUESTED)),
+        ("stopping", Some(crate::STOP_REQUESTED)),
+        ("unknown", Some(crate::STOP_UNCONFIRMED)),
+        ("stopped", None),
+        ("cancelled", None),
+        ("idle", None),
+        ("failed", None),
+        ("paused", None),
+        ("unrecognized", None),
+    ] {
+        let mut state = fixture_state();
+        let mut bytes = Vec::new();
+        let (mut text, mut watch) = (None, None);
+        crate::request_stop(&mut bytes, &state, &mut text, &mut watch).unwrap();
+        assert_eq!(text.as_deref(), Some(crate::STOP_REQUESTED));
+        assert_eq!(bytes, format!("{}\n", run_stop_intent("sess-1").unwrap()).as_bytes());
+
+        let update = |id: &str, status: &str| format!(
+            r#"{{"version":1,"event":{{"type":"session.updated","session":{{"id":"{id}","workspace":"ws","model":"m","status":"{status}","continuationCount":0,"runTokenCount":0}}}}}}"#
+        );
+        let switched = apply_line(&mut state, &update("sess-2", "cancelled"));
+        crate::refresh_stop_notice(&state, switched, &mut text, &mut watch);
+        assert_eq!(text.as_deref(), Some(crate::STOP_REQUESTED));
+        let switched = apply_line(&mut state, &update("sess-1", status));
+        crate::refresh_stop_notice(&state, switched, &mut text, &mut watch);
+        assert_eq!(text.as_deref(), expected, "{status}");
+    }
+}
+
+#[test]
+fn stop_confirmation_requires_a_matching_nonblank_selected_run_id() {
+    for id in ["", "  ", "run-1"] {
+        for status in ["cancelled", "stopped"] {
+            let mut state = ClientState::new();
+            // The session list alone is not evidence for the selected run.
+            let snapshot = snapshot_envelope("sess-1", None)
+                .replacen(r#""status":"running""#, &format!(r#""status":"running","runId":"{id}""#), 1);
+            apply_line(&mut state, &snapshot);
+            assert_eq!(state.selected_run_id.as_deref(), Some(id));
+            let (mut text, mut watch) = (None, None);
+            crate::request_stop(&mut Vec::new(), &state, &mut text, &mut watch).unwrap();
+            let reply = format!(
+                r#"{{"version":1,"event":{{"type":"session.updated","session":{{"id":"sess-1","runId":"{id}","workspace":"ws","model":"m","status":"{status}","continuationCount":0,"runTokenCount":0}}}}}}"#
+            );
+            let switched = apply_line(&mut state, &reply);
+            crate::refresh_stop_notice(&state, switched, &mut text, &mut watch);
+            assert_eq!(state.status, status);
+            assert_eq!(text.as_deref(), (!id.trim().is_empty()).then_some(crate::STOPPED));
+        }
+    }
+}
+
+#[test]
+fn stop_notice_retires_on_switch_run_change_or_newer_feedback() {
+    for target in ["switch", "new run", "newer notice", "late reply"] {
+        let mut state = ClientState::new();
+        let snapshot = snapshot_envelope("sess-1", None)
+            .replace(r#""status":"running""#, r#""status":"running","runId":"r1""#);
+        apply_line(&mut state, &snapshot);
+        assert_eq!(state.selected_run_id.as_deref(), Some("r1"));
+        let (mut text, mut watch) = (None, None);
+        crate::request_stop(&mut Vec::new(), &state, &mut text, &mut watch).unwrap();
+        let mut reply = snapshot.replace("running", "cancelled");
+        let expected = match target {
+            "switch" => {
+                reply = reply.replace("sess-1", "sess-2");
+                None
+            }
+            "new run" => {
+                reply = reply.replace("r1", "r2");
+                None
+            }
+            "newer notice" => {
+                text = Some("Draft restored".into());
+                Some("Draft restored")
+            }
+            _ => {
+                text = None; // The timer is not an acknowledgement.
+                crate::refresh_stop_notice(&state, false, &mut text, &mut watch);
+                assert!(text.is_none());
+                Some(crate::STOPPED)
+            }
+        };
+        let switched = apply_line(&mut state, &reply);
+        crate::refresh_stop_notice(&state, switched, &mut text, &mut watch);
+        assert_eq!(text.as_deref(), expected, "{target}");
+    }
+}
+
+#[test]
 fn approval_decide_intent_shape() {
     let line =
         approval_decide_intent("hold-1", "approved", "tui-rust-operator", None).expect("serialize");

@@ -251,6 +251,8 @@ pub struct ClientState {
     /// waiting surface rather than fabricated session facts.
     pub connected: bool,
     pub session_id: String,
+    /// Optional identity from the selected projection, not the session list.
+    pub selected_run_id: Option<String>,
     pub model: String,
     pub status: String,
     /// Client-local substring filter over panel rows - /filter arg sets,
@@ -656,6 +658,7 @@ impl ClientState {
                 self.note_wire_title(&session.id.clone(), session.title.as_deref());
                 if session.id == self.session_id {
                     self.model = session.model.clone();
+                    self.selected_run_id = session.run_id.clone();
                     self.status = session.status.clone();
                     self.run_tokens = session.run_token_count;
                 }
@@ -855,6 +858,7 @@ impl ClientState {
             .as_ref()
             .map(|session| session.id.clone())
             .unwrap_or_default();
+        self.selected_run_id = snapshot.session.as_ref().and_then(|session| session.run_id.clone());
         self.model = snapshot
             .session
             .as_ref()
