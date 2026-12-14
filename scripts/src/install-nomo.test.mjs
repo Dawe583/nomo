@@ -511,6 +511,39 @@ test("--help explains the install and an unknown argument is refused", () => {
     rmSync(box.home, { recursive: true, force: true });
   }
 });
+
+test("reinstall asks Cargo to check a Rust source change with an unchanged manifest", () => {
+  const box = sandbox({ fakeNode: true, fakePnpm: true });
+  try {
+    const crate = join(makeTree(box.home), "packages", "tui-rs");
+    const manifest = join(crate, "Cargo.toml");
+    const binary = join(crate, "target", "release", "nomo-tui");
+    const source = join(crate, "src", "main.rs");
+    mkdirSync(join(crate, "target", "release"), { recursive: true });
+    mkdirSync(join(crate, "src"), { recursive: true });
+    writeFileSync(manifest, '[package]\nname = "nomo-tui"\n');
+    writeFileSync(binary, "previous build\n", { mode: 0o755 });
+    writeFileSync(source, "fn main() {}\n");
+    // The existing executable is newer than Cargo.toml, but not main.rs.
+    const start = Math.floor(Date.now() / 1000) - 60;
+    utimesSync(manifest, start, start);
+    utimesSync(binary, start, start + 10);
+    utimesSync(source, start, start + 20);
+    writeFileSync(
+      join(box.bin, "cargo"),
+      '#!/bin/sh\nprintf "%s in %s\\n" "$*" "$PWD" >> "$HOME/cargo.log"\n',
+      { mode: 0o755 },
+    );
+
+    const run = box.sh(installer, []);
+    assert.equal(run.status, 0, outputOf(run));
+    assert.equal(readLog(join(box.home, "cargo.log")), `build --release in ${crate}\n`);
+    assert.equal(readLog(box.pnpmLog), null);
+  } finally {
+    rmSync(box.home, { recursive: true, force: true });
+  }
+});
+
 test("the installer rust build step keeps its documented contract", () => {
   // The default frontend is the rust client, so the installer's build
   // step is the difference between a working install and a bare launcher.

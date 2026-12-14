@@ -182,15 +182,13 @@ fi
 # binary lookup accepts both debug and release profiles; release is what this
 # builds because a default surface should not pay debug startup cost.
 if command -v cargo >/dev/null 2>&1; then
-  if [ ! -x "$NOMO_HOME/packages/tui-rs/target/release/nomo-tui" ] || [ "$NOMO_HOME/packages/tui-rs/Cargo.toml" -nt "$NOMO_HOME/packages/tui-rs/target/release/nomo-tui" ]; then
-    echo "building the rust tui client (first build compiles dependencies) ..."
-    (cd "$NOMO_HOME/packages/tui-rs" && cargo build --release) || {
-      echo "warning: cargo build failed; the default rust frontend will be unavailable" >&2
-      echo "         until it builds. Fallback meanwhile: nomo tui --frontend ts" >&2
-    }
-  else
-    echo "rust tui client already current"
-  fi
+  # Source files and Cargo.lock can change without touching Cargo.toml.
+  # Let Cargo decide whether the existing release needs rebuilding.
+  echo "checking the rust tui client build (first build compiles dependencies) ..."
+  (cd "$NOMO_HOME/packages/tui-rs" && cargo build --release) || {
+    echo "warning: cargo build failed; the default rust frontend will be unavailable" >&2
+    echo "         until it builds. Fallback meanwhile: nomo tui --frontend ts" >&2
+  }
 else
   echo "warning: cargo not found; skipping the rust tui client build." >&2
   echo "         the default frontend needs it - install rust and run" >&2
