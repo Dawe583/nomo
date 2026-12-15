@@ -6092,6 +6092,46 @@ fn undo_slash_opens_documents_with_guidance() {
 }
 
 #[test]
+fn documents_operation_cursor_keeps_the_filename_and_recovery_state() {
+    let dir = "reporting/2026/december/northern-office/shared-reviews/price-history/workbooks/versioned";
+    let examples = [
+        ("write", "beta-18.md", "kept"),
+        ("undo", "beta-18.md", "already-undone"),
+        ("write", "alpha-17.md", "recoverable"),
+        ("write", "履歴-19.md", "recoverable"),
+        ("delete", "alpha-17.md", "recoverable"),
+    ];
+    let ops = examples
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, file, status))| {
+            doc_operation(&format!("op-{i}"), kind, &format!("{dir}/{file}"), status, None, false)
+        })
+        .collect();
+    let state = documents_state(Some(sample_panel(vec![], ops)));
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, height) in [(40, 12), (80, 24), (120, 40)] {
+            for (index, (kind, file, status)) in examples.iter().enumerate() {
+                let (_, starts) = crate::slash::documents_panel_render(&state, Some(index), symbols);
+                let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); height];
+                crate::render::overlay_documents_panel(
+                    &mut frame, columns, height, &state, Some(index), starts[index], symbols,
+                    crate::theme::UiTheme::default(),
+                );
+                let marker = format!("{} ", symbols.select_marker);
+                let row = frame.iter().find(|r| r.text.contains(&marker)).unwrap();
+                assert!(row.text.contains(file) && row.text.contains(status), "{}", row.text);
+                assert!(row.text.contains(&format!(" {kind} ")), "{}", row.text);
+                assert_eq!(visible_len(&row.text), columns);
+                if columns >= 80 {
+                    assert!(row.text.contains("10:00") && row.text.contains("abcd1234ef01"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn documents_selection_cursor_marks_without_widening() {
     use crate::slash::documents_panel_render;
     let panel = sample_panel(

@@ -8367,7 +8367,9 @@ pub fn overlay_documents_panel(
     let glyph = icon(symbols, "▤", "D");
     let panel = state.documents_panel.as_ref();
     if panel.is_some_and(|p| !p.files.is_empty() || !p.operations.is_empty()) {
-        let (content, _) = crate::slash::documents_panel_render(state, selected, symbols);
+        // The pager reserves six outer cells and one inner leading space.
+        let width = 72usize.min(columns - 6) - 1;
+        let (content, _) = crate::slash::documents_panel_view(state, selected, symbols, width);
         return overlay_paged_panel(
             frame, columns, rows_count, "documents", glyph, &content, scroll, symbols, theme,
         );

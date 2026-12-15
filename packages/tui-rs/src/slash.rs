@@ -2468,6 +2468,17 @@ pub fn documents_panel_render(
     selected: Option<usize>,
     symbols: &crate::render::Symbols,
 ) -> (Vec<String>, Vec<usize>) {
+    documents_panel_view(state, selected, symbols, usize::MAX)
+}
+
+/// The display and scroll projections have exactly the same row indexes.
+/// Only the operation's single descriptive line can change with width.
+pub(crate) fn documents_panel_view(
+    state: &ClientState,
+    selected: Option<usize>,
+    symbols: &crate::render::Symbols,
+    width: usize,
+) -> (Vec<String>, Vec<usize>) {
     let mut rows = vec!["DOCUMENTS & OPERATIONS".to_string(), String::new()];
     let mut operation_lines: Vec<usize> = Vec::new();
     let Some(panel) = state.documents_panel.as_ref() else {
@@ -2521,31 +2532,13 @@ pub fn documents_panel_render(
                 continue;
             }
             let selected_row = selected == Some(index);
-            let clock = short_clock(&operation.at);
             let date: String = operation.at.chars().take(10).collect();
             if date != previous_date {
                 rows.push(format!("  ── {date}"));
                 previous_date = date;
             }
-            let recovery = operation.recoverable.as_str();
-            let undoes = operation
-                .undoes
-                .as_ref()
-                .map(|target| format!(" undoes {}", target.chars().take(8).collect::<String>()))
-                .unwrap_or_default();
             operation_lines.push(rows.len());
-            // The cursor marker replaces the leading whitespace, so a
-            // selected row is exactly as wide as an unselected one.
-            rows.push(format!(
-                "{}{:<5} {:<7} {:<24} {:<13} {}{}",
-                if selected_row { "▸ " } else { "  " },
-                clock,
-                operation.kind,
-                operation.path,
-                recovery,
-                operation.digest_short,
-                undoes
-            ));
+            rows.push(document_operation_row(operation, selected_row, width, symbols));
             if selected_row {
                 // The full operation id rides the selected row, /rewind ID
                 // needs it verbatim, and a shortened digest can never serve
@@ -2586,6 +2579,61 @@ pub fn documents_panel_render(
     };
     rows.push(footer.to_string());
     (rows, operation_lines)
+}
+
+/// Keep the action target and the server's recovery state together. The
+/// selected ID and its /rewind command remain verbatim on the next line.
+fn document_operation_row(
+    operation: &crate::protocol::WireDocumentOperation,
+    selected: bool,
+    width: usize,
+    symbols: &crate::render::Symbols,
+) -> String {
+    use crate::render::{pad, visible_len};
+    let marker = if selected { symbols.select_marker } else { ' ' };
+    let clock = short_clock(&operation.at);
+    let status = &operation.recoverable;
+    let undoes = operation
+        .undoes
+        .as_ref()
+        .map(|target| format!(" undoes {}", target.chars().take(8).collect::<String>()))
+        .unwrap_or_default();
+    let full = format!(
+        "{marker} {clock:<5} {:<7} {:<24} {status:<13} {}{}",
+        operation.kind, operation.path, operation.digest_short, undoes
+    );
+    if width == usize::MAX || visible_len(&full) <= width {
+        return full;
+    }
+
+    // Reserve the filename (or a useful suffix) before fitting complete
+    // metadata fields. Two cells for the cursor and one before the status.
+    let mut room = width.saturating_sub(3 + visible_len(status));
+    let path = operation.path.as_str();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let minimum = (visible_len(name) + if path == name { 0 } else { 2 }).min(16);
+    let mut take = |fact: String, reserve: usize| {
+        let cells = visible_len(&fact);
+        if reserve + cells > room {
+            return String::new();
+        }
+        room -= cells;
+        fact
+    };
+    // Two changes to the same file can be a write and a delete. Preserve
+    // the verb before optional metadata, even on an abbreviated path.
+    let kind = take(format!("{} ", operation.kind), minimum.min(8));
+    let time = take(format!("{clock} "), minimum);
+    let digest = take(format!(" {}", operation.digest_short), minimum);
+    let link = take(undoes, minimum);
+    let label = if symbols.ascii && path != name && room == visible_len(name) + 1 {
+        // Only a single cell remains for the omitted parent directory.
+        format!("<{name}")
+    } else {
+        settings_model_id(path, room, symbols)
+    };
+    let path = pad(&label, room, symbols);
+    format!("{marker} {time}{kind}{path} {status}{digest}{link}")
 }
 
 /// Content rows without selection tracking, the plain surface.
