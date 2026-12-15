@@ -6845,7 +6845,7 @@ pub fn overlay_settings_edit(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    if columns < 30 || rows_count < 8 {
+    if !settings_fit(columns, rows_count) {
         return;
     }
     let panel_rows = rows_count - 1; // keep the live status/notice below the editor
@@ -8590,6 +8590,54 @@ pub fn minimap_scroll_at_row(
     maximum_offset - top
 }
 
+/// The list, editor and input dispatcher must agree on when edits are safe.
+pub(crate) fn settings_fit(columns: usize, rows: usize) -> bool {
+    columns >= 30 && rows >= 8
+}
+
+pub(crate) fn overlay_settings_pause(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows: usize,
+    editing: bool,
+    filtered: bool,
+    symbols: &Symbols,
+    theme: UiTheme,
+) {
+    let title = if editing { "Edit setting" } else { "Settings" };
+    let escape = if editing {
+        "Esc cancel"
+    } else if filtered {
+        "Esc clear filter"
+    } else {
+        "Esc close"
+    };
+    let glyph = icon(symbols, "⚙", "*");
+    // Reserve the live status strip when there's space. Never leave Chat's
+    // controls or composer target behind a modal that still owns the keys.
+    let height = rows.saturating_sub(usize::from(rows >= 4));
+    clear_picker_page(frame, columns, height);
+    if columns >= 20 && height >= 6 {
+        let chrome = PanelChrome::new((columns - 2).min(24), symbols, theme);
+        let content = vec![
+            chrome.plain(" Changes paused", Tone::Muted),
+            chrome.plain(" Resize to 30x8", Tone::Info),
+            chrome.divider(),
+            chrome.plain(&format!(" {escape}"), Tone::Fg),
+        ];
+        render_panel(frame, columns, height, &chrome, glyph, title, content);
+    } else {
+        // On very short splits, keep the escape route before anything else.
+        let hints = [(escape, "Esc"), ("Resize to 30x8", "30x8"), (title, glyph)];
+        for (row, &(full, short)) in frame.iter_mut().zip(hints[..height.min(3)].iter().rev()) {
+            let text = if visible_len(full) <= columns { full } else { short };
+            if visible_len(text) <= columns {
+                *row = FrameRow::plain(pad(text, columns, symbols));
+            }
+        }
+    }
+}
+
 /// Shared by the projector, panel chrome and mouse hit testing.
 pub(crate) fn settings_width(columns: usize) -> usize {
     96usize.min(columns.saturating_sub(6))
@@ -8625,7 +8673,7 @@ pub fn settings_row_hit(
     mouse_row: usize,
     mouse_column: usize,
 ) -> Option<usize> {
-    if columns < 30 || rows_count < 8 {
+    if !settings_fit(columns, rows_count) {
         return None;
     }
     let panel_width = settings_width(columns) + 2;
@@ -8658,7 +8706,7 @@ pub fn overlay_settings_panel(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    if columns < 30 || rows_count < 8 || content.len() < 2 {
+    if !settings_fit(columns, rows_count) || content.len() < 2 {
         return;
     }
     let chrome = PanelChrome::new(settings_width(columns), symbols, theme);

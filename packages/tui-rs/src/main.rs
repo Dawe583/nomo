@@ -2548,6 +2548,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
 
+        let settings_paused = (settings_panel_scroll.is_some() || settings_edit.is_some())
+            && !render::settings_fit(size.0 as usize, size.1 as usize);
         if redraw || updated {
             // Derive after the snapshot drain so even the first paint after
             // a switch can only advertise the incoming session's own draft.
@@ -2968,7 +2970,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(mut settings_at) = settings_panel_scroll {
+            if let Some(mut settings_at) = settings_panel_scroll.filter(|_| !settings_paused) {
                 let count = slash::settings_row_infos_filtered(&app, &settings_query).len();
                 let effective = if count == 0 {
                     None
@@ -3030,7 +3032,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some((row_key, label, numeric, buffer)) = settings_edit.as_ref() {
+            if settings_paused {
+                last_settings_click = None;
+                render::overlay_settings_pause(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    settings_edit.is_some(),
+                    !settings_query.is_empty(),
+                    &symbols,
+                    ui_theme,
+                );
+            } else if let Some((row_key, label, numeric, buffer)) = settings_edit.as_ref() {
                 overlay_settings_edit(
                     &mut lines,
                     size.0 as usize,
@@ -3285,6 +3298,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input
         };
         match input {
+            Event::Mouse(_) | Event::Paste(_) if settings_paused => {}
             Event::Mouse(mouse) => {
                 // A click anywhere on a painted toast row dismisses that
                 // toast, exactly the TypeScript accelerator (runner.ts:3330):
@@ -4336,6 +4350,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // The documents panel captures every key while it is open. It is
                 // session-scoped on the wire, so a session change closes and resets
                 // it, same semantics as the usage panel.
+                // Never adjust or apply an invisible setting. Let Esc use the
+                // usual cancel edit -> clear filter -> close panel sequence.
+                if settings_paused && key.code != KeyCode::Esc {
+                    redraw = true;
+                    continue;
+                }
                 // The settings panel captures every key while it is open.
                 // Workbench-scoped: no session-change reset.
                 // The settings edit prompt captures every key while it is open: it

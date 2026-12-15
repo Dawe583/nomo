@@ -6839,6 +6839,42 @@ fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
 }
 
 #[test]
+fn settings_resize_pauses_at_the_same_boundary_as_hit_testing() {
+    use crate::render::{overlay_settings_pause, pad, settings_fit, settings_row_hit, FrameRow};
+
+    assert!(settings_fit(30, 8));
+    assert_eq!(settings_row_hit(30, 8, 5, 0, &[2], 3, 5), Some(0));
+    for (width, height) in [(29, 8), (24, 8), (30, 7), (80, 7), (20, 7), (18, 5)] {
+        assert!(!settings_fit(width, height));
+        assert_eq!(settings_row_hit(width, height, 5, 0, &[2], 3, 5), None);
+        for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            for (editing, filtered, action) in [
+                (false, false, "Esc close"),
+                (false, true, "Esc clear filter"),
+                (true, true, "Esc cancel"),
+            ] {
+                let mut stale = FrameRow::plain(pad("? help", width, symbols));
+                stale.prompt_target = true;
+                let mut frame = vec![stale; height];
+                frame[height - 1] = FrameRow::plain(pad("status", width, symbols));
+                overlay_settings_pause(
+                    &mut frame, width, height, editing, filtered, symbols, crate::theme::UiTheme::default(),
+                );
+                let has = |needle: &str| frame.iter().any(|row| row.text.contains(needle));
+                assert!(has(if editing { "Edit setting" } else { "Settings" }));
+                assert!(has("Resize to 30x8") && has(action));
+                assert!(!has("? help") && !has("Enter"));
+                assert_eq!(frame[height - 1].text.trim(), "status");
+                assert!(frame.iter().all(|row| !row.prompt_target && visible_len(&row.text) == width));
+                if symbols.ascii {
+                    assert!(frame.iter().all(|row| row.text.is_ascii()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_single_body_line_shows_the_filter_result() {
     let state = settings_state_full();
     for columns in [30, 40, 80] {
