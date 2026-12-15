@@ -2509,6 +2509,37 @@ fn help_pages_never_skip_rows_and_reverse_from_the_visible_end() {
 }
 
 #[test]
+fn help_shows_its_own_controls_without_spending_a_shortcut_row() {
+    let state = fixture_state();
+    let lines: Vec<_> = (0..60).map(|i| format!("binding {i:02}")).collect();
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (width, height, visible) in [(40, 12, 4), (24, 8, 1), (80, 24, 16), (120, 40, 32)] {
+            for offset in [0, lines.len() - visible] {
+                let mut frame = frame_rows_of(&state, width, height, 0);
+                let status = frame.last().unwrap().text.clone();
+                overlay_help_panel(
+                    &mut frame, width, height, &lines, offset, symbols, crate::theme::UiTheme::default(),
+                );
+                let text = frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+                assert_eq!(text.matches("? help").count(), 1, "{text}");
+                let title = frame.iter().position(|row| row.text.contains("? help")).unwrap();
+                let keys = &frame[title + 1].text;
+                assert!(keys.contains("Esc close") || keys.contains("Esc back"), "{text}");
+                assert!(keys.contains("PgUp/PgDn"), "{text}");
+                for stale in ["i prompt", "q quit", "Ctrl+P cmds"] {
+                    assert!(!text.contains(stale), "{text}");
+                }
+                assert_eq!(frame.last().unwrap().text, status);
+                assert!(frame.iter().all(|row| visible_len(&row.text) == width));
+                for binding in &lines[offset..offset + visible] {
+                    assert!(text.contains(binding), "missing {binding:?} in {text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn help_panel_overlay_exact_width_scrollable_and_generated() {
     let state = fixture_state();
     let lines = help_rows(58, &UNICODE_SYMBOLS);

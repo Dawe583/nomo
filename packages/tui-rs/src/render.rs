@@ -5644,7 +5644,24 @@ pub fn overlay_help_panel(
     let max_scroll = help_lines.len().saturating_sub(visible_rows);
     let start = scroll.min(max_scroll);
     let end = (start + visible_rows).min(help_lines.len());
-    let mut content: Vec<FrameRow> = Vec::with_capacity(visible_rows);
+    // Help owns input. The Chat shortcuts would still peek out around
+    // the panel, including "i prompt" and "q quit", neither active here.
+    let hint_row = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 1;
+    if let Some(row) = frame.get_mut(hint_row) {
+        *row = FrameRow::plain(" ".repeat(columns));
+    }
+    // Use the spare margin, not a row of the scrollable catalog. At the
+    // 24-column minimum the full paging pair still fits beside Esc.
+    let controls = [
+        " Esc close  PgUp/PgDn  Up/Down or j/k scroll",
+        " Esc close  PgUp/PgDn  j/k scroll",
+        " Esc close  PgUp/PgDn",
+    ]
+    .into_iter()
+    .find(|line| visible_len(line) <= inner_width)
+    .unwrap_or("Esc back PgUp/PgDn");
+    let mut content = Vec::with_capacity(visible_rows + 1);
+    content.push(chrome.plain(controls, Tone::Info));
     for line in help_lines[start..end].iter() {
         // Context headings are upper case by construction: paint them as
         // accent labels, every other row stays readable body text.
@@ -5662,7 +5679,7 @@ pub fn overlay_help_panel(
         };
         content.push(chrome.plain(&format!(" {line}"), tone));
     }
-    content.resize(visible_rows, chrome.blank());
+    content.resize(visible_rows + 1, chrome.blank());
     render_panel(
         frame,
         columns,
