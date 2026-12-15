@@ -993,7 +993,7 @@ impl Composer {
             .collect()
     }
 
-    /// Keep a one-line draft's insertion point inside the visible cells.
+    /// Keep the insertion point visible in the single-row draft preview.
     /// display() emits one sanitized scalar per input scalar, with the
     /// marker at the logical cursor. Literal marker characters are input too.
     fn compact_view<'a>(&self, display: &'a str, width: usize, symbols: &Symbols) -> &'a str {
@@ -1626,14 +1626,10 @@ pub fn chat_panel_margin_y(rows: usize) -> usize {
 /// TypeScript `wrap` (workspace.ts:12445): rows break at the latest
 /// contiguous whitespace run when one exists, hard-wrap at the cell width
 /// otherwise, the dropped whitespace run never renders, and blank logical
-/// lines stay blank. The caret marker travels inside the text, exactly
-/// like the TS composer cursor marker, so the wrapped output carries it
-/// at the correct row and cell. Returns the rows plus the index of the
-/// row holding the caret (`usize::MAX` when the text carries no caret).
-pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, usize) {
+/// lines stay blank. Non-whitespace characters keep their order.
+fn wrap_draft_lines(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out: Vec<String> = Vec::new();
-    let mut caret_row = usize::MAX;
     for line in text.split('\n') {
         let mut part = String::new();
         let mut part_width = 0usize;
@@ -1673,13 +1669,7 @@ pub fn wrap_draft_lines(text: &str, width: usize, caret: char) -> (Vec<String>, 
         }
         out.push(part);
     }
-    for (index, row) in out.iter().enumerate() {
-        if row.contains(caret) {
-            caret_row = index;
-            break;
-        }
-    }
-    (out, caret_row)
+    out
 }
 
 fn inset_row(row: &mut FrameRow, margin: usize) {
@@ -1880,8 +1870,7 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     }
     let inner = terminal_columns.saturating_sub(2 * chat_panel_margin_x(terminal_columns));
     let text_width = inner.saturating_sub(4).max(1);
-    let (lines, _) = wrap_draft_lines(draft, text_width, '\u{e000}');
-    let n = lines.len().max(1);
+    let n = wrap_draft_lines(draft, text_width).len().max(1);
     // Exactly the TypeScript targetChatComposerRows: at least three rows,
     // odd counts only, capped by the configured pixel height (the 184.5px
     // default over a 24px cell rounds to an eight-row limit) and by what
@@ -4755,14 +4744,22 @@ fn frame_lines_impl(
                 .next()
                 .unwrap_or(symbols.cursor);
             let mut marked = buffer.text.clone();
-            marked.insert(buffer.cursor.min(marked.len()), caret_glyph);
-            let (lines, cursor_line) = wrap_draft_lines(&marked, text_width, caret_glyph);
+            let cursor = buffer.cursor.min(marked.len());
+            // A Markdown table, identifier or pasted bar can contain the
+            // blinking glyph. Wrapping drops whitespace but never reorders
+            // these glyphs, so follow the inserted occurrence, not the first.
+            let preceding = marked[..cursor].matches(caret_glyph).count();
+            marked.insert(cursor, caret_glyph);
+            let lines = wrap_draft_lines(&marked, text_width);
+            let cursor_line = lines.iter().enumerate()
+                .flat_map(|(index, line)| line.matches(caret_glyph).map(move |_| index))
+                .nth(preceding)
+                .unwrap_or(0);
             // The box always occupies exactly `draft_rows` content rows:
             // the budget already paid for them, short drafts pad with
             // blank rows around the caret line exactly like the TypeScript
             // odd-height composer, long drafts window around it.
             let height = draft_rows.max(1);
-            let cursor_line = if cursor_line == usize::MAX { 0 } else { cursor_line };
             let start = cursor_line as isize - (height / 2) as isize;
             for row_index in 0..height {
                 let line_index = start + row_index as isize;
@@ -4852,7 +4849,6 @@ fn frame_lines_impl(
                     && !options.editing
                     && pending.is_empty()
                     && failed_row.is_none()
-                    && !buffer.text.contains(['\n', '\r'])
                     && !buffer.text.trim_start().starts_with('/') =>
             {
                 let prefix = if columns > visible_len(prefix) { prefix } else { "" };
@@ -6303,7 +6299,7 @@ fn palette_preview_lines(
     lines.push(row(&format!("PREVIEW · {}", group.to_uppercase())));
     lines.push(row(""));
     lines.push(row(command));
-    for wrapped in wrap_draft_lines(hint, cells, '\u{e000}').0 {
+    for wrapped in wrap_draft_lines(hint, cells) {
         lines.push(row(&wrapped));
     }
     lines.push(row(""));

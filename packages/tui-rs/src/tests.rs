@@ -875,6 +875,49 @@ fn short_chat_draft_keeps_the_logical_caret_in_view() {
 }
 
 #[test]
+fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
+    let state = ClientState::new();
+    for (symbols, motion_frame, caret) in [
+        (&ASCII_SYMBOLS, 0, '|'), (&ASCII_SYMBOLS, 4, '_'),
+        (&UNICODE_SYMBOLS, 0, '▌'), (&UNICODE_SYMBOLS, 4, '█'),
+    ] {
+        // Literal markers on both sides rule out anchoring to the first
+        // or last match. The long word also crosses several soft wraps.
+        let prefix = format!("Plzeň {caret} {caret}\n{}界here", "x".repeat(320));
+        let text = format!("{prefix}now\n1\n2\n3\n4\n5\n{caret} end");
+        let draft = composer_at(&text, prefix.len());
+        let options = FrameOptions {
+            symbols, motion_frame, composer: Some(&draft), scroll: 0,
+            theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
+            rail_rows: &[], rail_width: 0, pet_card_open: false, chat_base_visible: true,
+            search: None, search_hits: None, editing: false,
+            dismissed_run_error_seq: None, run_elapsed_secs: None,
+        };
+        let frame = frame_lines(80, 24, &state, &options);
+        assert!(frame.iter().all(|row| visible_len(&row.text) == 80));
+        let expected = format!("界here{caret}now");
+        assert!(frame.iter().any(|row| row.text.contains(&expected)), "missing {expected}");
+        assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), prefix.len()));
+    }
+}
+
+#[test]
+fn multiline_draft_keeps_the_caret_in_the_compact_row() {
+    let state = ClientState::new();
+    let text = "Plzeň 1\nsecond line with several words\nreview\nfinal界";
+    for (cursor, expected) in [
+        (0, "▏Plzeň 1⏎second"), (text.find("review").unwrap(), "⏎▏"),
+        (text.len(), "review⏎final界▏"),
+    ] {
+        let draft = composer_at(text, cursor);
+        let frame = frame_rows_with_composer(&state, 40, 12, 0, Some(&draft));
+        assert_eq!(visible_len(&frame[10].text), 40);
+        assert!(frame[10].text.contains(expected), "{}", frame[10].text);
+        assert_eq!((draft.text.as_str(), draft.cursor), (text, cursor));
+    }
+}
+
+#[test]
 fn composer_row_and_pending_indicator_are_visible() {
     let mut state = fixture_state();
     let composer = Composer::new();
