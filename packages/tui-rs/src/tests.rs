@@ -6075,7 +6075,7 @@ fn settings_panel_scroll_clamps_inside_overlay() {
         text: vec![],
     };
     let state = settings_state(Some(panel));
-    let content = settings_panel_lines(&state, "");
+    let (content, starts) = settings_panel_render(&state, None, "");
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -6085,7 +6085,7 @@ fn settings_panel_scroll_clamps_inside_overlay() {
         &mut rows,
         90,
         24,
-        &content,
+        (&content, &starts),
         usize::MAX,
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::default(),
@@ -6633,7 +6633,7 @@ fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
         let (content, starts) = settings_panel_render(&state, Some(0), query);
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(80)); 12];
         crate::render::overlay_settings_panel(
-            &mut frame, 80, 12, &content, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+            &mut frame, 80, 12, (&content, &starts), 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
         );
         let contains = |needle: &str| frame.iter().any(|row| row.text.contains(needle));
         if query.is_empty() {
@@ -6646,6 +6646,54 @@ fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
         } else {
             assert!(contains("▸") && contains("Enter edit"));
         }
+    }
+}
+
+#[test]
+fn settings_single_body_line_shows_the_filter_result() {
+    let state = settings_state_full();
+    for columns in [30, 40, 80] {
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for (query, expected) in [
+                ("reviewer", "Reviewer modell"),
+                ("", "Output tokens"),
+                ("zzzz-no-such-setting", "No settings match"),
+            ] {
+                let (content, starts) = crate::slash::settings_panel_view(
+                    &state, Some(0), query, columns, symbols,
+                );
+                let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 8];
+                frame[7] = crate::render::FrameRow::plain(crate::render::pad("status", columns, symbols));
+                crate::render::overlay_settings_panel(
+                    &mut frame, columns, 8, (&content, &starts), 0, symbols, crate::theme::UiTheme::default(),
+                );
+                assert!(frame[3].text.contains(expected),
+                    "{columns}x8, {query:?}: expected {expected:?} in {:?}", frame[3].text);
+                assert_eq!(frame[3].text.contains(symbols.select_marker), !starts.is_empty());
+                assert_eq!(frame[5].text.contains("Enter edit"), !starts.is_empty());
+                assert_eq!(frame[7].text.trim(), "status");
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_single_body_line_hit_targets_the_painted_filter_result() {
+    let state = settings_state_full();
+    for (query, expected) in [("reviewer", Some(0)), ("zzzz-no-such-setting", None)] {
+        let (content, starts) = crate::slash::settings_panel_view(
+            &state, Some(0), query, 40, &UNICODE_SYMBOLS,
+        );
+        let hit = |rows, y, x| crate::render::settings_row_hit(
+            40, rows, content.len(), 0, &starts, y, x,
+        );
+        assert_eq!(hit(8, 3, 10), expected, "single body line with {query:?}");
+        assert_eq!(hit(8, 1, 10), None, "filter is not a setting");
+        assert_eq!(hit(8, 3, 0), None, "outside the panel is not a setting");
+        assert_eq!(hit(8, 5, 10), None, "footer is not a setting");
+        assert_eq!(hit(9, 3, 10), None, "taller panels retain the section heading");
+        assert_eq!(hit(9, 4, 10), expected, "taller panels retain the existing label position");
     }
 }
 
@@ -6666,7 +6714,7 @@ fn settings_compact_rows_preserve_values_actions_and_click_targets() {
         assert!(lines[starts[1] + 1].contains("studio/"));
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(40)); 12];
         crate::render::overlay_settings_panel(
-            &mut frame, 40, 12, &lines, usize::MAX, symbols, crate::theme::UiTheme::default(),
+            &mut frame, 40, 12, (&lines, &starts), usize::MAX, symbols, crate::theme::UiTheme::default(),
         );
         let hit = |row| crate::render::settings_row_hit(
             40, 12, lines.len(), usize::MAX, &starts, row, 12,
@@ -13612,14 +13660,13 @@ fn settings_row_hit_matches_the_painted_panel() {
         .iter()
         .position(|row| row.label == "Reviewer modell")
         .expect("the reviewer row rides the fixture");
-    let content = crate::slash::settings_panel_lines(&state, "");
-    let (_, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    let (content, row_lines) = crate::slash::settings_panel_render(&state, None, "");
     let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
     crate::render::overlay_settings_panel(
         &mut frame,
         columns,
         rows,
-        &content,
+        (&content, &row_lines),
         0,
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),
@@ -13703,15 +13750,14 @@ fn settings_row_hit_follows_the_scroll() {
         .iter()
         .position(|row| row.label == "Reviewer modell")
         .expect("the reviewer row rides the fixture");
-    let content = crate::slash::settings_panel_lines(&state, "");
-    let (_, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    let (content, row_lines) = crate::slash::settings_panel_render(&state, None, "");
     for scroll in [0usize, 1, 2] {
         let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
         crate::render::overlay_settings_panel(
             &mut frame,
             columns,
             rows,
-            &content,
+            (&content, &row_lines),
             scroll,
             &UNICODE_SYMBOLS,
             crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),

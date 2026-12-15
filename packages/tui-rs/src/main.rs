@@ -3000,7 +3000,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    &content,
+                    (&content, &starts),
                     settings_at,
                     &symbols,
                     ui_theme,

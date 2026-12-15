@@ -8456,6 +8456,16 @@ pub(crate) fn settings_max_scroll(rows: usize, content_len: usize) -> usize {
     content_len.saturating_sub(2 + settings_body_rows(rows))
 }
 
+fn settings_body_start(rows: usize, content_len: usize, scroll: usize, row_lines: &[usize]) -> usize {
+    let start = 1 + scroll.min(settings_max_scroll(rows, content_len));
+    // A filter reset starts at the section heading. With only one body
+    // line, paint and hit-test the first result rather than the heading.
+    if start == 1 && settings_body_rows(rows) == 1 {
+        return row_lines.first().copied().unwrap_or(start);
+    }
+    start
+}
+
 /// A setting always owns a label and a hanging detail. The pinned filter,
 /// dividers and footer never activate a setting.
 pub fn settings_row_hit(
@@ -8481,7 +8491,7 @@ pub fn settings_row_hit(
     if offset >= visible {
         return None;
     }
-    let line = 1 + scroll.min(settings_max_scroll(rows_count, content_len)) + offset;
+    let line = settings_body_start(rows_count, content_len, scroll, row_lines) + offset;
     row_lines.iter().position(|&start| line == start || (offset > 0 && line == start + 1))
 }
 
@@ -8495,7 +8505,7 @@ pub fn overlay_settings_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
-    content: &[String],
+    (content, row_lines): (&[String], &[usize]),
     scroll: usize,
     symbols: &Symbols,
     theme: UiTheme,
@@ -8505,7 +8515,7 @@ pub fn overlay_settings_panel(
     }
     let chrome = PanelChrome::new(settings_width(columns), symbols, theme);
     let visible = settings_body_rows(rows_count);
-    let start = 1 + scroll.min(settings_max_scroll(rows_count, content.len()));
+    let start = settings_body_start(rows_count, content.len(), scroll, row_lines);
     let mut rows = vec![chrome.plain(&format!(" {}", content[0]), Tone::Info), chrome.divider()];
     let body = &content[start..content.len() - 1];
     for (offset, line) in body.iter().take(visible).enumerate() {
