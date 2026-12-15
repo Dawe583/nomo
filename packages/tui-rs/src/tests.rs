@@ -706,6 +706,145 @@ fn transcript_scrolls_to_oldest_and_newest() {
 }
 
 #[test]
+fn resting_prompt_is_visible_before_focus_and_between_turns() {
+    let mut empty = ClientState::new();
+    empty.connected = true;
+    empty.status = "no-session".to_string();
+    let mut idle = state_with_rows(1);
+    idle.status = "idle".to_string();
+
+    for state in [ClientState::new(), empty, idle, fixture_state()] {
+        for (columns, rows) in [(24, 8), (40, 12), (24, 16), (80, 24), (200, 48)] {
+            let frame = frame_rows_of(&state, columns, rows, 0);
+            let field = &frame[rows - if rows < 16 { 2 } else { 3 }];
+            assert!(field.text.contains("› Message NOMO") && field.text.contains("Tab"),
+                "missing prompt at {columns}x{rows}: {:?}", field.text);
+            assert!(!field.text.contains('▏') && !field.text.contains('▌'));
+            assert_eq!(frame.len(), rows);
+            assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+            if state.status == "running" {
+                assert!(frame[rows - 1].text.contains("Esc stop"));
+            }
+            let draft = composer_at("a draft", 7);
+            let focused = frame_rows_with_composer(&state, columns, rows, 0, Some(&draft));
+            assert!(focused.iter().any(|row| row.text.contains("a draft")));
+            assert!(!focused.iter().any(|row| row.text.contains("Message NOMO")));
+        }
+    }
+}
+
+#[test]
+fn resting_prompt_yields_to_search_overlays_and_decisions() {
+    let mut state = fixture_state();
+    let mut options = FrameOptions {
+        symbols: &ASCII_SYMBOLS,
+        scroll: 0,
+        composer: None,
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+        notice: Some("fixture notice"),
+        toast_rows: &[],
+        rail_rows: &[],
+        rail_width: 0,
+        pet_card_open: false,
+        chat_base_visible: true,
+        search: None,
+        search_hits: None,
+        editing: false,
+        dismissed_run_error_seq: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
+    };
+    let paint = |state: &ClientState, options: &FrameOptions| {
+        let frame = frame_lines(40, 12, state, options);
+        assert!(frame.iter().all(|row| visible_len(&row.text) == 40));
+        assert!(frame[11].text.contains("fixture notice"));
+        frame[9].clone()
+    };
+    let field = paint(&state, &options);
+    assert!(field.text.contains("> Message NOMO") && field.text.contains("Tab"));
+    assert!(field.spans.is_empty());
+    options.chat_base_visible = false;
+    assert!(!paint(&state, &options).text.contains("Message NOMO"));
+    options.chat_base_visible = true;
+    let query = composer_at("query", 5);
+    options.search = Some(&query);
+    assert!(paint(&state, &options).text.contains("query|"));
+    options.search = None;
+    let failure = state_with_error_tail("failed");
+    assert!(paint(&failure, &options).text.contains("Esc dismiss"));
+    options.dismissed_run_error_seq = Some(failure.transcript.last().unwrap().seq);
+    assert!(paint(&failure, &options).text.contains("> Message NOMO"));
+    apply_line(&mut state, r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"fixture","status":"pending"}}}"#);
+    assert!(paint(&state, &options).text.contains("Shift+A review"));
+}
+
+#[test]
+fn short_prompt_preserves_stop_notice_and_one_transcript_row() {
+    let mut state = state_with_rows(1);
+    state.has_prompt_draft = true;
+    let input = composer_at("draft", 5);
+    for (columns, rows) in [(24, 8), (40, 9), (40, 10), (40, 12)] {
+        for composer in [None, Some(&input)] {
+            let frame = frame_lines(columns, rows, &state, &FrameOptions {
+                symbols: &UNICODE_SYMBOLS, scroll: 0, composer,
+                theme: crate::theme::UiTheme::default(),
+                notice: Some("Stop requested."), toast_rows: &[], rail_rows: &[],
+                rail_width: 0, pet_card_open: false, chat_base_visible: true,
+                search: None, search_hits: None, editing: false,
+                dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: Some(12),
+            });
+            assert!(frame[rows - 1].text.contains("Stop requested."));
+            assert!(frame[rows - 2].text.contains("Esc stop"));
+            let target = &frame[rows - 3];
+            assert_eq!(target.prompt_target, composer.is_none());
+            assert!(target.text.contains(if composer.is_some() { "draft▏" } else { "Resume draft" }));
+            let band = crate::render::body_band(columns, rows, 1, 1);
+            assert!(band.rows >= 2);
+            assert!(frame[band.top].text.contains("row-001"),
+                "missing transcript at {columns}x{rows}: {:?}", frame[band.top].text);
+        }
+    }
+}
+
+#[test]
+fn focused_prompt_names_esc_stop_only_for_running_chat() {
+    let input = composer_at("draft", 5);
+    let mut state = fixture_state();
+    for status in ["running", "queued", "idle"] {
+        state.status = status.to_string();
+        let frame = frame_rows_with_composer(&state, 24, 8, 0, Some(&input));
+        let action = if status == "running" { "Esc stop" } else { "Esc close" };
+        assert!(frame[1].text.contains(action), "{status}: {:?}", frame[1].text);
+    }
+    let mut first = ClientState::new();
+    first.connected = true;
+    first.status = "no-session".to_string();
+    let frame = frame_rows_with_composer(&first, 24, 8, 0, Some(&input));
+    assert!(frame.iter().any(|row| row.text.trim() == "Your first prompt"));
+}
+
+#[test]
+fn streaming_composer_highlight_stays_inside_the_box() {
+    let state = fixture_state();
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, true);
+    let options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None, theme, notice: None,
+        toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+        chat_base_visible: true, search: None, search_hits: None, editing: false,
+        dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+    };
+    let rows = frame_lines(80, 24, &state, &options);
+    // A colored rail and its accent cannot both paint the same cell. Test
+    // actual terminal cells, not just the pre-paint text width.
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let rail = (0..80).map(|x| buffer[(x, 22)].symbol()).collect::<String>();
+    assert_eq!(rail, rows[22].text);
+    assert_eq!(rail.matches('━').count(), 1);
+}
+
+#[test]
 fn short_chat_draft_keeps_the_logical_caret_in_view() {
     let state = fixture_state();
     let paint = |text: &str, cursor: usize| {
@@ -880,7 +1019,7 @@ fn first_prompt_guide_fits_and_follows_focus_without_color() {
             frame.iter().any(|row| row.text.trim() == text && row.spans.is_empty())
         };
         assert!(has_plain(&idle, "Start a conversation"));
-        assert!(has_plain(&idle, "i  Write a prompt    Enter  Send"));
+        assert!(has_plain(&idle, "Tab  Write a prompt    Enter  Send"));
         assert!(has_plain(&writing, "Ctrl+J  New line    Esc  Close"));
         assert!(!writing.iter().any(|row| row.text.contains("Write a prompt")));
     }
@@ -2970,6 +3109,8 @@ fn slash_stop_matches_workbench_running_and_queued_states() {
 fn stop_reports_only_a_sent_request_and_preserves_the_session() {
     let mut state = fixture_state();
     for (status, width, expected) in [
+        ("running", 24, "Stop requested."),
+        ("queued", 24, "Stop requested."),
         ("running", 40, "Stop requested. Tools may finish."),
         ("running", 80, "Stop requested. A dispatched tool may still complete. Check /runs."),
         ("queued", 80, "Stop requested. Check /runs."),

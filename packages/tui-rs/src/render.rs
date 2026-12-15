@@ -1080,6 +1080,9 @@ pub struct FrameRow {
     /// Search highlighting and scroll-to-match key off this; every
     /// transformation (fit/pad/prefix) preserves it verbatim.
     pub source: Option<u64>,
+    /// Only the unfocused prompt's painted content is a focus target. Never
+    /// derive this from text: transcript rows can contain the same words.
+    pub prompt_target: bool,
 }
 
 impl FrameRow {
@@ -1088,6 +1091,7 @@ impl FrameRow {
             text,
             spans: Vec::new(),
             source: None,
+            prompt_target: false,
         }
     }
 }
@@ -1157,6 +1161,7 @@ pub fn fit_rich(
         text: out,
         spans: clipped,
         source: None,
+        prompt_target: false,
     }
 }
 
@@ -1200,13 +1205,12 @@ pub fn pad_rich(row: &FrameRow, width: usize, symbols: &Symbols) -> FrameRow {
     let missing = width.saturating_sub(visible_len(&fitted.text));
     let mut text = fitted.text;
     text.push_str(&" ".repeat(missing));
-    let mut padded = FrameRow {
+    FrameRow {
         text,
         spans: fitted.spans,
-        source: None,
-    };
-    padded.source = row.source;
-    padded
+        source: row.source,
+        prompt_target: row.prompt_target,
+    }
 }
 
 /// Prepend a plain prefix, shifting every span by the prefix byte length.
@@ -1220,6 +1224,7 @@ pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
             .map(|(start, end, style)| (start + shift, end + shift, style))
             .collect(),
         source: row.source,
+        prompt_target: row.prompt_target,
     }
 }
 
@@ -1689,12 +1694,18 @@ fn inset_row(row: &mut FrameRow, margin: usize) {
     }
 }
 
+/// Short frames must fit a message plus its trailing spacer, not just
+/// the spacer. Keep the summary or first-prompt title at every height.
+fn activity_rows(rows: usize) -> usize {
+    rows.saturating_sub(7).clamp(1, 3)
+}
+
 /// First screen row of the transcript body: the top margin rows plus the
-/// brand grid rows plus 2 header rows + 3 activity strip rows. Paint and the
+/// brand grid, two header rows and the activity rows. Paint and the
 /// minimap hit-test both read this function, so the band they use cannot
 /// drift apart again.
 pub fn body_top(columns: usize, rows: usize) -> usize {
-    chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 5
+    chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 2 + activity_rows(rows)
 }
 
 /// The screen band the transcript body occupies. `rows` is the body budget
@@ -1900,10 +1911,15 @@ pub fn body_budget_with_bands_and_draft(
         .saturating_sub(draft_rows.saturating_sub(1))
 }
 
-/// The transcript budget once `band_rows` overlay rows are visible beneath
-/// it. Mirrors the notice-only contract, generalized: one row per band row.
+/// At eight to ten rows a notice replaces the decorative separator,
+/// not the last message or an action in the footer.
+fn band_replaces_separator(rows: usize, band_rows: usize) -> bool {
+    rows <= 10 && band_rows > 0
+}
+
 pub fn body_budget_with_bands(columns: usize, rows: usize, band_rows: usize) -> usize {
-    body_budget(columns, rows).saturating_sub(band_rows)
+    let extra = band_rows - usize::from(band_replaces_separator(rows, band_rows));
+    body_budget(columns, rows).saturating_sub(extra)
 }
 
 pub fn composer_chrome_rows(rows: usize) -> usize {
@@ -1918,14 +1934,8 @@ pub fn composer_chrome_rows(rows: usize) -> usize {
 }
 
 pub fn body_budget(columns: usize, rows: usize) -> usize {
-    // 2 header rows + 3 activity-strip rows + 1 separator + the composer
-    // chrome rows + 1 status strip row. The strip rows are a constant cost
-    // exactly like the notice band: they render in every frame (the empty
-    // state is itself an honest sentence), so scroll math and painting
-    // share one budget.
-    rows.saturating_sub(
-        chat_panel_margin_y(rows) + 7 + composer_chrome_rows(rows) + brand_extra_rows(columns, rows),
-    )
+    // Header and activity, separator, prompt, status.
+    rows.saturating_sub(body_top(columns, rows) + 2 + composer_chrome_rows(rows))
 }
 
 /// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
@@ -3871,8 +3881,13 @@ fn composer_box_rows(
             let glyph_bytes = horizontal.len();
             let start_byte = glyphs.bottom_left.len_utf8() + lit_index * glyph_bytes;
             bottom.spans.clear();
-            bottom.spans.push((0, bottom.text.len(), rail_style));
-            bottom.spans.push((start_byte, start_byte + lit.len(), accent_style));
+            // The painter emits each styled slice. Overlapping the whole
+            // rail with the accent would print a second glyph after the corner.
+            let end_byte = start_byte + lit.len();
+            let end = bottom.text.len();
+            paint_range(&mut bottom, 0, start_byte, rail_style);
+            paint_range(&mut bottom, start_byte, end_byte, accent_style);
+            paint_range(&mut bottom, end_byte, end, rail_style);
         }
     }
 
@@ -3967,6 +3982,30 @@ fn brand_art_rows(columns: usize, symbols: &Symbols, theme: UiTheme) -> Vec<Fram
         rows_out.push(row);
     }
     rows_out
+}
+
+/// The resting field shares the real editor's footprint. Show only that
+/// a draft exists until the operator focuses it, never its private contents.
+fn resting_prompt(
+    width: usize,
+    resume: bool,
+    symbols: &Symbols,
+    theme: UiTheme,
+) -> Vec<(String, Style)> {
+    let accent = theme.style(Tone::Accent);
+    let marker = if symbols.ascii { "> " } else { "› " };
+    let label = if resume { "Resume draft" } else { "Message NOMO" };
+    let action = if width >= 28 { "Tab or click" } else { "[Tab]" };
+    let room = width.saturating_sub(visible_len(action));
+    if room < visible_len(marker) + 1 {
+        return vec![("Tab".to_string(), accent)];
+    }
+    let body = pad(label, room - visible_len(marker) - 1, symbols);
+    vec![
+        (marker.to_string(), accent),
+        (format!("{body} "), theme.style(Tone::Fg)),
+        (action.to_string(), accent),
+    ]
 }
 
 fn frame_lines_impl(
@@ -4127,8 +4166,17 @@ fn frame_lines_impl(
     out.push(header);
     // Hints: width-tiered and context-sensitive. The essentials survive at
     // 40 columns; wider terminals earn the rest.
+    // A plain draft does not capture Escape while a run is active:
+    // it requests a stop and keeps the text. A slash menu can own Esc.
+    let escape_stops = state.has_active_session()
+        && state.status == "running"
+        && options.chat_base_visible
+        && options.search.is_none()
+        && !options.editing
+        && composer.is_none_or(|buffer| !buffer.text.trim_start().starts_with('/'));
     let hint_context = HintContext {
         running: matches!(state.status.as_str(), "running" | "queued"),
+        escape_stops,
         pending_approvals: state.pending_approvals().len(),
         composer: composer.is_some(),
         editing: options.editing,
@@ -4143,7 +4191,7 @@ fn frame_lines_impl(
     }
     out.push(hint_row);
 
-    // Reuse the three activity rows before the first prompt. The viewport,
+    // Reuse the activity rows before the first prompt. The viewport,
     // scroll positions and hit targets must not jump when a session opens.
     let first_prompt = sessionless
         && state.connected
@@ -4167,8 +4215,8 @@ fn frame_lines_impl(
             Some(buffer) if buffer.text.trim_start().starts_with('/') => {
                 ("Commands", "Tab", "Complete", "Enter", "Run")
             }
-            Some(_) => ("Write your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
-            None => ("Start a conversation", "i", "Write a prompt", "Enter", "Send"),
+            Some(_) => ("Your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
+            None => ("Start a conversation", "Tab", "Write a prompt", "Enter", "Send"),
         };
         let actions = [
             ("  ", text), (first, key), ("  ", text), (action, text),
@@ -4181,25 +4229,31 @@ fn frame_lines_impl(
             styled_segments(&actions[..4])
         };
         let label = styled_segments(&[("  ", text), (title, heading)]);
-        out.push(FrameRow::plain(" ".repeat(columns)));
+        if activity_rows(rows) == 3 {
+            out.push(FrameRow::plain(" ".repeat(columns)));
+        }
         out.push(pad_rich(&label, columns, symbols));
-        out.push(pad_rich(&steps, columns, symbols));
+        if activity_rows(rows) >= 2 {
+            out.push(pad_rich(&steps, columns, symbols));
+        }
     } else {
         // Chat activity strip (r41): strip, summary and legend rows above the
         // transcript exactly like TS renderActivity atop the chat tab. The
         // strip width follows the transcript body width minus the gutter, so
         // marks line up with the rows they summarize. The strip carries the
         // rule tone, its sentences stay muted.
-        let mut strip = FrameRow::plain(pad(
-            &format!(
-                "  {}",
-                activity_strip_row(&state.transcript, body_width, symbols.ascii)
-            ),
-            columns,
-            symbols,
-        ));
-        paint_whole(&mut strip, options.theme.style(Tone::Rule));
-        out.push(strip);
+        if activity_rows(rows) >= 2 {
+            let mut strip = FrameRow::plain(pad(
+                &format!(
+                    "  {}",
+                    activity_strip_row(&state.transcript, body_width, symbols.ascii)
+                ),
+                columns,
+                symbols,
+            ));
+            paint_whole(&mut strip, options.theme.style(Tone::Rule));
+            out.push(strip);
+        }
         let mut summary = FrameRow::plain(pad(
             &format!("  {}", activity_summary_row(&state.transcript)),
             columns,
@@ -4207,13 +4261,15 @@ fn frame_lines_impl(
         ));
         paint_whole(&mut summary, options.theme.style(Tone::Muted));
         out.push(summary);
-        let mut legend = FrameRow::plain(pad(
-            &format!("  {}", activity_legend_row(symbols.ascii)),
-            columns,
-            symbols,
-        ));
-        paint_whole(&mut legend, options.theme.style(Tone::Muted));
-        out.push(legend);
+        if activity_rows(rows) == 3 {
+            let mut legend = FrameRow::plain(pad(
+                &format!("  {}", activity_legend_row(symbols.ascii)),
+                columns,
+                symbols,
+            ));
+            paint_whole(&mut legend, options.theme.style(Tone::Muted));
+            out.push(legend);
+        }
     }
 
     // The pet placement is decided once per frame, before the budget: the
@@ -4512,14 +4568,16 @@ fn frame_lines_impl(
         out.push(row);
     }
 
-    // Separator: the rule tone, never a background.
-    let mut separator = FrameRow::plain(pad(
-        &format!(" {}", "─".repeat(columns.saturating_sub(2))),
-        columns,
-        symbols,
-    ));
-    paint_whole(&mut separator, options.theme.style(Tone::Rule));
-    out.push(separator);
+    if !band_replaces_separator(rows, band_rows) {
+        let rule = border_glyphs(symbols).horizontal;
+        let mut separator = FrameRow::plain(pad(
+            &format!(" {}", rule.to_string().repeat(columns.saturating_sub(2))),
+            columns,
+            symbols,
+        ));
+        paint_whole(&mut separator, options.theme.style(Tone::Rule));
+        out.push(separator);
+    }
 
     // Footer rows.
     let pending = state.pending_approvals();
@@ -4569,6 +4627,12 @@ fn frame_lines_impl(
     };
     let failed_row = failed_run_rail_row(state, options.dismissed_run_error_seq);
     let compact_alerts = composer_chrome_rows(rows) == 1 && options.chat_base_visible;
+    let resting = options.chat_base_visible
+        && composer.is_none()
+        && options.search.is_none()
+        && !options.editing
+        && pending.is_empty()
+        && failed_row.is_none();
     let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
         match (composer, options.search) {
             (_, Some(buffer)) => (
@@ -4643,11 +4707,10 @@ fn frame_lines_impl(
                 } else {
                     (
                         "Draft",
-                        "i prompt",
+                        "",
                         Tone::Muted,
-                        // Zero-facts are noise, not information: before the
-                        // first event the content row stays an honest empty
-                        // state inside the box, exactly like the TS draft.
+                        // The idle box carries run facts in its rail, not
+                        // inside the input. Omit empty telemetry at startup.
                         if state.run_tokens == 0 && state.latest_seq == 0 {
                             String::new()
                         } else {
@@ -4719,7 +4782,14 @@ fn frame_lines_impl(
             }
         }
     }
-    if content_rows.is_empty() {
+    let boxed = composer_chrome_rows(rows) == 3 && columns >= 8;
+    let prompt_row = out.len() + usize::from(boxed);
+    if resting {
+        let width = if boxed { columns - 4 } else { columns };
+        content_rows.push(resting_prompt(
+            width, state.has_prompt_draft, symbols, options.theme,
+        ));
+    } else if content_rows.is_empty() {
         content_rows.push(vec![(content_text.clone(), content_style)]);
     }
     if composer_chrome_rows(rows) == 3 {
@@ -4748,7 +4818,7 @@ fn frame_lines_impl(
         out.extend(composer_box_rows(
             columns,
             label,
-            hint,
+            if resting { &content_text } else { hint },
             &dock_caption,
             options.theme.style(rail_tone),
             &content_rows,
@@ -4757,6 +4827,12 @@ fn frame_lines_impl(
             run_active(state),
             options.theme.style(Tone::Accent),
         ));
+    } else if resting {
+        let segments: Vec<_> = content_rows[0]
+            .iter()
+            .map(|(text, style)| (text.as_str(), *style))
+            .collect();
+        out.push(styled_segments(&segments));
     } else {
         // Small-terminal tier: the box would eat the transcript, so the
         // composer collapses to its single content line. Without the rail
@@ -4792,19 +4868,15 @@ fn frame_lines_impl(
         out.push(pad_rich(&row, columns, symbols));
     }
 
+    if resting {
+        out[prompt_row].prompt_target = true;
+    }
+
     // The status strip keeps its dim modifier in draw_lines; the theme adds
     // the muted foreground on top when color is on.
     // Scrolled-up position joins the strip exactly the TypeScript
     // `History a-b/c` way: present only off-bottom, gone when following.
-    // Only the global running view promotes Escape. A focused buffer,
-    // a search or a modal retains its own keyboard hints.
-    let mut strip_text = if state.has_active_session()
-        && state.status == "running"
-        && options.chat_base_visible
-        && options.search.is_none()
-        && composer.is_none()
-        && !options.editing
-    {
+    let mut strip_text = if escape_stops {
         status_strip_layout(
             state,
             symbols,
@@ -5051,7 +5123,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+T", action: "todos checklist panel over the transcript" },
     KeyHelp { context: "global", keys: "Ctrl+L", action: "repaint; press twice within 2 s to arm a fresh start (/clear)" },
     KeyHelp { context: "global", keys: "F5 / Alt+R", action: "retry the newest prompt with confirmation" },
-    KeyHelp { context: "global", keys: "i", action: "open the prompt composer" },
+    KeyHelp { context: "global", keys: "Tab / i", action: "focus the prompt, or click the field" },
     KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
     KeyHelp { context: "global", keys: "o", action: "sessions browser, sections and inspector" },
@@ -5153,6 +5225,8 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
 pub struct HintContext {
     /// A run is active (`running` or `queued`), so `s stop` is real.
     pub running: bool,
+    /// Esc requests a stop rather than leaving the editor.
+    pub escape_stops: bool,
     /// Pending holds, so `a/d` approve/deny is real.
     pub pending_approvals: usize,
     /// The prompt composer owns input.
@@ -5180,7 +5254,7 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     if context.composer {
         return vec![
             ("Enter", "send"),
-            ("Esc", "close"),
+            ("Esc", if context.escape_stops { "stop" } else { "close" }),
             ("Tab", "complete"),
             ("Ctrl+P", "cmds"),
             ("Up/Down", "history"),
@@ -6097,7 +6171,7 @@ pub fn slash_menu_window(total: usize, selection: usize, budget: usize) -> (usiz
 /// separator is located from frame geometry (header 2 + activity 3 + body),
 /// never by scanning row text: a transcript row that happens to be all rule
 /// characters cannot be mistaken for it, and the ascii symbol preset does
-/// not change the separator glyph anyway.
+/// not change its position.
 pub fn overlay_slash_menu(
     frame: &mut [FrameRow],
     columns: usize,

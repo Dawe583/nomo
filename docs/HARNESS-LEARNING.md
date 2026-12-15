@@ -124,6 +124,53 @@ main effects of 0.4 and 0.3 and an interaction of
 `unmeasured`. This checks the arithmetic, not model quality. `stop running`
 describes the recorded history; the report starts no search.
 
+## Replay a synthetic retrieval policy
+
+This standalone Node 24 experiment changes a small in-memory lookup table,
+not a model or the live Harness. It accepts no data file. For seed 7, run
+the train-only command first and compare its `planPin` with the second
+command. The third command reruns both phases against the saved `head`.
+
+```sh
+sim=scripts/src/harness-retrieval-loop.mjs
+node "$sim" --seed 7
+node "$sim" --seed 7 --evaluate sha256:51d1affec0828e13522e744fc68f1b46466de5d1b4bf835923afba543c3d1a0f
+node "$sim" --seed 7 --replay sha256:44322949ca73ce015f1920e3317775819606844ad6c1591f7571cf4e1903155d
+```
+
+The simulator generates 36 tasks, four per layout family. It runs all four
+two-step routes through Workbench's `rankEntries`: shortlist two entries by
+query alone or with a history hint, then keep the leader or rerank by a cue.
+Only query length, the first move and a rank tie are observable to the table.
+A correct reference earns 1, a miss 0 and a stale revision -1 through
+`nomo.reward.v1`. Cost, latency and approval time stay unmeasured.
+
+Two passes of offline tabular policy iteration reuse those 144 trajectories.
+The first move receives the mean return following the **previous** table's
+second move. Equal returns retain the old action. Both proposals, the reward
+weights and both fixture digests are pinned before evaluation. Each proposal
+faces its parent and the original query-only leader on a fresh set of nine
+layouts with separate vocabulary. The strongest fixed route is chosen on
+train only and shown as an additional comparison.
+
+For seed 7, training passes are 9, 19 and 36 out of 36. On the first holdout,
+the first proposal scores 20/36 versus 9/36 for its parent and 27/36 for the
+best fixed route. On the second, the next proposal scores 35/36 versus 22/36
+for its parent and 26/36 for that fixed route. **Revert:** the designed stale
+revision case lost a previously correct reference. Any such loss, stale
+selection, missing reward or missing safety measurement vetoes the entire
+sequence. So do fewer than six measured families or a paired mean reward
+gain no larger than its 95% half-width across family means. No holdout picks
+a winner. These synthetic layouts test the mechanism, not user benefit or
+statistical generalization.
+
+Exit 0 means a complete report, including a veto. A pin mismatch exits 1
+without a report; bad arguments exit 2. Hashes bind the replay, not an
+identity or timestamp. This is not H16 consent, H17 human validation,
+gradient training or permission to activate anything. Real examples require
+explicit opt-in, rights and review, a separately frozen evaluation and
+independent human labels. Activation still requires exact operator approval.
+
 ## Names that must not be confused
 
 - **Bandit:** chooses among fixed harness arms from measured rewards. The arms

@@ -3649,7 +3649,7 @@ fn browser_title(title: &str, width: usize, symbols: &crate::render::Symbols) ->
             if room >= 8 && !last.is_empty() {
                 let dots = if symbols.ascii { ".." } else { "…" };
                 let excerpt = settings_excerpt(head, room, symbols);
-                let prefix = excerpt.trim_end_matches(dots).trim_end_matches([':', ',', ';', '—']);
+                let prefix = excerpt.trim_end_matches(dots).trim_end_matches([':', ',', ';', '\u{2014}']);
                 let words = match prefix.rsplit_once(' ') {
                     Some((words, last)) if last.chars().count() == 1 => words,
                     _ => prefix,

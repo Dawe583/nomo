@@ -10,7 +10,7 @@
 //!   Ctrl+C / Ctrl+D cancel the active run; with no run, press twice
 //!                   within 800 ms to exit (the TypeScript signalQuitAction)
 //!   Esc             cancel the active run when no overlay owns it
-//!   i               open the prompt composer
+//!   Tab / i         focus the prompt, or click its content row
 //!   s               stop the active run (run.stop)
 //!   [ / ]           cycle sessions (session.select)
 //!   o               sessions browser: sections, filter, inspector
@@ -698,7 +698,9 @@ fn request_stop(
     } else {
         "Stop requested. Tools may finish."
     };
-    Ok(notice.to_string())
+    // Keep the entire first sentence if the caveat would be cut mid-word.
+    let room = width.saturating_sub(1 + 2 * render::chat_panel_margin_x(width));
+    Ok(if notice.len() <= room { notice } else { "Stop requested." }.to_string())
 }
 
 /// Wrapped line contribution of rows appended at the tail. Assistant rows
@@ -1383,7 +1385,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // clears. The painted rows are cloned per frame while a selection
     // lives, so the copy reads exactly the cells the operator saw.
     let mut selection = crate::mouse_selection::MouseSelection::default();
-    // The startup splash owns the whole frame for its first 900 ms, once
+    // The startup splash sits above the prompt for its first 900 ms, once
     // per process exactly the TypeScript petSplashUntil contract: any key
     // takes it down early (the key keeps its normal meaning), the loop
     // clock takes it down on time even when no key arrives, and it never
@@ -1424,6 +1426,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // workspace-runner stash: text plus the cursor position it had.
     let mut stash: Option<(String, usize)> = None;
     let mut painted_rows: Vec<render::FrameRow> = Vec::new();
+    let mut prompt_row = None;
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
@@ -2546,6 +2549,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 
         if redraw || updated {
+            // Derive after the snapshot drain so even the first paint after
+            // a switch can only advertise the incoming session's own draft.
+            let session = app.has_active_session().then_some(app.session_id.as_str());
+            app.has_prompt_draft = composer.is_none() && !draft_store.get_or_empty(session).is_empty();
             let mut lines = render::frame_lines_cached(
                 size.0 as usize,
                 size.1 as usize,
@@ -2586,6 +2593,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         || compact_overlay.is_some()
                         || compact_result_overlay.is_some()
                         || retry_overlay.is_some()
+                        || todos_panel_scroll.is_some()
+                        || tools_panel_scroll.is_some()
+                        || model_picker.is_some()
+                        || share_state.is_some()
+                        || edit_confirmation.is_some()
+                        || recovery_overlay.is_some()
+                        || revoke_overlay.is_some()
                         || pet_card_open),
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
@@ -3189,22 +3203,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Vec::new()
             };
-            // The splash owns the whole frame for its short life, so it is
-            // decided after every overlay and replaces the assembly whole,
-            // exactly the TypeScript ordering (workspace.ts:13475). The rows
-            // arrive padded to the full width from the pet module already.
-            if pet_splash_until.is_some() {
-                if std::time::Instant::now() < pet_splash_until.expect("checked") {
-                    if let Some(splash) =
-                        crate::pet::render_pet_splash_frame(size.0 as usize, size.1 as usize)
-                    {
-                        lines = splash.into_iter().map(render::FrameRow::plain).collect();
-                    }
-                } else {
+            // Publish only the field that survived all overlays, including
+            // small-terminal clipping. The startup card may use the space
+            // above it but must never hide the field or a decision surface.
+            prompt_row = lines.iter().position(|row| row.prompt_target);
+            if let Some(until) = pet_splash_until {
+                if std::time::Instant::now() >= until {
                     pet_splash_until = None;
+                } else if let Some(row) = prompt_row {
+                    if let Some(splash) =
+                        crate::pet::render_pet_splash_frame(size.0 as usize, row.saturating_sub(1))
+                    {
+                        for (line, text) in lines.iter_mut().zip(splash) {
+                            *line = render::FrameRow::plain(text);
+                        }
+                    }
                 }
             }
-            let strip_row = size.1.saturating_sub(1) as usize;
+            let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
             terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
             redraw = false;
             // Test-only hook: proves the panic path end-to-end (hook capture,
@@ -3245,7 +3261,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             continue;
         }
-        match event::read()? {
+        // Tab and a plain left press focus the existing editor. Routing
+        // through the original key path keeps restore, splash dismissal,
+        // overlay capture and dispatch identical; Shift still selects text.
+        let input = event::read()?;
+        let focus_prompt = prompt_row.is_some_and(|row| match &input {
+            Event::Key(key) => key.code == KeyCode::Tab
+                && key.kind == KeyEventKind::Press
+                && key.modifiers.is_empty(),
+            Event::Mouse(mouse) => {
+                let margin = render::chat_panel_margin_x(size.0 as usize);
+                mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && mouse.modifiers.is_empty()
+                    && mouse.row as usize == row
+                    && (margin..size.0 as usize - margin).contains(&(mouse.column as usize))
+            }
+            _ => false,
+        });
+        let input = if focus_prompt {
+            selection.clear();
+            Event::Key(event::KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE))
+        } else {
+            input
+        };
+        match input {
             Event::Mouse(mouse) => {
                 // A click anywhere on a painted toast row dismisses that
                 // toast, exactly the TypeScript accelerator (runner.ts:3330):
