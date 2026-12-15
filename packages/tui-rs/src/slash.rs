@@ -2502,10 +2502,11 @@ pub fn documents_panel_render(
         }
     }
     rows.push(String::new());
-    rows.push("operations (newest last)".to_string());
     if panel.operations.is_empty() {
-        rows.push("  no workspace operations recorded".to_string());
+        rows.push("operations".to_string());
+        rows.push("  no operations yet".to_string());
     } else {
+        rows.push("operations (newest last)".to_string());
         let mut previous_date = String::new();
         let filter = state.filter.to_lowercase();
         for (index, operation) in panel.operations.iter().enumerate() {
@@ -2576,9 +2577,14 @@ pub fn documents_panel_render(
         }
     }
     rows.push(String::new());
-    rows.push(
-        "j/k select operation · u undo preview · x export document · Up/Down scroll".to_string(),
-    );
+    let footer = if !panel.operations.is_empty() {
+        "j/k select operation · u undo preview · x export document · Up/Down scroll"
+    } else if !panel.files.is_empty() {
+        if symbols.ascii { "^v scroll  Esc close" } else { "↑↓ scroll  Esc close" }
+    } else {
+        "Esc close"
+    };
+    rows.push(footer.to_string());
     (rows, operation_lines)
 }
 

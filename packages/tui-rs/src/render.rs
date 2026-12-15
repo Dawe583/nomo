@@ -8349,28 +8349,66 @@ pub fn overlay_settings_panel(
     render_panel(frame, columns, rows_count, &chrome, icon(symbols, "⚙", "*"), "HARNESS SETTINGS", rows);
 }
 
-/// Documents panel overlay: identical chrome to the usage overlay, the
-/// operations history is a scrollable evidence table too.
+/// Keep a real document table scrollable, but don't paginate a missing
+/// projection or an empty workspace. They have no operation to act on.
 pub fn overlay_documents_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
-    content: &[String],
+    state: &ClientState,
+    selected: Option<usize>,
     scroll: usize,
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    overlay_paged_panel(
-        frame,
-        columns,
-        rows_count,
-        "documents",
-        icon(symbols, "\u{25a4}", "D"),
-        content,
-        scroll,
-        symbols,
-        theme,
-    )
+    if columns < 30 || rows_count < 8 {
+        return;
+    }
+    let glyph = icon(symbols, "▤", "D");
+    let panel = state.documents_panel.as_ref();
+    if panel.is_some_and(|p| !p.files.is_empty() || !p.operations.is_empty()) {
+        let (content, _) = crate::slash::documents_panel_render(state, selected, symbols);
+        return overlay_paged_panel(
+            frame, columns, rows_count, "documents", glyph, &content, scroll, symbols, theme,
+        );
+    }
+
+    let inner = 72usize.min(columns - 6);
+    let width = inner - 2;
+    let chrome = PanelChrome::new(inner, symbols, theme);
+    let mut rows = Vec::new();
+    if let Some(panel) = panel {
+        let workspace = picker_label(&panel.workspace, width, symbols, true);
+        if rows_count >= 9 {
+            rows.push(chrome.plain(" Workspace", Tone::Info));
+        }
+        rows.push(chrome.plain(&format!(" {workspace}"), Tone::Fg));
+        if rows_count >= 10 {
+            rows.push(chrome.blank());
+        }
+        let (documents, operations) = if width >= 25 {
+            ("No managed documents yet.", "No operations recorded.")
+        } else {
+            ("No documents yet.", "No operations yet.")
+        };
+        rows.push(chrome.plain(&format!(" {documents}"), Tone::Fg));
+        rows.push(chrome.plain(&format!(" {operations}"), Tone::Fg));
+    } else {
+        let message = if state.session_id.is_empty() {
+            "No active session."
+        } else if width >= 26 {
+            "Document list unavailable."
+        } else {
+            "Data unavailable."
+        };
+        rows.push(chrome.plain(&format!(" {message}"), Tone::Info));
+    }
+    rows.push(chrome.divider());
+    rows.push(chrome.plain(" Esc close", Tone::Fg));
+    let title = if inner >= 27 { "DOCUMENTS & OPERATIONS" } else { "DOCUMENTS" };
+    // Preserve the last row: it can carry a live status or refusal notice.
+    clear_picker_page(frame, columns, rows_count - 1);
+    render_panel(frame, columns, rows_count, &chrome, glyph, title, rows);
 }
 
 /// Todos panel overlay (r41): identical chrome to the usage overlay, the

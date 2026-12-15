@@ -2943,12 +2943,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     Some(documents_selected.unwrap_or(count - 1).min(count - 1))
                 };
-                let (content, _) = slash::documents_panel_render(&app, effective, &symbols);
                 render::overlay_documents_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    &content,
+                    &app,
+                    effective,
                     documents_at,
                     &symbols,
                     ui_theme,

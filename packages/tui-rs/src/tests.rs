@@ -5443,7 +5443,7 @@ fn documents_absent_states_are_honest() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("no workspace operations recorded")),
+            .any(|line| line.contains("no operations yet")),
         "{:?}",
         lines
     );
@@ -5574,7 +5574,6 @@ fn documents_panel_scroll_clamps_inside_overlay() {
         })
         .collect();
     let state = documents_state(Some(sample_panel(vec![], operations)));
-    let content = documents_panel_lines(&state);
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -5584,7 +5583,8 @@ fn documents_panel_scroll_clamps_inside_overlay() {
         &mut rows,
         90,
         24,
-        &content,
+        &state,
+        None,
         usize::MAX,
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::default(),
@@ -6129,8 +6129,60 @@ fn documents_selection_cursor_marks_without_widening() {
 }
 
 #[test]
+fn documents_without_operations_offer_no_unavailable_actions() {
+    let file = WireDocumentFile {
+        path: "zápis-18.md".into(),
+        bytes: 84,
+        digest_short: "aaaa1111bbbb".into(),
+    };
+    for files in [vec![], vec![file]] {
+        let state = documents_state(Some(sample_panel(files, vec![])));
+        let lines = documents_panel_lines(&state);
+        let footer = lines.last().unwrap();
+        assert!(footer.contains("Esc close"), "{footer}");
+        assert!(lines.iter().any(|line| line.trim() == "no operations yet"));
+        // 30 columns minus the outer margin, borders, and leading pad.
+        assert!(visible_len(footer) <= 23, "{footer}");
+        for action in ["j/k", "undo preview", "export document"] {
+            assert!(!footer.contains(action), "{footer}");
+        }
+    }
+}
+
+#[test]
+fn documents_empty_card_distinguishes_unavailable_data_and_keeps_the_workspace() {
+    let mut panel = sample_panel(vec![], vec![]);
+    panel.workspace = "studio/část-履歴/dlouhodobá-pozorování/pracoviště-Plzeň-18".into();
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, height) in [(30, 8), (40, 12), (80, 24)] {
+            let paint = |state: &ClientState| {
+                let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); height];
+                crate::render::overlay_documents_panel(
+                    &mut frame, columns, height, state, None, usize::MAX, symbols,
+                    crate::theme::UiTheme::default(),
+                );
+                assert_eq!(frame.last().unwrap().text, "=".repeat(columns), "status row");
+                frame.pop();
+                let text = frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n");
+                assert!(text.contains("Esc close") && !text.contains('='), "{text}");
+                assert!(!text.contains("... more rows") && !text.contains("undo preview"));
+                text
+            };
+            let empty = paint(&documents_state(Some(panel.clone())));
+            assert!(empty.contains("Plzeň-18") && empty.contains("No operations"), "{empty}");
+            let unavailable = paint(&documents_state(None));
+            assert!(unavailable.contains("unavailable") && !unavailable.contains("No operations"));
+            assert!(paint(&ClientState::new()).contains("No active session."));
+        }
+    }
+}
+
+#[test]
 fn documents_footer_guides_the_undo_flow() {
-    let panel = sample_panel(vec![], vec![]);
+    let panel = sample_panel(
+        vec![],
+        vec![doc_operation("op-1", "write", "a.md", "recoverable", None, false)],
+    );
     let lines = documents_panel_lines(&documents_state(Some(panel)));
     assert!(
         lines.iter().any(|line| line.contains("u undo preview")),
