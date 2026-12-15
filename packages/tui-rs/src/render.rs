@@ -8695,21 +8695,62 @@ pub fn overlay_documents_panel(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    if columns < 30 || rows_count < 8 {
+    if columns < 24 || rows_count < 8 {
         return;
     }
     let glyph = icon(symbols, "▤", "D");
     let panel = state.documents_panel.as_ref();
-    if panel.is_some_and(|p| !p.files.is_empty() || !p.operations.is_empty()) {
-        // The pager reserves six outer cells and one inner leading space.
-        let width = 72usize.min(columns - 6) - 1;
-        let (content, _) = crate::slash::documents_panel_view(state, selected, symbols, width);
-        return overlay_paged_panel(
-            frame, columns, rows_count, "documents", glyph, &content, scroll, symbols, theme,
-        );
+    let inner = if columns < 30 { columns - 2 } else { 72usize.min(columns - 6) };
+    if let Some(panel) = panel.filter(|p| !p.files.is_empty() || !p.operations.is_empty()) {
+        if columns >= 30 {
+            let (content, _) = crate::slash::documents_panel_view(state, selected, symbols, inner - 1);
+            return overlay_paged_panel(
+                frame, columns, rows_count, "documents", glyph, &content, scroll, symbols, theme,
+            );
+        }
+
+        // Documents already owns the keys here, below the general pager's
+        // width floor. Keep the same line indexes and scroll-follow window.
+        let chrome = PanelChrome::new(inner, symbols, theme);
+        let (mut content, starts) = crate::slash::documents_panel_view(state, selected, symbols, inner);
+        let operation = selected.and_then(|i| panel.operations.get(i));
+        content[0] = format!(" Files {}   Ops {}", panel.files.len(), panel.operations.len());
+        // A visible selection adds an ID line not counted by scrolling.
+        // Spend the old footer on it; the compact key hints stay pinned.
+        let marked = starts.into_iter().find(|&i| content[i].starts_with(symbols.select_marker));
+        if let Some((op, row)) = operation.zip(marked) {
+            content[row + 1] = format!(" id {}", picker_label(&op.id, inner - 4, symbols, true));
+            content.pop();
+        }
+        if let Some(last) = content.last_mut() {
+            *last = " End of list".to_string();
+        }
+        let visible = rows_count.saturating_sub(8).max(1);
+        let start = scroll.min(content.len().saturating_sub(visible));
+        let end = (start + visible).min(content.len());
+
+        // The current operation stays actionable even after scrolling away.
+        let target = if let Some(op) = operation {
+            let kind = format!(" {} ", op.kind);
+            let room = inner.saturating_sub(visible_len(&kind));
+            format!("{kind}{}", picker_label(&op.path, room, symbols, true))
+        } else {
+            format!(" {}", picker_label(&panel.workspace, inner - 1, symbols, true))
+        };
+        let mut rows = vec![chrome.plain(&target, Tone::Accent), chrome.divider()];
+        for line in &content[start..end] {
+            let text = crate::slash::settings_excerpt(line.trim_end(), inner, symbols);
+            rows.push(chrome.plain(&text, Tone::Fg));
+        }
+        let scroll_keys = icon(symbols, "↑↓ scroll", "^v scroll");
+        let position = format!(" {end}/{}  {scroll_keys}", content.len());
+        rows.push(chrome.plain(&position, Tone::Info));
+        let hint = if operation.is_some() { " j/k select  Esc close" } else { " Esc close" };
+        rows.push(chrome.plain(hint, Tone::Fg));
+        clear_picker_page(frame, columns, rows_count - 1);
+        return render_panel(frame, columns, rows_count, &chrome, glyph, "DOCUMENTS", rows);
     }
 
-    let inner = 72usize.min(columns - 6);
     let width = inner - 2;
     let chrome = PanelChrome::new(inner, symbols, theme);
     let mut rows = Vec::new();

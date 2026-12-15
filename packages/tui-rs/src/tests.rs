@@ -6550,11 +6550,54 @@ fn documents_without_operations_offer_no_unavailable_actions() {
 }
 
 #[test]
+fn documents_narrow_panel_shows_the_target_and_exit_while_scrolling() {
+    let file = WireDocumentFile {
+        path: "zápis-17.md".into(),
+        bytes: 42,
+        digest_short: "aaaa1111bbbb".into(),
+    };
+    let ops = vec![
+        doc_operation("op-1", "write", "část/履歴-17.md", "recoverable", None, false),
+        doc_operation("op-2", "delete", "část/zápis-18.md", "kept", None, false),
+    ];
+    let full = documents_state(Some(sample_panel(vec![file.clone()], ops)));
+    let files = documents_state(Some(sample_panel(vec![file], vec![])));
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, height) in [(24, 8), (25, 9), (29, 12)] {
+            let paint = |state: &ClientState, selected, scroll| {
+                let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); height];
+                crate::render::overlay_documents_panel(
+                    &mut frame, columns, height, state, selected, scroll, symbols,
+                    crate::theme::UiTheme::default(),
+                );
+                assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
+                assert_eq!(frame.pop().unwrap().text, "=".repeat(columns), "status row");
+                let text = frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n");
+                assert!(text.contains("DOCUMENTS") && text.contains("Esc close"), "{text}");
+                assert!(!text.contains('=') && !text.contains("... more rows"), "{text}");
+                text
+            };
+            let first = paint(&full, Some(0), 0);
+            assert!(first.contains("j/k") && first.contains("履歴-17.md"), "{first}");
+            // The navigation projection ends after 17 rows. Adding the
+            // selected ID must not leave the footer one key past that end.
+            let last = paint(&full, Some(1), 16);
+            assert!(last.contains("delete") && last.contains("zápis-18.md"), "{last}");
+            assert!(last.contains("17/17") && last.contains("End of list"), "{last}");
+            let id = paint(&full, Some(0), 12);
+            assert!(id.contains("op-1") && !id.contains("/rewind"), "{id}");
+            let only = paint(&files, None, 0);
+            assert!(only.contains("scroll") && !only.contains("j/k"), "{only}");
+        }
+    }
+}
+
+#[test]
 fn documents_empty_card_distinguishes_unavailable_data_and_keeps_the_workspace() {
     let mut panel = sample_panel(vec![], vec![]);
     panel.workspace = "studio/část-履歴/dlouhodobá-pozorování/pracoviště-Plzeň-18".into();
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-        for (columns, height) in [(30, 8), (40, 12), (80, 24)] {
+        for (columns, height) in [(24, 8), (29, 9), (30, 8), (40, 12), (80, 24)] {
             let paint = |state: &ClientState| {
                 let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); height];
                 crate::render::overlay_documents_panel(
