@@ -6371,6 +6371,27 @@ pub fn overlay_detail_panel(
         .take(budget)
         .map(|line| chrome.plain(&format!(" {line}"), Tone::Fg))
         .collect();
+    // /config lists the preference. The ANSI writer can still suppress color.
+    // Reuse the visible spacer without shifting a data row or scroll offset.
+    if title == "config" && start <= 1 && content.get(1).is_some_and(String::is_empty) {
+        let pref = content.iter().find_map(|line| {
+            line.strip_prefix("tui-color: ")?
+                .split_whitespace()
+                .next()
+                .filter(|v| matches!(*v, "on" | "off"))
+        });
+        if let (Some(slot), Some(pref)) = (rows.get_mut(1 - start), pref) {
+            let color = theme.color && !crossterm::style::Colored::ansi_color_disabled_memoized();
+            let ansi = if color { "on" } else { "off" };
+            let label = format!("Color pref: {pref}  ANSI color: {ansi}");
+            let label = if label.len() < inner_width {
+                label
+            } else {
+                format!("Pref:{pref} ANSI:{ansi}")
+            };
+            *slot = chrome.plain(&format!(" {label}"), Tone::Fg);
+        }
+    }
     if rows.is_empty() {
         rows.push(chrome.plain(" no content on the wire", Tone::Muted));
     }

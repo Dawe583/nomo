@@ -3144,6 +3144,35 @@ fn palette_selection_moves_within_filtered() {
 }
 
 #[test]
+fn config_distinguishes_color_preference_from_ansi_without_shifting_rows() {
+    let content = vec![
+        "CONFIG, secret values never print".to_string(),
+        String::new(),
+        "tui-color: on [NOMO_TUI_COLOR]".to_string(),
+        "tui-motion: on [default]".to_string(),
+    ];
+    let theme = crate::theme::UiTheme { color: false, ..Default::default() };
+    for (columns, height, offset) in [(40, 12, 0), (40, 10, 1), (80, 24, 0), (24, 8, 1)] {
+        let paint = |title| {
+            let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); height];
+            crate::render::overlay_detail_panel(
+                &mut frame, columns, height, title, &content, offset, &UNICODE_SYMBOLS, theme,
+            );
+            assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
+            frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n")
+        };
+        let label = if columns == 24 { "Pref:on ANSI:off" } else { "Color pref: on  ANSI color: off" };
+        let config = paint("config");
+        assert!(config.contains(label), "{config}");
+        if columns >= 40 {
+            assert!(config.contains(&content[2]));
+        }
+        assert!(!paint("status").contains(label));
+    }
+    assert!(content[1].is_empty());
+}
+
+#[test]
 fn detail_overlay_renders_status_content_exact_width() {
     use crate::render::overlay_detail_panel;
     let state = fixture_state();
