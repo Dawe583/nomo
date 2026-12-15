@@ -10123,11 +10123,13 @@ pub fn overlay_browser_panel(
         browser_model, browser_row_line, flatten_browser, session_browser_hint,
         session_inspector_lines, session_section_chevron, BrowserRow, SessionSection,
     };
-    if columns < 30 || rows_count < 8 {
+    if columns < 24 || rows_count < 8 {
         return;
     }
-    let inner = 96usize.min(columns - 6);
-    let width = inner - 2;
+    // The browser already owns input at 24x8. Spend the outer margins
+    // first, then the right inset, so 21 cells remain for titles and keys.
+    let width = (columns - 8).clamp(21, 94);
+    let inner = (width + 2).min(columns - 2);
     let chrome = PanelChrome::new(inner, symbols, theme);
     let model = browser_model(state, &browser.filter);
     let flat = flatten_browser(&model, &browser.collapsed);

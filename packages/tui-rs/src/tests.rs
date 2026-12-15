@@ -11237,6 +11237,40 @@ fn browser_viewport_keeps_identity_and_actions_visible_without_chat() {
 }
 
 #[test]
+fn browser_minimum_viewport_shows_the_selected_entry_and_current_action() {
+    let mut state = ClientState::new();
+    let data = browser_snapshot().replace(
+        r#""pinned":true"#,
+        r#""pinned":true,"title":"Výzkum atmosféry: srovnání Plzeň-18""#,
+    );
+    apply_line(&mut state, &data);
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for columns in 24..=29 {
+            let paint = |browser: &SessionBrowser| {
+                let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); 8];
+                crate::render::overlay_browser_panel(
+                    &mut frame, columns, 8, &state, browser, symbols, crate::theme::UiTheme::default(),
+                );
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                let text = frame.into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n");
+                assert!(text.contains("SESSIONS") && !text.contains('='), "{columns}: {text}");
+                text
+            };
+            let mut browser = SessionBrowser::new(&state);
+            let list = paint(&browser);
+            assert!(list.contains("Plzeň-18") && list.contains("Enter inspect"), "{list}");
+            browser.inspecting = Some("pinned-5".to_string());
+            let detail = paint(&browser);
+            assert!(detail.contains("pinned-5") && detail.contains("Enter open  Esc back"), "{detail}");
+            browser.inspecting = None;
+            browser.filter = "zzx".to_string();
+            let empty = paint(&browser);
+            assert!(empty.contains("No matches") && empty.contains("Backspace  Esc clear"), "{empty}");
+        }
+    }
+}
+
+#[test]
 fn browser_title_wraps_only_as_needed_and_small_inspectors_keep_id_suffixes() {
     let title = "Výzkum atmosféry: srovnání sad dlouhodobých výsledků pro obě pracoviště a pozorování Plzeň-18";
     let id = "session-local-workspace-2026-12-14-testgroup-beta-18";
