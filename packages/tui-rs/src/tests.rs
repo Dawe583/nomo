@@ -6885,7 +6885,7 @@ fn settings_single_body_line_shows_the_filter_result() {
                 ("zzzz-no-such-setting", "No settings match"),
             ] {
                 let (content, starts) = crate::slash::settings_panel_view(
-                    &state, Some(0), query, columns, symbols,
+                    &state, Some(0), query, (columns, 8), symbols,
                 );
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 8];
                 frame[7] = crate::render::FrameRow::plain(crate::render::pad("status", columns, symbols));
@@ -6908,7 +6908,7 @@ fn settings_single_body_line_hit_targets_the_painted_filter_result() {
     let state = settings_state_full();
     for (query, expected) in [("reviewer", Some(0)), ("zzzz-no-such-setting", None)] {
         let (content, starts) = crate::slash::settings_panel_view(
-            &state, Some(0), query, 40, &UNICODE_SYMBOLS,
+            &state, Some(0), query, (40, 8), &UNICODE_SYMBOLS,
         );
         let hit = |rows, y, x| crate::render::settings_row_hit(
             40, rows, content.len(), 0, &starts, y, x,
@@ -6923,6 +6923,53 @@ fn settings_single_body_line_hit_targets_the_painted_filter_result() {
 }
 
 #[test]
+fn settings_eight_row_reviewer_value_is_readable_but_not_clickable() {
+    use crate::render::{overlay_settings_panel, pad, settings_row_hit, FrameRow};
+
+    let mut state = settings_state_full();
+    for (value, expected) in [
+        ("lab/inference/path/obsidian-v17", "obsidian-v17"),
+        ("lab/inference/path/obsidian-v18", "obsidian-v18"),
+        ("lab/Plzeň/observatoř-v17", "observatoř-v17"),
+        ("lab/Plzeň/observatoř-v18", "observatoř-v18"),
+        ("", "(unset)"),
+    ] {
+        let model = &mut state.settings_panel.as_mut().unwrap().text[0];
+        model.label = "Reviewer model".to_string();
+        model.value = value.to_string();
+        model.changed = !value.is_empty();
+        for columns in [30, 36, 60, 80] {
+            for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+                let size = (columns, 8);
+                let (content, starts) = crate::slash::settings_panel_view(
+                    &state, Some(0), "reviewer", size, symbols,
+                );
+                let mut frame = vec![FrameRow::plain(" ".repeat(columns)); size.1];
+                frame[7] = FrameRow::plain(pad("status", columns, symbols));
+                overlay_settings_panel(
+                    &mut frame, size.0, size.1, (&content, &starts), 0, symbols,
+                    crate::theme::UiTheme::default(),
+                );
+                assert!(frame[4].text.contains(expected), "{size:?}: {:?}", frame[4].text);
+                assert!(frame[3].text.contains("Reviewer model"));
+                assert!(frame[3].text.contains(symbols.select_marker));
+                let changed = frame[3].text.contains("changed") || frame[3].text.contains("custom");
+                assert_eq!(changed, !value.is_empty());
+                assert!(frame[5].text.contains("Enter edit") && frame[5].text.contains("Esc clear"));
+                assert_eq!(frame[7].text.trim(), "status");
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+
+                let hit = |row| settings_row_hit(columns, 8, content.len(), 0, &starts, row, 10);
+                assert_eq!(hit(1), None, "the filter stays noninteractive");
+                assert_eq!(hit(3), Some(0), "the primary setting row stays clickable");
+                assert_eq!(hit(4), None, "the reflected value is read-only");
+                assert_eq!(hit(5), None, "the action legend stays noninteractive");
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_compact_rows_preserve_values_actions_and_click_targets() {
     let mut state = settings_state_full();
     let panel = state.settings_panel.as_mut().unwrap();
@@ -6930,7 +6977,7 @@ fn settings_compact_rows_preserve_values_actions_and_click_targets() {
     panel.numeric[0].changed = true;
     panel.text[0].value = format!("studio/{}/souhrn-v72", "ověření/".repeat(12));
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-        let (lines, starts) = crate::slash::settings_panel_view(&state, Some(0), "", 40, symbols);
+        let (lines, starts) = crate::slash::settings_panel_view(&state, Some(0), "", (40, 12), symbols);
         assert!(lines.iter().all(|line| visible_len(line) <= 32));
         assert!(lines[starts[0]].contains("8192"));
         assert!(lines[starts[0] + 1].contains("256-32768"));

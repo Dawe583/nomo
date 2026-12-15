@@ -2929,11 +2929,12 @@ pub fn settings_panel_view(
     state: &ClientState,
     selected: Option<usize>,
     query: &str,
-    columns: usize,
+    (columns, rows): (usize, usize),
     symbols: &crate::render::Symbols,
 ) -> (Vec<String>, Vec<usize>) {
-    use crate::render::{pad, settings_width, tail_fit, visible_len};
+    use crate::render::{pad, settings_body_rows, settings_width, tail_fit, visible_len};
     let width = settings_width(columns).saturating_sub(2);
+    let single_body_row = settings_body_rows(rows) == 1;
     let visible = settings_visible_indexes(state, query);
     let position = if visible.is_empty() {
         String::new()
@@ -3020,10 +3021,23 @@ pub fn settings_panel_view(
             rows.push(format!("{indent}{detail}"));
         } else {
             let row = &panel.text[unified - numeric_len];
-            let flag = changed(row.changed);
-            let label = settings_excerpt(&row.label, detail_width.saturating_sub(visible_len(flag)), symbols);
+            let mut flag = changed(row.changed);
+            let label_width = if single_body_row {
+                // Unlike the value, the label need not reserve three cells
+                // for hanging indent. Keep the identity before the badge.
+                let room = width.saturating_sub(1);
+                if row.changed && visible_len(&row.label) + visible_len(flag) > room {
+                    flag = " custom";
+                }
+                room
+            } else {
+                detail_width
+            };
+            let label = settings_excerpt(&row.label, label_width.saturating_sub(visible_len(flag)), symbols);
             rows.push(format!("{marker} {label}{flag}"));
-            let value = if row.value.is_empty() {
+            let value = if row.value.is_empty() && single_body_row {
+                "(unset)".to_string()
+            } else if row.value.is_empty() {
                 settings_excerpt("(unset, the conversation's own model)", detail_width, symbols)
             } else {
                 // Model ids often share a long prefix. Keep the distinguishing suffix.
@@ -3053,7 +3067,7 @@ pub fn settings_panel_render(
     selected: Option<usize>,
     query: &str,
 ) -> (Vec<String>, Vec<usize>) {
-    settings_panel_view(state, selected, query, 80, &crate::render::UNICODE_SYMBOLS)
+    settings_panel_view(state, selected, query, (80, 24), &crate::render::UNICODE_SYMBOLS)
 }
 
 /// Content rows without selection tracking, the plain surface.

@@ -8712,15 +8712,17 @@ pub fn overlay_settings_panel(
     let chrome = PanelChrome::new(settings_width(columns), symbols, theme);
     let visible = settings_body_rows(rows_count);
     let start = settings_body_start(rows_count, content.len(), scroll, row_lines);
+    let section = || {
+        content[..start].iter().rev()
+            .find(|row| matches!(row.as_str(), "run limits" | "selections"))
+    };
     let mut rows = vec![chrome.plain(&format!(" {}", content[0]), Tone::Info), chrome.divider()];
     let body = &content[start..content.len() - 1];
     for (offset, line) in body.iter().take(visible).enumerate() {
         // Never start with a detail whose label has scrolled out of view.
         // Its replaced heading is not a hit target (see settings_row_hit).
         let line = if offset == 0 && line.starts_with("   ") {
-            content[..start].iter().rev()
-                .find(|row| matches!(row.as_str(), "run limits" | "selections"))
-                .unwrap_or(line)
+            section().unwrap_or(line)
         } else {
             line
         };
@@ -8736,7 +8738,15 @@ pub fn overlay_settings_panel(
         rows.push(chrome.row_styled(&[(" ", Style::default()), (line, style)]));
     }
     rows.resize(2 + visible, chrome.blank());
-    rows.push(chrome.divider());
+    if visible == 1 && row_lines.contains(&start)
+        && section().is_some_and(|heading| heading.as_str() == "selections")
+    {
+        // At eight rows the lower rule is spare chrome. Show the visible
+        // selection's projected value there without adding a click target.
+        rows.push(chrome.plain(&format!(" {}", content[start + 1]), Tone::Muted));
+    } else {
+        rows.push(chrome.divider());
+    }
     rows.push(chrome.plain(&format!(" {}", content[content.len() - 1]), Tone::Fg));
     // Settings owns the page. Don't leave slivers of Chat in the side
     // gutters; retain the live status strip below the panel.
