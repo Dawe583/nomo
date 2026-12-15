@@ -95,6 +95,19 @@ node scripts/src/trajectory-export.mjs <chain.jsonl> [--out <path>]
 node scripts/src/harness-offline-policy.mjs <rounds.jsonl> --arm <id> [--arm <id>...]
 ```
 
+## Exporting trajectories
+
+For an offline `--execute-workspace --measurements` run intended for
+trajectory export, use `--runs 1`. The default two attempts produce one
+reward per task, not per attempt. Reward replay can match even when export
+refuses to assign that reward to multiple pending tool runs.
+
+Use `--out` and check for exit 0 before reading the file. If there are no
+trajectories, any refused records or any unreadable lines, export exits 1
+without creating or replacing the named file. Without `--out`, valid rows
+can still reach stdout on failure. Shell redirection (`>`) can truncate
+the previous file before export starts.
+
 ## Replay a synthetic two-axis history
 
 From the repository root with Node.js 24 or newer, no package install,

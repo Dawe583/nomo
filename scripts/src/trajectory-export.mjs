@@ -36,8 +36,9 @@
  *
  *   node scripts/src/trajectory-export.mjs <chain.jsonl> [--out <path>]
  *
- * Without `--out` the records go to stdout. The summary goes to stderr and
- * prints counts only.
+ * A refused or empty export never writes `--out`. Without it, valid rows still go to
+ * stdout even on a partial refusal. The summary goes to stderr and prints
+ * counts only.
  *
  * Exit codes: 0 = at least one trajectory and nothing refused; 1 = a refused
  * record or tool entry, an unreadable line, or no trajectory; 2 = usage or
@@ -307,23 +308,24 @@ export function main(argv) {
     return 2;
   }
   const report = exportTrajectories(raw);
+  const complete = report.trajectories.length > 0 && report.refused === 0 && report.unreadable === 0;
   const jsonl = report.trajectories.map((record) => JSON.stringify(record) + "\n").join("");
-  if (out) {
+  if (!out) {
+    process.stdout.write(jsonl);
+  } else if (complete) {
     try {
       writeFileSync(out, jsonl);
     } catch {
       console.error(`trajectory-export: output could not be written: ${out}`);
       return 2;
     }
-  } else {
-    process.stdout.write(jsonl);
   }
   console.error(
     `trajectory-export: ${report.trajectories.length} trajectories, ${report.refused} refused, ` +
       `${report.unreadable} unreadable, ${report.unattributed} unattributed tool calls, ` +
       `${report.skipped} other entries skipped`,
   );
-  return report.trajectories.length > 0 && report.refused === 0 && report.unreadable === 0 ? 0 : 1;
+  return complete ? 0 : 1;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

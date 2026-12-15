@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -397,6 +397,42 @@ describe("trajectory-export", () => {
     assert.equal(report.trajectories.length, 0);
     assert.equal(report.refused, 1);
     assert.equal(report.unreadable, 1);
+  });
+
+  test("a failed export never creates or replaces --out, even with usable rows on stdout", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "trajectory-export-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const chain = join(dir, "chain.jsonl");
+    const out = join(dir, "trajectories.jsonl");
+    const fresh = join(dir, "absent.jsonl");
+    const run = (...args) => spawnSync(process.execPath, [script, chain, ...args], { encoding: "utf8" });
+    writeFileSync(chain, fixtureChain());
+    assert.equal(run("--out", out).status, 0);
+    const previous = readFileSync(out);
+    const valid = JSON.stringify(record()) + "\n";
+    const invalid = JSON.stringify({ ...record(), reward: 99 }) + "\n";
+    const row = JSON.stringify(exportTrajectories(valid).trajectories[0]) + "\n";
+
+    for (const [input, expected] of [
+      ["", ""], [invalid, ""], [valid + invalid, row], [valid + "not json\n", row],
+    ]) {
+      writeFileSync(chain, input);
+      const stream = run();
+      assert.equal(stream.status, 1);
+      assert.equal(stream.stdout, expected);
+      for (const file of [out, fresh]) {
+        const refused = run("--out", file);
+        assert.equal(refused.status, 1);
+        assert.equal(refused.stdout, "");
+        assert.equal(refused.stderr, stream.stderr);
+      }
+      assert.deepEqual(readFileSync(out), previous);
+      assert.equal(existsSync(fresh), false);
+    }
+
+    writeFileSync(chain, valid);
+    assert.equal(run("--out", out).status, 0);
+    assert.equal(readFileSync(out, "utf8"), row);
   });
 
   test("the CLI writes only records to --out and prints counts only", () => {
