@@ -130,8 +130,10 @@ function agreement(report, ballot) {
     throw new Error("invalid preference ballot");
   const remaining = new Map();
   const counts = {};
+  const rated = {};
   for (const [split, { pairs }] of Object.entries(report.splits)) {
     counts[split] = { agree: 0, disagree: 0, abstain: 0 };
+    rated[split] = new Set();
     for (const pair of pairs) {
       remaining.set(pair.baselineReceipt, { pair, split });
       remaining.set(pair.candidateReceipt, { pair, split });
@@ -150,11 +152,19 @@ function agreement(report, ballot) {
       counts[split].abstain++;
       continue;
     }
+    rated[split].add(pair.caseId);
     const preference = row.choice === "tie" ? 0 : row[row.choice] === pair.candidateReceipt ? 1 : -1;
     counts[split][preference === Math.sign(pair.delta.reward) ? "agree" : "disagree"]++;
   }
   if (remaining.size) throw new Error("incomplete ballot");
-  return counts;
+  const caseCoverage = {};
+  for (const [split, { pairs }] of Object.entries(report.splits)) {
+    caseCoverage[split] = {
+      distinctCases: new Set(pairs.map((pair) => pair.caseId)).size,
+      ratedCases: rated[split].size,
+    };
+  }
+  return { ...counts, caseCoverage };
 }
 
 async function preferences(report, ledgerKey, [path, signaturePath, reviewerPath]) {

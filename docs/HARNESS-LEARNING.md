@@ -254,10 +254,19 @@ node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" 
 
 Every pair must appear exactly once. The report adds the signed file's
 digest and per-split counts of agreement with reward ordering, disagreement
-and abstention. A tie agrees only with equal rewards. The signature binds
-the ballot to a key, not to a person's identity, consent or sampling quality.
-This does not establish H17 human validation. Never use held-out results to
-select a variant. Neither command trains, activates or changes any model.
+and abstention. These count paired runs. A tie agrees only with equal rewards.
+
+`preferences.caseCoverage` reports `distinctCases` and `ratedCases` for each
+split. A case ID counts as rated once if any run has a left, right or tie
+choice, even if it disagrees with the reward. Eight ratings on one task
+and only abstentions on three others cover **1 of 4** cases. The reward
+summary's `n` counts measured cases, not rated cases.
+
+The signature binds the ballot to a key, not to a person's identity, consent
+or sampling quality. Synthetic ratings test the workflow only. Neither the
+signature nor the counts establish H17 human validation. Never use held-out
+results to select a variant. Neither command trains, activates or changes any
+model.
 
 ## Language and performance choice
 

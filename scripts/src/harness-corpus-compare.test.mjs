@@ -398,11 +398,37 @@ test("blank ballot hides variants and scores; reviewer signature binds split-spe
     pair.choice = i === 3 ? "tie" : i === 1 ? "abstain" : pair.left === runs[i * 2 + 1].head ? "left" : "right";
   }
   const reviewed = report(...await submit(ballot));
-  assert.deepEqual(reviewed.splits, plain.splits);
+  const { preferences, ...comparison } = reviewed;
+  assert.deepEqual(comparison, plain);
+  assert.deepEqual(preferences.caseCoverage, {
+    train: { distinctCases: 2, ratedCases: 2 }, // Includes a disagreement.
+    "held-out": { distinctCases: 1, ratedCases: 1 }, // A tie is a rating.
+  });
   assert.deepEqual(reviewed.preferences.train, { agree: 1, disagree: 1, abstain: 1 });
   assert.deepEqual(reviewed.preferences["held-out"], { agree: 1, disagree: 0, abstain: 0 });
   assert.equal(reviewed.preferences.digest, `sha256:${hash("sha256", JSON.stringify(ballot))}`);
   assert.doesNotMatch(JSON.stringify(reviewed), /"choice"|"left"|"right"/);
+});
+
+test("equal preference counts can cover different cases; retries and abstentions add no cases", async (t) => {
+  const { report, ballot, submit } = await reviewFixture(t);
+  const [alpha, retry, beta] = report().splits.train.pairs;
+  const rate = async (...receipts) => {
+    for (const pair of ballot.pairs) {
+      pair.choice = receipts.includes(pair.left) ? "left" : receipts.includes(pair.right) ? "right" : "abstain";
+    }
+    return report(...await submit(ballot)).preferences;
+  };
+  const repeated = await rate(alpha.candidateReceipt, retry.candidateReceipt);
+  const spread = await rate(alpha.candidateReceipt, beta.baselineReceipt);
+  assert.deepEqual(repeated.train, { agree: 2, disagree: 0, abstain: 1 });
+  assert.deepEqual(spread.train, repeated.train);
+  assert.deepEqual(repeated.caseCoverage.train, { distinctCases: 2, ratedCases: 1 });
+  assert.deepEqual(spread.caseCoverage.train, { distinctCases: 2, ratedCases: 2 });
+  assert.deepEqual((await rate()).caseCoverage, {
+    train: { distinctCases: 2, ratedCases: 0 },
+    "held-out": { distinctCases: 1, ratedCases: 0 },
+  });
 });
 
 test("preferences require a complete, independently signed ballot for these exact pairs", async (t) => {
