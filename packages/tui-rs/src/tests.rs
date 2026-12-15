@@ -9037,6 +9037,49 @@ fn policy_panel_populated_renders_counts_and_rows() {
 }
 
 #[test]
+fn policy_rows_keep_actual_consent_and_distinguish_similar_connectors() {
+    use crate::protocol::{WirePolicyPanel, WirePolicyRow};
+    let entries = [
+        ("workspace", "confirmed", ["workspace", "builtin"]),
+        ("calendar", "staged", ["calendar", "staged"]),
+        ("shared-calendar-east-weekly-reporting-primary-account", "confirmed", ["east", "primary"]),
+        ("shared-calendar-east-weekly-reporting-secondary-account", "staged", ["east", "secondary"]),
+        ("shared-calendar-west-weekly-reporting-primary-account", "probed", ["west", "primary"]),
+        ("shared-calendar-west-weekly-reporting-secondary-account", "confirmed", ["west", "secondary"]),
+    ];
+    let rows = entries.iter().map(|(id, consent, _)| WirePolicyRow {
+        id: id.to_string(),
+        name: "Žurnál 報告".to_string(),
+        builtin: *id == "workspace",
+        consent_state: consent.to_string(),
+        tool_count: 6,
+    }).collect();
+    let mut state = crate::state::ClientState::default();
+    state.policy_panel = Some(WirePolicyPanel { rows, staged: 2, probed: 1, confirmed: 3 });
+    let raw = crate::slash::policy_panel_render(&state);
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for columns in [40, 48, 60, 80, 120] {
+            let content = crate::slash::policy_panel_view(&state, columns, symbols);
+            assert_eq!(content.len(), raw.len());
+            assert_eq!(&content[..4], &raw[..4]);
+            let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 12];
+            for (i, (id, consent, parts)) in entries.iter().enumerate() {
+                crate::render::overlay_policy_panel(
+                    &mut frame, columns, 12, &content, 4 + i, symbols, crate::theme::UiTheme::default(),
+                );
+                let matched = frame.iter().any(|r| {
+                    r.text.contains(consent)
+                        && parts.iter().all(|part| r.text.contains(part))
+                        && (columns < 80 || r.text.contains(id))
+                });
+                assert!(matched, "missing {id} + {consent} at {columns}: {content:?}");
+                assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
+            }
+        }
+    }
+}
+
+#[test]
 fn projects_panel_absent_prints_honest_absence() {
     let state = crate::state::ClientState::default();
     let lines = crate::slash::projects_panel_render(&state);

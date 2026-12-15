@@ -2387,9 +2387,75 @@ pub fn context_panel_render(state: &ClientState) -> Vec<String> {
 // Policy overlay: workspace-scoped consent rows, opened by /policy and
 // /permissions alike plus the Y key. Simple scroll surface, no selection.
 
+/// Compact IDs keep their distinguishing suffix. When the prefix and
+/// suffix are both shared, expose the differing middle instead.
+fn policy_ids(
+    rows: &[crate::protocol::WirePolicyRow],
+    width: usize,
+    symbols: &crate::render::Symbols,
+) -> Vec<String> {
+    use crate::render::{picker_label, visible_len};
+    let mut groups = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    let mut labels = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let label = picker_label(&row.id, width, symbols, true);
+        if visible_len(&row.id) > width {
+            groups.entry(label.clone()).or_default().push(i);
+        }
+        labels.push(label);
+    }
+    for group in groups.values().filter(|group| group.len() > 1) {
+        let first = &rows[group[0]].id;
+        let common = group[1..].iter().map(|&i| {
+            first.chars().zip(rows[i].id.chars()).take_while(|(a, b)| a == b).count()
+        }).min().unwrap_or(0);
+        // Adjacent labels can share an outer component as well as a
+        // prefix (east/west × primary/secondary, all ending in -account).
+        let suffix = first.rfind(['-', '/']).map(|pos| &first[pos..])
+            .filter(|tail| group.iter().all(|&i| rows[i].id.ends_with(tail)));
+        let dots = if symbols.ascii { ".." } else { "…" };
+        let lead = if common == 0 { "" } else { dots };
+        let room = width.saturating_sub(visible_len(lead));
+        for &i in group {
+            let rest: String = rows[i].id.chars().skip(common).collect();
+            if rest.is_empty() {
+                continue;
+            }
+            let middle = suffix.and_then(|tail| rest.strip_suffix(tail))
+                .filter(|part| part.contains(['-', '/']) && visible_len(&rest) > room);
+            labels[i] = if let Some(part) = middle {
+                let body = picker_label(part, room.saturating_sub(visible_len(dots)), symbols, true);
+                format!("{lead}{body}{dots}")
+            } else {
+                format!("{lead}{}", settings_excerpt(&rest, room, symbols))
+            };
+        }
+    }
+    labels
+}
+
+/// Keep the actual consent and ID together. Fit optional fields only
+/// after reserving them, without changing any scroll or footer indexes.
+pub(crate) fn policy_panel_view(
+    state: &ClientState,
+    columns: usize,
+    symbols: &crate::render::Symbols,
+) -> Vec<String> {
+    // The paged panel takes six outer cells and one inner leading space.
+    let width = 72usize.min(columns.saturating_sub(6)).saturating_sub(1);
+    policy_rows(state, Some((width, symbols)))
+}
+
 /// The full rendering: consent counts in the header, then one row per
 /// connector. Absent panel means the honest two-line absence wording.
 pub fn policy_panel_render(state: &ClientState) -> Vec<String> {
+    policy_rows(state, None)
+}
+
+fn policy_rows(
+    state: &ClientState,
+    view: Option<(usize, &crate::render::Symbols)>,
+) -> Vec<String> {
     let mut rows = vec!["POLICY".to_string(), String::new()];
     let Some(panel) = state.policy_panel.as_ref() else {
         rows.push("No policy surface on the wire.".to_string());
@@ -2403,6 +2469,31 @@ pub fn policy_panel_render(state: &ClientState) -> Vec<String> {
     rows.push(String::new());
     if panel.rows.is_empty() {
         rows.push("no connectors reported".to_string());
+    } else if let Some((width, symbols)) = view {
+        use crate::render::{pad, picker_label, visible_len};
+        let id_start = visible_len("confirmed  ");
+        let ids = policy_ids(&panel.rows, width.saturating_sub(id_start), symbols);
+        let short = ids.iter().map(|id| visible_len(id)).filter(|n| *n <= 16).max().unwrap_or(0);
+        for (row, id) in panel.rows.iter().zip(ids) {
+            let mut line = format!("{:<9}  {id}", row.consent_state);
+            let room = width.saturating_sub(visible_len(&line) + 2);
+            let builtin = if row.builtin { " builtin" } else { "" };
+            let mut meta = format!("{} tools{builtin}", row.tool_count);
+            if visible_len(&meta) > room {
+                meta = if row.builtin && room >= 7 { "builtin".into() } else { String::new() };
+            }
+            let name_at = (id_start + short).max(visible_len(&line)) + 2;
+            let name_width = width.saturating_sub(name_at + visible_len(&meta) + 2);
+            if row.name != row.id && name_width >= 8 {
+                line = pad(&line, name_at, symbols);
+                line.push_str(&picker_label(&row.name, name_width, symbols, false));
+            }
+            if !meta.is_empty() {
+                line = pad(&line, width - visible_len(&meta), symbols);
+                line.push_str(&meta);
+            }
+            rows.push(line);
+        }
     } else {
         for row in &panel.rows {
             let builtin = if row.builtin { " builtin" } else { "" };

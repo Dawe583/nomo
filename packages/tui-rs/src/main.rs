@@ -2906,7 +2906,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(policy_at) = policy_panel_scroll {
-                let content = slash::policy_panel_render(&app);
+                let content = slash::policy_panel_view(&app, size.0 as usize, &symbols);
                 render::overlay_policy_panel(
                     &mut lines,
                     size.0 as usize,
