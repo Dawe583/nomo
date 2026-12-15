@@ -6705,6 +6705,92 @@ fn settings_long_editor_keeps_actions_and_caret_at_both_ends() {
 }
 
 #[test]
+fn settings_editor_wraps_real_labels_and_units() {
+    let labels = [
+        ("Turns per run", "maxTurns"),
+        ("Learned entries per kind in a prompt", "contextEntryLimit"),
+        ("Provider request timeout (ms)", "providerRequestTimeoutMs"),
+        ("Průvodce výběrem modelu pro ověření 長文資料 a závěrečný souhrn", "unicodeFixture"),
+    ];
+    let buffer = composer_at("12", 2);
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (80, 24), (120, 36), (200, 48)] {
+            for (label, key) in labels {
+                let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
+                crate::render::overlay_settings_edit(
+                    &mut frame, columns, rows, label, key, true,
+                    &buffer, symbols, crate::theme::UiTheme::default(),
+                );
+                let text = frame.iter()
+                    .map(|row| row.text.trim().trim_matches(['│', '|']).trim())
+                    .collect::<Vec<_>>().join(" ");
+                assert!(text.contains(&format!("EDIT {label}")),
+                    "{columns}x{rows}, ASCII={}: missing {label:?} in {text:?}", symbols.ascii);
+                assert!(text.contains(&format!("setting {key}")));
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_editor_keeps_status_when_value_fills_the_frame() {
+    let value = format!("fixture/Český/界世界/{}koncovka-72", "aaaaaaaaaaaaaaaaaaaaa/".repeat(3));
+    let before = "projected status";
+    let tail = "koncovka-72";
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (40, 9), (30, 8), (80, 24), (120, 36), (200, 48)] {
+            let status = crate::render::pad(before, columns, symbols);
+            for cursor in [0, value.len()] {
+                let buffer = composer_at(&value, cursor);
+                let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
+                frame[rows - 1] = crate::render::FrameRow::plain(status.clone());
+                crate::render::overlay_settings_edit(
+                    &mut frame, columns, rows, "Reviewer model", "refinementModel", false,
+                    &buffer, symbols, crate::theme::UiTheme::default(),
+                );
+                assert!(frame.iter().any(|row| row.text.contains("Reviewer model")),
+                    "hidden editor at {columns}x{rows}, ASCII={}", symbols.ascii);
+                let caret = if cursor == 0 {
+                    format!("{}fixture/", symbols.cursor)
+                } else {
+                    format!("{tail}{}", symbols.cursor)
+                };
+                assert!(frame.iter().any(|row| row.text.contains(&caret)),
+                    "lost {caret:?} at {columns}x{rows}, ASCII={}", symbols.ascii);
+                assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")),
+                    "actions missing at {columns}x{rows}, ASCII={}", symbols.ascii);
+                assert_eq!(frame[rows - 1].text, status, "status at {columns}x{rows}");
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                assert_eq!(buffer.text, value);
+                assert_eq!(buffer.cursor, cursor);
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_editor_bounds_extreme_labels_before_the_caret_and_controls() {
+    let buffer = composer_at("fixture/last|part", "fixture/last|part".len());
+    let label = format!("{}SENTINEL", "Dlouhá položka 界 ".repeat(45));
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let (columns, rows) = (40, 8);
+        let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
+        crate::render::overlay_settings_edit(
+            &mut frame, columns, rows, &label, "refinementModel", false,
+            &buffer, symbols, crate::theme::UiTheme::default(),
+        );
+        let label_rows = frame.iter().filter(|row| row.text.contains("Dlouhá položka")).collect::<Vec<_>>();
+        assert_eq!(label_rows.len(), 2);
+        let mark = if symbols.ascii { ".." } else { "…" };
+        assert!(label_rows[1].text.contains(mark));
+        assert!(frame.iter().all(|row| !row.text.contains("SENTINEL")));
+        assert!(frame.iter().any(|row| row.text.contains(&format!("fixture/last|part{}", symbols.cursor))));
+        assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
+    }
+}
+
+#[test]
 fn settings_footer_guides_the_write_flow() {
     let state = settings_state_full();
     let lines = crate::slash::settings_panel_lines(&state, "");

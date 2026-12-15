@@ -81,7 +81,7 @@ function fixtures(hintField, seed) {
 }
 
 // Policy observations never include the family, task ID or grading key.
-function retrieve({ entries, query, history, cue }, table) {
+export function retrieve({ entries, query, history, cue }, table) {
   const first = harnessQueryTerms(query).length === 1 ? "short" : "qualified";
   const search = table[first];
   const terms = queryTermsFrom({ user: query, ledger: search === "history" ? history : "" });

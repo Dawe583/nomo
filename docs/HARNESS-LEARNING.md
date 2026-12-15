@@ -171,6 +171,33 @@ gradient training or permission to activate anything. Real examples require
 explicit opt-in, rights and review, a separately frozen evaluation and
 independent human labels. Activation still requires exact operator approval.
 
+### Frozen revision observability check
+
+```sh
+node --test scripts/src/harness-retrieval-observation.test.mjs
+```
+
+This separate, test-only fixture does not train a policy or reuse the v1
+train or held-out rows. Its digest pins three synthetic observation families.
+Each of two counterfactual pairs keeps the entire rank input identical while
+a separate fixture manifest changes which revision is proved. The manifest
+and answers are for grading only. Do not treat paired worlds as independent
+samples or the fixture manifest as an implemented provenance check.
+
+No one of the 64 v1 tables selects both correct versions in the cutover
+pair. Across all 128 table/world evaluations, 48 match, 48 select a retired
+version and 32 abstain when a verified answer exists. In the proof-withdrawal
+pair, v1's seed-7 final table selects the same reference even with no proof.
+An always-incumbent or always-abstain rule also misses the unrelated
+relevance control, which v1 retrieves correctly. Scores from the two
+original cycles are unchanged.
+
+This is an observation limit, not a further training result. More learning
+on these rank inputs cannot tell apart identical inputs. A real validator
+would need independent, authorized evidence binding each selected source to
+its exact revision, and a defined abstention path when that evidence is
+missing. Neither is added here.
+
 ## Names that must not be confused
 
 - **Bandit:** chooses among fixed harness arms from measured rewards. The arms

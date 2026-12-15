@@ -6684,7 +6684,7 @@ pub fn settings_edit_lines(
     rows
 }
 
-/// Keep the active value and the real edit controls together, even at 40 × 12.
+/// Keep the setting's identity, active value and real controls together.
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_settings_edit(
     frame: &mut [FrameRow],
@@ -6697,17 +6697,40 @@ pub fn overlay_settings_edit(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    if columns < 30 || rows_count < 10 {
+    if columns < 30 || rows_count < 8 {
         return;
     }
+    let panel_rows = rows_count - 1; // keep the live status/notice below the editor
+    let body_rows = panel_rows - 2; // top and bottom borders
     let inner_width = 64usize.min(columns.saturating_sub(6));
     let width = inner_width.saturating_sub(2);
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let fields = settings_edit_lines(label, key, numeric, buffer, symbols);
-    let mut content = Vec::new();
-    for (field, tone) in fields[..3].iter().zip([Tone::Accent, Tone::Muted, Tone::Fg]) {
-        let line = crate::slash::settings_excerpt(field, width, symbols);
-        content.push(chrome.plain(&format!(" {line}"), tone));
+
+    // Wrap the human label by cells: the trailing words can name a different
+    // limit or its units. Pin the key, at least one input row and the footer.
+    let max_heading_rows = (body_rows - 3).min(3);
+    let mut heading = wrap_words(&fields[0], width, symbols);
+    if heading.len() > max_heading_rows {
+        let last = max_heading_rows - 1;
+        let remaining = heading[last..].join(" ");
+        heading[last] = crate::slash::settings_excerpt(&remaining, width, symbols);
+        heading.truncate(max_heading_rows);
+    }
+    let mut content: Vec<_> = heading.iter()
+        .map(|line| chrome.plain(&format!(" {line}"), Tone::Accent))
+        .collect();
+    let setting = crate::slash::settings_excerpt(&fields[1], width, symbols);
+    content.push(chrome.plain(&format!(" {setting}"), Tone::Muted));
+    if content.len() + 2 < body_rows {
+        let hint = if visible_len(&fields[2]) <= width {
+            fields[2].as_str()
+        } else if numeric {
+            "Numeric value"
+        } else {
+            "Empty clears selection"
+        };
+        content.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
     }
 
     // Preserve every input character (including spaces) and prefer model-id
@@ -6739,7 +6762,7 @@ pub fn overlay_settings_edit(
         remaining = rest;
     }
     // Drop decorative space before input, never the action row or caret.
-    let capacity = rows_count.saturating_sub(2 + content.len() + 1).max(1);
+    let capacity = body_rows - content.len() - 1;
     let start = (caret + 1).saturating_sub(capacity);
     if parts.len() < capacity {
         content.push(chrome.blank());
@@ -6755,13 +6778,17 @@ pub fn overlay_settings_edit(
         };
         content.push(chrome.plain(&format!(" {prefix} {part}"), Tone::Info));
     }
-    let footer = if visible_len(&fields[6]) <= width { &fields[6] } else { "Enter apply  Esc back" };
+    let footer = if visible_len(&fields[6]) <= width {
+        fields[6].as_str()
+    } else {
+        "Enter apply Esc cancel"
+    };
     content.push(chrome.plain(&format!(" {footer}"), Tone::Fg));
-    clear_picker_page(frame, columns, rows_count - 1);
+    clear_picker_page(frame, columns, panel_rows);
     render_panel(
         frame,
         columns,
-        rows_count,
+        panel_rows,
         &chrome,
         icon(symbols, "\u{2699}", "*"),
         "edit setting",
