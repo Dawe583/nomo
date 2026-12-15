@@ -63,6 +63,12 @@ export function replayRewards(raw) {
       results.push({ where, status: "invalid", reason: "unsupported-reward-schema" });
       return;
     }
+    // computeReward expects a typed input. A missing flag is not a failure,
+    // and the string "false" must not contribute a pass.
+    if (typeof record.passed !== "boolean") {
+      results.push({ where, status: "invalid", reason: "invalid-passed" });
+      return;
+    }
     const ids = {
       where,
       caseId: typeof record.caseId === "string" ? record.caseId : "",
@@ -98,6 +104,7 @@ export function replayRewards(raw) {
 function row(result) {
   if (result.status === "unreadable") return `UNREADABLE ${result.where}`;
   if (result.reason === "unsupported-reward-schema") return `INVALID  ${result.where}  unsupported reward schema`;
+  if (result.reason === "invalid-passed") return `INVALID  ${result.where}  passed: expected a boolean`;
   const ids = `${result.where}  case=${result.caseId} variant=${result.variantId}`;
   if (result.status === "match") return `OK       ${ids}`;
   if (result.status === "invalid") return `INVALID  ${ids}`;

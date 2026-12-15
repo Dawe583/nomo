@@ -84,6 +84,44 @@ describe("harness-replay", () => {
     assert.deepEqual(report.results.map((result) => result.status), ["match", "mismatch"]);
   });
 
+  test("replay needs an explicit boolean passed, even for an unmeasured reward", () => {
+    const good = Object.freeze(record());
+    const failed = Object.freeze(record({ passed: false }));
+    const { passed, ...missing } = failed;
+    assert.equal(passed, false);
+    const unmeasured = Object.freeze(record({ passed: false, costUsd: "unmeasured" }));
+    const rows = [
+      good, failed, unmeasured, missing,
+      entry(9, { ...good, passed: "false" }),
+      { ...failed, passed: null },
+      { ...good, passed: 1 },
+      { ...unmeasured, passed: "false" },
+    ];
+    const report = replayRewards(rows.map((line) => JSON.stringify(line)).join("\n"));
+    assert.equal(report.matched, 3);
+    assert.equal(report.invalid, 5);
+    assert.deepEqual(report.results.slice(3), ["line 4", "seq 9", "line 6", "line 7", "line 8"].map((where) => ({
+      where, status: "invalid", reason: "invalid-passed",
+    })));
+  });
+
+  test("the CLI refuses a non-boolean pass flag without printing the malformed record", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harness-replay-"));
+    try {
+      const file = join(dir, "flags.jsonl");
+      const bad = { ...record(), caseId: "hidden-case", variantId: "hidden-variant", passed: { value: "hidden-flag" } };
+      const rows = [record({ passed: false }), entry(7, bad)];
+      writeFileSync(file, rows.map((line) => JSON.stringify(line)).join("\n"));
+      const result = spawnSync(process.execPath, [script, file], { encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /^INVALID  seq 7  passed: expected a boolean$/m);
+      assert.match(result.stdout, /2 reward records, 1 match, 0 mismatch, 1 invalid, 0 unreadable, 0 other entries skipped/);
+      assert.doesNotMatch(result.stdout + result.stderr, /hidden-case|hidden-variant|hidden-flag/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("unknown reward versions are invalid, not ordinary skipped entries", () => {
     const rows = [
       { tool: "fixture" },
