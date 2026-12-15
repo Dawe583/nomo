@@ -4236,7 +4236,7 @@ fn frame_lines_impl(
             None
         }
     });
-    let pet_bubble_rows = crate::pet::composer_pet_bubble(
+    let mut pet_bubble_rows = crate::pet::composer_pet_bubble(
         crate::pet::ComposerPetBubbleInput {
             state: pet_state,
             context: crate::pet::PetContext {
@@ -4265,16 +4265,12 @@ fn frame_lines_impl(
     // accounting where shownToastRows and the notice band both come out of
     // availableBodyRows.
     let band_rows = usize::from(options.notice.is_some()) + options.toast_rows.len();
-    let budget = body_budget_with_bands_and_draft(
+    let base_budget = body_budget_with_bands_and_draft(
         terminal_columns,
         rows,
         band_rows,
         draft_rows,
     )
-    // The pet bubble rows are composer chrome exactly like the TypeScript
-    // accounting, so they cost transcript rows here and the frame total
-    // stays invariant. The bubble's own height gate keeps this positive.
-    .saturating_sub(pet_bubble_rows.len())
     .max(1);
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
@@ -4285,6 +4281,25 @@ fn frame_lines_impl(
             transcript_rich_lines_cached(state, body_width, symbols, options.theme, cache)
         }
         None => transcript_rich_lines(state, body_width, symbols, options.theme),
+    };
+    // Home and PageUp use the budget before the optional NIB bubble.
+    // If the first painted row is a tool heading, shrinking that budget
+    // can make it unreachable. Keep one page size through the last page
+    // so PageDown skips no lines. The dock caption keeps the reaction.
+    let with_bubble = base_budget.saturating_sub(pet_bubble_rows.len()).max(1);
+    let budget = if with_bubble < base_budget
+        && lines.len() > with_bubble
+        && state.activity_mode != crate::state::ToolActivityMode::Compact
+        && lines
+            .first()
+            .and_then(|line| line.source)
+            .and_then(|seq| state.transcript.iter().find(|event| event.seq == seq))
+            .is_some_and(|event| event.kind == "tool")
+    {
+        pet_bubble_rows.clear();
+        base_budget
+    } else {
+        with_bubble
     };
     let max_scroll = lines.len().saturating_sub(budget);
     let clamped_scroll = options.scroll.min(max_scroll);

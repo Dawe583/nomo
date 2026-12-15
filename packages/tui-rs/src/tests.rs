@@ -1944,6 +1944,33 @@ fn tool_result_verdict_agrees_in_compact_details_and_running_strip() {
 }
 
 #[test]
+fn first_tool_heading_and_page_boundary_take_priority_over_the_pet_bubble() {
+    use crate::state::ToolActivityMode;
+    let mut row = todo_row(1, "tool", "tool.result", "record");
+    row.payload = Some(serde_json::json!({
+        "tool": "lab",
+        "result": {"exit_code": 1, "output": "one\ntwo\nthree\nfour\nfive\nsix\nseven"}
+    }));
+    let mut state = state_with_transcript(vec![row]);
+    state.pet_enabled = true;
+    state.pet_placement = crate::pet::PetPlacement::Auto;
+    // Both cards span two pages: Details substitutes an omission row
+    // for line seven. Use the actual keyboard step, not usize::MAX.
+    let page = body_budget(80, 24);
+    for mode in [ToolActivityMode::Details, ToolActivityMode::Expanded] {
+        state.activity_mode = mode;
+        let home = frame_of(&state, 80, 24, page).join("\n");
+        let end = frame_of(&state, 80, 24, 0).join("\n");
+        assert!(home.contains("lab · failed"), "{mode:?}: {home}");
+        assert!(home.contains("│ three") && end.contains("│ four"));
+        assert!(home.lines().any(|line| line.contains("Draft") && line.contains("using lab")));
+        assert!(frame_of(&state, 80, 32, 0).join("\n").contains("( NIB:"));
+    }
+    state.activity_mode = ToolActivityMode::Compact;
+    assert!(frame_of(&state, 80, 24, 0).join("\n").contains("( NIB:"));
+}
+
+#[test]
 fn tool_card_fence_bounds_long_output_honestly() {
     let long_output = (1..=40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
     let payload = serde_json::json!({
