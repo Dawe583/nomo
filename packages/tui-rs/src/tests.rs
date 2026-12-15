@@ -1901,8 +1901,46 @@ fn tool_card_exit_code_marks_failure() {
     state.activity_mode = crate::state::ToolActivityMode::Details;
     let frame = frame_of(&state, 100, 30, 0);
     let joined = frame.join("\n");
-    assert!(joined.contains("failed"), "failure status word: {joined}");
+    assert!(joined.contains("bash · failed"), "failure status in heading: {joined}");
     assert!(joined.contains("boom"), "output body visible: {joined}");
+}
+
+#[test]
+fn tool_result_verdict_agrees_in_compact_details_and_running_strip() {
+    use crate::render::{compact_tool_text, run_phase, tool_status_word};
+    use serde_json::json;
+
+    let mut row = todo_row(1, "tool", "tool.result", "record");
+    let cases = [
+        (json!({"result":{"exit_code":1}}), "failed"),
+        (json!({"result":{"exitCode":2, "isError":false}}), "failed"),
+        (json!({"exit_code":3}), "failed"),
+        (json!({"result":{"isError":true}}), "failed"),
+        (json!({"isError":true, "result":{"exit_code":0}}), "failed"),
+        (json!({"status":"error"}), "failed"),
+        (json!({"status":"FAILED"}), "failed"),
+        (json!({"result":{"exit_code":0}}), "completed"),
+        (json!({"result":{"output":"failure discussion"}}), "completed"),
+        (json!({"result":null}), "result"),
+    ];
+    for (payload, expected) in cases {
+        row.payload = Some(payload);
+        let state = state_with_transcript(vec![row.clone()]);
+        assert_eq!(tool_status_word(&row), expected);
+        let compact = compact_tool_text(&row);
+        let verb = compact.split_once(" · ").unwrap().0;
+        assert!(verb.eq_ignore_ascii_case(expected), "{compact}");
+        let phase = if expected == "failed" {
+            "Tool · failed"
+        } else {
+            "Tool · result received"
+        };
+        assert_eq!(run_phase(&state).as_deref(), Some(phase));
+    }
+    row.payload = None;
+    row.payload_capped = true;
+    assert_eq!(tool_status_word(&row), "result");
+    assert!(compact_tool_text(&row).starts_with("Result · "));
 }
 
 #[test]

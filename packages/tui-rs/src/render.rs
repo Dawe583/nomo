@@ -2050,11 +2050,7 @@ pub fn run_phase(state: &ClientState) -> Option<String> {
         }
         "message.delta" => Some("Writing response".to_string()),
         "tool.result" => {
-            let failed = event
-                .payload
-                .as_ref()
-                .and_then(|payload| payload.get("isError").and_then(|v| v.as_bool()))
-                .unwrap_or(false);
+            let failed = tool_status_word(event) == "failed";
             Some(format!(
                 "Tool · {}",
                 if failed { "failed" } else { "result received" }
@@ -3016,28 +3012,31 @@ pub fn paired_arguments<'a>(
     pairing.started_arguments.get(call_id)
 }
 
-/// The lifecycle status word for the heading: requested while in flight,
-/// failed when the result carries isError, completed otherwise.
+/// One verdict for the card, compact summary and active run strip.
+/// Only recorded fields count, never words in the tool's output.
 pub fn tool_status_word(row: &crate::state::TranscriptRow) -> &'static str {
     if row.wire_type == "tool.started" {
         return "requested";
     }
-    // TypeScript fails on `result.isError === true`; the honest superset also
-    // fails on a nonzero exit code, because a crashed command is a failure
-    // even when the producer forgot the flag.
-    let failed = row
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("result"))
-        .is_some_and(|result| {
-            result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false)
-                || result
-                    .get("exit_code")
-                    .and_then(|v| v.as_i64())
-                    .is_some_and(|code| code != 0)
-        });
-    if failed {
-        "failed"
+    let payload = row.payload.as_ref();
+    if crate::rail::tool_result_failed(payload) {
+        return "failed";
+    }
+    let result = payload.and_then(|p| p.get("result")).filter(|r| !r.is_null());
+    let mut reported = result.is_some();
+    for record in [payload, result].into_iter().flatten() {
+        for field in ["exit_code", "exitCode"] {
+            if let Some(code) = record.get(field).and_then(|v| v.as_i64()) {
+                if code != 0 {
+                    return "failed";
+                }
+                reported = true;
+            }
+        }
+    }
+    // A missing or capped result confirms receipt, not success.
+    if row.wire_type == "tool.result" && !reported {
+        "result"
     } else {
         "completed"
     }
@@ -9875,19 +9874,11 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
         .and_then(|payload| payload.get("tool"))
         .and_then(|tool| tool.as_str())
         .unwrap_or("");
-    let failed = row
-        .payload
-        .as_ref()
-        .and_then(|payload| payload.get("result"))
-        .and_then(|result| result.get("isError"))
-        .and_then(|flag| flag.as_bool())
-        == Some(true);
-    let verb = if row.wire_type == "tool.started" {
-        "Requested"
-    } else if failed {
-        "Failed"
-    } else {
-        "Completed"
+    let verb = match tool_status_word(row) {
+        "requested" => "Requested",
+        "failed" => "Failed",
+        "completed" => "Completed",
+        _ => "Result",
     };
     if row.wire_type == "tool.started" {
         if let Some(args) = row

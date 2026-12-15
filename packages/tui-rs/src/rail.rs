@@ -874,7 +874,7 @@ fn tool_activity_target(args: Option<&serde_json::Value>) -> Option<String> {
 }
 
 /// A tool result that reports its own failure exactly the TS toolResultFailed.
-fn tool_result_failed(payload: Option<&serde_json::Value>) -> bool {
+pub(crate) fn tool_result_failed(payload: Option<&serde_json::Value>) -> bool {
     let Some(payload) = payload else { return false };
     if payload.get("isError").and_then(|v| v.as_bool()) == Some(true) {
         return true;
