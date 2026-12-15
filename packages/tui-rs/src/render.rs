@@ -5589,6 +5589,12 @@ fn short_session_id(id: &str) -> String {
 pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
     let mut rows = Vec::new();
     let mut current_context = "";
+    // Leave room for prose on narrow terminals. Bindings that do not fit
+    // this column get their own line instead of losing key names or suffixes.
+    let label_width = width.saturating_sub(13).min(16);
+    let action_width = width.saturating_sub(label_width + 1);
+    let hanging_indent = " ".repeat(label_width);
+    let stacked_indent = if width >= 3 { "  " } else { "" };
     for entry in KEY_CATALOG {
         if entry.context != current_context {
             current_context = entry.context;
@@ -5597,26 +5603,17 @@ pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
             }
             rows.push(current_context.to_uppercase());
         }
-        let label_width = 16usize;
-        let keys = fit(entry.keys, label_width, symbols);
-        let pad_keys = format!(
-            "{}{}",
-            keys,
-            " ".repeat(label_width.saturating_sub(visible_len(&keys)))
-        );
-        // Word-preferred wrapping: key help is prose, so a hard cell wrap
-        // that splits "confirmation" into "confirmat"/"ion" reads as a bug.
-        // wrap_words still falls back to cells for a single over-wide word.
-        for (index, chunk) in
-            wrap_words(entry.action, width.saturating_sub(label_width + 1), symbols)
-                .iter()
-                .enumerate()
-        {
-            if index == 0 {
-                rows.push(format!("{} {}", pad_keys, chunk));
-            } else {
-                rows.push(format!("{} {}", " ".repeat(label_width), chunk));
-            }
+        if visible_len(entry.keys) > label_width {
+            rows.extend(wrap_words(entry.keys, width, symbols));
+            let prose_width = width.saturating_sub(stacked_indent.len());
+            rows.extend(wrap_words(entry.action, prose_width, symbols).into_iter()
+                .map(|line| format!("{stacked_indent}{line}")));
+            continue;
+        }
+        let keys = pad(entry.keys, label_width, symbols);
+        for (index, chunk) in wrap_words(entry.action, action_width, symbols).iter().enumerate() {
+            let prefix = if index == 0 { &keys } else { &hanging_indent };
+            rows.push(format!("{prefix} {chunk}"));
         }
     }
     rows

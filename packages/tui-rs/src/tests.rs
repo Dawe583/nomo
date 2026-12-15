@@ -2403,6 +2403,46 @@ fn hint_chips_match_the_key_catalog() {
 }
 
 #[test]
+fn help_rows_retain_complete_bindings_and_actions() {
+    let compact = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+    for width in [32, 58, 24, 16] {
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            let rows = help_rows(width, symbols);
+            let all = compact(&rows.concat());
+            let mut rest = all.as_str();
+            let mut context = "";
+            for entry in crate::render::KEY_CATALOG {
+                if context != entry.context {
+                    context = entry.context;
+                    rest = rest.strip_prefix(&compact(&context.to_ascii_uppercase()))
+                        .expect("context heading stays in catalog order");
+                }
+                rest = rest.strip_prefix(&compact(entry.keys)).unwrap_or_else(|| {
+                    panic!("width {width}, ASCII={}: missing binding {:?}", symbols.ascii, entry.keys)
+                });
+                rest = rest.strip_prefix(&compact(entry.action)).unwrap_or_else(|| {
+                    panic!("width {width}, ASCII={}: missing action for {:?}", symbols.ascii, entry.keys)
+                });
+            }
+            assert!(rest.is_empty());
+            assert!(rows.iter().all(|row| visible_len(row) <= width), "overflow at {width} columns");
+        }
+    }
+}
+
+#[test]
+fn help_minimum_width_leaves_room_for_the_action() {
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let compact = help_rows(16, symbols);
+        assert_eq!(compact[1].split_whitespace().collect::<Vec<_>>(), ["q", "quit"]);
+        let mid = help_rows(32, symbols);
+        let binding = mid.iter().position(|row| row.trim() == "Ctrl+C / Ctrl+D x2")
+            .expect("the whole binding has a dedicated line");
+        assert!(mid[binding + 1].starts_with("  cancel the active run"));
+    }
+}
+
+#[test]
 fn help_pages_never_skip_rows_and_reverse_from_the_visible_end() {
     let rows: Vec<_> = (0..43).map(|i| format!("shortcut {i}")).collect();
     for (height, step) in [(8, 1), (9, 1), (10, 2), (12, 4), (14, 6), (16, 8), (24, 8), (40, 8)] {
