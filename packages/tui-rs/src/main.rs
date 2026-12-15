@@ -5309,32 +5309,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The detail overlay captures every key while it is open.
-                // Esc/Enter closes exactly like before; Up/Down/PgUp/PgDn
-                // scroll the content because /find pages exactly like the
-                // TS detail surface (its notice names the paging verbatim).
-                // Enter closing survives: the rust Enter-close predates this
-                // wave for the small informational panels, and dropping it
-                // would strand operators inside /status.
+                // Esc or Enter closes a read-only detail. For /status,
+                // page by its wrapped, painted rows, not Chat's budget.
                 if detail_panel.is_some() {
-                    let page = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
                     let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
                     if close {
                         detail_panel = None;
-                    } else if let Some((_, content, detail_scroll)) = detail_panel.as_mut() {
+                    } else if let Some((title, content, detail_scroll)) = detail_panel.as_mut() {
+                        let (start, page, last) = if title == "status" {
+                            let layout = render::StatusDetail::new(size.0 as usize, size.1 as usize, content, &symbols);
+                            let last = layout.last_start();
+                            ((*detail_scroll).min(last), layout.page_rows, last)
+                        } else {
+                            let page = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
+                            (*detail_scroll, page, content.len().saturating_sub(1))
+                        };
                         match key.code {
-                            KeyCode::Up => *detail_scroll = detail_scroll.saturating_sub(1),
-                            KeyCode::Down => {
-                                *detail_scroll =
-                                    (*detail_scroll + 1).min(content.len().saturating_sub(1))
-                            }
-                            KeyCode::PageUp => {
-                                *detail_scroll = detail_scroll.saturating_sub(page)
-                            }
-                            KeyCode::PageDown => {
-                                *detail_scroll =
-                                    (*detail_scroll + page).min(content.len().saturating_sub(1))
-                            }
+                            KeyCode::Up => *detail_scroll = start.saturating_sub(1),
+                            KeyCode::Down => *detail_scroll = start.saturating_add(1).min(last),
+                            KeyCode::PageUp => *detail_scroll = start.saturating_sub(page),
+                            KeyCode::PageDown => *detail_scroll = start.saturating_add(page).min(last),
                             _ => {}
                         }
                     }

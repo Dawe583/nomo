@@ -3474,6 +3474,38 @@ fn detail_overlay_renders_status_content_exact_width() {
 }
 
 #[test]
+fn status_model_values_are_not_silently_truncated_to_other_ids() {
+    use crate::render::{overlay_detail_panel, FrameRow};
+    let mut state = fixture_state();
+    let model = "studio/test/sonata-v17";
+    state.model = model.to_string();
+    let content = status_lines(&state, None);
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, rows) in [(40, 12), (24, 8), (80, 24), (120, 40)] {
+            let paint = |scroll| {
+                let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
+                overlay_detail_panel(
+                    &mut frame, columns, rows, "status", &content, scroll, symbols, crate::theme::UiTheme::default(),
+                );
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                frame.into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n")
+            };
+            let visible = (0..20).map(paint).collect::<Vec<_>>().join("\n");
+            let continuation = if symbols.ascii { " >" } else { " ↴" };
+            if columns == 24 {
+                assert!(visible.contains(&format!("studio/test/{continuation}")), "{visible}");
+                assert!(visible.contains("sonata-v17"), "{visible}");
+            } else {
+                assert!(visible.contains(model), "{visible}");
+            }
+            assert!(!visible.lines().any(|line| {
+                line.trim_matches([' ', '│', '|']).ends_with("sonata-v1")
+            }), "{visible}");
+        }
+    }
+}
+
+#[test]
 fn notice_band_renders_above_the_footer() {
     let mut state = fixture_state();
     state.malformed_lines = 0;

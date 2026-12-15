@@ -6467,6 +6467,139 @@ pub fn overlay_palette_panel(
 // Detail overlay, small read-only panel for /status and /cost|/usage
 // ---------------------------------------------------------------------------
 
+/// Use the same cell accounting as the painter, even for sanitized wire text.
+fn status_cells(text: &str, symbols: &Symbols) -> usize {
+    text.chars().map(|ch| char_cells(sanitize(ch, symbols))).sum()
+}
+
+/// Prefer path and word boundaries. Mark every unfinished line, including
+/// a hard break in an unbroken ID, so no part can masquerade as the full ID.
+fn wrap_status_value(value: &str, width: usize, symbols: &Symbols) -> Vec<String> {
+    if status_cells(value, symbols) <= width {
+        return vec![value.to_string()];
+    }
+    let marker = icon(symbols, " ↴", " >");
+    let payload = width.saturating_sub(visible_len(marker)).max(1);
+    let mut rows = Vec::new();
+    let mut line = String::new();
+    let mut cells = 0;
+    for piece in value.split_inclusive([' ', '/']) {
+        // Keep a hyphenated name together if it fits. Only an overwide
+        // segment uses its own hyphens as additional break points.
+        let parts = if status_cells(piece, symbols) <= payload {
+            vec![piece]
+        } else {
+            piece.split_inclusive('-').collect()
+        };
+        for part in parts.into_iter().flat_map(|part| wrap_cells(part, payload, symbols)) {
+            let count = status_cells(&part, symbols);
+            if cells + count > payload && !line.is_empty() {
+                line.push_str(marker);
+                rows.push(std::mem::take(&mut line));
+                cells = 0;
+            }
+            line.push_str(&part);
+            cells += count;
+        }
+    }
+    rows.push(line);
+    rows
+}
+
+/// A single view model for /status painting and navigation. The old detail
+/// panels still take their own logical rows and retain their page behavior.
+pub(crate) struct StatusDetail {
+    inner_width: usize,
+    pub(crate) page_rows: usize,
+    lines: Vec<String>,
+}
+
+impl StatusDetail {
+    pub(crate) fn new(
+        columns: usize,
+        rows: usize,
+        content: &[String],
+        symbols: &Symbols,
+    ) -> Self {
+        let inner_width = columns.saturating_sub(6).clamp(22, 56);
+        let width = inner_width - 1;
+        let page_rows = rows.saturating_sub(4).max(1);
+        let mut lines = Vec::new();
+        for row in content {
+            if status_cells(row, symbols) <= width {
+                lines.push(row.clone());
+            } else if let Some((label, value)) = row.split_once("  ") {
+                // The data producer uses a twelve-cell label column. Keep
+                // it at medium widths; stack the label when it would leave
+                // too little room for a useful value on a narrow terminal.
+                let stacked = width < 40;
+                let indent = if stacked { 2 } else { 12 };
+                let values =
+                    wrap_status_value(value.trim_start_matches(' '), width - indent, symbols);
+                if stacked {
+                    lines.push(label.to_string());
+                }
+                for (i, value) in values.iter().enumerate() {
+                    let lead = if i == 0 && !stacked { label } else { "" };
+                    lines.push(format!("{lead:<indent$}{value}"));
+                }
+            } else {
+                lines.extend(wrap_status_value(row, width, symbols));
+            }
+        }
+        Self {
+            inner_width,
+            page_rows,
+            lines,
+        }
+    }
+
+    pub(crate) fn last_start(&self) -> usize {
+        self.lines.len().saturating_sub(self.page_rows)
+    }
+
+    fn paint(
+        self,
+        frame: &mut [FrameRow],
+        columns: usize,
+        rows_count: usize,
+        scroll: usize,
+        symbols: &Symbols,
+        theme: UiTheme,
+    ) {
+        let start = scroll.min(self.last_start());
+        let end = (start + self.page_rows).min(self.lines.len());
+        let chrome = PanelChrome::new(self.inner_width, symbols, theme);
+        let mut rows: Vec<_> = self.lines[start..end]
+            .iter()
+            .map(|line| chrome.plain(&format!(" {line}"), Tone::Fg))
+            .collect();
+        if rows.is_empty() {
+            rows.push(chrome.plain(" No status available", Tone::Muted));
+        }
+        rows.push(chrome.divider());
+        let footer = if self.lines.len() > self.page_rows {
+            let range = format!("{}-{end}/{}", start + 1, self.lines.len());
+            let full = format!("{range}  PgUp/PgDn  Esc close");
+            let compact = format!("{range}  PgUp/Dn Esc");
+            if visible_len(&full) < self.inner_width {
+                full
+            } else if visible_len(&compact) < self.inner_width {
+                compact
+            } else {
+                format!("{range}  Esc")
+            }
+        } else {
+            "Esc close".to_string()
+        };
+        rows.push(chrome.plain(&format!(" {footer}"), Tone::Muted));
+        clear_picker_page(frame, columns, rows_count);
+        render_panel(
+            frame, columns, rows_count, &chrome, icon(symbols, "▸", ">"), "status", rows,
+        );
+    }
+}
+
 /// Overlay a generic titled detail panel. Rows are pre-composed content;
 /// Esc closes (handled by the event loop). `scroll` is a top-anchored row
 /// offset: 0 shows the head of the content exactly like the pre-r43 panel
@@ -6484,6 +6617,11 @@ pub fn overlay_detail_panel(
     theme: UiTheme,
 ) {
     if columns < 24 || rows_count < 8 {
+        return;
+    }
+    if title == "status" {
+        StatusDetail::new(columns, rows_count, content, symbols)
+            .paint(frame, columns, rows_count, scroll, symbols, theme);
         return;
     }
     let inner_width = 56usize.min(columns.saturating_sub(6));
