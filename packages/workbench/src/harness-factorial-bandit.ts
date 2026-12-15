@@ -335,8 +335,17 @@ export function factorialEffects(state: FactorialBanditState): FactorialEffects 
   const cellMeans = Object.fromEntries(ids.map((id) => [id, mean(id)]));
   const cellSamples = Object.fromEntries(ids.map((id) => [id, posterior.get(id)?.samples ?? 0]));
   const unmeasured = ids.filter((id) => cellMeans[id] === null);
-  const [a0b0, a0b1, a1b0, a1b1] = ids.map((id) => cellMeans[id]);
-  const complete = unmeasured.length === 0;
+  // The first treatment defines a0 and b0. A complete design need not be
+  // row-major, and the original treatment order is part of the approval digest.
+  const [a0, b0] = state.treatments[0]!.components;
+  const cells: (number | null)[] = [null, null, null, null];
+  for (const { armId, components: [a, b] } of state.treatments) {
+    const row = a.value === a0.value ? 0 : 1;
+    const column = b.value === b0.value ? 0 : 1;
+    cells[2 * row + column] = cellMeans[armId] ?? null;
+  }
+  const [a0b0, a0b1, a1b0, a1b1] = cells;
+  const complete = cells.every((cell) => cell !== null);
   const [firstAxis, secondAxis] = state.axes;
   return {
     main: {

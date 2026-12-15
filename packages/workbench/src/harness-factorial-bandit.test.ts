@@ -77,6 +77,37 @@ test("factorial rewards report main effects and an interaction only from measure
   });
 });
 
+test("all 24 treatment orders use the first cell's two levels as the reference", () => {
+  function permutations<T>(items: readonly T[]): T[][] {
+    if (!items.length) return [[]];
+    return items.flatMap((first) =>
+      permutations(items.filter((item) => item !== first)).map((tail) => [first, ...tail]),
+    );
+  }
+  const orders = permutations(treatments);
+  assert.equal(orders.length, 24);
+  for (const order of orders) {
+    withFile((path) => {
+      const digest = factorialArmsDigest(order);
+      openFactorialBandit(path, { treatments: order, budgetTokens: 1000 });
+      // Keep outcomes with their original arms, independent of declaration order.
+      [0.125, 0.375, 0.5, 1].forEach((reward, i) =>
+        recordFactorialReward(path, { armId: treatments[i]!.armId, reward, tokens: 10 }),
+      );
+      const state = readFactorialBandit(path);
+      const effects = factorialEffects(state);
+      const [a, b] = order[0]!.components;
+      const signA = a.value === 75 ? 1 : -1;
+      const signB = b.value === 1000 ? 1 : -1;
+      assert.equal(effects.main.autoCompactMessages, signA * 0.5);
+      assert.equal(effects.main.maxToolResultCharacters, signB * 0.375);
+      assert.equal(effects.interaction, signA * signB * 0.25);
+      assert.deepEqual(state.treatments, order);
+      assert.equal(factorialArmsDigest(state.treatments), digest);
+    });
+  }
+});
+
 test("an empty factorial cell makes main effects and interaction unmeasured rather than zero", () => {
   withFile((path) => {
     openFactorialBandit(path, { treatments, budgetTokens: 1000 });
