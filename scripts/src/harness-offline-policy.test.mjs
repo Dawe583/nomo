@@ -37,6 +37,19 @@ test("the report names measured values and unsupported arms without deploying an
   assert.match(text, /measurement only: no model trained, no arm deployed/);
 });
 
+test("a partial match explains the known gap without inferring one for an unseen arm", () => {
+  const rounds = [
+    { armId: "A", reward: 0.75, propensity: 1 },
+    { armId: "B", reward: 0.25, propensity: 0.5 },
+  ];
+  const text = formatOfflinePolicyReport(evaluateOfflinePolicy(rounds, ["A", "B"]));
+  assert.match(text, /^A: matched 1, coverage 0\.500, estimate 0\.375, effectiveSamples 1$/m);
+  assert.match(text, /^B: matched 1, coverage 0\.500, estimate unmeasured, effectiveSamples 1; another arm had logged probability 1 in at least one round$/m);
+  assert.match(text, /^unmeasured: B$/m);
+  const unknown = formatOfflinePolicyReport(evaluateOfflinePolicy([rounds[1]], ["unseen"]));
+  assert.match(unknown, /^unseen: matched 0, coverage 0\.000, estimate unmeasured, effectiveSamples 0$/m);
+});
+
 test("the CLI prints a report for a valid measurement file", () => {
   const dir = mkdtempSync(join(tmpdir(), "offline-policy-"));
   try {

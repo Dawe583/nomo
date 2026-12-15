@@ -1,8 +1,8 @@
 /**
  * Offline evaluation of deterministic arm policies with inverse propensity
- * scoring (R8). No model is trained and no arm is deployed. A score exists
- * only where the logging policy gave the candidate arm positive probability;
- * an arm with no support is unmeasured rather than zero.
+ * scoring (R8). No model is trained and no arm is deployed. A full estimate
+ * requires support in every round. A chosen arm's probability can prove a
+ * gap, but the log alone cannot certify support for every unchosen arm.
  */
 export const OFFLINE_POLICY_SCHEMA = "nomo.offline-policy.v1";
 
@@ -50,8 +50,14 @@ export function evaluateOfflinePolicy(
     let weightSum = 0;
     let weightSquares = 0;
     let matchedRounds = 0;
+    let knownSupportGap = false;
     for (const round of rounds) {
-      if (round.armId !== armId) continue;
+      if (round.armId !== armId) {
+        // A certain choice leaves zero probability for every other arm.
+        // Keep counting observed matches, but never impute the missing reward.
+        if (round.propensity === 1) knownSupportGap = true;
+        continue;
+      }
       const weight = 1 / round.propensity;
       matchedRounds += 1;
       weightedReward += weight * round.reward;
@@ -62,7 +68,7 @@ export function evaluateOfflinePolicy(
       armId,
       matchedRounds,
       coverage: matchedRounds / rounds.length,
-      estimate: matchedRounds === 0 ? null : weightedReward / rounds.length,
+      estimate: matchedRounds === 0 || knownSupportGap ? null : weightedReward / rounds.length,
       effectiveSamples: weightSum === 0 ? 0 : (weightSum * weightSum) / weightSquares,
     };
   });

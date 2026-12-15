@@ -12,7 +12,8 @@
  * named explicitly with repeated `--arm` options.
  *
  * The report is inverse-propensity measurement only. It trains nothing,
- * deploys nothing and never treats an unsupported arm as zero.
+ * deploys nothing and never treats an unsupported arm as zero. Coverage and
+ * effective samples describe matches, not proof of support in every round.
  *
  *   node scripts/src/harness-offline-policy.mjs <rounds.jsonl> --arm <id> [--arm <id>...]
  *
@@ -93,11 +94,15 @@ const numberText = (value) => value === null ? "unmeasured" : String(value);
 
 export function formatOfflinePolicyReport(report) {
   const lines = [`offline-policy: schema ${report.schema}, rounds ${report.rounds}`];
-  for (const arm of report.arms)
+  for (const arm of report.arms) {
+    const gap = arm.estimate === null && arm.matchedRounds > 0
+      ? "; another arm had logged probability 1 in at least one round"
+      : "";
     lines.push(
       `${arm.armId}: matched ${arm.matchedRounds}, coverage ${arm.coverage.toFixed(3)}, ` +
-        `estimate ${numberText(arm.estimate)}, effectiveSamples ${String(arm.effectiveSamples)}`,
+        `estimate ${numberText(arm.estimate)}, effectiveSamples ${String(arm.effectiveSamples)}${gap}`,
     );
+  }
   lines.push(`unmeasured: ${report.unmeasured.length ? report.unmeasured.join(",") : "none"}`);
   lines.push("measurement only: no model trained, no arm deployed");
   return lines.join("\n");
