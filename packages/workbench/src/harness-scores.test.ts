@@ -500,6 +500,53 @@ test("a zero weight lets an unmeasured input drop out of the reward", () => {
   assert.equal(record.costUsd, "unmeasured");
 });
 
+const captionRewardInput = (): Parameters<typeof rewardRecord>[0] => ({
+  caseId: "caption-spacing",
+  variantId: "caption-single-space",
+  baselineVariantId: null,
+  changedAxis: null,
+  passed: true,
+  guardrails: {},
+  costUsd: "unmeasured",
+  latencyMs: "unmeasured",
+  approvalMs: "unmeasured",
+  weights: { breach: 0, cost: 0, latency: 0 },
+});
+
+for (const parseReward of [rewardRecord, computeReward]) {
+  test(`caption measurement map: ${parseReward.name} rejects wrong and omitted shapes`, () => {
+    for (const guardrails of [[], [0], false, true, 0, 1, "", "x", null, undefined]) {
+      const input = JSON.parse(JSON.stringify({ ...captionRewardInput(), guardrails }));
+      assert.throws(() => parseReward(input), {
+        name: "TypeError",
+        message: "guardrails: expected an object",
+      });
+    }
+  });
+}
+
+test("caption measurement map: explicit maps retain values and empty maps are unmeasured when weighted", () => {
+  const basis = captionRewardInput();
+  const cases: readonly [
+    Parameters<typeof rewardRecord>[0]["guardrails"], ReturnType<typeof computeReward>,
+  ][] = [
+    [{}, "unmeasured"],
+    [{ ragged_lines: 1, split_words: 0 }, 0],
+    [{ ragged_lines: "unmeasured" }, "unmeasured"],
+  ];
+  for (const [guardrails, weighted] of cases) {
+    const input = { ...basis, guardrails };
+    const accepted = rewardRecord(input);
+    assert.deepEqual(accepted.guardrails, guardrails);
+    assert.notEqual(accepted.guardrails, guardrails);
+    assert.equal(accepted.reward, 1);
+    assert.equal(computeReward(input), 1);
+    const weightedInput = { ...input, weights: { ...input.weights, breach: 1 } };
+    assert.equal(rewardRecord(weightedInput).reward, weighted);
+    assert.equal(computeReward(weightedInput), weighted);
+  }
+});
+
 test("weights and metrics are validated, never defaulted to zero", () => {
   assert.throws(() => parseRewardWeights({ breach: 0.5, cost: 1 }), /weights\.latency/);
   assert.throws(() => parseRewardWeights({ breach: 0.5, cost: 1, latency: 0, bonus: 1 }), /unknown weight bonus/);

@@ -852,7 +852,10 @@ export function parseRewardWeights(value: unknown): RewardWeights {
  * a stored reward that differs from this value was not produced by it. */
 export function computeReward(input: RewardInput): Measured {
   const weights = parseRewardWeights(input.weights);
-  const guardrails = Object.values(input.guardrails).map((value) => measured("guardrail", value));
+  const rawGuardrails = input.guardrails;
+  if (rawGuardrails === null || typeof rawGuardrails !== "object" || Array.isArray(rawGuardrails))
+    throw new TypeError("guardrails: expected an object");
+  const guardrails = Object.values(rawGuardrails).map((value) => measured("guardrail", value));
   let reward = input.passed ? 1 : 0;
   if (weights.breach !== 0) {
     // No guardrail at all is no evidence of no breach.
@@ -887,6 +890,8 @@ export function rewardRecord(input: RewardInput): RewardRecord {
   const changedAxis = nullableText("changedAxis", input.changedAxis);
   if (changedAxis !== null && baselineVariantId === null)
     throw new TypeError("changedAxis: needs a baselineVariantId");
+  // Validate the supplied map before copying it into the canonical record.
+  const reward = computeReward(input);
   return {
     schema: REWARD_SCHEMA,
     caseId: input.caseId,
@@ -899,7 +904,7 @@ export function rewardRecord(input: RewardInput): RewardRecord {
     latencyMs: measured("latencyMs", input.latencyMs),
     approvalMs: measured("approvalMs", input.approvalMs),
     weights: parseRewardWeights(input.weights),
-    reward: computeReward(input),
+    reward,
   };
 }
 
