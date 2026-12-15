@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   defineFactorialArms,
   openFactorialBandit,
@@ -80,5 +80,38 @@ test("malformed history is refused before a report", () => {
       () => execFileSync(process.execPath, ["scripts/src/harness-factorial-bandit-report.mjs", path], { encoding: "utf8", stdio: "pipe" }),
       /Command failed/,
     );
+  });
+});
+
+test("the synthetic example reports results and rejects a bad history from a URL-escaped checkout", () => {
+  withFile((path) => {
+    completeHistory(path);
+    const script = "scripts/src/harness-factorial-bandit-report.mjs";
+    const example = "scripts/src/fixtures/harness-factorial-synthetic.jsonl";
+    // Copy the Node-only example, not node_modules or a developer's settings.
+    const cwd = join(dirname(path), "NOMO Přehled #1");
+    for (const file of [
+      script, example, "packages/ledger/src/canonical.ts",
+      "packages/workbench/src/harness-arms.ts",
+      "packages/workbench/src/harness-bandit.ts",
+      "packages/workbench/src/harness-factorial-bandit.ts",
+      "packages/workbench/src/harness-settings.ts",
+    ]) {
+      mkdirSync(dirname(join(cwd, file)), { recursive: true });
+      copyFileSync(file, join(cwd, file));
+    }
+    const original = readFileSync(join(cwd, example), "utf8");
+    assert.equal(original, readFileSync(path, "utf8"));
+    const run = (input) => spawnSync(process.execPath, [script, input], { cwd, encoding: "utf8" });
+    const demo = run(example);
+    assert.equal(demo.status, 0, demo.stderr);
+    assert.match(demo.stdout, /interaction: estimate 0\.2/);
+    assert.equal(readFileSync(join(cwd, example), "utf8"), original);
+
+    writeFileSync(path, "not json\n");
+    const refused = run(path);
+    assert.equal(refused.status, 2);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, /invalid JSON at line 1/);
   });
 });

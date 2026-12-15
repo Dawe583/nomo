@@ -95,6 +95,22 @@ node scripts/src/trajectory-export.mjs <chain.jsonl> [--out <path>]
 node scripts/src/harness-offline-policy.mjs <rounds.jsonl> --arm <id> [--arm <id>...]
 ```
 
+## Replay a synthetic two-axis history
+
+From the repository root with Node.js 24 or newer, no package install,
+provider or workspace is needed:
+
+```sh
+node scripts/src/harness-factorial-bandit-report.mjs scripts/src/fixtures/harness-factorial-synthetic.jsonl
+```
+
+The four rewards (0.2, 0.4, 0.5, 0.9) come from NOMO's synthetic test
+fixture under the repository's [Apache-2.0 license](../LICENSE). Expect
+main effects of 0.4 and 0.3 and an interaction of
+`(0.9 - 0.5) - (0.4 - 0.2) = 0.2`. A missing cell leaves these effects
+`unmeasured`. This checks the arithmetic, not model quality. `stop running`
+describes the recorded history; the report starts no search.
+
 ## Names that must not be confused
 
 - **Bandit:** chooses among fixed harness arms from measured rewards. The arms

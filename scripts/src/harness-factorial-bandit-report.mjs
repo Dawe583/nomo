@@ -6,6 +6,7 @@
  * sample a treatment, approve exploration, train a model or deploy an arm.
  */
 import { readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   factorialEffects,
   readFactorialBandit,
@@ -52,4 +53,4 @@ export function main(argv, io = { out: console.log, err: console.error }) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
