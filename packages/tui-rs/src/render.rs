@@ -992,6 +992,33 @@ impl Composer {
             })
             .collect()
     }
+
+    /// Keep a one-line draft's insertion point inside the visible cells.
+    /// display() emits one sanitized scalar per input scalar, with the
+    /// marker at the logical cursor. Literal marker characters are input too.
+    fn compact_view<'a>(&self, display: &'a str, width: usize, symbols: &Symbols) -> &'a str {
+        let point = self.text[..self.cursor].chars().count();
+        let Some((caret, marker)) = display.char_indices().nth(point) else {
+            return display;
+        };
+        if marker != symbols.cursor {
+            return display;
+        }
+        let mut room = width.saturating_sub(char_cells(marker));
+        let mut start = caret;
+        for (index, ch) in display[..caret].char_indices().rev() {
+            let cells = char_cells(ch);
+            if cells > room {
+                return &display[start..];
+            }
+            room -= cells;
+            // Keep combining marks only with a base that fits to their left.
+            if cells > 0 {
+                start = index;
+            }
+        }
+        display
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4741,6 +4768,22 @@ fn frame_lines_impl(
             "\u{203a} "
         } else {
             ""
+        };
+        let (prefix, content_text) = match composer {
+            Some(buffer)
+                if options.chat_base_visible
+                    && options.search.is_none()
+                    && !options.editing
+                    && pending.is_empty()
+                    && failed_row.is_none()
+                    && !buffer.text.contains(['\n', '\r'])
+                    && !buffer.text.trim_start().starts_with('/') =>
+            {
+                let prefix = if columns > visible_len(prefix) { prefix } else { "" };
+                let room = columns.saturating_sub(visible_len(prefix));
+                (prefix, buffer.compact_view(&content_text, room, symbols))
+            }
+            _ => (prefix, content_text.as_str()),
         };
         let mut row = FrameRow::plain(format!("{prefix}{content_text}"));
         if content_style != Style::default() {

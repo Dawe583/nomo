@@ -706,6 +706,36 @@ fn transcript_scrolls_to_oldest_and_newest() {
 }
 
 #[test]
+fn short_chat_draft_keeps_the_logical_caret_in_view() {
+    let state = fixture_state();
+    let paint = |text: &str, cursor: usize| {
+        let input = composer_at(text, cursor);
+        let frame = frame_rows_with_composer(&state, 40, 12, 0, Some(&input));
+        assert_eq!(frame.len(), 12);
+        assert!(frame.iter().all(|row| visible_len(&row.text) == 40));
+        assert_eq!((input.text.as_str(), input.cursor), (text, cursor));
+        frame[10].text.trim().to_string()
+    };
+
+    // 40 columns minus the two margins and prompt leaves 36 cells including the caret.
+    let fit = "x".repeat(35);
+    assert_eq!(paint(&fit, fit.len()), format!("› {fit}▏"));
+    let edge = format!("{fit}Z");
+    assert_eq!(paint(&edge, edge.len()), format!("› {}Z▏", "x".repeat(34)));
+    assert_eq!(paint(&edge, 0), format!("› ▏{fit}"));
+    let literal = format!("▏{fit}Y▏");
+    assert_eq!(paint(&literal, "▏".len() + fit.len()), format!("› {fit}▏"));
+
+    // At the left cut keep both cells and the mark, or drop the whole group.
+    for n in [33, 34] {
+        let tail = "a".repeat(n);
+        let text = format!("x界\u{301}{tail}");
+        let kept = if n == 33 { "界\u{301}" } else { "" };
+        assert_eq!(paint(&text, text.len()), format!("› {kept}{tail}▏"));
+    }
+}
+
+#[test]
 fn composer_row_and_pending_indicator_are_visible() {
     let mut state = fixture_state();
     let composer = Composer::new();
