@@ -2995,7 +2995,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(help_at) = help_scroll {
                 let inner = 60usize.min((size.0 as usize).saturating_sub(6));
                 let lines_help = help_rows(inner.saturating_sub(2), &symbols);
-                overlay_help_panel(
+                help_scroll = Some(overlay_help_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
@@ -3003,7 +3003,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     help_at,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
             if let Some(panel) = browser.as_ref() {
                 render::overlay_browser_panel(
@@ -5493,6 +5493,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The help panel captures every key while it is open.
                 if let Some(at) = help_scroll.as_mut() {
+                    let page = render::help_page_rows(size.1 as usize);
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('?') => help_scroll = None,
                         KeyCode::Up | KeyCode::Char('k') => {
@@ -5501,8 +5502,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Down | KeyCode::Char('j') => {
                             *at = at.saturating_add(1).min(usize::MAX / 2);
                         }
-                        KeyCode::PageUp => *at = at.saturating_sub(8),
-                        KeyCode::PageDown => *at = at.saturating_add(8),
+                        KeyCode::PageUp => *at = at.saturating_sub(page),
+                        KeyCode::PageDown => *at = at.saturating_add(page),
                         _ => {}
                     }
                     redraw = true;

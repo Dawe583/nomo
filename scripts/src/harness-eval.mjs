@@ -41,8 +41,9 @@
  * and disagrees once cannot buy a pass. Scoring is string equality on
  * `expectedTool` and `expectedClass`. The scorer uses no model or network.
  *
- * Offline by construction: with no runner the script prints SKIP and exits 0,
- * so a gate can call it without inventing a green.
+ * With no runner and no output request the script prints SKIP and exits 0.
+ * Requesting records or measurements without a runner is a usage error:
+ * a successful skip could let a later command replay a previous run's file.
  *
  *   node scripts/src/harness-eval.mjs <taskset.json> [--runs <n>]
  *     [--timeout <ms>] -- <runner argv...>
@@ -602,6 +603,10 @@ export function main(argv) {
       console.error(`harness-eval: ${error.message}`);
       return 2;
     }
+  }
+  if ((options.records || options.measurements) && !options.runner[0]) {
+    console.error("harness-eval: a runner command after -- is required with --records or --measurements.");
+    return 2;
   }
   if (options.runner.length === 0) {
     // Mirrors provider-smoke: the check is callable without the thing it

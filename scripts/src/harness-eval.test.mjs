@@ -2,7 +2,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -366,6 +366,39 @@ describe("harness-eval reward records", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  for (const flag of ["--records", "--measurements"]) {
+    test(`${flag} requires a runner without creating or replacing an output file`, () => {
+      const dir = workspace(
+        { tasks: [{ ...task("t1", "p1", "void_workspace_read", "r0"), workspace: { "notes.md": "fixture" } }] },
+        { p1: [{ tool: "void_workspace_read", class: "r0", args: { path: "notes.md" } }] },
+      );
+      try {
+        const output = join(dir, "results.jsonl");
+        const flags = [flag, output, ...weights, "--variant"];
+        if (flag === "--measurements") flags.unshift("--execute-workspace");
+        const next = variantFile(dir, "next.json", { autoCompactMessages: 75 });
+        const refuse = (...tail) => {
+          const result = spawnSync(process.execPath, [
+            script, join(dir, "taskset.json"), ...flags, next, ...tail,
+          ], { encoding: "utf8", timeout: 60_000 });
+          assert.equal(result.status, 2);
+          assert.equal(result.stdout, "");
+          assert.match(result.stderr, /runner command.*required/i);
+          assert.doesNotMatch(result.stderr, /results\.jsonl|PREAMBLE-CANARY|node:internal/);
+        };
+        refuse();
+        assert.equal(existsSync(output), false);
+        assert.equal(run(dir, [...flags, variantFile(dir, "base.json")]).status, 0);
+        const previous = readFileSync(output);
+        refuse("--");
+        refuse("--", "");
+        assert.deepEqual(readFileSync(output), previous);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   test("records need explicit weights, and bad weights are refused", () => {
     const dir = workspace(

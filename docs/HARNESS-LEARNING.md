@@ -27,6 +27,10 @@ without connecting the resulting adapter to runtime activation.
    records carry case, variant, run, tool name, class and completion only; no
    host file, network, provider, model, prompt, argument, result or document
    content is part of the measurement.
+   Without a runner, an evaluation that requests no file prints `SKIP` and exits
+   0. With `--records` or `--measurements`, a missing runner exits 2 and leaves
+   any previous file untouched. Use `&&` between evaluation and replay so a
+   missing runner cannot pass an old file to the next command.
 5. **Ingestion.** `nomo harness ingest-rewards --session <id> <records.jsonl>`
    validates a reward-only file. `nomo harness ingest-eval --session <id>
    <measurements.jsonl>` validates a mixed reward and eval-tool measurement

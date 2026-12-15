@@ -2169,6 +2169,29 @@ fn hint_chips_match_the_key_catalog() {
 }
 
 #[test]
+fn help_pages_never_skip_rows_and_reverse_from_the_visible_end() {
+    let rows: Vec<_> = (0..43).map(|i| format!("shortcut {i}")).collect();
+    for (height, step) in [(8, 1), (9, 1), (10, 2), (12, 4), (14, 6), (16, 8), (24, 8), (40, 8)] {
+        let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(40)); height];
+        let mut paint = |offset| {
+            let start = overlay_help_panel(
+                &mut frame, 40, height, &rows, offset, &UNICODE_SYMBOLS,
+                crate::theme::UiTheme::default(),
+            );
+            let visible = frame.iter().filter(|row| row.text.contains("shortcut")).count();
+            (start, visible)
+        };
+        let page = crate::render::help_page_rows(height);
+        let (end, visible) = paint(usize::MAX);
+        assert_eq!(page, step);
+        assert!(page <= visible);
+        assert_eq!(end, rows.len() - visible);
+        assert_eq!(paint(end - 1).0, end - 1);
+        assert_eq!(paint(end - page).0, end - page);
+    }
+}
+
+#[test]
 fn help_panel_overlay_exact_width_scrollable_and_generated() {
     let state = fixture_state();
     let lines = help_rows(58, &UNICODE_SYMBOLS);

@@ -5491,8 +5491,17 @@ pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
     rows
 }
 
-/// Overlay the help panel; content scrolls within it by `scroll` rows when
-/// the frame is short.
+fn help_visible_rows(rows_count: usize) -> usize {
+    rows_count.saturating_sub(8).max(1)
+}
+
+/// Keep the usual eight-row step, but never skip unseen shortcuts.
+pub(crate) fn help_page_rows(rows_count: usize) -> usize {
+    help_visible_rows(rows_count).min(8)
+}
+
+/// Return the position actually displayed, so the first reverse input
+/// moves immediately even after overscrolling or resizing the terminal.
 pub fn overlay_help_panel(
     frame: &mut [FrameRow],
     columns: usize,
@@ -5501,12 +5510,12 @@ pub fn overlay_help_panel(
     scroll: usize,
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> usize {
     if columns < 24 || rows_count < 8 {
-        return;
+        return scroll;
     }
     let inner_width = 60usize.min(columns.saturating_sub(6));
-    let visible_rows = rows_count.saturating_sub(8).max(1);
+    let visible_rows = help_visible_rows(rows_count);
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let max_scroll = help_lines.len().saturating_sub(visible_rows);
     let start = scroll.min(max_scroll);
@@ -5539,6 +5548,7 @@ pub fn overlay_help_panel(
         "help",
         content,
     );
+    start
 }
 
 // ---------------------------------------------------------------------------
