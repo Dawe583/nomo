@@ -5,8 +5,8 @@
  *
  * Input is JSONL: either a ledger chain (`<workspace>.jsonl`, one entry per
  * line with the record in `body`) or the bare record lines `harness-eval.mjs
- * --records` writes. Lines that are neither a reward record nor unreadable are
- * other chain entries and are counted as skipped.
+ * --records` writes. Other chain entries are skipped, but a reward schema this
+ * replay cannot interpret is invalid, even alongside matching v1 records.
  *
  * The recomputation is `computeReward` from
  * `packages/workbench/src/harness-scores.ts`, the function that produced the
@@ -27,6 +27,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { readRewardRecordSchema } from "../../packages/ledger/src/store.ts";
 import { REWARD_SCHEMA, computeReward } from "../../packages/workbench/src/harness-scores.ts";
 
 const usage = "usage: node scripts/src/harness-replay.mjs <chain.jsonl>";
@@ -46,13 +47,22 @@ export function replayRewards(raw) {
       results.push({ where: `line ${index + 1}`, status: "unreadable" });
       return;
     }
-    const chained = isObject(value) && isObject(value.body);
+    // A future bare reward may itself contain a body. Do not mistake it
+    // for a ledger envelope and skip its explicit schema marker.
+    const outer = readRewardRecordSchema(value, index + 1);
+    const chained = outer.kind !== "unknown-version" && isObject(value) && isObject(value.body);
     const record = chained ? value.body : value;
-    if (!isObject(record) || record.schema !== REWARD_SCHEMA) {
+    const seq = chained && Number.isInteger(value.seq) ? value.seq : null;
+    const marker = chained ? readRewardRecordSchema(record, seq ?? index + 1) : outer;
+    if (marker.kind === "legacy") {
       skipped += 1;
       return;
     }
-    const where = chained && Number.isInteger(value.seq) ? `seq ${value.seq}` : `line ${index + 1}`;
+    const where = seq === null ? `line ${index + 1}` : `seq ${seq}`;
+    if (marker.kind !== "supported" || marker.schema !== REWARD_SCHEMA) {
+      results.push({ where, status: "invalid", reason: "unsupported-reward-schema" });
+      return;
+    }
     const ids = {
       where,
       caseId: typeof record.caseId === "string" ? record.caseId : "",
@@ -87,6 +97,7 @@ export function replayRewards(raw) {
 
 function row(result) {
   if (result.status === "unreadable") return `UNREADABLE ${result.where}`;
+  if (result.reason === "unsupported-reward-schema") return `INVALID  ${result.where}  unsupported reward schema`;
   const ids = `${result.where}  case=${result.caseId} variant=${result.variantId}`;
   if (result.status === "match") return `OK       ${ids}`;
   if (result.status === "invalid") return `INVALID  ${ids}`;

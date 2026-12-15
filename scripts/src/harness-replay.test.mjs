@@ -84,6 +84,44 @@ describe("harness-replay", () => {
     assert.deepEqual(report.results.map((result) => result.status), ["match", "mismatch"]);
   });
 
+  test("unknown reward versions are invalid, not ordinary skipped entries", () => {
+    const rows = [
+      { tool: "fixture" },
+      entry(2, { schema: "nomo.eval-tool.v1" }),
+      { schema: "nomo.rewardSummary.v1" },
+      { ...record(), schema: "nomo.reward.v2" },
+      entry(12, { schema: "nomo.reward" }),
+      { schema: "nomo.reward.v3", body: { score: 1 } },
+      record({ costUsd: "unmeasured" }),
+    ];
+    const report = replayRewards(rows.map((line) => JSON.stringify(line)).join("\n"));
+    assert.equal(report.skipped, 3);
+    assert.equal(report.records, 4);
+    assert.equal(report.matched, 1);
+    assert.equal(report.invalid, 3);
+    assert.deepEqual(report.results.slice(0, 3), [
+      { where: "line 4", status: "invalid", reason: "unsupported-reward-schema" },
+      { where: "seq 12", status: "invalid", reason: "unsupported-reward-schema" },
+      { where: "line 6", status: "invalid", reason: "unsupported-reward-schema" },
+    ]);
+  });
+
+  test("the CLI refuses a mixed-version file without rendering unknown fields", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harness-replay-"));
+    try {
+      const file = join(dir, "mixed.jsonl");
+      const future = { ...record(), schema: "nomo.reward.v2", caseId: "future-case", variantId: "future-variant" };
+      writeFileSync(file, [record(), entry(9, future)].map((line) => JSON.stringify(line)).join("\n"));
+      const result = spawnSync(process.execPath, [script, file], { encoding: "utf8" });
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /^INVALID  seq 9  unsupported reward schema$/m);
+      assert.match(result.stdout, /2 reward records, 1 match, 0 mismatch, 1 invalid, 0 unreadable, 0 other entries skipped/);
+      assert.doesNotMatch(result.stdout + result.stderr, /future-case|future-variant|nomo\.reward\.v2/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("an unreadable line or an invalid record is reported, never skipped", () => {
     const invalid = { ...record(), weights: { breach: 0.5, cost: 1 } };
     const report = replayRewards(`{not json\n${JSON.stringify(invalid)}\n`);
