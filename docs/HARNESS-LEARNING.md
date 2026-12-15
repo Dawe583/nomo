@@ -252,6 +252,20 @@ node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" 
   --preferences ballot.json ballot.sig reviewer.spki
 ```
 
+If you saved a choice on train, check it and the signed ballot together:
+
+```sh
+node scripts/src/harness-corpus-compare.mjs review.json ledger.spki "$BASELINE" \
+  --check-choice "$CHOSEN" "$PIN" --preferences ballot.json ballot.sig reviewer.spki
+```
+
+When neither variant names a baseline, reversing the comparison can swap
+gains and losses without changing the corpus or ballot digest. This form
+checks the saved choice and baseline before reading snapshots, then verifies
+the ballot against the same comparison. It returns both `checkedChoice` and
+`preferences`, or no report if either check fails. The ballot itself does
+not include the saved choice.
+
 Every pair must appear exactly once. The report adds the signed file's
 digest and per-split counts of agreement with reward ordering, disagreement
 and abstention. These count paired runs. A tie agrees only with equal rewards.

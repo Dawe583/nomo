@@ -187,15 +187,19 @@ async function main(argv) {
   const args = coverage || issuePins ? argv.slice(0, -1) : argv;
   const [manifest, key, baseline, mode, ...files] = checkOnly ? [args[1], null, args[2]] : args;
   const checkChoice = mode === "--check-choice";
+  const checkedPreferences = checkChoice && files[2] === "--preferences";
+  const expectedFiles = checkedPreferences ? 6 : checkChoice ? 2 : mode === "--preferences" ? 3 : 0;
   if (!baseline || args.includes("--coverage") || args.includes("--choice-pins") ||
       (issuePins && mode !== "--train-only") ||
       (checkOnly && (args.length !== 3 || baseline.startsWith("-"))) ||
       [manifest, key, baseline, ...files].some((arg) => arg === "--train-only" || arg === "--check-choice") ||
       ![undefined, "--train-only", "--check-choice", "--ballot", "--preferences"].includes(mode) ||
-      files.length !== (mode === "--preferences" ? 3 : checkChoice ? 2 : 0) ||
-      (checkChoice && files.some((arg) => arg.startsWith("-")))) {
+      files.length !== expectedFiles ||
+      (checkChoice && files.some((arg, i) => arg.startsWith("-") && !(checkedPreferences && i === 2)))) {
     console.error("usage: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> [--train-only [--choice-pins] | --check-choice <variant-sha256> <pin-sha256> | --ballot | --preferences <ballot.json> <signature> <reviewer-spki-base64-file>]");
     console.error("   or: node scripts/src/harness-corpus-compare.mjs --check-plan <review.json> <baseline-sha256> [--coverage]");
+    if (checkedPreferences)
+      console.error("   or: node scripts/src/harness-corpus-compare.mjs <review.json> <trusted-spki-base64-file> <baseline-sha256> --check-choice <variant-sha256> <pin-sha256> --preferences <ballot.json> <signature> <reviewer-spki-base64-file>");
     return 2;
   }
   const choice = checkChoice ? { variantId: files[0], pin: files[1] } : undefined;
@@ -237,12 +241,14 @@ async function main(argv) {
       ...compareRuns({ runs: reviewed.corpus.runs, measurements: reviewed.measurements }, baseline),
     };
     if (checkChoice) report.checkedChoice = choice;
-    if (mode === "--preferences")
-      report.preferences = await preferences(report, reviewed.publicKey, files);
+    if (mode === "--preferences" || checkedPreferences)
+      report.preferences = await preferences(report, reviewed.publicKey, checkedPreferences ? files.slice(3) : files);
     console.log(JSON.stringify(mode === "--ballot" ? blankBallot(report) : report));
     return 0;
   } catch {
-    if (checkChoice)
+    if (checkedPreferences)
+      console.error("Checked review refused. Check the saved choice, pinned keys, signed snapshots and ballot.");
+    else if (checkChoice)
       console.error("Choice replay refused. Check the saved variant, pin, ledger key and signed snapshots.");
     else if (mode === "--train-only")
       console.error("Training comparison refused. Use separate snapshots and check train signatures, gates and weights.");

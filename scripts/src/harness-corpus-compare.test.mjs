@@ -358,6 +358,10 @@ test("usage errors cannot fall back to an unreviewed comparison", () => {
     ["review", "key", baseline, "--check-choice", candidate],
     ["review", "key", baseline, "--train-only", "--check-choice", candidate, digest("c")],
     ["review", "key", baseline, "--check-choice", candidate, digest("c"), "--ballot"],
+    ["review", "key", baseline, "--check-choice", candidate, digest("c"), "--preferences"],
+    ["review", "key", baseline, "--check-choice", candidate, digest("c"), "--preferences", "a", "b", "--ballot"],
+    ["review", "key", baseline, "--check-choice", candidate, digest("c"), "--preferences", "a", "b", "c", "extra"],
+    ["review", "key", baseline, "--preferences", "a", "b", "c", "--check-choice", candidate, digest("c")],
     ["review", "key", baseline, "--preferences", "ballot", "signature", "--choice-pins"],
   ]) {
     const result = spawnSync(process.execPath, [compare, ...args], { encoding: "utf8" });
@@ -383,6 +387,41 @@ async function reviewFixture(t) {
   };
   return { ...data, ballot, submit };
 }
+
+test("checked preferences bind the reference side even when the ballot digest is unchanged", async (t) => {
+  const { args, report, ballot, submit } = await reviewFixture(t);
+  const pin = report("--train-only", "--choice-pins").choicePins.candidate;
+  const choice = ["--check-choice", candidate, pin];
+  const signed = await submit({ ...ballot, pairs: ballot.pairs.map((row) => ({ ...row, choice: "abstain" })) });
+  const reviewed = report(...signed);
+  const reversed = JSON.parse(execFileSync(process.execPath, [compare, ...args, candidate, ...signed]));
+  assert.equal(reversed.corpusDigest, reviewed.corpusDigest);
+  assert.deepEqual(reversed.preferences, reviewed.preferences);
+  assert.equal(reversed.splits.train.outcomes.gained, reviewed.splits.train.outcomes.lost);
+  assert.notEqual(reversed.splits.train.outcomes.gained, reviewed.splits.train.outcomes.gained);
+
+  assert.deepEqual(report(...choice, ...signed), { ...reviewed, checkedChoice: { variantId: candidate, pin } });
+  const refused = spawnSync(process.execPath, [compare, ...args, candidate, ...choice, ...signed], { encoding: "utf8" });
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, "");
+  assert.doesNotMatch(refused.stderr, /private-|alpha|gamma|sha256:|node:internal/);
+});
+
+test("checked preferences require both the saved choice and a signed ballot for this holdout", async (t) => {
+  const { report, refuse, submit, privateKey } = await reviewFixture(t);
+  const pin = report("--train-only", "--choice-pins").choicePins.candidate;
+  const changed = await fixture(t, (i) => i === 7 ? { passed: false } : {}, privateKey);
+  const otherPin = changed.report("--train-only", "--choice-pins").choicePins.candidate;
+  const ballot = changed.report("--ballot");
+  const completed = { ...ballot, pairs: ballot.pairs.map((row) => ({ ...row, choice: "abstain" })) };
+  const signed = await submit(completed);
+  refuse("--check-choice", candidate, pin, ...signed); // Right pin, wrong signed corpus.
+  changed.refuse("--check-choice", candidate, pin, ...signed); // Right ballot, stale pin.
+  const result = changed.report("--check-choice", candidate, otherPin, ...signed);
+  assert.equal(result.splits["held-out"].outcomes.lost, 1);
+  assert.equal(result.preferences["held-out"].abstain, 1);
+  changed.refuse("--check-choice", candidate, otherPin, ...await submit(completed, privateKey));
+});
 
 test("blank ballot hides variants and scores; reviewer signature binds split-specific agreement", async (t) => {
   const { report, runs, ballot, submit } = await reviewFixture(t);
