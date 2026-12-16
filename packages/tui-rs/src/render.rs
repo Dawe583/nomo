@@ -5763,15 +5763,28 @@ pub fn render_panel(
     title: &str,
     content: Vec<FrameRow>,
 ) {
+    render_panel_with_coverage(frame, columns, rows_count, chrome, icon, title, content);
+}
+
+fn render_panel_with_coverage(
+    frame: &mut [FrameRow],
+    columns: usize,
+    rows_count: usize,
+    chrome: &PanelChrome,
+    icon: &str,
+    title: &str,
+    content: Vec<FrameRow>,
+) -> bool {
     let panel_width = chrome.inner_width + 2;
     if panel_width > columns {
-        return;
+        return false;
     }
     let left_pad = (columns - panel_width) / 2;
     // Never let content push the bottom border off the frame: keep the
     // chrome and truncate honestly with a visible continuation row.
     let max_content = rows_count.saturating_sub(2).max(1);
     let mut content = content;
+    let complete = content.len() <= max_content && rows_count <= frame.len();
     if content.len() > max_content {
         content.truncate(max_content.saturating_sub(1));
         content.push(chrome.plain(" ... more rows", Tone::Muted));
@@ -5791,6 +5804,7 @@ pub fn render_panel(
         top,
         chrome.symbols,
     );
+    complete
 }
 
 /// A framed panel over pre-composed text rows. Headings (upper case) paint
@@ -5808,7 +5822,7 @@ pub fn render_wrapped_panel(
     lines: &[String],
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> bool {
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let content_width = inner_width.saturating_sub(1).max(1);
     let mut content: Vec<FrameRow> = Vec::new();
@@ -5842,7 +5856,7 @@ pub fn render_wrapped_panel(
             content.push(chrome.plain(&format!(" {piece}"), tone));
         }
     }
-    render_panel(frame, columns, rows_count, &chrome, icon, title, content);
+    render_panel_with_coverage(frame, columns, rows_count, &chrome, icon, title, content)
 }
 
 /// Styled splice: replace the centered region of exact-width frame rows with
@@ -6638,9 +6652,9 @@ pub fn overlay_project_panel(
     offer: &WireProjectOffer,
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> Option<bool> {
     if columns < 30 || rows_count < 10 {
-        return;
+        return None;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
     let content_width = inner_width.saturating_sub(1).max(1);
@@ -6662,7 +6676,7 @@ pub fn overlay_project_panel(
             content.push(chrome.plain(&format!(" {piece}"), tone));
         }
     }
-    render_panel(
+    Some(render_panel_with_coverage(
         frame,
         columns,
         rows_count,
@@ -6670,7 +6684,7 @@ pub fn overlay_project_panel(
         icon(symbols, "\u{25c8}", "P"),
         "project access",
         content,
-    );
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -6904,30 +6918,74 @@ pub fn compact_confirm_lines(label: &str) -> Vec<String> {
     ]
 }
 
-/// The compact confirmation overlay: same chrome as the undo confirmation.
+/// Keep the action and all decision copy in the same frame. If they do not
+/// fit after removing decorative gaps, own the page with a cancel-only pause.
 pub fn overlay_compact_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
     label: &str,
+    in_flight: bool,
     symbols: &Symbols,
     theme: UiTheme,
-) {
-    if columns < 30 || rows_count < 10 {
-        return;
+) -> bool {
+    let rows_count = rows_count.min(frame.len());
+    clear_picker_page(frame, columns, rows_count);
+    let glyph = icon(symbols, "\u{25a4}", "C");
+    let title = "compact context";
+    if !in_flight && columns >= 30 && rows_count >= 10 {
+        let chrome = PanelChrome::new(72.min(columns - 6), symbols, theme);
+        let fields = compact_confirm_lines(label);
+        let mut content = Vec::new();
+        for (index, line) in fields[..fields.len() - 1].iter().enumerate() {
+            if line.is_empty() {
+                content.push(None);
+                continue;
+            }
+            let tone = if index == 0 { Tone::Accent } else { Tone::Fg };
+            for piece in wrap_words(line, chrome.inner_width - 1, symbols) {
+                content.push(Some(chrome.plain(&format!(" {piece}"), tone)));
+            }
+        }
+        let action = icon(symbols, " y compact · Esc cancel", " y compact | Esc cancel");
+        content.push(Some(chrome.plain(action, Tone::Info)));
+        if content.len() + 2 > rows_count {
+            content.retain(Option::is_some);
+        }
+        if content.len() + 2 <= rows_count {
+            let content = content.into_iter().map(|row| row.unwrap_or_else(|| chrome.blank())).collect();
+            render_panel(frame, columns, rows_count, &chrome, glyph, title, content);
+            return true;
+        }
     }
-    let inner_width = 72usize.min(columns.saturating_sub(6));
-    render_wrapped_panel(
-        frame,
-        columns,
-        rows_count,
-        inner_width,
-        icon(symbols, "\u{25a4}", "C"),
-        "compact context",
-        &compact_confirm_lines(label),
-        symbols,
-        theme,
-    );
+
+    if columns >= 24 && rows_count >= 5 {
+        let chrome = PanelChrome::new((columns - 4).min(42), symbols, theme);
+        let content = if in_flight {
+            vec![chrome.plain(" Compaction sent", Tone::Info), chrome.plain(" Waiting for result", Tone::Muted)]
+        } else {
+            vec![
+                chrome.plain(" Compaction paused", Tone::Info),
+                chrome.plain(" Enlarge to review", Tone::Muted),
+                chrome.plain(" Esc cancel", Tone::Fg),
+            ]
+        };
+        render_panel(frame, columns, rows_count, &chrome, glyph, title, content);
+    } else {
+        // Preserve the exit at even one row. Pending never advertises an exit
+        // or approval that the in-flight key route will not honor.
+        let details: &[&[&str]] = if in_flight {
+            &[&["Compaction sent", "Pending"], &["Waiting for result", "Waiting"]]
+        } else {
+            &[&["Esc cancel", "Esc"], &["Compaction paused", "Paused"], &["Enlarge to review", "Enlarge"]]
+        };
+        for (row, alternatives) in frame.iter_mut().take(rows_count).zip(details) {
+            if let Some(text) = alternatives.iter().find(|text| text.len() <= columns) {
+                *row = FrameRow::plain(pad(text, columns, symbols));
+            }
+        }
+    }
+    false
 }
 
 /// Content rows for the retry confirmation overlay: the TS copy verbatim,
@@ -6953,12 +7011,12 @@ pub fn overlay_retry_panel(
     rows_count: usize,
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> Option<bool> {
     if columns < 30 || rows_count < 10 {
-        return;
+        return None;
     }
     let inner_width = 72usize.min(columns.saturating_sub(6));
-    render_wrapped_panel(
+    Some(render_wrapped_panel(
         frame,
         columns,
         rows_count,
@@ -6968,7 +7026,7 @@ pub fn overlay_retry_panel(
         &retry_confirm_lines(),
         symbols,
         theme,
-    );
+    ))
 }
 
 
@@ -7125,12 +7183,12 @@ pub fn overlay_undo_panel(
     confirmation: &UndoConfirmation,
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> Option<bool> {
     if columns < 30 || rows_count < 10 {
-        return;
+        return None;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
-    render_wrapped_panel(
+    Some(render_wrapped_panel(
         frame,
         columns,
         rows_count,
@@ -7140,7 +7198,7 @@ pub fn overlay_undo_panel(
         &undo_overlay_lines(confirmation),
         symbols,
         theme,
-    );
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -7242,12 +7300,12 @@ pub fn overlay_revoke_panel(
     confirmation: &RevokeConfirmation,
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> Option<bool> {
     if columns < 30 || rows_count < 10 {
-        return;
+        return None;
     }
     let inner_width = 66usize.min(columns.saturating_sub(6));
-    render_wrapped_panel(
+    Some(render_wrapped_panel(
         frame,
         columns,
         rows_count,
@@ -7257,7 +7315,7 @@ pub fn overlay_revoke_panel(
         &revoke_overlay_lines(confirmation),
         symbols,
         theme,
-    );
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -9176,9 +9234,9 @@ pub fn overlay_recovery_panel(
     lines: &[String],
     symbols: &Symbols,
     theme: UiTheme,
-) {
+) -> Option<bool> {
     if columns < 30 || rows_count < 10 {
-        return;
+        return None;
     }
     // Recovery rows carry long contract sentences, the overlay takes the
     // width it needs rather than clipping the operator's only copy of the
@@ -9199,7 +9257,8 @@ pub fn overlay_recovery_panel(
             }
         }
     }
-    if content.len() > max_rows {
+    let complete = content.len() <= max_rows;
+    if !complete {
         let kept = max_rows.saturating_sub(1);
         content.truncate(kept);
         content.push(chrome.plain(
@@ -9207,7 +9266,7 @@ pub fn overlay_recovery_panel(
             Tone::Muted,
         ));
     }
-    render_panel(
+    let drawn_complete = render_panel_with_coverage(
         frame,
         columns,
         rows_count,
@@ -9216,6 +9275,7 @@ pub fn overlay_recovery_panel(
         "recovery",
         content,
     );
+    Some(complete && drawn_complete)
 }
 
 // ---------------------------------------------------------------------------

@@ -478,6 +478,14 @@ struct CompactState {
     in_flight: bool,
 }
 
+// Crossterm's Unix reader checks queued keys before its resize signal pipe.
+// Check for ANY waiting event without taking it from the eventual dispatcher;
+// a stale review must not approve through a coalesced same-size round trip.
+fn compact_can_confirm_at(size: (u16, u16)) -> std::io::Result<bool> {
+    Ok(!event::poll(Duration::from_millis(8))?
+        && crossterm::terminal::size().is_ok_and(|actual| actual == size))
+}
+
 /// The /share flow's lifecycle: paging reads the complete transcript in
 /// through the transcript.page wire pair before anything is built (the
 /// digest must cover everything the server would export, and the client's
@@ -1335,6 +1343,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // later are ones they never reviewed). `in_flight` latches at confirm
     // until the outcome event or rejection closes it.
     let mut compact_overlay: Option<CompactState> = None;
+    // A compact intent needs a successfully drawn review at the live tty size.
+    let mut compact_review_painted = false;
+    let mut compact_yielding = false;
+    let mut compact_overlap = false;
+    let mut compact_front_complete = false;
     // The /share flow: paging assembly or the confirmation overlay, one
     // session owns it exactly like the undo confirmation.
     let mut share_state: Option<ShareState> = None;
@@ -2649,6 +2662,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let settings_paused = (settings_panel_scroll.is_some() || settings_edit.is_some())
             && !render::settings_fit(size.0 as usize, size.1 as usize);
         if redraw || updated {
+            let mut decision_count = 0;
+            let mut decision_complete = false;
+            let mut note_decision = |coverage: Option<bool>| {
+                if let Some(complete) = coverage {
+                    decision_count += 1;
+                    decision_complete = complete;
+                }
+            };
             // Derive after the snapshot drain so even the first paint after
             // a switch can only advertise the incoming session's own draft.
             let session = app.has_active_session().then_some(app.session_id.as_str());
@@ -2763,14 +2784,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if project_panel_open {
                 if let Some(offer) = app.project_offer.as_ref() {
-                    overlay_project_panel(
+                    note_decision(overlay_project_panel(
                         &mut lines,
                         size.0 as usize,
                         size.1 as usize,
                         offer,
                         &symbols,
                         ui_theme,
-                    );
+                    ));
                 }
             }
             if let Some(panel) = palette_panel.as_ref() {
@@ -3217,16 +3238,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(state) = compact_overlay.as_ref() {
-                overlay_compact_panel(
-                    &mut lines,
-                    size.0 as usize,
-                    size.1 as usize,
-                    &state.label,
-                    &symbols,
-                    ui_theme,
-                );
-            }
             if let Some(result) = compact_result_overlay.as_ref() {
                 overlay_compact_result(
                     &mut lines,
@@ -3240,14 +3251,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(confirmation) = edit_confirmation.as_ref() {
                 let (path, original, edited, _revision) = confirmation;
                 let edit_rows = render::edit_confirmation_lines(path, original, edited);
-                render::overlay_recovery_panel(
+                note_decision(render::overlay_recovery_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     &edit_rows,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
             // Recovery and undo confirmations paint last: they are mutation
             // decisions, and nothing may cover them while open.
@@ -3260,46 +3271,64 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     overlay.in_flight,
                     overlay.read_only,
                 );
-                render::overlay_recovery_panel(
+                note_decision(render::overlay_recovery_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     &recovery_rows,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
             if let Some(overlay) = undo_overlay.as_ref() {
-                overlay_undo_panel(
+                note_decision(overlay_undo_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     overlay,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
             // The revocation confirmation paints with the undo overlay:
             // it is a mutation decision, and nothing may cover it.
             if let Some(overlay) = revoke_overlay.as_ref() {
-                overlay_revoke_panel(
+                note_decision(overlay_revoke_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     overlay,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
             if retry_overlay.is_some() {
-                overlay_retry_panel(
+                note_decision(overlay_retry_panel(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
                     &symbols,
                     ui_theme,
-                );
+                ));
             }
+            let compact_takeover = decision_count > 0;
+            let other_decision_exists = edit_confirmation.is_some()
+                || recovery_overlay.is_some()
+                || undo_overlay.is_some()
+                || revoke_overlay.is_some()
+                || project_panel_open
+                || retry_overlay.is_some();
+            let compact_ready = !compact_takeover && compact_overlay.as_ref().is_some_and(|state| {
+                overlay_compact_panel(
+                    &mut lines,
+                    size.0 as usize,
+                    size.1 as usize,
+                    &state.label,
+                    state.in_flight,
+                    &symbols,
+                    ui_theme,
+                )
+            });
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
@@ -3349,8 +3378,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             painted_overlays = render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
-            terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
-            redraw = false;
+            let frame = terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
+            let frame_matches = (frame.area.width, frame.area.height) == size;
+            compact_yielding = compact_takeover && frame_matches;
+            let front_ready = frame_matches && decision_count == 1 && decision_complete;
+            if frame_matches {
+                // Retain the overlap guard until the other decision exits, even
+                // after discarding the unsent Compact that first established it.
+                compact_overlap = other_decision_exists
+                    && (compact_overlap || compact_overlay.is_some() || compact_result_overlay.is_some());
+                if compact_yielding && compact_overlay.as_ref().is_some_and(|state| !state.in_flight) {
+                    // A sent request still owns its lock, but an unsent review
+                    // never silently restores when the visible decision closes.
+                    compact_overlay = None;
+                }
+            }
+            // Do not interpret a key already in the tty queue as consent to a
+            // newly painted review (for example one write of /compact, Enter, y).
+            // Crossterm's Unix tty reader skips its parser queue on a zero
+            // timeout, so give the first review a small positive poll window.
+            let review_buffered_input = compact_ready && frame_matches
+                && !compact_review_painted && event::poll(Duration::from_millis(8))?;
+            let front_buffered_input = compact_overlap && front_ready
+                && !compact_front_complete && event::poll(Duration::from_millis(8))?;
+            compact_review_painted = compact_ready && frame_matches && !review_buffered_input;
+            compact_front_complete = compact_overlap && front_ready && !front_buffered_input;
+            redraw = review_buffered_input || front_buffered_input;
             // Test-only hook: proves the panic path end-to-end (hook capture,
             // guard unwind, post-restore stderr print). Never fires without
             // the env var, which the production server never sets.
@@ -3428,7 +3481,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input
         };
         match input {
-            Event::Mouse(_) | Event::Paste(_) if settings_paused => {}
+            Event::Mouse(_) | Event::Paste(_)
+                if settings_paused || (compact_overlay.is_some() && !compact_yielding) => {}
             Event::Mouse(mouse) => {
                 // A click anywhere on a painted toast row dismisses that
                 // toast, exactly the TypeScript accelerator (runner.ts:3330):
@@ -3804,6 +3858,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                     let is_n = matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N'));
                     if shift && is_n {
+                        // Don't open a hidden card through a decision page.
+                        if compact_overlay.is_some() {
+                            continue;
+                        }
                         pet_card_open = !pet_card_open;
                         notice = Some(
                             if pet_card_open {
@@ -3860,8 +3918,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The compaction result overlay: read-only, Esc or q closes.
-                if compact_result_overlay.is_some() {
+                // The compaction result is read-only. Let a decision actually
+                // painted over it handle Escape; the result will still be here.
+                if compact_result_overlay.is_some() && !compact_yielding {
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('q') => {
                             compact_result_overlay = None;
@@ -3970,11 +4029,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                     }
                 }
+                // During a Compact takeover, Escape always reaches the visible
+                // decision. Never newly authorize a clipped (or multiple
+                // stacked) review, even on a later key after Compact is gone.
+                if compact_overlap && (compact_yielding || compact_overlay.is_none())
+                    && key.code == KeyCode::Char('y')
+                    && (!compact_front_complete || !key.modifiers.is_empty()
+                        || !compact_can_confirm_at(size)?)
+                {
+                    redraw = true;
+                    continue;
+                }
+
                 // The retry confirmation: y sends the fixed TS retry prompt
                 // to the child session with the overlay's own key, n or Esc
                 // cancels - the undo overlay's bindings exactly. The branch
                 // session stays either way, the honest partial outcome.
-                if retry_overlay.is_some() {
+                if retry_overlay.is_some() && (compact_overlay.is_none() || compact_yielding) {
                     enum RetryKey {
                         Confirm,
                         Cancel,
@@ -4022,17 +4093,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // The compact confirmation: y sends the drift-checked
                 // intent exactly once, anything else cancels, the TS
                 // semantics mirrored.
-                if compact_overlay.is_some() {
+                if compact_overlay.is_some() && !compact_yielding {
                     enum CompactKey {
                         Confirm,
+                        ReviewAgain,
                         Cancel,
                         Ignored,
                     }
                     let action = {
                         let overlay = compact_overlay.as_ref().expect("checked");
                         match key.code {
-                            KeyCode::Char('y') if !overlay.in_flight => CompactKey::Confirm,
                             _ if overlay.in_flight => CompactKey::Ignored,
+                            KeyCode::Char('y') if !key.modifiers.is_empty() => CompactKey::Ignored,
+                            KeyCode::Char('y')
+                                if compact_review_painted
+                                    && compact_can_confirm_at(size)? =>
+                            {
+                                CompactKey::Confirm
+                            }
+                            // Cancel rather than carry a blind press across a
+                            // resize: legacy terminals also label held repeats Press.
+                            KeyCode::Char('y') => CompactKey::ReviewAgain,
                             _ => CompactKey::Cancel,
                         }
                     };
@@ -4059,6 +4140,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     );
                                 }
                             }
+                        }
+                        CompactKey::ReviewAgain => {
+                            compact_overlay = None;
+                            notice = Some("compact cancelled: input changed; reopen to review".to_string());
                         }
                         CompactKey::Cancel => {
                             compact_overlay = None;
@@ -7283,12 +7368,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice =
                                                 Some("no active session to compact".to_string());
+                                        } else if diff_viewer.is_some() {
+                                            notice = Some("Close Diff before reviewing compaction.".to_string());
+                                        } else if pet_card_open {
+                                            notice = Some("Close the NIB card before reviewing compaction.".to_string());
                                         } else if compact_overlay.is_some() {
                                             notice = Some(
                                                 "a compact confirmation is already open"
                                                     .to_string(),
                                             );
                                         } else {
+                                            compact_review_painted = false;
+                                            compact_yielding = false;
                                             compact_overlay = Some(CompactState {
                                                 session_id: app.session_id.clone(),
                                                 confirmed_tail_seq: app.latest_wire_seq,
@@ -8861,6 +8952,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Resize(columns, rows) => {
+                // A shrink/grow can coalesce into the old size while the
+                // tty still lost cells. Do not compare the review against a
+                // stale Ratatui diff buffer on that same-size redraw.
+                if (columns, rows) == size && (compact_overlay.is_some() || compact_overlap) {
+                    // In this fullscreen terminal resize resets the diff
+                    // buffer without a cursor-position request to the tty.
+                    terminal.resize(ratatui::layout::Rect::new(0, 0, columns, rows))?;
+                }
+                compact_review_painted = false;
+                compact_yielding = false;
+                compact_front_complete = false;
                 // Capture at the old, rail-adjusted width. The next frame
                 // resolves the new rail and body budget before clamping.
                 if viewport.anchor.is_none() {

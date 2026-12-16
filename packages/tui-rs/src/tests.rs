@@ -15071,3 +15071,56 @@ fn slash_suggestions_fit_below_the_nib_signal_card_without_overwriting_it() {
         }
     }
 }
+
+#[test]
+fn compact_confirmation_never_leaves_a_hidden_or_clipped_decision() {
+    let title = "Stellar spectra and transition lines for the latest survey observations";
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (columns, height, label, full) in [
+            (29, 24, "Stellar spectra", false),
+            (40, 9, "Stellar spectra", false),
+            (40, 12, title, false),
+            (72, 10, "Stellar spectra", true),
+            (104, 24, title, true),
+        ] {
+            let mut rows = vec![crate::render::FrameRow::plain("background".repeat(12)); height];
+            crate::render::overlay_compact_panel(
+                &mut rows, columns, height, label, false, symbols, crate::theme::UiTheme::default(),
+            );
+            let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+            let info = format!("{columns}x{height}: {text:?}");
+            assert_eq!(text.contains("y compact"), full, "{info}");
+            assert!(!text.contains("background") && !text.contains("more rows"), "{info}");
+            if full {
+                assert!(text.contains("remain") && text.contains("provider"), "{info}");
+            } else {
+                assert!(text.contains("Esc cancel") && text.contains("paused"), "{info}");
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_pause_and_pending_keep_honest_tiny_terminal_hints() {
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (columns, height) in [(0, 0), (2, 2), (3, 1), (10, 2), (24, 5), (72, 10)] {
+            let theme = crate::theme::UiTheme::default();
+            for in_flight in [false, true] {
+                if !in_flight && (columns, height) == (72, 10) {
+                    continue;
+                }
+                let mut rows = vec![crate::render::FrameRow::plain("background".into()); height];
+                assert!(!crate::render::overlay_compact_panel(
+                    &mut rows, columns, height, "Stellar spectra", in_flight, symbols, theme,
+                ));
+                assert!(rows.iter().all(|row| visible_len(&row.text) == columns));
+                let text = rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+                assert!(!text.contains("background") && !text.contains("y compact"), "{text}");
+                assert_eq!(text.contains("Esc"), !in_flight && columns >= 3, "{text}");
+                if in_flight && columns >= 10 {
+                    assert!(text.contains("Pending") || text.contains("Waiting"), "{text}");
+                }
+            }
+        }
+    }
+}
