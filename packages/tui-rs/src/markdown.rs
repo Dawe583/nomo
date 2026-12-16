@@ -569,7 +569,7 @@ pub fn render_table_reserved(
     symbols: &Symbols,
 ) -> (Vec<Runs>, usize) {
     let width = width.max(1).saturating_sub(reserve).max(1);
-    let ascii = symbols.scroll_thumb == '#';
+    let ascii = symbols.ascii;
     let ellipsis = if ascii { '.' } else { '\u{2026}' };
     let rule = if ascii { '-' } else { '\u{2500}' };
     let junction_tight = if ascii { "|" } else { "\u{2502}" };

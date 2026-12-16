@@ -331,10 +331,7 @@ pub fn toast_stack_width(frame_width: usize) -> usize {
 /// [`ToastGlyphs::from_symbols`] resolves the preset exactly like the TS
 /// caller does (`getSymbols(preset).progress` plus the preset's close):
 /// unicode fills with `█` and shades empty with `░`, ascii uses `#` and `-`;
-/// close is `×` or ASCII `x`. The Rust `Symbols` struct carries no dedicated
-/// progress cells, so the filled glyph reuses `scroll_thumb` - `█` in
-/// unicode, `#` in ascii, exactly the TS preset values - and the empty and
-/// close glyphs key off `symbols.ascii`.
+/// close is `×` or ASCII `x`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ToastGlyphs {
     pub filled: char,
@@ -346,13 +343,13 @@ impl ToastGlyphs {
     pub fn from_symbols(symbols: &Symbols) -> Self {
         if symbols.ascii {
             ToastGlyphs {
-                filled: symbols.scroll_thumb,
+                filled: '#',
                 empty: '-',
                 close: 'x',
             }
         } else {
             ToastGlyphs {
-                filled: symbols.scroll_thumb,
+                filled: '█',
                 empty: '░',
                 close: '×',
             }

@@ -26,8 +26,6 @@ pub struct Symbols {
     pub cursor: char,
     pub newline: char,
     pub search_hit: char,
-    pub scroll_thumb: char,
-    pub scroll_track: char,
     pub pending: char,
     pub session_running: char,
     pub session_idle: char,
@@ -43,8 +41,6 @@ pub const UNICODE_SYMBOLS: Symbols = Symbols {
     cursor: '▏',
     newline: '⏎',
     search_hit: '▶',
-    scroll_thumb: '█',
-    scroll_track: '│',
     pending: '◆',
     session_running: '●',
     session_idle: '○',
@@ -57,8 +53,6 @@ pub const ASCII_SYMBOLS: Symbols = Symbols {
     cursor: '|',
     newline: '^',
     search_hit: '>',
-    scroll_thumb: '#',
-    scroll_track: '|',
     pending: '!',
     session_running: '*',
     session_idle: 'o',
@@ -1560,21 +1554,13 @@ pub fn activity_legend_row(ascii: bool) -> String {
 // Viewport math
 // ---------------------------------------------------------------------------
 
-/// The minimap rail paints only at terminals this wide or wider, mirroring
-/// the TypeScript CHAT_MINIMAP_MIN_WIDTH, below it the transcript body is
-/// already minimal and the rail yields its column back.
-pub const MINIMAP_MIN_WIDTH: usize = 72;
-
-/// Transcript wrap width for a terminal width. The rail costs exactly one
-/// column of transcript width when active, so full-width wrapped lines
-/// never flow underneath it; the scrollback bar rides inside the rail's
-/// freed column beside it. Shared by the frame, tail growth and every
-/// scroll computation, they must never disagree.
+/// Keep the two-cell search gutter and matching right padding inside
+/// the panel. Wrapping, paint and scroll math share this width, with no
+/// breakpoint or reserved column for a vertical navigation control.
 pub fn transcript_width(columns: usize) -> usize {
-    let reserved = if columns >= MINIMAP_MIN_WIDTH { 5 } else { 4 };
     columns
         .saturating_sub(2 * chat_panel_margin_x(columns))
-        .saturating_sub(reserved)
+        .saturating_sub(4)
         .max(1)
 }
 
@@ -1691,9 +1677,7 @@ fn activity_rows(rows: usize) -> usize {
 }
 
 /// First screen row of the transcript body: the top margin rows plus the
-/// brand grid, two header rows and the activity rows. Paint and the
-/// minimap hit-test both read this function, so the band they use cannot
-/// drift apart again.
+/// brand grid, two header rows and the activity rows.
 pub fn body_top(columns: usize, rows: usize) -> usize {
     chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 2 + activity_rows(rows)
 }
@@ -1711,74 +1695,6 @@ pub fn body_band(columns: usize, rows: usize, band_rows: usize, draft_rows: usiz
         top: body_top(columns, rows),
         rows: body_budget_with_bands_and_draft(columns, rows, band_rows, draft_rows),
     }
-}
-
-/// Hit-test the minimap rail against the band it actually paints. Returns
-/// the rail row index (0 = oldest, rows-1 = tail), or None when the point
-/// is not the rail: wrong column, outside the body band (activity strip,
-/// separator, footer), below the minimap width threshold, an empty
-/// transcript, or no body rows. Panels may paint over the rail, but the
-/// hit-test is positional exactly like the TS reading.
-pub fn minimap_hit(
-    columns: usize,
-    rows: usize,
-    band_rows: usize,
-    draft_rows: usize,
-    transcript_empty: bool,
-    mouse_row: usize,
-    mouse_column: usize,
-) -> Option<usize> {
-    if columns < MINIMAP_MIN_WIDTH || transcript_empty {
-        return None;
-    }
-    let band = body_band(columns, rows, band_rows, draft_rows);
-    if band.rows == 0 || mouse_column + 1 + chat_panel_margin_x(columns) != columns {
-        return None;
-    }
-    if mouse_row < band.top || mouse_row >= band.top + band.rows {
-        return None;
-    }
-    Some(mouse_row - band.top)
-}
-
-/// Hit-test an active minimap drag. A press inside the rail starts the
-/// drag; every later motion clamps into the painted band, so dragging past
-/// the top or bottom keeps scrolling to the oldest or newest row instead of
-/// dropping the gesture. The column must still be the rail column and a
-/// drag never starts outside it.
-pub fn minimap_drag_row(
-    columns: usize,
-    rows: usize,
-    band_rows: usize,
-    draft_rows: usize,
-    transcript_empty: bool,
-    mouse_row: usize,
-    mouse_column: usize,
-    dragging: bool,
-) -> Option<usize> {
-    if let Some(row) = minimap_hit(
-        columns,
-        rows,
-        band_rows,
-        draft_rows,
-        transcript_empty,
-        mouse_row,
-        mouse_column,
-    ) {
-        return Some(row);
-    }
-    if !dragging || columns < MINIMAP_MIN_WIDTH || transcript_empty {
-        return None;
-    }
-    if mouse_column + 1 + chat_panel_margin_x(columns) != columns {
-        return None;
-    }
-    let band = body_band(columns, rows, band_rows, draft_rows);
-    if band.rows == 0 {
-        return None;
-    }
-    let clamped = mouse_row.clamp(band.top, band.top + band.rows - 1);
-    Some(clamped - band.top)
 }
 
 /// Hit-test the transient toast stack against the rows it actually paints,
@@ -1925,22 +1841,6 @@ pub fn composer_chrome_rows(rows: usize) -> usize {
 pub fn body_budget(columns: usize, rows: usize) -> usize {
     // Header and activity, separator, prompt, status.
     rows.saturating_sub(body_top(columns, rows) + 2 + composer_chrome_rows(rows))
-}
-
-/// (thumb_position, thumb_size) or None when everything fits. Bottom-pinned
-/// scroll 0 places the thumb at the bottom.
-pub fn scrollbar_window(total: usize, budget: usize, scroll: usize) -> Option<(usize, usize)> {
-    if total <= budget || budget == 0 {
-        return None;
-    }
-    let max_scroll = total - budget;
-    let clamped_scroll = scroll.min(max_scroll);
-    let thumb = ((budget * budget) / total).max(1).min(budget);
-    let travel = budget - thumb;
-    let position = (clamped_scroll * travel)
-        .checked_div(max_scroll)
-        .map_or(0, |offset| travel - offset);
-    Some((position, thumb))
 }
 
 /// Keep a nonzero scroll offset anchored on the same rows while new content
@@ -2538,8 +2438,7 @@ impl MarkdownCache {
 /// truth, the cache and the uncached path both build rows exclusively
 /// through this, so scroll math can never diverge from what is painted.
 /// `source` is the settled wire seq the rows anchor to; the streaming tail
-/// passes None because it is not a wire event and must not join search hits
-/// or the minimap viewport.
+/// passes None because it is not a wire event and must not join search hits.
 pub(crate) fn assistant_event_rows(
     source: Option<u64>,
     kind: &str,
@@ -3557,9 +3456,8 @@ pub struct FrameOptions<'a> {
     /// (`rail.rs chat_rail_lines`) at `rail_width` cells for exactly the
     /// body budget height. They paint in the fixed right column the
     /// transcript text width already paid for, row-aligned with the body,
-    /// exactly the TypeScript tiling where transcript, rail and minimap
-    /// add up to the panel width. Empty whenever the rail is not
-    /// requested, and then `rail_width` is zero.
+    /// with no space set aside for navigation. Empty whenever the rail
+    /// is not requested, and then `rail_width` is zero.
     pub rail_rows: &'a [String],
     /// Cells the rail column occupies, subtracted from the transcript text
     /// width so wrapping, scroll math and paint share one truth. Exactly
@@ -3620,96 +3518,6 @@ fn paint_range(row: &mut FrameRow, start: usize, end: usize, style: Style) {
     if end > start {
         row.spans.push((start, end, style));
     }
-}
-
-/// Byte offset of the glyph occupying cell `cell` in a cell-exact row.
-pub fn cell_byte_offset(value: &str, cell: usize) -> Option<usize> {
-    let mut used = 0usize;
-    for (start, ch) in value.char_indices() {
-        let width = char_cells(ch).max(1);
-        if used + width > cell {
-            return Some(start);
-        }
-        used += width;
-    }
-    None
-}
-
-/// Replace the glyph occupying cell `cell` in an exact-width row with
-/// `marker`, keeping the row exactly as wide as before. Multi-byte safe:
-/// byte boundaries are never sliced mid-character. A wide glyph becomes the
-/// marker plus spaces; a marker wider than the glyph drops following cells.
-/// Spans overlapping the replaced glyph are clamped or dropped so no span
-/// boundary can land inside a character.
-pub fn replace_cell(row: &mut FrameRow, cell: usize, marker: char) -> bool {
-    let marker_cells = char_cells(marker).max(1);
-    let mut used = 0usize;
-    let mut target: Option<(usize, usize, usize)> = None;
-    for (start, ch) in row.text.char_indices() {
-        let width = char_cells(ch).max(1);
-        if used + width > cell {
-            target = Some((start, start + ch.len_utf8(), width));
-            break;
-        }
-        used += width;
-    }
-    let Some((old_start, old_end, old_width)) = target else {
-        return false;
-    };
-    let mut replacement = String::new();
-    replacement.push(marker);
-    let mut filled = marker_cells;
-    while filled < old_width {
-        replacement.push(' ');
-        filled += 1;
-    }
-    let mut rest_start = old_end;
-    let mut over = marker_cells.saturating_sub(old_width);
-    while over > 0 && rest_start < row.text.len() {
-        let ch = row.text[rest_start..].chars().next().unwrap();
-        rest_start += ch.len_utf8();
-        over = over.saturating_sub(char_cells(ch).max(1));
-    }
-    let new_start = old_start + replacement.len();
-    let mut text = String::with_capacity(row.text.len() + replacement.len());
-    text.push_str(&row.text[..old_start]);
-    text.push_str(&replacement);
-    text.push_str(&row.text[rest_start..]);
-    let delta = replacement.len() as isize - (old_end - old_start) as isize;
-    let new_len = text.len();
-    row.spans = row
-        .spans
-        .iter()
-        .filter_map(|(start, end, style)| {
-            let (start, end) = (*start, *end);
-            if end <= old_start {
-                return Some((start, end, *style));
-            }
-            if start >= rest_start {
-                let s = (start as isize + delta).max(0) as usize;
-                let e = (end as isize + delta).max(0) as usize;
-                return if e > s && e <= new_len {
-                    Some((s, e, *style))
-                } else {
-                    None
-                };
-            }
-            // The span crosses the replaced glyph: keep the part after it,
-            // clamped to the replacement end so spans stay ordered.
-            let e = if end >= rest_start {
-                (end as isize + delta).max(0) as usize
-            } else {
-                new_start
-            };
-            if e > new_start && e <= new_len {
-                Some((new_start, e, *style))
-            } else {
-                None
-            }
-        })
-        .collect();
-    row.text = text;
-    true
 }
 
 /// The composer chrome: a three-row rounded box (top rail, one content row,
@@ -4012,14 +3820,8 @@ fn frame_lines_impl(
     // so paint, scroll math and hit-tests cannot drift apart.
     let columns = terminal_columns.saturating_sub(2 * margin_x).max(1);
     let symbols = options.symbols;
-    // Transcript wrapping uses the same width every scroll computation does:
-    // the minimap rail costs exactly one column at wide terminals, and a
-    // frame wrapped wider than the scroll math expects mis-measures every
-    // viewport jump, anchor and clamp downstream.
-    // The chat rail column comes out of the transcript text width exactly
-    // like the TypeScript bodyTextWidth subtraction: transcript, rail and
-    // minimap tile the panel width without overlap, and the rail content
-    // never scrolls with the transcript it sits beside.
+    // Subtract only the optional operational rail, as in the scroll math.
+    // It stays fixed when the transcript beside it scrolls.
     let body_width = transcript_width(terminal_columns)
         .saturating_sub(options.rail_width)
         .max(1);
@@ -4375,7 +4177,6 @@ fn frame_lines_impl(
     };
     let max_scroll = lines.len().saturating_sub(budget);
     let clamped_scroll = options.scroll.min(max_scroll);
-    let scrollbar = scrollbar_window(lines.len(), budget, clamped_scroll);
     let start = lines.len().saturating_sub(budget + clamped_scroll);
     let end = (start + budget).min(lines.len());
     let mut body: Vec<FrameRow> = if lines.is_empty() {
@@ -4410,14 +4211,9 @@ fn frame_lines_impl(
         };
         let indented = prefix_rich(&gutter, line);
         if options.rail_width > 0 {
-            // The rail tiles immediately after the transcript text zone,
-            // exactly the TypeScript concatenation order
-            // `row + railRow + minimapCell`: the text was wrapped for the
-            // narrower pane, so the two never overlap, and the rail content
-            // is the fixed operational column that never scrolls with the
-            // transcript beneath it. Section headings carry the accent so
-            // the rail's structure scans without colour, the word itself
-            // stays printed either way.
+            // The rail tiles immediately after the transcript text zone.
+            // This operational column stays fixed when chat scrolls.
+            // Heading labels remain readable even without accent colour.
             let zone_end = 2 + body_width;
             let mut tiled = pad_rich(&indented, zone_end, symbols);
             if let Some(rail_text) = options.rail_rows.get(body_row_index) {
@@ -4458,71 +4254,6 @@ fn frame_lines_impl(
                 break;
             }
             out[out_index] = FrameRow::plain(pad(card_row, columns, symbols));
-        }
-    }
-
-    // Two edge rails share the body's right side at wide terminals: the
-    // scrollback bar at the second-to-last cell and the minimap outermost,
-    // so both stay visible. Below MINIMAP_MIN_WIDTH the minimap yields its
-    // column and the scrollbar returns to the outermost cell.
-    let minimap_active = columns >= MINIMAP_MIN_WIDTH;
-    if let Some((position, thumb)) = scrollbar {
-        for body_row in 0..budget {
-            // The margin rows are only prepended at finalization, so the
-            // assembly vector indexes body rows without them.
-            let out_index =
-                body_top(terminal_columns, rows) - chat_panel_margin_y(rows) + body_row;
-            if out_index >= out.len() {
-                break;
-            }
-            let marker = if body_row >= position && body_row < position + thumb {
-                symbols.scroll_thumb
-            } else {
-                symbols.scroll_track
-            };
-            // Cell-indexed, never byte-indexed: a multibyte glyph at the
-            // row edge must not be sliced mid-character.
-            let cell = if minimap_active {
-                columns.saturating_sub(2)
-            } else {
-                columns.saturating_sub(1)
-            };
-            replace_cell(&mut out[out_index], cell, marker);
-        }
-
-    }
-
-    // Conversation minimap: the outermost body column at terminals wide
-    // enough, mirroring the TS CHAT_MINIMAP_MIN_WIDTH threshold of 72. It
-    // costs exactly one column of transcript width.
-    if minimap_active && !state.transcript.is_empty() {
-        let events = build_minimap_events(&state.transcript);
-        // Viewport membership by seq range of the visible SETTLED rows. The
-        // streaming tail carries no source, so it can never widen the range
-        // or make the minimap claim a bucket the operator is not reading.
-        let visible = &lines[start..end];
-        let viewport_seqs = viewport_seq_range(visible);
-        let rail = render_minimap_rows(&events, budget, viewport_seqs, options.theme, symbols);
-        for (body_row, (glyph, style)) in rail.iter().enumerate() {
-            // Assembly indexes exclude the margin rows, exactly like the
-            // scrollbar paint above.
-            let out_index =
-                body_top(terminal_columns, rows) - chat_panel_margin_y(rows) + body_row;
-            if out_index >= out.len() {
-                break;
-            }
-            let cell = columns.saturating_sub(1);
-            replace_cell(&mut out[out_index], cell, *glyph);
-            // The glyph cell carries its tone through a span over its own
-            // bytes; colors bake at build time like every other row.
-            if *style != Style::default() {
-                if let Some(start) = cell_byte_offset(&out[out_index].text, cell) {
-                    let end = start + glyph.len_utf8();
-                    if end <= out[out_index].text.len() {
-                        out[out_index].spans.push((start, end, *style));
-                    }
-                }
-            }
         }
     }
 
@@ -8596,222 +8327,6 @@ pub fn overlay_model_panel(
         scope_label,
         content,
     );
-}
-
-// ---------------------------------------------------------------------------
-// Conversation minimap rail
-// ---------------------------------------------------------------------------
-//
-// Mirrors packages/cli/src/tui/minimap.ts: positional one-cell indicator at
-// the right edge of the chat body. Glyphs AND tones both change per kind so
-// meaning never depends on colour alone; ascii preset degrades glyph shapes.
-
-use crate::state::TranscriptRow;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MinimapKind {
-    User,
-    Assistant,
-    Tool,
-    Error,
-    Approval,
-    Usage,
-    Gap,
-    Unknown,
-}
-
-pub struct MinimapEvent {
-    pub kind: MinimapKind,
-    pub seq: u64,
-}
-
-/// Map wire rows onto minimap events exactly like the TS buildMinimapEvents:
-/// sequence gaps in the wire numbering insert gap rows.
-pub fn build_minimap_events(rows: &[TranscriptRow]) -> Vec<MinimapEvent> {
-    let mut out = Vec::new();
-    let mut prev_seq = 0u64;
-    for row in rows {
-        if prev_seq > 0 && row.seq > prev_seq + 1 {
-            out.push(MinimapEvent {
-                kind: MinimapKind::Gap,
-                seq: row.seq,
-            });
-        }
-        let kind = if row.kind == "user" {
-            MinimapKind::User
-        } else if row.kind == "assistant" {
-            MinimapKind::Assistant
-        } else if row.wire_type.contains("approval") || row.kind == "approval" {
-            MinimapKind::Approval
-        } else if row.kind == "tool" {
-            MinimapKind::Tool
-        } else if row.kind == "error" {
-            MinimapKind::Error
-        } else if row.kind == "usage" {
-            MinimapKind::Usage
-        } else {
-            MinimapKind::Unknown
-        };
-        out.push(MinimapEvent { kind, seq: row.seq });
-        prev_seq = row.seq;
-    }
-    out
-}
-
-fn minimap_glyph(kind: MinimapKind, symbols: &Symbols) -> char {
-    let ascii = symbols.scroll_thumb == '#';
-    match (kind, ascii) {
-        (MinimapKind::User, false) => '\u{25ae}',
-        (MinimapKind::User, true) => '#',
-        (MinimapKind::Assistant, false) => '\u{25af}',
-        (MinimapKind::Assistant, true) => '-',
-        (MinimapKind::Tool, false) => '\u{25c6}',
-        (MinimapKind::Tool, true) => '*',
-        (MinimapKind::Error, false) => '\u{25cf}',
-        (MinimapKind::Error, true) => 'x',
-        (MinimapKind::Approval, false) => '\u{25c9}',
-        (MinimapKind::Approval, true) => '!',
-        (MinimapKind::Usage, false) => '\u{25b2}',
-        (MinimapKind::Usage, true) => '^',
-        (MinimapKind::Gap, false) => '\u{00b7}',
-        (MinimapKind::Gap, true) => '.',
-        (MinimapKind::Unknown, _) => '?',
-    }
-}
-
-/// Tone per kind, mirroring the TS palette discipline. Colors are baked at
-/// row build time like every other role color; NO_COLOR degrades to no
-/// color while the glyph still carries the meaning.
-fn minimap_tone(kind: MinimapKind) -> Tone {
-    match kind {
-        MinimapKind::User => Tone::User,
-        MinimapKind::Assistant => Tone::Muted,
-        MinimapKind::Tool => Tone::Success,
-        MinimapKind::Error => Tone::Error,
-        MinimapKind::Approval => Tone::Warning,
-        MinimapKind::Usage => Tone::Info,
-        MinimapKind::Gap | MinimapKind::Unknown => Tone::Muted,
-    }
-}
-
-/// Inclusive seq range of the settled rows in a viewport slice, or None
-/// when no settled row is visible (for example a long streamed answer that
-/// fills the window). Transient rows carry no source and are excluded.
-pub fn viewport_seq_range(rows: &[FrameRow]) -> Option<(u64, u64)> {
-    let mut range: Option<(u64, u64)> = None;
-    for seq in rows.iter().filter_map(|row| row.source) {
-        range = Some(match range {
-            Some((lo, hi)) => (lo.min(seq), hi.max(seq)),
-            None => (seq, seq),
-        });
-    }
-    range
-}
-
-/// Render exactly `height` one-cell minimap rows as (glyph, color) pairs.
-/// `visible_seqs` is the inclusive seq range of transcript events whose
-/// wrapped rows are inside the viewport; events inside it paint the accent
-/// viewport marker. Empty transcripts paint the bare muted track.
-pub fn render_minimap_rows(
-    events: &[MinimapEvent],
-    height: usize,
-    viewport_seqs: Option<(u64, u64)>,
-    theme: UiTheme,
-    symbols: &Symbols,
-) -> Vec<(char, Style)> {
-    let height = height.max(1);
-    let total = events.len();
-    let ascii = symbols.scroll_thumb == '#';
-    let viewport_mark = if ascii { '>' } else { '\u{25b8}' };
-    let track = symbols.scroll_track;
-    if total == 0 {
-        return (0..height)
-            .map(|_| {
-                (
-                    track,
-                    theme.style(Tone::Muted),
-                )
-            })
-            .collect();
-    }
-    (0..height)
-        .map(|row| {
-            // The displayed glyph keeps the exact TS sampling: position =
-            // (row + 0.5) / height, index = floor(position * total). The
-            // viewport mark instead covers the positional bucket
-            // [row*total/height, (row+1)*total/height) of the event list and
-            // appears exactly when that bucket *intersects* the visible seq
-            // range. Center-sampling is not enough there: a small viewport
-            // falls between bucket centers and the rail would show no mark
-            // at all even though the transcript is visibly inside it.
-            let position = if total > height {
-                (row as f64 + 0.5) / height as f64
-            } else {
-                row as f64 / (height.saturating_sub(1)).max(1) as f64
-            };
-            let index = ((position * total as f64).floor() as usize).min(total - 1);
-            let event = &events[index];
-            let bucket_start = row * total / height;
-            let bucket_end = (((row + 1) * total) / height).max(bucket_start + 1);
-            // Gap rows carry the seq of the FOLLOWING event; membership is
-            // by seq range intersection, exactly the positional reading the
-            // TS client gives viewport overrides.
-            let in_viewport = viewport_seqs
-                .map(|(lo, hi)| {
-                    let first = events[bucket_start.min(total - 1)].seq;
-                    let last = events[(bucket_end - 1).min(total - 1)].seq;
-                    first <= hi && last >= lo
-                })
-                .unwrap_or(false);
-            if in_viewport {
-                (
-                    viewport_mark,
-                    theme.styled(Tone::Accent, Modifier::BOLD),
-                )
-            } else {
-                (
-                    minimap_glyph(event.kind, symbols),
-                    theme.style(minimap_tone(event.kind)),
-                )
-            }
-        })
-        .collect()
-}
-
-/// Invert a minimap row click into a bottom-relative scroll offset, centred
-/// and clamped exactly like the TS minimapOffsetAtPoint: first row maps to
-/// maximal scrollback (oldest content), last row to the tail. `total` is the
-/// wrapped-line count the scroll math uses, `budget` the viewport height.
-pub fn minimap_scroll_at_row(
-    row_index: usize,
-    height: usize,
-    total: usize,
-    budget: usize,
-) -> usize {
-    if height == 0 || total == 0 {
-        return 0;
-    }
-    let maximum_offset = total.saturating_sub(budget);
-    if row_index == 0 {
-        return maximum_offset; // oldest content at maximal scrollback
-    }
-    if row_index + 1 >= height {
-        return 0; // tail
-    }
-    let position = if total > height {
-        (row_index as f64 + 0.5) / height as f64
-    } else if height == 1 {
-        0.0
-    } else {
-        row_index as f64 / (height - 1) as f64
-    };
-    let transcript_row = ((position * total as f64).floor() as usize).min(total - 1);
-    // TS centres in top-relative space; converting to bottom-relative is
-    // exact inversion: bottom = max - top.
-    let top = transcript_row
-        .saturating_sub(budget / 2)
-        .min(maximum_offset);
-    maximum_offset - top
 }
 
 /// The list, editor and input dispatcher must agree on when edits are safe.

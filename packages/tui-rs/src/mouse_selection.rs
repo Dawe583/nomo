@@ -67,16 +67,6 @@ pub struct MouseSelectionBounds {
     pub rail_top: Option<usize>,
     /// Rows the rail band paints below `rail_top`.
     pub rail_rows: Option<usize>,
-    /// One-based outermost transcript minimap column, when painted.
-    pub minimap_start: Option<usize>,
-    /// One-based first row of the minimap band.
-    pub minimap_top: Option<usize>,
-    /// Rows the minimap band paints below `minimap_top`.
-    pub minimap_rows: Option<usize>,
-    /// Total transcript rows and visible transcript height, for minimap
-    /// navigation.
-    pub total: Option<usize>,
-    pub height: Option<usize>,
 }
 
 /// True when a zero-based screen point lands on the rail. The rail carries
@@ -95,71 +85,6 @@ pub fn rail_owns_point(bounds: &MouseSelectionBounds, point: MousePoint) -> bool
     let column = point.x + 1;
     let row = point.y + 1;
     column >= rail_start && row >= rail_top && row < rail_top + rail_rows
-}
-
-/// True when a zero-based screen point lands on the transcript minimap.
-pub fn minimap_owns_point(bounds: &MouseSelectionBounds, point: MousePoint) -> bool {
-    let (Some(minimap_start), Some(minimap_top)) = (bounds.minimap_start, bounds.minimap_top)
-    else {
-        return false;
-    };
-    let minimap_rows = bounds.minimap_rows.unwrap_or(0);
-    if minimap_rows < 1 {
-        return false;
-    }
-    point.x + 1 == minimap_start
-        && point.y + 1 >= minimap_top
-        && point.y + 1 < minimap_top + minimap_rows
-}
-
-/// Transcript offset represented by a minimap row, a direct port of the TS
-/// `minimapOffsetAtPoint`: the row is inverted through the same proportional
-/// scale the minimap renderer uses, then centred in the viewport and clamped
-/// to the valid scroll range.
-pub fn minimap_offset_at_point(
-    bounds: &MouseSelectionBounds,
-    point: MousePoint,
-    clamp_y: bool,
-) -> Option<usize> {
-    let (Some(minimap_top), Some(minimap_rows), Some(total), Some(height)) = (
-        bounds.minimap_top,
-        bounds.minimap_rows,
-        bounds.total,
-        bounds.height,
-    ) else {
-        return None;
-    };
-    if minimap_rows < 1 || total < 1 {
-        return None;
-    }
-    if !clamp_y && !minimap_owns_point(bounds, point) {
-        return None;
-    }
-    let maximum_row = minimap_top + minimap_rows - 1;
-    let one_based_row = if clamp_y {
-        (point.y + 1).clamp(minimap_top, maximum_row)
-    } else {
-        point.y + 1
-    };
-    let row_index = one_based_row
-        .saturating_sub(minimap_top)
-        .min(minimap_rows - 1);
-    let position = if total > minimap_rows {
-        (row_index as f64 + 0.5) / minimap_rows as f64
-    } else if minimap_rows == 1 {
-        0.0
-    } else {
-        row_index as f64 / (minimap_rows - 1) as f64
-    };
-    let transcript_row = ((position * total as f64).floor() as usize).min(total - 1);
-    let maximum_offset = total.saturating_sub(height);
-    if row_index == 0 {
-        return Some(0);
-    }
-    if row_index == minimap_rows - 1 {
-        return Some(maximum_offset);
-    }
-    Some(transcript_row.saturating_sub(height / 2).min(maximum_offset))
 }
 
 /// The widest selectable cell count. The rail column is the exclusive end of
@@ -402,14 +327,13 @@ pub enum Release {
         anchor: MousePoint,
         focus: MousePoint,
     },
-    /// No drag was in progress (the release belongs to the minimap or an
-    /// interactive row); nothing happened.
+    /// No drag was in progress; nothing happened.
     Idle,
 }
 
 impl MouseSelection {
     /// Press on passive text: anchor and focus at the point, drag starts.
-    /// The caller checks rail/minimap/hit-target ownership first, exactly
+    /// The caller checks rail and hit-target ownership first, exactly
     /// like TS - this struct is the passive-text branch only. Shift+press
     /// selects through interactive hit targets, so callers route those here
     /// too.
@@ -449,8 +373,7 @@ impl MouseSelection {
         Release::Copy { anchor, focus }
     }
 
-    /// Drop the selection without copying: the TS minimap-press and
-    /// interactive-click branches both clear it.
+    /// Drop the selection without copying on an interactive click.
     pub fn clear(&mut self) {
         self.active = None;
         self.dragging = false;
@@ -793,16 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn rail_and_minimap_ownership() {
+    fn status_rail_ownership() {
         let bounds = MouseSelectionBounds {
             rail_start: Some(100),
             rail_top: Some(5),
             rail_rows: Some(10),
-            minimap_start: Some(120),
-            minimap_top: Some(5),
-            minimap_rows: Some(10),
-            total: Some(100),
-            height: Some(20),
             ..Default::default()
         };
         // Zero-based point (99, 5) is one-based (100, 6): inside the rail.
@@ -810,49 +728,10 @@ mod tests {
         assert!(!rail_owns_point(&bounds, MousePoint::new(98, 5)));
         assert!(!rail_owns_point(&bounds, MousePoint::new(99, 3)));
         assert!(!rail_owns_point(&bounds, MousePoint::new(99, 14)));
-        assert!(minimap_owns_point(&bounds, MousePoint::new(119, 5)));
-        assert!(!minimap_owns_point(&bounds, MousePoint::new(118, 5)));
         // No rail painted: nothing owns the point.
         let bare = MouseSelectionBounds::default();
         assert!(!rail_owns_point(&bare, MousePoint::new(99, 5)));
         assert_eq!(mouse_selection_limit(120, &bare), 120);
         assert_eq!(mouse_selection_limit(120, &bounds), 99);
-    }
-
-    #[test]
-    fn minimap_offset_math_matches_ts() {
-        let bounds = MouseSelectionBounds {
-            minimap_start: Some(120),
-            minimap_top: Some(5),
-            minimap_rows: Some(10),
-            total: Some(100),
-            height: Some(20),
-            ..Default::default()
-        };
-        // First row maps to offset 0, last row to the maximum offset.
-        assert_eq!(
-            minimap_offset_at_point(&bounds, MousePoint::new(119, 4), false),
-            Some(0)
-        );
-        assert_eq!(
-            minimap_offset_at_point(&bounds, MousePoint::new(119, 13), false),
-            Some(80)
-        );
-        // A middle row: rowIndex 5 of 10, position (5.5/10)*100 = row 55,
-        // centred by height/2 = 10 -> 45.
-        assert_eq!(
-            minimap_offset_at_point(&bounds, MousePoint::new(119, 9), false),
-            Some(45)
-        );
-        // Outside the minimap column without clamping: None.
-        assert_eq!(
-            minimap_offset_at_point(&bounds, MousePoint::new(0, 9), false),
-            None
-        );
-        // With clamping the row snaps into the band.
-        assert_eq!(
-            minimap_offset_at_point(&bounds, MousePoint::new(0, 0), true),
-            Some(0)
-        );
     }
 }

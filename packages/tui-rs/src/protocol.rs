@@ -65,7 +65,6 @@ pub struct WireTranscriptEvent {
     pub text: String,
     pub at: String,
     /// Server-side event type ("approval.hold", …); optional on the wire.
-    /// The minimap kind mapping needs it exactly like the TS client.
     #[serde(rename = "type")]
     pub event_type: Option<String>,
     /// The run the event belongs to when the wire names one (r41: the

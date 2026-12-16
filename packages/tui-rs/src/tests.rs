@@ -676,6 +676,60 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
 }
 
 #[test]
+fn transcript_edges_are_clear_at_every_scroll_position() {
+    // Check cells after Ratatui paints, including the former 72/76-column
+    // transitions. A short conversation used to have a right rail too.
+    let theme = crate::theme::UiTheme::default();
+    for state in [state_with_rows(1), state_with_rows(80)] {
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for (width, height) in [(24, 8), (40, 12), (71, 20), (72, 20), (75, 24),
+                                    (76, 24), (80, 24), (120, 40)] {
+                let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+                for scroll in [0, 17, usize::MAX, 0] {
+                    let options = FrameOptions {
+                        symbols, scroll, composer: None, theme, notice: None,
+                        toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+                        chat_base_visible: true, search: None, search_hits: None, editing: false,
+                        dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                    };
+                    let rows = frame_lines(width, height, &state, &options);
+                    terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+                    let buffer = terminal.backend().buffer();
+                    let top = crate::render::body_top(width, height);
+                    let panel_end = width - crate::render::chat_panel_margin_x(width);
+                    for y in top..top + body_budget(width, height) {
+                        for x in panel_end - 2..width {
+                            assert_eq!(buffer[(x as u16, y as u16)].symbol(), " ",
+                                "body edge at {x},{y} ({width}x{height}, scroll {scroll}): {:?}",
+                                rows[y].text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn transcript_width_keeps_symmetric_insets_without_a_rail_breakpoint() {
+    assert_eq!(crate::render::transcript_width(1), 1);
+    for width in [24, 39, 40, 55, 56, 71, 72, 75, 76, 80, 120, 150, 200] {
+        let inset = crate::render::chat_panel_margin_x(width) + 2;
+        assert_eq!(crate::render::transcript_width(width), width - 2 * inset);
+        // Two-cell role mark, then a line that ends in a full-width glyph
+        // exactly at the text boundary. Neither clipping nor an early wrap
+        // may split that glyph from its prefix.
+        let mut state = state_with_rows(1);
+        let text = format!("{}界", "a".repeat(width - 2 * inset - 4));
+        state.transcript[0].text = text.clone();
+        let rows = frame_of(&state, width, 24, 0);
+        let row = &rows[crate::render::body_top(width, 24)];
+        assert!(row.ends_with(&format!("{text}{}", " ".repeat(inset))), "{width}: {row:?}");
+        assert_eq!(visible_len(row), width);
+    }
+}
+
+#[test]
 fn transcript_scrolls_to_oldest_and_newest() {
     let state = state_with_rows(30);
     let bottom = frame_of(&state, 80, 24, 0);
@@ -684,25 +738,6 @@ fn transcript_scrolls_to_oldest_and_newest() {
     let top = frame_of(&state, 80, 24, usize::MAX);
     assert!(top.iter().any(|row| row.contains("row-001")));
     assert!(!top.iter().any(|row| row.contains("row-030")));
-    // Scrollbar thumb: bottom-pinned scroll 0 puts the thumb on a low body row,
-    // maximum scroll puts it on the first body row. Width 80 is above the
-    // minimap threshold, so the bar rides the second-to-last cell with the
-    // minimap outermost.
-    // Body rows start after the brand lattice, header and strip rows.
-    let top_row = crate::render::body_top(80, 24);
-    let rail_pos = 80 - 1 - crate::render::chat_panel_margin_x(80);
-    let thumb_at = |row: &str| row.chars().nth(rail_pos - 1) == Some('█');
-    assert!(thumb_at(&bottom[top_row + body_budget(80, 24) - 1]));
-    assert!(thumb_at(&top[top_row]));
-    assert!(bottom[top_row].chars().nth(rail_pos - 1) == Some('│'));
-    assert!(
-        matches!(
-            bottom[top_row].chars().nth(rail_pos),
-            Some('▮') | Some('▯') | Some('▸')
-        ),
-        "minimap occupies the outermost panel cell: {:?}",
-        bottom[top_row]
-    );
 }
 
 #[test]
@@ -4880,402 +4915,6 @@ fn table_block_parse_via_mdline() {
 }
 
 // ---------------------------------------------------------------------------
-// Conversation minimap
-// ---------------------------------------------------------------------------
-
-use crate::render::{
-    build_minimap_events, minimap_scroll_at_row, render_minimap_rows, MinimapEvent, MinimapKind,
-    MINIMAP_MIN_WIDTH,
-};
-
-fn mm_row(seq: u64, kind: &str, wire_type: &str) -> crate::state::TranscriptRow {
-    crate::state::TranscriptRow {
-        seq,
-        kind: kind.to_string(),
-        text: "x".to_string(),
-        wire_type: wire_type.to_string(),
-        at: String::new(),
-        run_id: None,
-        payload: None,
-        payload_capped: false,
-    }
-}
-
-#[test]
-fn minimap_kind_mapping_follows_the_wire() {
-    let rows = vec![
-        mm_row(1, "user", ""),
-        mm_row(2, "assistant", ""),
-        mm_row(3, "tool", ""),
-        mm_row(4, "error", ""),
-        mm_row(5, "usage", ""),
-        mm_row(6, "whatever", "approval.hold"),
-        mm_row(7, "approval", ""),
-        mm_row(8, "mystery", ""),
-    ];
-    let events = build_minimap_events(&rows);
-    let kinds: Vec<MinimapKind> = events.iter().map(|e| e.kind).collect();
-    assert_eq!(
-        kinds,
-        vec![
-            MinimapKind::User,
-            MinimapKind::Assistant,
-            MinimapKind::Tool,
-            MinimapKind::Error,
-            MinimapKind::Usage,
-            MinimapKind::Approval, // type containing "approval"
-            MinimapKind::Approval, // kind approval
-            MinimapKind::Unknown,
-        ]
-    );
-}
-
-#[test]
-fn minimap_gap_insertion_mirrors_ts() {
-    let rows = vec![
-        mm_row(1, "user", ""),
-        mm_row(5, "assistant", ""),
-        mm_row(6, "user", ""),
-    ];
-    let events = build_minimap_events(&rows);
-    let kinds: Vec<MinimapKind> = events.iter().map(|e| e.kind).collect();
-    assert_eq!(
-        kinds,
-        vec![
-            MinimapKind::User,
-            MinimapKind::Gap, // seq jumped 1 -> 5
-            MinimapKind::Assistant,
-            MinimapKind::User,
-        ]
-    );
-    // adjacent seqs never insert gaps
-    let dense = vec![mm_row(1, "user", ""), mm_row(2, "user", "")];
-    assert_eq!(build_minimap_events(&dense).len(), 2);
-    // first event never creates a leading gap even with a high seq
-    let first = vec![mm_row(42, "user", "")];
-    assert_eq!(build_minimap_events(&first).len(), 1);
-}
-
-#[test]
-fn minimap_empty_transcript_paints_bare_track() {
-    let rows = render_minimap_rows(&[], 4, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert_eq!(rows.len(), 4);
-    assert!(rows.iter().all(|(ch, _)| *ch == '\u{2502}'));
-    let ascii = render_minimap_rows(&[], 3, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
-    assert!(ascii.iter().all(|(ch, _)| *ch == '|'));
-}
-
-#[test]
-fn minimap_position_math_edges() {
-    let events: Vec<MinimapEvent> = (0..3)
-        .map(|seq| MinimapEvent {
-            kind: MinimapKind::User,
-            seq,
-        })
-        .collect();
-    // fewer events than height: row / max(1, height - 1) spread, first row
-    // maps to event 0, last row to the final event.
-    let rows = render_minimap_rows(&events, 10, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert_eq!(rows.len(), 10);
-    assert_eq!(rows[0].0, '\u{25ae}');
-    assert_eq!(rows[9].0, '\u{25ae}'); // total=3 all user glyphs
-                                       // proportional sampling is exact TS math: position = (row + 0.5) / height,
-                                       // index = floor(position * total). total=8 height=4 -> indices [1,3,5,7].
-    let kinds8 = [
-        MinimapKind::User,
-        MinimapKind::Error,
-        MinimapKind::User,
-        MinimapKind::Tool,
-        MinimapKind::User,
-        MinimapKind::Usage,
-        MinimapKind::User,
-        MinimapKind::Approval,
-    ];
-    let eight: Vec<MinimapEvent> = kinds8
-        .iter()
-        .enumerate()
-        .map(|(seq, kind)| MinimapEvent {
-            kind: *kind,
-            seq: seq as u64,
-        })
-        .collect();
-    let rows = render_minimap_rows(&eight, 4, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
-    let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
-    assert_eq!(
-        glyphs,
-        vec!['x', '*', '^', '!'],
-        "proportional sample: {:?}",
-        glyphs
-    );
-    // total == height maps every event exactly: row/(height-1) endpoints
-    // inclusive, row0 -> event0, last row -> final event.
-    let rows = render_minimap_rows(&eight, 8, None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
-    let glyphs: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
-    assert_eq!(glyphs, vec!['#', 'x', '#', '*', '#', '^', '#', '!']);
-    // huge transcript: all rows resolve inside range without panic
-    let big: Vec<MinimapEvent> = (0..1000)
-        .map(|seq| MinimapEvent {
-            kind: MinimapKind::Assistant,
-            seq,
-        })
-        .collect();
-    let rows = render_minimap_rows(&big, 2, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert_eq!(rows.len(), 2);
-    // height 1 never divides by zero
-    let one = render_minimap_rows(&events, 1, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert_eq!(one.len(), 1);
-    // zero height is clamped to one row by the renderer
-    let zero = render_minimap_rows(&events, 0, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert_eq!(zero.len(), 1);
-}
-
-#[test]
-fn minimap_viewport_override_uses_accent_marker() {
-    let events: Vec<MinimapEvent> = (1..=20)
-        .map(|seq| MinimapEvent {
-            kind: MinimapKind::Assistant,
-            seq,
-        })
-        .collect();
-    // viewport covers seqs 5..=10: rows mapping there paint the override
-    let rows = render_minimap_rows(&events, 10, Some((5, 10)), crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    let marks: Vec<char> = rows.iter().map(|(ch, _)| *ch).collect();
-    assert!(
-        marks.contains(&'\u{25b8}'),
-        "viewport marker present: {:?}",
-        marks
-    );
-    assert!(
-        marks.contains(&'\u{25af}'),
-        "kind glyphs outside viewport: {:?}",
-        marks
-    );
-    // no viewport -> no markers at all
-    let none = render_minimap_rows(&events, 10, None, crate::theme::UiTheme::default(), &UNICODE_SYMBOLS);
-    assert!(!none.iter().any(|(ch, _)| *ch == '\u{25b8}'));
-    // ascii preset
-    let ascii = render_minimap_rows(&events, 10, Some((5, 10)), crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
-    assert!(ascii.iter().any(|(ch, _)| *ch == '>'));
-    assert!(ascii.iter().any(|(ch, _)| *ch == '-'));
-}
-
-#[test]
-fn minimap_ascii_glyphs() {
-    let rows = vec![
-        mm_row(1, "user", ""),
-        mm_row(2, "assistant", ""),
-        mm_row(3, "tool", ""),
-        mm_row(4, "error", ""),
-        mm_row(5, "approval", ""),
-        mm_row(6, "usage", ""),
-        mm_row(9, "user", ""), // gap before this one
-    ];
-    let events = build_minimap_events(&rows);
-    // one row per event so every glyph shows (height == total)
-    let rendered = render_minimap_rows(&events, events.len(), None, crate::theme::UiTheme::default(), &ASCII_SYMBOLS);
-    let glyphs: Vec<char> = rendered.iter().map(|(ch, _)| *ch).collect();
-    assert_eq!(glyphs, vec!['#', '-', '*', 'x', '!', '^', '.', '#']);
-}
-
-#[test]
-fn minimap_mouse_inversion_clamps_both_ends() {
-    // 1000 lines, viewport 10, rail height 10.
-    // First row -> maximal scrollback (oldest content).
-    assert_eq!(minimap_scroll_at_row(0, 10, 1000, 10), 990);
-    // Last row -> tail.
-    assert_eq!(minimap_scroll_at_row(9, 10, 1000, 10), 0);
-    // Middle rows stay inside the valid range and are centred.
-    let mid = minimap_scroll_at_row(5, 10, 1000, 10);
-    assert!(mid < 990 && mid > 0, "middle lands interior: {}", mid);
-    // degenerate inputs never panic and never exceed the range
-    assert_eq!(minimap_scroll_at_row(0, 0, 1000, 10), 0);
-    assert_eq!(minimap_scroll_at_row(3, 10, 0, 10), 0);
-    // transcript shorter than the viewport: no scroll anywhere
-    assert_eq!(minimap_scroll_at_row(0, 10, 5, 10), 0);
-    assert_eq!(minimap_scroll_at_row(5, 10, 5, 10), 0);
-    // single-row rail
-    assert!(minimap_scroll_at_row(0, 1, 500, 10) <= 490);
-}
-
-#[test]
-fn minimap_paints_only_at_wide_terminals() {
-    // state with transcript rows; narrow frame must not contain rail glyphs
-    let state = assistant_state("one\n\ntwo\n\nthree");
-    let narrow = crate::render::transcript_rich_lines(
-        &state,
-        MINIMAP_MIN_WIDTH - 10,
-        &UNICODE_SYMBOLS,
-        crate::theme::UiTheme::default(),
-    );
-    let _ = narrow; // width helper shape check below uses frame_lines
-    let frame = frame_of(&state, MINIMAP_MIN_WIDTH - 2, 24, 0);
-    // Body rows start at index 5 (2 header + 3 activity-strip rows); the
-    // strip legend carries ▸ in every frame, so rail checks scan the body.
-    let narrow_top = crate::render::body_top(MINIMAP_MIN_WIDTH - 2, 24);
-    let narrow_body = &frame[narrow_top..(narrow_top + body_budget(MINIMAP_MIN_WIDTH - 2, 24)).min(frame.len())];
-    assert!(
-        !narrow_body
-            .iter()
-            .any(|row| row.contains('\u{25ae}') || row.contains('\u{25b8}')),
-        "narrow frames carry no minimap"
-    );
-    let wide = frame_of(&state, MINIMAP_MIN_WIDTH + 8, 24, 0);
-    let wide_top = crate::render::body_top(MINIMAP_MIN_WIDTH + 8, 24);
-    let wide_body = &wide[wide_top..(wide_top + body_budget(MINIMAP_MIN_WIDTH + 8, 24)).min(wide.len())];
-    assert!(
-        wide_body.iter().any(|row| row.contains('\u{25ae}')
-            || row.contains('\u{25af}')
-            || row.contains('\u{25b8}')),
-        "wide frames paint the rail"
-    );
-}
-
-#[test]
-fn minimap_transcript_width_costs_exactly_one_column() {
-    // The rail costs exactly one column of transcript width at the same
-    // terminal width: frame overhead is 4 columns, plus 1 for the rail.
-    assert_eq!(
-        crate::render::transcript_width(MINIMAP_MIN_WIDTH),
-        MINIMAP_MIN_WIDTH - 5 - 4
-    );
-    assert_eq!(
-        crate::render::transcript_width(MINIMAP_MIN_WIDTH - 1),
-        MINIMAP_MIN_WIDTH - 1 - 4 - 4,
-        "below the threshold only the frame overhead applies"
-    );
-    assert_eq!(crate::render::transcript_width(200), 191);
-    // degenerate widths never reach zero
-    assert!(crate::render::transcript_width(1) >= 1);
-}
-
-#[test]
-fn minimap_paints_exactly_the_outermost_body_column() {
-    // 40 numbered rows so proportional sampling exercises several kinds.
-    let mut state = fixture_state();
-    let mut events = String::new();
-    for seq in 1..=40 {
-        let kind = match seq % 5 {
-            1 => "user",
-            2 => "assistant",
-            3 => "tool",
-            4 => "error",
-            _ => "usage",
-        };
-        events.push_str(&format!(
-            "{{\"version\":1,\"event\":{{\"type\":\"transcript.appended\",\"sessionId\":\"sess-1\",\"event\":{{\"seq\":{seq},\"kind\":\"{kind}\",\"text\":\"row-{seq:03}\",\"at\":\"t\"}}}}}}\n"
-        ));
-    }
-    // build rows directly: simpler and exactly what the frame consumes
-    use crate::state::TranscriptRow;
-    state.transcript = (1..=40u64)
-        .map(|seq| TranscriptRow {
-            seq,
-            kind: match seq % 5 {
-                1 => "user".to_string(),
-                2 => "assistant".to_string(),
-                3 => "tool".to_string(),
-                4 => "error".to_string(),
-                _ => "usage".to_string(),
-            },
-            text: format!("row-{seq:03}"),
-            wire_type: String::new(),
-            at: String::new(),
-            run_id: None,
-            payload: None,
-            payload_capped: false,
-        })
-        .collect();
-    state.connected = true;
-    let _ = events;
-    let width = MINIMAP_MIN_WIDTH + 10;
-    let frame = frame_of(&state, width, 24, 0);
-    let rail_chars = "\u{25ae}\u{25af}\u{25c6}\u{25cf}\u{25c9}\u{25b2}\u{00b7}\u{25b8}?";
-    let mut found = 0;
-    // Body rows start after the brand lattice, header and strip rows. The
-    // panel inset pushes the rail off the terminal edge by margin_x cells.
-    let rail_pos = width - 1 - crate::render::chat_panel_margin_x(width);
-    let top = crate::render::body_top(width, 24);
-    for row in top..(top + body_budget(width, 24)) {
-        let line = &frame[row];
-        let last = line.chars().nth(rail_pos).unwrap_or(' ');
-        assert!(
-            rail_chars.contains(last),
-            "outermost cell of body row {} is a rail glyph, got {:?} in {:?}",
-            row,
-            last,
-            line
-        );
-        found += 1;
-        // second-to-last cell is the scrollbar track or thumb, never rail
-        let second = line.chars().nth(rail_pos - 1).unwrap_or(' ');
-        assert!(
-            second == '\u{2502}' || second == '\u{2588}',
-            "scrollbar rides second-to-last, got {:?}",
-            second
-        );
-    }
-    assert_eq!(found, body_budget(width, 24));
-    // viewport override present at scroll 0 (tail visible)
-    assert!(
-        frame
-            .iter()
-            .any(|line| line.chars().nth(rail_pos) == Some('\u{25b8}')),
-        "viewport marker paints at the tail"
-    );
-    // scrolled to the oldest rows the marker moves upward
-    let top = frame_of(&state, width, 24, usize::MAX);
-    let marker_row = top
-        .iter()
-        .position(|line| line.chars().nth(rail_pos) == Some('\u{25b8}'));
-    assert!(
-        marker_row.is_some(),
-        "viewport marker still paints when scrolled"
-    );
-}
-
-#[test]
-fn minimap_viewport_marker_moves_with_scroll() {
-    use crate::state::TranscriptRow;
-    let mut state = fixture_state();
-    state.transcript = (1..=100u64)
-        .map(|seq| TranscriptRow {
-            seq,
-            kind: "assistant".to_string(),
-            text: format!("row-{seq:03}"),
-            wire_type: String::new(),
-            at: String::new(),
-            run_id: None,
-            payload: None,
-            payload_capped: false,
-        })
-        .collect();
-    state.connected = true;
-    let width = MINIMAP_MIN_WIDTH + 10;
-    let bottom = frame_of(&state, width, 24, 0);
-    let top = frame_of(&state, width, 24, usize::MAX);
-    let rail_pos = width - 1 - crate::render::chat_panel_margin_x(width);
-    let bottom_marks: Vec<usize> = bottom
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.chars().nth(rail_pos) == Some('\u{25b8}'))
-        .map(|(index, _)| index)
-        .collect();
-    let top_marks: Vec<usize> = top
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.chars().nth(rail_pos) == Some('\u{25b8}'))
-        .map(|(index, _)| index)
-        .collect();
-    assert!(!bottom_marks.is_empty() && !top_marks.is_empty());
-    assert!(
-        top_marks.iter().min() < bottom_marks.iter().min() || top_marks.len() != bottom_marks.len(),
-        "viewport window moves upward when scrolled: top={:?} bottom={:?}",
-        top_marks,
-        bottom_marks
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Usage panel
 // ---------------------------------------------------------------------------
 
@@ -8848,23 +8487,6 @@ fn fit_rich_remaps_spans_across_sanitized_control_characters() {
     for (start, end, _) in &row.spans {
         let _slice = &row.text[*start..*end];
     }
-}
-
-#[test]
-fn frame_width_matches_scroll_width_at_minimap_terminals() {
-    // The regression: frame wrapping used columns-4 while scroll math used
-    // transcript_width (columns-5 with the rail). They must agree or every
-    // scroll clamp drifts.
-    assert_eq!(
-        crate::render::transcript_width(150),
-        141,
-        "scroll math premise"
-    );
-    // a frame at width 150 must not paint transcript content beyond the
-    // wrap width: the proof is structural - body rows come from the same
-    // width function. Pin the unit-level contract instead: transcript_width
-    // is the single source.
-    assert_eq!(crate::render::transcript_width(72), 63);
 }
 
 // ---------------------------------------------------------------------------
@@ -13225,7 +12847,7 @@ fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
 
 #[test]
 fn streaming_tail_rows_carry_no_settled_source() {
-    use crate::render::{line_index_of_seq, transcript_rich_lines, viewport_seq_range};
+    use crate::render::{line_index_of_seq, transcript_rich_lines};
     let mut state = state_with_rows(3);
     state.partial_answer = "streaming tail words".to_string();
     let lines = transcript_rich_lines(
@@ -13249,23 +12871,7 @@ fn streaming_tail_rows_carry_no_settled_source() {
     );
     // The transient row can never be a search/anchor target.
     assert_eq!(line_index_of_seq(&lines, u64::MAX), None);
-    // The viewport range is the settled range, never unbounded above.
-    assert_eq!(viewport_seq_range(&lines), Some((1, 3)));
-}
-
-#[test]
-fn viewport_seq_range_ignores_transient_rows() {
-    use crate::render::{viewport_seq_range, FrameRow};
-    let mut first = FrameRow::plain("a".to_string());
-    first.source = Some(2);
-    let mut second = FrameRow::plain("b".to_string());
-    second.source = Some(5);
-    let rows = vec![first, FrameRow::plain("tail".to_string()), second];
-    assert_eq!(viewport_seq_range(&rows), Some((2, 5)));
-    assert_eq!(
-        viewport_seq_range(&[FrameRow::plain("tail".to_string())]),
-        None
-    );
+    assert_eq!(lines.iter().filter_map(|row| row.source).max(), Some(3));
 }
 
 #[test]
@@ -13318,125 +12924,8 @@ fn latest_wire_seq_excludes_display_rows_and_tracks_switches_and_pages() {
     assert_eq!(state.latest_seq, 3, "display seq is not a page anchor");
 }
 
-#[test]
-fn minimap_hit_band_matches_the_painted_band() {
-    use crate::render::{
-        body_band, body_top, minimap_hit, minimap_scroll_at_row, MINIMAP_MIN_WIDTH,
-    };
-    let columns = 120;
-    let rows = 40;
-    let band = body_band(columns, rows, 0, 1);
-    assert_eq!(band.top, body_top(columns, rows));
-    assert_eq!(band.rows, 22);
-    // The top painted rail row maps to rail row 0 (oldest content), not to
-    // a row three rows into the transcript.
-    assert_eq!(
-        minimap_hit(columns, rows, 0, 1, false, band.top, columns - 3),
-        Some(0)
-    );
-    // The bottom painted rail row is live and maps to the tail row.
-    assert_eq!(
-        minimap_hit(
-            columns,
-            rows,
-            0,
-            1,
-            false,
-            band.top + band.rows - 1,
-            columns - 3
-        ),
-        Some(band.rows - 1)
-    );
-    // The separator row and the activity strip are not the rail.
-    assert_eq!(
-        minimap_hit(
-            columns,
-            rows,
-            0,
-            1,
-            false,
-            band.top + band.rows,
-            columns - 3
-        ),
-        None
-    );
-    assert_eq!(
-        minimap_hit(columns, rows, 0, 1, false, band.top - 1, columns - 3),
-        None
-    );
-    assert_eq!(
-        minimap_hit(columns, rows, 0, 1, false, 2, columns - 3),
-        None
-    );
-    // The column left of the rail is transcript, not chrome.
-    assert_eq!(
-        minimap_hit(columns, rows, 0, 1, false, band.top, columns - 4),
-        None
-    );
-    // Below the minimap width threshold, an empty transcript, or no body
-    // rows: no band at all.
-    assert_eq!(
-        minimap_hit(
-            MINIMAP_MIN_WIDTH - 1,
-            rows,
-            0,
-            1,
-            false,
-            band.top,
-            MINIMAP_MIN_WIDTH - 2
-        ),
-        None
-    );
-    assert_eq!(
-        minimap_hit(columns, rows, 0, 1, true, band.top, columns - 3),
-        None
-    );
-    assert_eq!(
-        minimap_hit(columns, 8, 0, 1, false, band.top, columns - 3),
-        None
-    );
-    // A notice band shrinks the painted band by one row and the hit band
-    // follows it exactly.
-    let noticed = body_band(columns, rows, 1, 1);
-    assert_eq!(noticed.rows, band.rows - 1);
-    assert_eq!(
-        minimap_hit(
-            columns,
-            rows,
-            1,
-            1,
-            false,
-            band.top + noticed.rows,
-            columns - 3
-        ),
-        None
-    );
-    assert_eq!(
-        minimap_hit(
-            columns,
-            rows,
-            1,
-            1,
-            false,
-            band.top + noticed.rows - 1,
-            columns - 3
-        ),
-        Some(noticed.rows - 1)
-    );
-    // Clamped drag/follow: the top reaches maximal scrollback, the bottom
-    // returns to the tail.
-    let total = 100;
-    let budget = band.rows;
-    assert_eq!(
-        minimap_scroll_at_row(0, budget, total, budget),
-        total - budget
-    );
-    assert_eq!(minimap_scroll_at_row(budget - 1, budget, total, budget), 0);
-}
-
 // ---------------------------------------------------------------------------
-// Visual refinement: OMP model selector parity, rounded chrome, minimap drag,
-// UTF-8-safe rail painting, slash catalog completeness
+// Visual refinement: OMP model selector, rounded chrome and slash catalog
 // ---------------------------------------------------------------------------
 
 fn visual_catalog_json() -> String {
@@ -13839,74 +13328,6 @@ fn overlays_carry_semantic_tones_and_stay_spanless_in_monochrome() {
 }
 
 #[test]
-fn minimap_drag_clamps_into_the_painted_band() {
-    use crate::render::{body_band, minimap_drag_row, MINIMAP_MIN_WIDTH};
-    let columns = MINIMAP_MIN_WIDTH;
-    let rows = 40;
-    let band = body_band(columns, rows, 0, 1);
-    assert!(band.rows > 0);
-    // A press inside the rail starts a drag at the pressed row.
-    assert_eq!(
-        minimap_drag_row(columns, rows, 0, 1, false, band.top + 3, columns - 3, false),
-        Some(3)
-    );
-    // Not dragging: points outside the band are not the rail.
-    assert_eq!(
-        minimap_drag_row(columns, rows, 0, 1, false, band.top - 1, columns - 3, false),
-        None
-    );
-    // Dragging above or below the band clamps to the ends.
-    assert_eq!(
-        minimap_drag_row(columns, rows, 0, 1, false, 0, columns - 3, true),
-        Some(0)
-    );
-    assert_eq!(
-        minimap_drag_row(
-            columns,
-            rows,
-            0,
-            1,
-            false,
-            rows + 20,
-            columns - 3,
-            true
-        ),
-        Some(band.rows - 1)
-    );
-    // Wrong column or empty transcript never drags.
-    assert_eq!(
-        minimap_drag_row(columns, rows, 0, 1, false, 0, columns - 4, true),
-        None
-    );
-    assert_eq!(
-        minimap_drag_row(columns, rows, 0, 1, true, 0, columns - 3, true),
-        None
-    );
-}
-
-#[test]
-fn replace_cell_is_multibyte_safe_and_keeps_geometry() {
-    use crate::render::{replace_cell, visible_len, FrameRow};
-    use ratatui::style::{Color, Style};
-    let mut row = FrameRow::plain("漢字".to_string());
-    row.spans.push((0, row.text.len(), Style::default().fg(Color::Rgb(1, 2, 3))));
-    assert!(replace_cell(&mut row, 3, 'X'));
-    assert_eq!(visible_len(&row.text), 4, "width unchanged: {:?}", row.text);
-    assert!(row.text.is_char_boundary(0));
-    for (start, end, _) in &row.spans {
-        assert!(row.text.is_char_boundary(*start), "span start boundary");
-        assert!(row.text.is_char_boundary(*end), "span end boundary");
-    }
-    // A trailing multibyte glyph at the very last cell never panics.
-    let mut trailing = FrameRow::plain("abc漢".to_string());
-    assert!(replace_cell(&mut trailing, 4, '#'));
-    assert_eq!(visible_len(&trailing.text), 5);
-    assert!(trailing.text.contains('#'));
-    // Cell past the row is an honest no-op, not a panic.
-    assert!(!replace_cell(&mut trailing, 99, '#'));
-}
-
-#[test]
 fn slash_catalog_includes_learned_and_harness_scores() {
     use crate::slash::{suggestions, COMMAND_ROWS};
     assert!(
@@ -14157,16 +13578,10 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
             );
         }
     }
-    // The rail never reaches the minimap column: the outermost cells stay
-    // owned by the scrollbar and minimap exactly like before.
+    // The status rail stops at the same text edge as a full-width message.
     for row in &rows {
         if row.text.contains("rail row") {
-            let rail_end = row.text.find("rail row").unwrap() + "rail row 1".len();
-            assert!(
-                rail_end <= 116,
-                "rail must end before the outermost scroll cells: {:?}",
-                row.text
-            );
+            assert!(row.text.ends_with("    "), "status rail escaped the panel: {:?}", row.text);
         }
     }
 }

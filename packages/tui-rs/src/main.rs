@@ -1128,9 +1128,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.pet_enabled = pet_on;
     app.pet_placement = pet_place;
     let mut scroll = 0usize;
-    // True between a minimap press and its release: drags clamp into the
-    // painted band instead of dropping when the pointer leaves it.
-    let mut minimap_dragging = false;
     let mut composer: Option<Composer> = None;
     // Slash completion menu state: the selected row and whether Esc/Tab
     // dismissed it for the current draft. Editing the draft reopens it.
@@ -1524,7 +1521,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Every overlay band row - the notice band plus each visible toast
         // row - costs exactly one transcript row, the TypeScript
         // chatOverlays accounting. One number feeds the frame budget, the
-        // scroll math, the minimap hit band and the slash menu budget.
+        // scroll math, and the slash menu budget.
         let band_rows = usize::from(notice.is_some()) + toast_rows.len();
         // Approval expiry watch, exactly the TypeScript watchHoldsForExpiry:
         // a hold inside its last minute warns once per second on a sticky
@@ -3316,9 +3313,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // the only way to clear it - Ctrl+B is the keyboard exit.
                 // The hit region is the assembly's own geometry (right
                 // aligned rows directly above the separator), never a
-                // guessed strip. The test runs before the minimap's because
-                // the regions cannot overlap: the rail owns body rows, the
-                // stack owns the strip beneath them.
+                // guessed strip.
                 if matches!(mouse.kind, MouseEventKind::Down(_)) {
                     if !app.connected {
                         initial_view = None;
@@ -3340,71 +3335,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                // The minimap rail owns its painted column over the body
-                // rows: clicks and drags jump the viewport proportionally,
-                // the wheel scrolls exactly as over the transcript, and the
-                // hit bounds are exactly the painted column and rows, one
-                // column off or outside the band does nothing. Panels draw
-                // over the rail but the hit-test is positional, matching the
-                // TS reading; the rail never starts text selection (the
-                // client implements none, so the property is structural).
-                // The band is the one the renderer paints (the body top
-                // plus the notice-aware body budget), never an independently guessed
-                // row range: the activity strip and separator are chrome,
-                // and every painted rail row is reachable.
-                // Shift+press selects through even interactive hit targets,
-                // exactly the TypeScript ordering where the shift branch
-                // runs before the minimap ownership test: a shift press on
-                // the rail column selects text instead of navigating.
-                let shift_select_press = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
-                    && mouse.modifiers.contains(KeyModifiers::SHIFT);
-                if matches!(mouse.kind, MouseEventKind::Up(_)) {
-                    minimap_dragging = false;
-                }
-                let minimap_row = if shift_select_press {
-                    None
-                } else {
-                    render::minimap_drag_row(
-                        size.0 as usize,
-                        size.1 as usize,
-                        band_rows,
-                        draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-                        app.transcript.is_empty(),
-                        mouse.row as usize,
-                        mouse.column as usize,
-                        minimap_dragging,
-                    )
-                };
-                if let Some(row_index) = minimap_row {
-                    if matches!(
-                        mouse.kind,
-                        MouseEventKind::Down(_) | MouseEventKind::Drag(_)
-                    ) {
-                        if matches!(mouse.kind, MouseEventKind::Down(_)) {
-                            minimap_dragging = true;
-                            // A minimap press drops the selection without
-                            // copying, exactly the TypeScript branch.
-                            selection.clear();
-                        }
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-                        let total =
-                            transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache);
-                        let budget =
-                            render::body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
-                        scroll =
-                            render::minimap_scroll_at_row(row_index, budget, total, budget)
-                                .min(max_scroll);
-                        redraw = true;
-                        continue;
-                    }
-                }
                 match mouse.kind {
-                    // Text selection, the exact TypeScript lifecycle. The
-                    // press anchors on any point the minimap and the toast
-                    // strip did not claim above: the Rust transcript carries
-                    // no interactive row hit targets, so every other cell is
-                    // passive text - exactly the TS fallback branch. Shift
-                    // selects through even the minimap column (tested there).
+                    // The transcript has no right-edge navigation target.
+                    // A press on its padding behaves like ordinary text.
                     // Extraction reads the rows clone of the frame the
                     // operator actually saw, never a recomputed guess, and
                     // copying stops at the transcript text edge so a drag
