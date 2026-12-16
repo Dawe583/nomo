@@ -859,6 +859,43 @@ fn focused_prompt_names_esc_stop_only_for_running_chat() {
 }
 
 #[test]
+fn composer_right_corners_align_with_the_content_edge() {
+    let draft = composer_at("a", 1);
+    let theme = crate::theme::UiTheme::default();
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let glyphs = crate::render::border_glyphs(symbols);
+        for width in [104, 8, 24, 39, 40, 55, 56, 70, 72, 120] {
+            let height = 24;
+            let right = (width - crate::render::chat_panel_margin_x(width) - 1) as u16;
+            let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+            for composer in [None, Some(&draft)] {
+                let options = FrameOptions {
+                    symbols, scroll: 0, composer, theme, notice: None,
+                    toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+                    chat_base_visible: true, search: None, search_hits: None, editing: false,
+                    dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                };
+                let rows = frame_lines(width, height, &fixture_state(), &options);
+                terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let bottom = height - 2;
+                let top = (0..bottom).rev().find(|&y| {
+                    rows[y].text.trim_start().starts_with(glyphs.top_left)
+                }).expect("boxed composer");
+                assert!(top + 1 < bottom);
+                assert_eq!(buffer[(right, bottom as u16)].symbol(), glyphs.bottom_right.to_string());
+                for y in top + 1..bottom {
+                    assert_eq!(buffer[(right, y as u16)].symbol(), glyphs.vertical.to_string());
+                }
+                assert_eq!(buffer[(right, top as u16)].symbol(), glyphs.top_right.to_string(),
+                    "composer edge at {width} columns: {:?}", rows[top].text);
+                assert_eq!(buffer[(right - 1, top as u16)].symbol(), glyphs.horizontal.to_string());
+            }
+        }
+    }
+}
+
+#[test]
 fn streaming_composer_highlight_stays_inside_the_box() {
     let state = fixture_state();
     let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, true);

@@ -3597,7 +3597,7 @@ fn composer_box_rows(
     let fill = if fill_cells == 0 {
         String::new()
     } else {
-        format!(" {}", h.to_string().repeat(fill_cells.saturating_sub(1)))
+        format!(" {}", h.to_string().repeat(fill_cells))
     };
     let mut rail = FrameRow::plain(format!("{head}{rail_label}{fill}{}", glyphs.top_right));
     paint_whole(&mut rail, rail_style);
