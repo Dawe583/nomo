@@ -1150,6 +1150,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // an unchanged draft.
     let mut suggestion_cache: Vec<(&'static str, &'static str)> = Vec::new();
     let mut suggestion_cache_draft = String::new();
+    let mut painted_overlays = render::PaintedOverlays::default();
     let mut browser: Option<slash::SessionBrowser> = None;
     let mut approvals_panel: Option<ApprovalsPanel> = None;
     let mut help_scroll: Option<usize> = None;
@@ -2632,6 +2633,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     suggestion_cache_draft = buffer.text.clone();
                     suggestion_cache = slash::suggestions(&buffer.text);
                 }
+                // The event drain can raise a notice after the scroll budget.
+                let band_rows = usize::from(notice.is_some()) + toast_rows.len();
                 if render::slash_menu_visible(
                     size.0 as usize,
                     size.1 as usize,
@@ -3254,6 +3257,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            painted_overlays = render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
             terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
             redraw = false;
@@ -3332,21 +3336,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if !app.connected {
                         initial_view = None;
                     }
-                    if let Some(toast_index) = render::toast_hit(
-                        size.0 as usize,
-                        size.1 as usize,
-                        band_rows,
-                        draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-                        toast_rows.len(),
-                        mouse.row as usize,
-                        mouse.column as usize,
-                    ) {
-                        if let Some(row) = toast_rows.get(toast_index) {
-                            let id = row.id.clone();
-                            toasts.dismiss(&id);
-                            redraw = true;
-                            continue;
-                        }
+                    if let Some(id) = painted_overlays.toast_hit(mouse.row as usize, mouse.column as usize) {
+                        toasts.dismiss(id);
+                        redraw = true;
+                        continue;
                     }
                 }
                 match mouse.kind {
@@ -5829,21 +5822,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         Vec::new()
                     };
                     let nav_active = history_active(buffer, &history);
-                    // Slash completion reads the candidate list the last
-                    // painted frame built for this exact draft: one scan per
-                    // draft change, and the same visibility predicate the
-                    // paint path uses, so an invisible menu never consumes
-                    // keys. Editing and search own their keys.
-                    let menu_open = render::slash_menu_visible(
-                        size.0 as usize,
-                        size.1 as usize,
-                        band_rows,
-                        render::composer_draft_rows(&buffer.text, size.0 as usize, size.1 as usize),
-                        editing.is_some(),
-                        false,
-                        suggestions_dismissed,
-                        suggestion_cache.is_empty() || suggestion_cache_draft != buffer.text,
-                    );
+                    // Never let an invisible suggestion eat Esc, arrows,
+                    // Tab or Enter, even when NIB took the last menu row.
+                    let menu_open = painted_overlays.slash_visible
+                        && editing.is_none()
+                        && !suggestions_dismissed
+                        && !suggestion_cache.is_empty()
+                        && suggestion_cache_draft == buffer.text;
                     let selected =
                         suggestion_selection.min(suggestion_cache.len().saturating_sub(1));
                     // Ctrl+] / Ctrl+Alt+] arm a one-shot character jump. A
@@ -6001,6 +5986,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             buffer.insert_char('\n');
                             suggestions_dismissed = false;
                             suggestion_selection = 0;
+                        }
+                        // A bare slash normally passes through as a prompt.
+                        // Don't send it just because the suggestions no longer
+                        // fit. Esc on a visible menu still opts into literal input.
+                        KeyCode::Enter
+                            if !menu_open && !suggestions_dismissed && buffer.text.trim() == "/" =>
+                        {
+                            notice = Some("Type a command after /.".to_string());
                         }
                         KeyCode::Enter => {
                             // Enter runs the selected suggestion when the

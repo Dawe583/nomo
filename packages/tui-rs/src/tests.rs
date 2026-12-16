@@ -14779,3 +14779,129 @@ fn preview_helpers_survive_extreme_line_metadata() {
     let empty = code_preview_rows("Output", "", 100, 6, Some(1), Some(1), true);
     assert!(!empty.is_empty());
 }
+
+#[test]
+fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
+    use crate::{pet::PetPlacement, render, toast};
+    use serde_json::json;
+    const W: usize = 72;
+    const H: usize = 24;
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_envelope("sess-1", None).replace("running", "idle"));
+    for event in [
+        json!({"seq":1,"kind":"user","runId":"r1","text":"Stellar spectra",
+               "at":"2026-01-01T00:00:00.000Z"}),
+        json!({"seq":2,"kind":"assistant","runId":"r1","text":"Fit ready",
+               "at":"2026-01-01T00:00:01.000Z","type":"message.completed"}),
+        json!({"seq":3,"kind":"assistant","runId":"r1","text":"done",
+               "at":"2026-01-01T00:00:02.000Z","type":"run.status","payload":{"status":"completed"}}),
+    ] {
+        apply_line(&mut state, &json!({"version":1,"event":{
+            "type":"transcript.appended","sessionId":"sess-1","event":event
+        }}).to_string());
+    }
+    let composer = composer_at("/", 1);
+    let suggestions = crate::slash::suggestions("/");
+    let mut stack = toast::ToastStack::new();
+    stack.push("saved", toast::ToastKind::Danger, "Fixture notice", 100, 0);
+    let theme = crate::theme::UiTheme::default();
+    let mut mismatches = Vec::new();
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let toasts = toast::toast_stack_rows(
+            &stack, W, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
+        );
+        for pet in [false, true] {
+            state.pet_enabled = pet;
+            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            let options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&composer), theme,
+                notice: None, toast_rows: &toasts, rail_rows: &[], rail_width: 0,
+                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+            };
+            let mut cache = render::MarkdownCache::new();
+            let mut rows = render::frame_lines_cached(W, H, &state, &options, &mut cache);
+            let y = rows.iter().position(|row| row.text.contains("Fixture notice")).unwrap();
+            assert_eq!(rows.iter().any(|row| row.text.contains("( NIB: done )")), pet);
+            let draft = composer_draft_rows(&composer.text, W, H);
+            render::overlay_slash_menu(
+                &mut rows, W, H, toasts.len(), draft, &suggestions, 0, symbols, theme,
+            );
+            let mut term = Terminal::new(TestBackend::new(W as u16, H as u16)).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, Some(H - 1))).unwrap();
+            let buf = term.backend().buffer();
+            let painted: Vec<String> = (0..H).map(|row| {
+                (0..W).map(|x| buf[(x as u16, row as u16)].symbol()).collect()
+            }).collect();
+            assert!(painted[..y].iter().any(|s| s.contains(suggestions[0].0)), "{painted:?}");
+            assert!(painted[y + 1..].iter().any(|s| s.contains("Enter run")), "{painted:?}");
+            if !painted[y].contains("Fixture notice") {
+                mismatches.push(format!("pet={pet}: toast overwritten at row {}: {:?}", y+1, painted[y]));
+            }
+            let targets = render::PaintedOverlays::from_frame(W, &rows, &toasts);
+            assert!(targets.slash_visible);
+            for (row, x, want) in [(y, 21, None), (y, 22, Some("saved")), (y, 69, Some("saved")),
+                                    (y, 70, None), (y, 71, None), (y+1, 69, None)] {
+                let found = targets.toast_hit(row, x);
+                if found != want {
+                    mismatches.push(format!("pet={pet}: ({},{}) hit {found:?}, expected {want:?}", x+1, row+1));
+                }
+            }
+
+            // A replacement row must not inherit the old hit target even
+            // if it happens to contain identical text.
+            rows[y] = render::FrameRow::plain(rows[y].text.clone());
+            assert_eq!(render::PaintedOverlays::from_frame(W, &rows, &toasts).toast_hit(y, 22), None);
+
+            // With a notice and NIB only one transcript row remains. No
+            // suggestion may paint or consume keys in that case.
+            let cramped = FrameOptions { notice: Some("Background update"), ..options };
+            let mut rows = render::frame_lines_cached(W, H, &state, &cramped, &mut cache);
+            render::overlay_slash_menu(
+                &mut rows, W, H, toasts.len() + 1, draft, &suggestions, 0, symbols, theme,
+            );
+            let targets = render::PaintedOverlays::from_frame(W, &rows, &toasts);
+            assert_eq!(targets.slash_visible, !pet);
+            if pet {
+                assert!(rows.iter().any(|r| r.text.contains("Type a command"))
+                    && !rows.iter().any(|r| r.text.contains("Enter run") || r.text.contains("Enter send")),
+                    "hidden completion must not suggest submission");
+            }
+            assert_eq!(rows.iter().any(|r| r.text.contains("Tab complete")), !pet, "Tab hint must track the visible menu");
+            assert_eq!(rows.iter().any(|r| r.text.contains(suggestions[0].0)), !pet);
+            assert!(rows.iter().any(|r| r.text.contains("Fixture notice")));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+#[test]
+fn slash_suggestions_fit_below_the_nib_signal_card_without_overwriting_it() {
+    use crate::render;
+    let mut state = state_with_rows(8);
+    state.pet_enabled = true;
+    let composer = composer_at("/", 1);
+    let suggestions = crate::slash::suggestions("/");
+    let theme = crate::theme::UiTheme::default();
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (w, h, expect_menu) in [(72, 24, false), (104, 40, true)] {
+            let options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&composer), theme,
+                notice: Some("NIB signal"), toast_rows: &[], rail_rows: &[], rail_width: 0,
+                pet_card_open: true, chat_base_visible: false, search: None, search_hits: None,
+                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+            };
+            let mut rows = frame_lines(w, h, &state, &options);
+            let title = rows.iter().position(|row| row.text.contains("NIB  Alt+Shift+N close")).unwrap();
+            let card: Vec<_> = rows[title..title + 3].iter().map(|r| r.text.clone()).collect();
+            let draft = composer_draft_rows(&composer.text, w, h);
+            render::overlay_slash_menu(
+                &mut rows, w, h, 1, draft, &suggestions, 0, symbols, theme,
+            );
+            assert_eq!(rows[title..title + 3].iter().map(|r| r.text.clone()).collect::<Vec<_>>(), card);
+            let targets = render::PaintedOverlays::from_frame(w, &rows, &[]);
+            assert_eq!(targets.slash_visible, expect_menu, "{w}x{h}: slash ownership under card");
+            assert_eq!(rows.iter().any(|r| r.text.contains("/new ")), expect_menu);
+        }
+    }
+}

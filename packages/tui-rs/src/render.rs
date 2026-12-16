@@ -1065,9 +1065,20 @@ pub fn history_down(buffer: &mut Composer, history: &[&str]) {
 
 use ratatui::style::Style as RatatuiStyle;
 
+// A replacement row clears its old owner. Text (even an exact copy of
+// a toast or slash suggestion) is never treated as an input target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayRole {
+    Plain,
+    Body,
+    Toast(usize),
+    Slash,
+}
+
 #[derive(Clone)]
 pub struct FrameRow {
     pub text: String,
+    overlay_role: OverlayRole,
     /// (byte_start, byte_end, style), end-exclusive byte ranges into `text`.
     pub spans: Vec<(usize, usize, RatatuiStyle)>,
     /// Wire seq of the transcript event this row belongs to, when any.
@@ -1086,6 +1097,7 @@ impl FrameRow {
             spans: Vec::new(),
             source: None,
             prompt_target: false,
+            overlay_role: OverlayRole::Plain,
         }
     }
 }
@@ -1156,6 +1168,7 @@ pub fn fit_rich(
         spans: clipped,
         source: None,
         prompt_target: false,
+        overlay_role: OverlayRole::Plain,
     }
 }
 
@@ -1202,6 +1215,7 @@ pub fn pad_rich(row: &FrameRow, width: usize, symbols: &Symbols) -> FrameRow {
     FrameRow {
         text,
         spans: fitted.spans,
+        overlay_role: row.overlay_role,
         source: row.source,
         prompt_target: row.prompt_target,
     }
@@ -1212,6 +1226,7 @@ pub fn prefix_rich(prefix: &str, row: FrameRow) -> FrameRow {
     let shift = prefix.len();
     FrameRow {
         text: format!("{prefix}{}", row.text),
+        overlay_role: row.overlay_role,
         spans: row
             .spans
             .into_iter()
@@ -1697,45 +1712,39 @@ pub fn body_band(columns: usize, rows: usize, band_rows: usize, draft_rows: usiz
     }
 }
 
-/// Hit-test the transient toast stack against the rows it actually paints,
-/// for the click-to-dismiss accelerator (the queue already ages out on its
-/// own, exactly the TypeScript reading). Returns the visible row index -
-/// 0 is the newest toast because the rows compose newest-first - or None
-/// when the point is outside the stack: wrong row, left of the
-/// right-aligned row span, or no visible toast. The geometry is the
-/// assembly's own: the stack starts where the band-aware body budget ends
-/// and runs one row per visible toast.
-pub fn toast_hit(
-    columns: usize,
-    rows: usize,
-    band_rows: usize,
-    draft_rows: usize,
-    toast_count: usize,
-    mouse_row: usize,
-    mouse_column: usize,
-) -> Option<usize> {
-    if toast_count == 0 {
-        return None;
+/// Input uses the last visible frame, not an estimate of which optional
+/// bands survived or the next iteration's possibly reordered toast queue.
+#[derive(Default)]
+pub struct PaintedOverlays {
+    pub slash_visible: bool,
+    toasts: Vec<(usize, std::ops::Range<usize>, String)>,
+}
+
+impl PaintedOverlays {
+    pub fn from_frame(columns: usize, rows: &[FrameRow], toasts: &[crate::toast::ToastRow]) -> Self {
+        let mut result = Self::default();
+        let margin = chat_panel_margin_x(columns);
+        let right = columns.saturating_sub(margin);
+        for (y, row) in rows.iter().enumerate() {
+            match row.overlay_role {
+                OverlayRole::Slash => result.slash_visible = true,
+                OverlayRole::Toast(index) => {
+                    if let Some(toast) = toasts.get(index) {
+                        let left = right.saturating_sub(visible_len(&toast.text)).max(margin);
+                        result.toasts.push((y, left..right, toast.id.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        result
     }
-    let toast_width = crate::toast::toast_stack_width(columns);
-    if toast_width == 0 {
-        return None;
+
+    pub fn toast_hit(&self, row: usize, column: usize) -> Option<&str> {
+        self.toasts.iter().find_map(|(y, cells, id)| {
+            (*y == row && cells.contains(&column)).then_some(id.as_str())
+        })
     }
-    let band = body_band(columns, rows, band_rows, draft_rows);
-    let top = band.top + band.rows;
-    if mouse_row < top || mouse_row >= top + toast_count {
-        return None;
-    }
-    // Rows are right-aligned inside the inner panel: the clickable span
-    // starts at the leading pad, exactly the TypeScript hit target, and
-    // runs to the panel's right edge.
-    let margin_x = chat_panel_margin_x(columns);
-    let inner = columns.saturating_sub(2 * margin_x);
-    let lead = margin_x + inner.saturating_sub(toast_width);
-    if mouse_column < lead {
-        return None;
-    }
-    Some(mouse_row - top)
 }
 
 /// Height tier of the composer chrome: at sixteen rows and up the draft
@@ -3955,32 +3964,34 @@ fn frame_lines_impl(
             .collect::<Vec<_>>(),
     ), columns, symbols);
     out.push(header);
-    // Hints: width-tiered and context-sensitive. The essentials survive at
-    // 40 columns; wider terminals earn the rest.
-    // A plain draft does not capture Escape while a run is active:
-    // it requests a stop and keeps the text. A slash menu can own Esc.
-    let escape_stops = state.has_active_session()
+    // The full header participates in pet placement. Only rewrite the
+    // hints later if actual body space rules out slash completion.
+    let slash_draft = composer.is_some_and(|buffer| buffer.text.trim_start().starts_with('/'));
+    let running_escape = state.has_active_session()
         && state.status == "running"
         && options.chat_base_visible
         && options.search.is_none()
-        && !options.editing
-        && composer.is_none_or(|buffer| !buffer.text.trim_start().starts_with('/'));
-    let hint_context = HintContext {
+        && !options.editing;
+    let mut hint_context = HintContext {
         running: matches!(state.status.as_str(), "running" | "queued"),
-        escape_stops,
+        escape_stops: running_escape && !slash_draft,
+        slash_too_tight: false,
         pending_approvals: state.pending_approvals().len(),
         composer: composer.is_some(),
         editing: options.editing,
         search: options.search.is_some(),
         activity_hidden: state.hide_tool_activity,
     };
-    let (hints, hint_spans) =
-        global_hints_styled(columns, hint_context, options.theme);
-    let mut hint_row = FrameRow::plain(pad(&format!(" {hints}"), columns, symbols));
-    for (start, end, style) in hint_spans {
-        paint_range(&mut hint_row, start + 1, end + 1, style);
-    }
-    out.push(hint_row);
+    let hint_row = |context| {
+        let (hints, spans) = global_hints_styled(columns, context, options.theme);
+        let mut row = FrameRow::plain(pad(&format!(" {hints}"), columns, symbols));
+        for (start, end, style) in spans {
+            paint_range(&mut row, start + 1, end + 1, style);
+        }
+        row
+    };
+    let hint_index = out.len();
+    out.push(hint_row(hint_context));
 
     // Reuse the activity rows before the first prompt. The viewport,
     // scroll positions and hit targets must not jump when a session opens.
@@ -4208,7 +4219,8 @@ fn frame_lines_impl(
         } else {
             "  ".to_string()
         };
-        let indented = prefix_rich(&gutter, line);
+        let mut indented = prefix_rich(&gutter, line);
+        indented.overlay_role = OverlayRole::Body;
         if options.rail_width > 0 {
             // The rail tiles immediately after the transcript text zone.
             // This operational column stays fixed when chat scrolls.
@@ -4256,6 +4268,12 @@ fn frame_lines_impl(
         }
     }
 
+    if slash_draft && (terminal_columns < 24 || rows < 12 || slash_body(&out).len() < 2) {
+        hint_context.slash_too_tight = true;
+        hint_context.escape_stops = running_escape;
+        out[hint_index] = hint_row(hint_context);
+    }
+
     // The transient toast stack: right-aligned rows directly above the
     // composer separator, exactly the TypeScript placement ("a right
     // aligned stack just above the composer, where the operator is already
@@ -4265,13 +4283,14 @@ fn frame_lines_impl(
     // its own tone, foreground only - the bracketed [INFO] word already
     // carries the meaning, color is decoration. The budget already paid
     // for every one of these rows, so the frame total stays invariant.
-    for toast in options.toast_rows {
+    for (index, toast) in options.toast_rows.iter().enumerate() {
         let lead = columns.saturating_sub(visible_len(&toast.text));
         let mut row = FrameRow::plain(pad(
             &format!("{}{}", " ".repeat(lead), toast.text),
             columns,
             symbols,
         ));
+        row.overlay_role = OverlayRole::Toast(index);
         paint_whole(&mut row, options.theme.style(toast.tone));
         out.push(row);
     }
@@ -4337,8 +4356,14 @@ fn frame_lines_impl(
             } else {
                 "Esc stop".to_string()
             }
-        } else if composer.map_or(false, |buffer| buffer.text.trim_start().starts_with('/')) {
-            if wide {
+        } else if slash_draft {
+            if hint_context.slash_too_tight {
+                if composer.is_some_and(|buffer| buffer.text.trim() == "/") {
+                    "Type a command".to_string()
+                } else {
+                    "Enter run".to_string()
+                }
+            } else if wide {
                 "Tab complete \u{b7} Enter run".to_string()
             } else {
                 "Tab complete".to_string()
@@ -4607,7 +4632,7 @@ fn frame_lines_impl(
     // the muted foreground on top when color is on.
     // Scrolled-up position joins the strip exactly the TypeScript
     // `History a-b/c` way: present only off-bottom, gone when following.
-    let mut strip_text = if escape_stops {
+    let mut strip_text = if hint_context.escape_stops {
         status_strip_layout(
             state,
             symbols,
@@ -4958,6 +4983,8 @@ pub struct HintContext {
     pub running: bool,
     /// Esc requests a stop rather than leaving the editor.
     pub escape_stops: bool,
+    /// The slash draft has no spare transcript row for completion.
+    pub slash_too_tight: bool,
     /// Pending holds, so `a/d` approve/deny is real.
     pub pending_approvals: usize,
     /// The prompt composer owns input.
@@ -4983,6 +5010,13 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
         return vec![("Enter", "newline"), ("Esc", "cancel"), ("Ctrl+S", "save")];
     }
     if context.composer {
+        if context.slash_too_tight {
+            return vec![
+                ("Esc", if context.escape_stops { "stop" } else { "close" }),
+                ("Up/Down", "history"),
+                ("/", "cmds"),
+            ];
+        }
         return vec![
             ("Enter", "send"),
             ("Esc", if context.escape_stops { "stop" } else { "close" }),
@@ -5856,6 +5890,16 @@ pub fn splice_panel_styled(
 // Slash command suggestion menu
 // ---------------------------------------------------------------------------
 
+/// The card can replace the first rows while NIB shortens the tail.
+/// Only the last uninterrupted stretch of transcript may host a menu.
+fn slash_body(frame: &[FrameRow]) -> std::ops::Range<usize> {
+    let end = frame.iter().rposition(|r| r.overlay_role == OverlayRole::Body)
+        .map_or(0, |i| i + 1);
+    let count = frame[..end].iter().rev()
+        .take_while(|r| r.overlay_role == OverlayRole::Body).count();
+    end - count..end
+}
+
 /// Most menu rows shown at once, mirroring the TS suggestion budget cap.
 pub const SLASH_MENU_ROWS: usize = 5;
 
@@ -5869,12 +5913,12 @@ pub fn slash_menu_budget(columns: usize, rows: usize, band_rows: usize, draft_ro
     if columns < 24 || rows < 12 {
         return 0;
     }
-    let body = body_budget_with_bands_and_draft(columns, rows, band_rows, draft_rows);
-    SLASH_MENU_ROWS.min(body.saturating_sub(1))
+    let body = body_band(columns, rows, band_rows, draft_rows);
+    SLASH_MENU_ROWS.min(body.rows.saturating_sub(1))
 }
 
-/// Whether the slash menu is visible and may consume keys. Paint and input
-/// call this one predicate, so an invisible menu can never hijack a key.
+/// Whether to try painting completions. A reaction or a higher overlay
+/// can still take those rows, so key handling reads the finished frame.
 /// Document editing and the transcript search input own their keys and are
 /// excluded explicitly; dismissal and an empty candidate list hide it too.
 pub fn slash_menu_visible(
@@ -5928,20 +5972,16 @@ pub fn overlay_slash_menu(
     symbols: &Symbols,
     theme: UiTheme,
 ) {
-    let budget = slash_menu_budget(columns, rows_count, band_rows, draft_rows);
+    // The optional NIB reaction can shorten the body after the nominal
+    // budget (or disappear for a leading tool). Only cover actual body
+    // rows, leaving at least one of them visible above the suggestions.
+    let body = slash_body(frame);
+    let budget = slash_menu_budget(columns, rows_count, band_rows, draft_rows)
+        .min(body.len().saturating_sub(1));
     if candidates.is_empty() || budget == 0 {
         return;
     }
-    // The menu bottoms against the last transcript body row, never the
-    // separator: the toast strip paints between the body and the
-    // separator, so anchoring there would paint the menu over the toasts.
-    // Body geometry is the band-aware budget the frame assembly itself
-    // uses, so the menu can never spill into the composer either.
-    let body_end = body_top(columns, rows_count)
-        + body_budget_with_bands_and_draft(columns, rows_count, band_rows, draft_rows);
-    if body_end == 0 || body_end > frame.len() {
-        return;
-    }
+    let body_end = body.end;
     let selection = selection.min(candidates.len() - 1);
     let (start, end) = slash_menu_window(candidates.len(), selection, budget);
     let first = body_end - (end - start);
@@ -6024,6 +6064,7 @@ pub fn overlay_slash_menu(
             (description_start + description.len()).min(fitted_len),
             description_style,
         );
+        row.overlay_role = OverlayRole::Slash;
         inset_row(&mut row, margin_x);
         frame[first + offset] = row;
     }
