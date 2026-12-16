@@ -7026,6 +7026,63 @@ fn settings_single_body_line_hit_targets_the_painted_filter_result() {
 }
 
 #[test]
+fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
+    use crate::render::{overlay_settings_panel, settings_adjustment_legend, FrameRow};
+    use crate::slash::{settings_panel_view, settings_row_infos_filtered};
+
+    let state = settings_state_full();
+    let mut fixed = settings_state_full();
+    let row = &mut fixed.settings_panel.as_mut().unwrap().numeric[0];
+    row.min = row.max;
+    let mut scrolled = settings_state_full();
+    for index in 0..12 {
+        scrolled.settings_panel.as_mut().unwrap().numeric.push(numeric_row(
+            &format!("fixture{index}"), &format!("Fixture {index}"), 5.0, 5.0, 1.0, 20.0,
+        ));
+    }
+    let paint = |state: &ClientState, size: (usize, usize), query: &str, scroll, symbols| {
+        let (mut content, starts) = settings_panel_view(state, Some(0), query, size, symbols);
+        let rows = settings_row_infos_filtered(state, query);
+        let adjustable = rows.first().filter(|row| row.adjustable).map(|_| 0);
+        settings_adjustment_legend(&mut content, &starts, size, scroll, adjustable, query, symbols);
+        let mut frame = vec![FrameRow::plain(" ".repeat(size.0)); size.1];
+        overlay_settings_panel(
+            &mut frame, size.0, size.1, (&content, &starts), scroll, symbols,
+            crate::theme::UiTheme::default(),
+        );
+        let hint = frame[size.1 - 3].text.clone();
+        assert_eq!(visible_len(&hint), size.0);
+        hint
+    };
+    let set_hint = |line: &str| {
+        line.contains("←→ set") || line.contains("L/R set") || line.contains("Left/Right adjust")
+    };
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for columns in [30, 36, 40, 60, 80] {
+            let size = (columns, 12);
+            for (query, escape) in [("", "Esc close"), ("output", "Esc clear")] {
+                let line = paint(&state, size, query, 0, symbols);
+                assert!(line.contains("Enter edit") && line.contains(escape), "{line}");
+                assert_eq!(set_hint(&line), columns >= 40, "{size:?} {line}");
+                let fixed_hint = paint(&fixed, size, query, 0, symbols);
+                assert!(fixed_hint.contains("Enter edit") && fixed_hint.contains(escape));
+                assert!(!set_hint(&fixed_hint));
+            }
+            let text = paint(&state, size, "reviewer", 0, symbols);
+            assert!(text.contains("Enter edit") && text.contains("Esc clear") && !set_hint(&text));
+            let missing = paint(&state, size, "zzzz-missing", 0, symbols);
+            assert!(missing.contains("Esc clear") && !missing.contains("Enter") && !set_hint(&missing));
+            let hidden = paint(&scrolled, size, "", usize::MAX, symbols);
+            assert!(hidden.contains("Enter edit") && hidden.contains("Esc close") && !set_hint(&hidden));
+        }
+        let eight = paint(&state, (40, 8), "", 0, symbols);
+        assert!(eight.contains("Enter edit") && eight.contains("Esc close") && !set_hint(&eight));
+        let wide = paint(&state, (80, 24), "", 0, symbols);
+        assert!(wide.contains("Up/Down select  Left/Right adjust  Enter edit  Esc close"));
+    }
+}
+
+#[test]
 fn settings_eight_row_reviewer_value_is_readable_but_not_clickable() {
     use crate::render::{overlay_settings_panel, pad, settings_row_hit, FrameRow};
 

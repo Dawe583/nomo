@@ -2971,13 +2971,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             if let Some(mut settings_at) = settings_panel_scroll.filter(|_| !settings_paused) {
-                let count = slash::settings_row_infos_filtered(&app, &settings_query).len();
+                let settings_rows = slash::settings_row_infos_filtered(&app, &settings_query);
+                let count = settings_rows.len();
                 let effective = if count == 0 {
                     None
                 } else {
                     Some(settings_selected.unwrap_or(0).min(count - 1))
                 };
-                let (content, starts) = slash::settings_panel_view(
+                let (mut content, starts) = slash::settings_panel_view(
                     &app, effective, &settings_query, (size.0 as usize, size.1 as usize), &symbols,
                 );
                 if follow_setting {
@@ -2998,6 +2999,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 settings_at = settings_at.min(render::settings_max_scroll(size.1 as usize, content.len()));
                 settings_panel_scroll = Some(settings_at);
+                render::settings_adjustment_legend(
+                    &mut content,
+                    &starts,
+                    (size.0 as usize, size.1 as usize),
+                    settings_at,
+                    effective.filter(|&index| settings_rows[index].adjustable),
+                    &settings_query,
+                    &symbols,
+                );
                 render::overlay_settings_panel(
                     &mut lines,
                     size.0 as usize,

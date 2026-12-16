@@ -8756,6 +8756,28 @@ fn settings_body_start(rows: usize, content_len: usize, scroll: usize, row_lines
     start
 }
 
+/// Advertise direct adjustment only while the adjustable row's label is
+/// painted. Wheel scrolling can leave the keyboard selection off-screen.
+pub(crate) fn settings_adjustment_legend(
+    content: &mut [String],
+    row_lines: &[usize],
+    size: (usize, usize),
+    scroll: usize,
+    adjustable: Option<usize>,
+    query: &str,
+    symbols: &Symbols,
+) {
+    let Some(&line) = adjustable.and_then(|index| row_lines.get(index)) else {
+        return;
+    };
+    let start = settings_body_start(size.1, content.len(), scroll, row_lines);
+    if (start..start + settings_body_rows(size.1)).contains(&line) {
+        if let Some(footer) = content.last_mut() {
+            *footer = crate::slash::settings_footer(size, query, true, symbols);
+        }
+    }
+}
+
 /// A setting always owns a label and a hanging detail. The pinned filter,
 /// dividers and footer never activate a setting.
 pub fn settings_row_hit(

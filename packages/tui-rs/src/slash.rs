@@ -2818,6 +2818,7 @@ pub struct SettingsRowInfo {
     pub label: String,
     pub numeric: bool,
     pub value: String,
+    pub adjustable: bool,
 }
 
 /// The settings rows exactly as the panel orders them. Selection indexes
@@ -2834,6 +2835,7 @@ pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
             label: row.label.clone(),
             numeric: true,
             value: format_number(row.value),
+            adjustable: row.min < row.max,
         })
         .collect();
     rows.extend(panel.text.iter().map(|row| SettingsRowInfo {
@@ -2841,6 +2843,7 @@ pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
         label: row.label.clone(),
         numeric: false,
         value: row.value.clone(),
+        adjustable: false,
     }));
     rows
 }
@@ -2929,12 +2932,12 @@ pub fn settings_panel_view(
     state: &ClientState,
     selected: Option<usize>,
     query: &str,
-    (columns, rows): (usize, usize),
+    (columns, rows_count): (usize, usize),
     symbols: &crate::render::Symbols,
 ) -> (Vec<String>, Vec<usize>) {
     use crate::render::{pad, settings_body_rows, settings_width, tail_fit, visible_len};
     let width = settings_width(columns).saturating_sub(2);
-    let single_body_row = settings_body_rows(rows) == 1;
+    let single_body_row = settings_body_rows(rows_count) == 1;
     let visible = settings_visible_indexes(state, query);
     let position = if visible.is_empty() {
         String::new()
@@ -2949,7 +2952,7 @@ pub fn settings_panel_view(
     };
     let mut rows = vec![format!("{} {position}", pad(&filter, room, symbols))];
     let mut row_lines = Vec::new();
-    let escape = if query.is_empty() { "Esc close" } else { "Esc clear" };
+    let escape = settings_escape(query);
     let Some(panel) = state.settings_panel.as_ref().filter(|_| !visible.is_empty()) else {
         let message = match state.settings_panel.as_ref() {
             None => "No settings surface on the wire.",
@@ -3047,18 +3050,37 @@ pub fn settings_panel_view(
         }
     }
 
-    let adjust = if visible[selected.unwrap_or(0).min(visible.len() - 1)] < numeric_len {
-        "Left/Right adjust  "
-    } else {
-        ""
-    };
-    let footer = [
-        format!("Up/Down select  {adjust}Enter edit  {escape}"),
-        format!("Up/Down  Enter edit  {escape}"),
-        format!("Enter edit  {escape}"),
-    ];
-    rows.push(footer.into_iter().find(|line| visible_len(line) <= width).unwrap_or_else(|| escape.to_string()));
+    // The viewport, not the projection, knows if the selected limit is on screen.
+    rows.push(settings_footer((columns, rows_count), query, false, symbols));
     (rows, row_lines)
+}
+
+fn settings_escape(query: &str) -> &'static str {
+    if query.is_empty() { "Esc close" } else { "Esc clear" }
+}
+
+pub(crate) fn settings_footer(
+    (columns, rows): (usize, usize),
+    query: &str,
+    adjustable: bool,
+    symbols: &crate::render::Symbols,
+) -> String {
+    use crate::render::{icon, settings_width, visible_len};
+    let width = settings_width(columns).saturating_sub(2);
+    let escape = settings_escape(query);
+    let wide = if adjustable { "Left/Right adjust  " } else { "" };
+    let compact = (adjustable && rows > 8).then(|| {
+        let keys = icon(symbols, "↑↓ ←→ set", "U/D L/R set");
+        format!("{keys} Enter edit {escape}")
+    });
+    std::iter::once(format!("Up/Down select  {wide}Enter edit  {escape}"))
+        .chain(compact)
+        .chain([
+            format!("Up/Down  Enter edit  {escape}"),
+            format!("Enter edit  {escape}"),
+        ])
+        .find(|line| visible_len(line) <= width)
+        .unwrap_or_else(|| escape.to_string())
 }
 
 /// The plain projection uses the same fixed row indexes as the live view.
