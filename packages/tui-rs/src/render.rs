@@ -8404,7 +8404,7 @@ fn settings_body_start(rows: usize, content_len: usize, scroll: usize, row_lines
 /// Advertise direct adjustment only while the adjustable row's label is
 /// painted. Wheel scrolling can leave the keyboard selection off-screen.
 pub(crate) fn settings_adjustment_legend(
-    content: &mut [String],
+    content: &mut [FrameRow],
     row_lines: &[usize],
     size: (usize, usize),
     scroll: usize,
@@ -8418,7 +8418,7 @@ pub(crate) fn settings_adjustment_legend(
     let start = settings_body_start(size.1, content.len(), scroll, row_lines);
     if (start..start + settings_body_rows(size.1)).contains(&line) {
         if let Some(footer) = content.last_mut() {
-            *footer = crate::slash::settings_footer(size, query, true, symbols);
+            *footer = FrameRow::plain(crate::slash::settings_footer(size, query, true, symbols));
         }
     }
 }
@@ -8462,7 +8462,7 @@ pub fn overlay_settings_panel(
     frame: &mut [FrameRow],
     columns: usize,
     rows_count: usize,
-    (content, row_lines): (&[String], &[usize]),
+    (content, row_lines): (&[FrameRow], &[usize]),
     scroll: usize,
     symbols: &Symbols,
     theme: UiTheme,
@@ -8474,41 +8474,43 @@ pub fn overlay_settings_panel(
     let visible = settings_body_rows(rows_count);
     let start = settings_body_start(rows_count, content.len(), scroll, row_lines);
     let section = || {
-        content[..start].iter().rev()
-            .find(|row| matches!(row.as_str(), "run limits" | "selections"))
+        content[..start].iter().rev().map(|row| row.text.as_str())
+            .find(|row| matches!(*row, "run limits" | "selections"))
     };
-    let mut rows = vec![chrome.plain(&format!(" {}", content[0]), Tone::Info), chrome.divider()];
+    let mut rows = vec![chrome.plain(&format!(" {}", content[0].text), Tone::Info), chrome.divider()];
     let body = &content[start..content.len() - 1];
     for (offset, line) in body.iter().take(visible).enumerate() {
+        let line_index = start + offset;
+        if row_lines.binary_search(&line_index).is_ok() {
+            rows.push(chrome.wrap_inner(prefix_rich(" ", line.clone())));
+            continue;
+        }
+        let detail = row_lines.binary_search(&line_index.saturating_sub(1)).is_ok();
         // Never start with a detail whose label has scrolled out of view.
         // Its replaced heading is not a hit target (see settings_row_hit).
-        let line = if offset == 0 && line.starts_with("   ") {
-            section().unwrap_or(line)
+        let line = if offset == 0 && detail {
+            section().unwrap_or(&line.text)
         } else {
-            line
+            &line.text
         };
-        let style = if line.starts_with(symbols.select_marker) {
-            theme.styled(Tone::Accent, Modifier::BOLD)
-        } else if matches!(line.as_str(), "run limits" | "selections") {
-            theme.style(Tone::Info)
-        } else if line.starts_with("   ") {
-            theme.style(Tone::Muted)
+        let tone = if matches!(line, "run limits" | "selections") {
+            Tone::Info
+        } else if detail {
+            Tone::Muted
         } else {
-            theme.style(Tone::Fg)
+            Tone::Fg
         };
-        rows.push(chrome.row_styled(&[(" ", Style::default()), (line, style)]));
+        rows.push(chrome.plain(&format!(" {line}"), tone));
     }
     rows.resize(2 + visible, chrome.blank());
-    if visible == 1 && row_lines.contains(&start)
-        && section().is_some_and(|heading| heading.as_str() == "selections")
-    {
-        // At eight rows the lower rule is spare chrome. Show the visible
-        // selection's projected value there without adding a click target.
-        rows.push(chrome.plain(&format!(" {}", content[start + 1]), Tone::Muted));
+    if visible == 1 && row_lines.contains(&start) {
+        // At eight rows the lower rule is spare chrome. Reflect the visible
+        // row's facts or model value without adding a click target.
+        rows.push(chrome.plain(&format!(" {}", content[start + 1].text), Tone::Muted));
     } else {
         rows.push(chrome.divider());
     }
-    rows.push(chrome.plain(&format!(" {}", content[content.len() - 1]), Tone::Fg));
+    rows.push(chrome.plain(&format!(" {}", content[content.len() - 1].text), Tone::Fg));
     // Settings owns the page. Don't leave slivers of Chat in the side
     // gutters; retain the live status strip below the panel.
     clear_picker_page(frame, columns, rows_count - 1);

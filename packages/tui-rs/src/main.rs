@@ -2975,8 +2975,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     Some(settings_selected.unwrap_or(0).min(count - 1))
                 };
-                let (mut content, starts) = slash::settings_panel_view(
+                let (mut content, starts) = slash::settings_panel_projection(
                     &app, effective, &settings_query, (size.0 as usize, size.1 as usize), &symbols,
+                    ui_theme,
                 );
                 if follow_setting {
                     // The pinned filter is not part of the scroll offset.

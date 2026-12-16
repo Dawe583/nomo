@@ -5898,6 +5898,60 @@ fn settings_absent_states_are_honest() {
 }
 
 #[test]
+fn settings_numeric_labels_do_not_disappear_when_the_terminal_grows() {
+    // Match the labels on the workbench wire, not shortened mock captions.
+    let numeric: Vec<_> = [
+        ("maxTurns", "Turns per run", "20", "1", "20"),
+        ("maxOutputTokens", "Output tokens per request", "4096", "256", "32768"),
+        ("maxPromptCharacters", "Prompt characters", "32000", "256", "200000"),
+        ("maxQueuedRuns", "Queued background runs", "20", "1", "1000"),
+        ("maxRequestBytes", "Request bytes", "65536", "1024", "10485760"),
+        ("maxRunTimeoutMs", "Run timeout", "600000", "1000", "86400000"),
+        ("maxToolCallsPerTurn", "Tool calls per turn", "32", "1", "256"),
+        ("hookTimeoutMs", "Hook timeout", "5000", "100", "60000"),
+        ("retryAttempts", "Provider retry attempts", "3", "1", "10"),
+        ("retryBaseDelayMs", "Retry base delay", "1000", "100", "60000"),
+        ("maxConcurrentRuns", "Concurrent runs", "1", "1", "10"),
+        ("maxContinuations", "Run continuations", "3", "0", "20"),
+        ("maxRunTokens", "Run token budget", "0", "0", "1000000"),
+        ("retryMaxDelayMs", "Retry max delay", "60000", "1000", "600000"),
+        ("contextEntryLimit", "Learned entries per kind in a prompt", "3", "0", "20"),
+        ("contextCharsPerEntry", "Characters per retrieved entry", "240", "40", "4000"),
+        ("refinementEnabled", "Harness refinement", "1", "0", "1"),
+        ("refinementTurnInterval", "Turns between reviews", "25", "1", "1000"),
+        ("refinementCooldownMs", "Review cooldown (ms)", "1200000", "0", "86400000"),
+        ("refinementLensCount", "Review lenses", "1", "1", "3"),
+        ("providerRequestTimeoutMs", "Provider request timeout (ms)", "60000", "1000", "600000"),
+        ("webToolsEnabled", "Web fetch and search", "0", "0", "1"),
+        ("sessionSearchEnabled", "Search other conversations", "0", "0", "1"),
+        ("toolRequestTimeoutMs", "Tool request timeout", "180000", "1000", "600000"),
+        ("maxToolResultCharacters", "Tool result characters", "64000", "256", "200000"),
+        ("rewardCostWeight", "Reward cost weight", "1", "0", "1000"),
+        ("rewardLatencyWeight", "Reward latency weight", "0.001", "0", "1"),
+        ("autoCompactMessages", "Automatic compaction", "150", "0", "199"),
+    ].into_iter().map(|(key, label, default, min, max)| {
+        let default = default.parse::<f64>().unwrap();
+        numeric_row(key, label, default, default, min.parse().unwrap(), max.parse().unwrap())
+    }).collect();
+    let state = settings_state(Some(WireSettingsPanel { numeric, text: vec![] }));
+    let numeric = &state.settings_panel.as_ref().unwrap().numeric;
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for columns in [72, 75, 76, 80, 91, 104, 72] {
+            let (lines, starts) = crate::slash::settings_panel_view(
+                &state, Some(0), "", (columns, 24), symbols,
+            );
+            assert_eq!(starts.len(), numeric.len());
+            for (row, start) in numeric.iter().zip(starts) {
+                assert!(
+                    lines[start].contains(row.label.as_str()),
+                    "{columns} columns clipped {}: {:?}", row.label, lines[start],
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_rows_render_value_default_bounds_and_changed_marking() {
     let panel = WireSettingsPanel {
         numeric: vec![
@@ -5924,27 +5978,30 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         }],
     };
     let lines = settings_panel_lines(&settings_state(Some(panel)), "");
-    let default_row = lines
+    let default_index = lines
         .iter()
-        .find(|line| line.contains("Turns per run"))
+        .position(|line| line.contains("Turns per run"))
         .expect("row");
+    let default_row = &lines[default_index];
     assert!(default_row.contains("20"), "value rides: {default_row}");
-    assert!(default_row.contains("1-20"), "bounds ride: {default_row}");
+    assert!(lines[default_index + 1].contains("range 1-20"), "bounds follow the exact row");
     assert!(
         !default_row.contains("changed"),
         "unchanged rows carry no marking: {default_row}"
     );
-    let changed_row = lines
+    let changed_index = lines
         .iter()
-        .find(|line| line.contains("Output tokens per request"))
+        .position(|line| line.contains("Output tokens per request"))
         .expect("row");
+    let changed_row = &lines[changed_index];
+    let detail = &lines[changed_index + 1];
     assert!(
         changed_row.contains("8192"),
         "patched value rides: {changed_row}"
     );
     assert!(
-        changed_row.contains("4096"),
-        "compiled default still rides: {changed_row}"
+        detail.contains("default 4096  range 256-32768"),
+        "compiled default and bounds follow the exact value: {detail}"
     );
     assert!(
         changed_row.contains("·changed"),
@@ -5962,6 +6019,200 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         "{:?}",
         lines
     );
+}
+
+#[test]
+fn settings_paints_the_current_value_separately_from_focus_and_change() {
+    use crate::render::{overlay_settings_panel, settings_adjustment_legend, settings_row_hit, FrameRow};
+    use crate::slash::settings_panel_projection;
+    use crate::theme::{ColorTheme, Tone, UiTheme};
+    use ratatui::style::Style;
+
+    let mut state = settings_state_full();
+    let panel = state.settings_panel.as_mut().unwrap();
+    panel.numeric[0].value = 8192.0;
+    panel.numeric[0].changed = true;
+    panel.numeric.push(numeric_row(
+        "providerRequestTimeoutMs", "Provider request timeout (ms)", 60_000.0, 60_000.0,
+        1_000.0, 600_000.0,
+    ));
+    let rows = 24usize;
+    for (columns, value_column) in [(72, 64), (75, 67), (76, 68), (80, 72), (91, 83), (104, 95)] {
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for name in ColorTheme::ALL {
+                for color in [false, true] {
+                    let theme = UiTheme::new(name, color);
+                    let size = (columns, rows);
+                    let (mut content, starts) = settings_panel_projection(
+                        &state, Some(0), "", size, symbols, theme,
+                    );
+                    settings_adjustment_legend(&mut content, &starts, size, 0, Some(0), "", symbols);
+                    let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
+                    frame[rows - 1] = FrameRow::plain(crate::render::pad("live status", columns, symbols));
+                    overlay_settings_panel(
+                        &mut frame, columns, rows, (&content, &starts), 0, symbols, theme,
+                    );
+                    assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                    assert_eq!(frame[rows - 1].text.trim(), "live status");
+
+                    let top = frame.iter().position(|row| row.text.contains("Output tokens per request"))
+                        .expect("full first label paints");
+                    let current = &frame[top];
+                    let marker = symbols.select_marker.to_string();
+                    let badge = if symbols.ascii { "*changed" } else { "·changed" };
+                    let selected_style = theme.styled(Tone::Accent, Modifier::BOLD);
+                    let value_style = theme.styled(Tone::Fg, Modifier::BOLD);
+                    for (token, style) in [
+                        (marker.as_str(), selected_style),
+                        ("Output tokens per request", selected_style),
+                        ("8192", value_style),
+                        (badge, theme.style(Tone::Info)),
+                    ] {
+                        let spans = row_spans_covering(current, token);
+                        if style == Style::default() {
+                            assert!(spans.is_empty(), "{token:?} should be monochrome");
+                        } else {
+                            assert_eq!(spans.len(), 1, "{token:?} has its own style");
+                            let (from, to, actual) = *spans[0];
+                            assert_eq!(&current.text[from..to], token);
+                            assert_eq!(actual, style);
+                            assert_eq!(actual.bg, None);
+                        }
+                    }
+                    assert!(current.spans.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+                    assert!(!current.text.contains("4096"));
+                    assert!(frame[top + 1].text.contains("default 4096  range 256-32768"));
+                    assert!(frame[top + 2].text.contains("Provider request timeout (ms)"));
+                    assert!(!frame[top + 2].text.contains("changed"));
+                    assert!(frame[top + 3].text.contains("default 60000  range 1000-600000"));
+                    assert_eq!(
+                        visible_len(&current.text[..current.text.find("8192").unwrap()]),
+                        value_column,
+                    );
+
+                    let hit = |y| settings_row_hit(
+                        columns, rows, content.len(), 0, &starts, y, value_column,
+                    );
+                    assert_eq!(hit(top), Some(0));
+                    assert_eq!(hit(top + 1), Some(0));
+                    assert_eq!(hit(top + 2), Some(1));
+                    assert_eq!(hit(top - 1), None);
+
+                    let mut terminal = Terminal::new(TestBackend::new(columns as u16, rows as u16)).unwrap();
+                    terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                    let buffer = terminal.backend().buffer();
+                    let cell = &buffer[(value_column as u16, top as u16)];
+                    assert_eq!(cell.symbol(), "8");
+                    assert_eq!(cell.fg, theme.fg(Tone::Fg).unwrap_or(Color::Reset));
+                    assert_eq!(cell.bg, Color::Reset);
+                    assert!(cell.modifier.contains(Modifier::BOLD));
+
+                    let gap = &buffer[((value_column - 1) as u16, top as u16)];
+                    assert_eq!(gap.symbol(), " ");
+                    assert!(!gap.modifier.contains(Modifier::BOLD));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_short_help_keeps_decision_critical_meaning() {
+    let control = |key, label, value, min, max, description: &str| {
+        let mut row = numeric_row(key, label, value, value, min, max);
+        row.description = description.to_string();
+        row
+    };
+    let panel = WireSettingsPanel {
+        numeric: vec![
+            control("contextEntryLimit", "Learned entries per kind in a prompt", 3.0, 0.0, 20.0,
+                "0 skips ranked entries, not skills. Signed history stays."),
+            control("contextCharsPerEntry", "Characters per retrieved entry", 240.0, 40.0, 4000.0,
+                "How much of a retrieved entry's text a prompt shows. The stored entry is never shortened."),
+            control("refinementEnabled", "Harness refinement", 1.0, 0.0, 1.0,
+                "Off stops new reviews. Prompts can still use stored entries."),
+            control("refinementCooldownMs", "Review cooldown (ms)", 1200000.0, 0.0, 86400000.0,
+                "How long a review attempt blocks the next one. Zero means no wait at all."),
+            control("refinementLensCount", "Review lenses", 1.0, 1.0, 3.0,
+                "One call per lens. A proposal needs every lens to approve."),
+            control("autoCompactMessages", "Automatic compaction", 150.0, 0.0, 199.0,
+                "Messages at which a run compacts the conversation before its next turn. Zero disables it, so a conversation grows until the operator compacts it or the context limit stops the run."),
+        ],
+        text: vec![],
+    };
+    let mut state = settings_state(Some(panel));
+    // The label, range, and decision-critical condition must be in the same
+    // entry. Checking a whole-frame substring could match a different row.
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for columns in [72, 75, 76, 80, 91, 104] {
+            let (lines, starts) = crate::slash::settings_panel_view(
+                &state, Some(0), "", (columns, 24), symbols,
+            );
+            let detail = |index: usize| lines[starts[index] + 1].as_str();
+            let entries = detail(0);
+            assert!(entries.contains("skills") && entries.to_ascii_lowercase().contains("signed history"), "{entries}");
+            if columns >= 76 {
+                assert!(entries.contains("ranked"), "{entries}");
+            }
+            let entry_text = detail(1);
+            assert!(entry_text.to_ascii_lowercase().contains("stored") && entry_text.contains("unchanged"), "{entry_text}");
+            let enabled = detail(2);
+            assert!(enabled.contains("Off") && (enabled.contains("no new review") || enabled.contains("stops new reviews"))
+                && enabled.contains("stored entries"), "{enabled}");
+            let cooldown = detail(3);
+            assert!(cooldown.contains("no wait"), "{cooldown}");
+            assert!(cooldown.contains("default 1200000  range 0-86400000"), "{cooldown}");
+            if columns == 104 {
+                assert!(cooldown.contains("Zero means no wait at all."), "{cooldown}");
+            }
+            let lenses = detail(4);
+            assert!(lenses.to_ascii_lowercase().contains("one call per lens") && lenses.contains("approve"), "{lenses}");
+            let auto = detail(5);
+            assert!(auto.contains("disables"), "{auto}");
+        }
+    }
+
+    // Different wire copy implies a different contract. Do not silently
+    // paste old zero semantics into a view of that wire payload.
+    state.settings_panel.as_mut().unwrap().numeric[3].description =
+        "Help from the revised wire payload describes a separate calibration.".to_string();
+    let (lines, starts) = crate::slash::settings_panel_view(
+        &state, Some(3), "", (80, 24), &UNICODE_SYMBOLS,
+    );
+    let cooldown = &lines[starts[3] + 1];
+    assert!(cooldown.contains("Help from the revised wire"), "{cooldown}");
+    assert!(!cooldown.contains("no wait"), "{cooldown}");
+}
+
+#[test]
+fn settings_eight_row_numeric_bounds_remain_visible_but_not_clickable() {
+    use crate::render::{overlay_settings_panel, settings_row_hit, FrameRow};
+    use crate::slash::settings_panel_projection;
+    use crate::theme::UiTheme;
+
+    // Current and compiled default differ, so 20 cannot be satisfied by
+    // seeing only the active 12. This is the one-body-row geometry.
+    let numeric = vec![numeric_row("maxTurns", "Turns per run", 12.0, 20.0, 1.0, 20.0)];
+    let state = settings_state(Some(WireSettingsPanel { numeric, text: vec![] }));
+    let (columns, rows) = (80usize, 8usize);
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let theme = UiTheme::default();
+        let (content, starts) = settings_panel_projection(
+            &state, Some(0), "", (columns, rows), symbols, theme,
+        );
+        let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
+        frame[7] = FrameRow::plain(crate::render::pad("live status", columns, symbols));
+        overlay_settings_panel(
+            &mut frame, columns, rows, (&content, &starts), 0, symbols, theme,
+        );
+        assert!(frame[3].text.contains("Turns per run") && frame[3].text.contains("12"));
+        assert!(frame[4].text.contains("default 20") && frame[4].text.contains("1-20"), "{:?}", frame[4].text);
+        assert!(frame[5].text.contains("Enter edit"));
+        assert_eq!(frame[7].text.trim(), "live status");
+        let hit = |y| settings_row_hit(columns, rows, content.len(), 0, &starts, y, 20);
+        assert_eq!(hit(3), Some(0));
+        assert_eq!(hit(4), None, "reflected numeric facts must not add another target");
+    }
 }
 
 #[test]
@@ -6000,7 +6251,9 @@ fn settings_panel_scroll_clamps_inside_overlay() {
         text: vec![],
     };
     let state = settings_state(Some(panel));
-    let (content, starts) = settings_panel_render(&state, None, "");
+    let (content, starts) = crate::slash::settings_panel_projection(
+        &state, None, "", (90, 24), &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+    );
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
         .iter()
@@ -6598,7 +6851,9 @@ fn settings_selection_cursor_marks_unified_rows() {
 fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
     let state = settings_state_full();
     for query in ["", "reviewer", "zzzz-no-such-setting"] {
-        let (content, starts) = settings_panel_render(&state, Some(0), query);
+        let (content, starts) = crate::slash::settings_panel_projection(
+            &state, Some(0), query, (80, 12), &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+        );
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(80)); 12];
         crate::render::overlay_settings_panel(
             &mut frame, 80, 12, (&content, &starts), 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
@@ -6663,8 +6918,8 @@ fn settings_single_body_line_shows_the_filter_result() {
                 ("", "Output tokens"),
                 ("zzzz-no-such-setting", "No settings match"),
             ] {
-                let (content, starts) = crate::slash::settings_panel_view(
-                    &state, Some(0), query, (columns, 8), symbols,
+                let (content, starts) = crate::slash::settings_panel_projection(
+                    &state, Some(0), query, (columns, 8), symbols, crate::theme::UiTheme::default(),
                 );
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 8];
                 frame[7] = crate::render::FrameRow::plain(crate::render::pad("status", columns, symbols));
@@ -6704,7 +6959,7 @@ fn settings_single_body_line_hit_targets_the_painted_filter_result() {
 #[test]
 fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
     use crate::render::{overlay_settings_panel, settings_adjustment_legend, FrameRow};
-    use crate::slash::{settings_panel_view, settings_row_infos_filtered};
+    use crate::slash::{settings_panel_projection, settings_row_infos_filtered};
 
     let state = settings_state_full();
     let mut fixed = settings_state_full();
@@ -6717,7 +6972,9 @@ fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
         ));
     }
     let paint = |state: &ClientState, size: (usize, usize), query: &str, scroll, symbols| {
-        let (mut content, starts) = settings_panel_view(state, Some(0), query, size, symbols);
+        let (mut content, starts) = settings_panel_projection(
+            state, Some(0), query, size, symbols, crate::theme::UiTheme::default(),
+        );
         let rows = settings_row_infos_filtered(state, query);
         let adjustable = rows.first().filter(|row| row.adjustable).map(|_| 0);
         settings_adjustment_legend(&mut content, &starts, size, scroll, adjustable, query, symbols);
@@ -6777,8 +7034,8 @@ fn settings_eight_row_reviewer_value_is_readable_but_not_clickable() {
         for columns in [30, 36, 60, 80] {
             for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
                 let size = (columns, 8);
-                let (content, starts) = crate::slash::settings_panel_view(
-                    &state, Some(0), "reviewer", size, symbols,
+                let (content, starts) = crate::slash::settings_panel_projection(
+                    &state, Some(0), "reviewer", size, symbols, crate::theme::UiTheme::default(),
                 );
                 let mut frame = vec![FrameRow::plain(" ".repeat(columns)); size.1];
                 frame[7] = FrameRow::plain(pad("status", columns, symbols));
@@ -6813,13 +7070,15 @@ fn settings_compact_rows_preserve_values_actions_and_click_targets() {
     panel.numeric[0].changed = true;
     panel.text[0].value = format!("studio/{}/souhrn-v72", "ověření/".repeat(12));
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-        let (lines, starts) = crate::slash::settings_panel_view(&state, Some(0), "", (40, 12), symbols);
-        assert!(lines.iter().all(|line| visible_len(line) <= 32));
-        assert!(lines[starts[0]].contains("8192"));
-        assert!(lines[starts[0] + 1].contains("256-32768"));
-        assert!(lines[starts[0] + 1].contains("changed"));
-        assert!(lines[starts[1] + 1].ends_with("/souhrn-v72"));
-        assert!(lines[starts[1] + 1].contains("studio/"));
+        let (lines, starts) = crate::slash::settings_panel_projection(
+            &state, Some(0), "", (40, 12), symbols, crate::theme::UiTheme::default(),
+        );
+        assert!(lines.iter().all(|line| visible_len(&line.text) <= 32));
+        assert!(lines[starts[0]].text.contains("8192"));
+        assert!(lines[starts[0] + 1].text.contains("256-32768"));
+        assert!(lines[starts[0] + 1].text.contains("changed"));
+        assert!(lines[starts[1] + 1].text.ends_with("/souhrn-v72"));
+        assert!(lines[starts[1] + 1].text.contains("studio/"));
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(40)); 12];
         crate::render::overlay_settings_panel(
             &mut frame, 40, 12, (&lines, &starts), usize::MAX, symbols, crate::theme::UiTheme::default(),
@@ -13750,7 +14009,10 @@ fn settings_row_hit_matches_the_painted_panel() {
         .iter()
         .position(|row| row.label == "Reviewer modell")
         .expect("the reviewer row rides the fixture");
-    let (content, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false);
+    let (content, row_lines) = crate::slash::settings_panel_projection(
+        &state, None, "", (columns, rows), &UNICODE_SYMBOLS, theme,
+    );
     let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
     crate::render::overlay_settings_panel(
         &mut frame,
@@ -13759,7 +14021,7 @@ fn settings_row_hit_matches_the_painted_panel() {
         (&content, &row_lines),
         0,
         &UNICODE_SYMBOLS,
-        crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),
+        theme,
     );
     // The reviewer row: index 1 in the fixture ordering.
     let painted_row = frame
@@ -13794,24 +14056,22 @@ fn settings_row_hit_matches_the_painted_panel() {
         "the description line selects the same row"
     );
     // The section header above the rows is never selectable.
-    if let Some(header_row) = frame
-        .iter()
-        .position(|row| row.text.contains("RUN LIMITS"))
-    {
-        assert_eq!(
-            crate::render::settings_row_hit(
-                columns,
-                rows,
-                content.len(),
-                0,
-                &row_lines,
-                header_row,
-                inner_column,
-            ),
-            None,
-            "a section heading never selects"
-        );
-    }
+    let header_row = frame.iter()
+        .position(|row| row.text.contains("run limits"))
+        .expect("the section heading paints");
+    assert_eq!(
+        crate::render::settings_row_hit(
+            columns,
+            rows,
+            content.len(),
+            0,
+            &row_lines,
+            header_row,
+            inner_column,
+        ),
+        None,
+        "a section heading never selects"
+    );
     // Outside the panel borders the click falls through to the passive
     // text selection exactly like the TypeScript runner.
     assert_eq!(
@@ -13834,13 +14094,16 @@ fn settings_row_hit_follows_the_scroll() {
     // A scrolled panel windows the content: the row under the mouse is the
     // one painted there, never the unwindowed index.
     let state = settings_state_full();
-    let (columns, rows) = (100usize, 30usize);
+    let (columns, rows) = (100usize, 11usize);
     let rows_info = crate::slash::settings_row_infos_filtered(&state, "");
     let reviewer_index = rows_info
         .iter()
         .position(|row| row.label == "Reviewer modell")
         .expect("the reviewer row rides the fixture");
-    let (content, row_lines) = crate::slash::settings_panel_render(&state, None, "");
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false);
+    let (content, row_lines) = crate::slash::settings_panel_projection(
+        &state, None, "", (columns, rows), &UNICODE_SYMBOLS, theme,
+    );
     for scroll in [0usize, 1, 2] {
         let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
         crate::render::overlay_settings_panel(
@@ -13850,12 +14113,11 @@ fn settings_row_hit_follows_the_scroll() {
             (&content, &row_lines),
             scroll,
             &UNICODE_SYMBOLS,
-            crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false),
+            theme,
         );
-        if let Some(painted_row) = frame
-            .iter()
-            .position(|row| row.text.contains("Reviewer modell"))
-        {
+        let painted = frame.iter().position(|row| row.text.contains("Reviewer modell"));
+        assert_eq!(painted.is_some(), scroll > 0, "the viewport actually changed");
+        if let Some(painted_row) = painted {
             assert_eq!(
                 crate::render::settings_row_hit(
                     columns,

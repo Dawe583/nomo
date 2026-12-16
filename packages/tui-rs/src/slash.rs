@@ -2925,18 +2925,120 @@ fn settings_model_id(value: &str, width: usize, symbols: &crate::render::Symbols
     tail_fit(value, width, symbols)
 }
 
+/// Preserve project-specific conditions when the whole wire explanation
+/// will not fit alongside the numeric facts. A different wire explanation
+/// is a different contract; never attach a cached hint to it by key alone.
+fn settings_help_excerpt(
+    row: &crate::protocol::WireSettingsNumericRow,
+    width: usize,
+    symbols: &crate::render::Symbols,
+) -> String {
+    use crate::render::visible_len;
+    let description = row.description.trim();
+    if visible_len(description) <= width {
+        return settings_excerpt(description, width, symbols);
+    }
+    let hints: &[&str] = match (row.key.as_str(), description) {
+        ("contextEntryLimit", "0 skips ranked entries, not skills. Signed history stays.") => &[
+            "0: no ranked; skills/signed history stay.",
+            "0: keep skills and signed history.",
+        ],
+        ("contextCharsPerEntry", "How much of a retrieved entry's text a prompt shows. The stored entry is never shortened.") => &[
+            "Only prompt text is cut; stored text is unchanged.",
+            "Stored entry stays unchanged.",
+        ],
+        ("refinementEnabled", "Off stops new reviews. Prompts can still use stored entries.") => &[
+            "Off: no new reviews; stored entries usable.",
+            "Off: no new review; stored entries OK.",
+        ],
+        ("refinementCooldownMs", "How long a review attempt blocks the next one. Zero means no wait at all.") => &[
+            "Wait before next review. Zero means no wait at all.",
+            "Before next review; 0 = no wait.",
+            "0 means no wait.",
+        ],
+        ("refinementLensCount", "One call per lens. A proposal needs every lens to approve.") => &[
+            "One call per lens; all must approve.",
+        ],
+        ("autoCompactMessages", "Messages at which a run compacts the conversation before its next turn. Zero disables it, so a conversation grows until the operator compacts it or the context limit stops the run.") => &[
+            "Compacts before next turn; 0 disables it.",
+            "0 disables auto-compaction.",
+        ],
+        _ => &[],
+    };
+    let copy = hints.iter().copied().find(|hint| visible_len(hint) <= width).unwrap_or(description);
+    settings_excerpt(copy, width, symbols)
+}
+
+/// Build one primary settings row from independent semantic spans; no
+/// renderer needs to infer a value or a badge from display text.
+fn settings_primary_row(
+    marker: char,
+    glyph: Option<&str>,
+    (label, pad_cells): (&str, usize),
+    tail: &[(&str, ratatui::style::Style)],
+    theme: crate::theme::UiTheme,
+) -> crate::render::FrameRow {
+    use crate::render::styled_segments;
+    use crate::theme::Tone;
+    use ratatui::style::{Modifier, Style};
+
+    let marker_style = if marker == ' ' {
+        Style::default()
+    } else {
+        theme.styled(Tone::Accent, Modifier::BOLD)
+    };
+    let label_style = if marker == ' ' {
+        theme.style(Tone::Fg)
+    } else {
+        marker_style
+    };
+    let marker = marker.to_string();
+    let padding = " ".repeat(pad_cells);
+    let mut parts = vec![(marker.as_str(), marker_style), (" ", Style::default())];
+    if let Some(glyph) = glyph {
+        parts.extend([(glyph, theme.style(Tone::Muted)), (" ", Style::default())]);
+    }
+    parts.extend([(label, label_style), (padding.as_str(), Style::default())]);
+    parts.extend_from_slice(tail);
+    styled_segments(&parts)
+}
+
+fn settings_type_glyph(key: &str, symbols: &crate::render::Symbols) -> &'static str {
+    let (unicode, ascii) = match key {
+        "maxRunTimeoutMs" | "hookTimeoutMs" | "retryBaseDelayMs" | "retryMaxDelayMs"
+        | "refinementCooldownMs" | "providerRequestTimeoutMs" | "toolRequestTimeoutMs" => ("◷", "t"),
+        "refinementEnabled" | "webToolsEnabled" | "sessionSearchEnabled" => ("◐", "="),
+        "refinementModel" => ("◆", "M"),
+        _ => ("#", "#"),
+    };
+    if symbols.ascii || crate::render::visible_len(unicode) != 1 { ascii } else { unicode }
+}
+
 /// The first and last rows stay pinned. Each filtered setting occupies
 /// exactly two body lines for both presets, so hit testing never depends on
 /// label length or the selected value.
-pub fn settings_panel_view(
+pub(crate) fn settings_panel_projection(
     state: &ClientState,
     selected: Option<usize>,
     query: &str,
     (columns, rows_count): (usize, usize),
     symbols: &crate::render::Symbols,
-) -> (Vec<String>, Vec<usize>) {
-    use crate::render::{pad, settings_body_rows, settings_width, tail_fit, visible_len};
+    theme: crate::theme::UiTheme,
+) -> (Vec<crate::render::FrameRow>, Vec<usize>) {
+    use crate::render::{pad, settings_body_rows, settings_width, tail_fit, visible_len, FrameRow};
+    use crate::theme::Tone;
+    use ratatui::style::{Modifier, Style};
+
+    // Label (up to 36 today) plus marker and type (4), gaps (4),
+    // state (8) and right-aligned value (10). Keep the same grid at
+    // all widths that fit, even when a short label could fit sooner.
+    const MIN_GRID_WIDTH: usize = 62;
+    const GRID_OVERHEAD: usize = 26;
+    const VALUE_WIDTH: usize = 10;
+    const DETAIL_INSET: &str = "    ";
+
     let width = settings_width(columns).saturating_sub(2);
+    let label_slot = width.saturating_sub(GRID_OVERHEAD);
     let single_body_row = settings_body_rows(rows_count) == 1;
     let visible = settings_visible_indexes(state, query);
     let position = if visible.is_empty() {
@@ -2950,7 +3052,7 @@ pub fn settings_panel_view(
     } else {
         format!("filter: {}", tail_fit(query, room.saturating_sub(8), symbols))
     };
-    let mut rows = vec![format!("{} {position}", pad(&filter, room, symbols))];
+    let mut rows = vec![FrameRow::plain(format!("{} {position}", pad(&filter, room, symbols)))];
     let mut row_lines = Vec::new();
     let escape = settings_escape(query);
     let Some(panel) = state.settings_panel.as_ref().filter(|_| !visible.is_empty()) else {
@@ -2959,100 +3061,154 @@ pub fn settings_panel_view(
             Some(p) if p.numeric.is_empty() && p.text.is_empty() => "No harness settings reported.",
             _ => "No settings match this filter.",
         };
-        rows.extend(crate::render::wrap_words(message, width, symbols));
-        rows.push(escape.to_string());
+        rows.extend(crate::render::wrap_words(message, width, symbols).into_iter().map(FrameRow::plain));
+        rows.push(FrameRow::plain(escape.to_string()));
         return (rows, row_lines);
     };
 
     let numeric_len = panel.numeric.len();
     let mut section = "";
     let indent = "   ";
-    let detail_width = width.saturating_sub(3);
+    let detail_width = width.saturating_sub(visible_len(indent));
+    let style_plain = Style::default();
+    let style_value = theme.styled(Tone::Fg, Modifier::BOLD);
+    let style_changed = theme.style(Tone::Info);
+    let grid_badge = |changed| match (changed, symbols.ascii) {
+        (false, _) => ("        ", style_plain),
+        (true, true) => ("*changed", style_changed),
+        (true, false) => ("·changed", style_changed),
+    };
+    let compact_badge = |changed| match (changed, symbols.ascii) {
+        (false, _) => "",
+        (true, true) => "  changed",
+        (true, false) => " ·changed",
+    };
+
     for (index, &unified) in visible.iter().enumerate() {
         let group = if unified < numeric_len { "run limits" } else { "selections" };
         if section != group {
             section = group;
-            rows.push(section.to_string());
+            rows.push(FrameRow::plain(section.to_string()));
         }
         let marker = if selected == Some(index) { symbols.select_marker } else { ' ' };
         row_lines.push(rows.len());
-        let changed = |flag| match (flag, symbols.ascii) {
-            (false, _) => "",
-            (true, true) => "  changed",
-            (true, false) => " ·changed",
-        };
         if let Some(row) = panel.numeric.get(unified) {
             let value = format_number(row.value);
             let default = format_number(row.default);
             let bounds = format!("{}-{}", format_number(row.min), format_number(row.max));
-            let flag = changed(row.changed);
-            let facts = format!("default {default}  {bounds}{flag}");
-            // Reserve stable columns for the current value, default and
-            // bounds. Move secondary facts below at compact widths.
-            let table = format!("{value:>8}  default {default:<6}  {bounds}{flag}");
-            let wide = width >= 68 && visible_len(&table) + 22 <= width;
-            let right = if wide { table } else { value };
-            let slot = if wide { 44.max(visible_len(&right)) } else { visible_len(&right) };
-            let room = width.saturating_sub(3 + slot);
-            let label = settings_excerpt(row.label.trim(), room, symbols);
-            rows.push(format!("{marker} {} {right}", pad(&label, room, symbols)));
-            let detail = if wide {
-                let consumer = format!("  [{}]", row.consumer);
-                let prose = settings_excerpt(&row.description, detail_width, symbols);
-                // Only show a consumer tag when the entire tag fits.
-                if visible_len(&prose) + visible_len(&consumer) <= detail_width {
-                    format!("{prose}{consumer}")
-                } else {
-                    prose
-                }
-            } else if visible_len(&facts) <= detail_width {
-                facts
-            } else {
-                let short = format!("def {default}  {bounds}{flag}");
-                if visible_len(&short) <= detail_width {
-                    short
-                } else {
-                    // Drop secondary facts whole; never imply a smaller bound.
-                    let bounds_and_flag = format!("{bounds}{flag}");
-                    if visible_len(&bounds_and_flag) <= detail_width {
-                        bounds_and_flag
-                    } else {
-                        bounds
+            let label = row.label.trim();
+            let facts = format!("default {default}  range {bounds}");
+            let grid = width >= MIN_GRID_WIDTH
+                && visible_len(label) <= label_slot
+                && visible_len(&value) <= VALUE_WIDTH
+                && visible_len(&facts) + DETAIL_INSET.len() <= width;
+            if grid {
+                let badge = grid_badge(row.changed);
+                let value_gap = " ".repeat(2 + VALUE_WIDTH - visible_len(&value));
+                let label = crate::render::fit(label, label_slot, symbols);
+                let label_pad = label_slot.saturating_sub(visible_len(&label));
+                rows.push(settings_primary_row(
+                    marker, Some(settings_type_glyph(&row.key, symbols)), (&label, label_pad),
+                    &[("  ", style_plain), badge, (&value_gap, style_plain), (&value, style_value)],
+                    theme,
+                ));
+                let mut detail = format!("{DETAIL_INSET}{facts}");
+                let room = width.saturating_sub(visible_len(&detail) + 2);
+                if room >= 8 && !row.description.trim().is_empty() {
+                    let prose = settings_help_excerpt(row, room, symbols);
+                    detail.push_str("  ");
+                    detail.push_str(&prose);
+                    let consumer = format!("  [{}]", row.consumer.trim());
+                    if !row.consumer.trim().is_empty()
+                        && visible_len(&detail) + visible_len(&consumer) <= width
+                    {
+                        let space = width - visible_len(&detail);
+                        detail.push_str(&crate::render::fit(&consumer, space, symbols));
                     }
                 }
-            };
-            rows.push(format!("{indent}{detail}"));
+                rows.push(FrameRow::plain(detail));
+            } else {
+                // Compact and unusual wire rows preserve the current value
+                // and whole numeric bounds before optional prose.
+                let value = if visible_len(&value) <= width.saturating_sub(3) {
+                    value.as_str()
+                } else {
+                    "value too wide"
+                };
+                let room = width.saturating_sub(3 + visible_len(value));
+                let label = settings_excerpt(label, room, symbols);
+                let label_pad = room.saturating_sub(visible_len(&label));
+                rows.push(settings_primary_row(
+                    marker, None, (&label, label_pad),
+                    &[(" ", style_plain), (value, style_value)], theme,
+                ));
+                let flag = compact_badge(row.changed);
+                let facts = format!("default {default}  {bounds}{flag}");
+                let short = format!("def {default}  {bounds}{flag}");
+                let bounds_and_flag = format!("{bounds}{flag}");
+                let detail = [&facts, &short, &bounds_and_flag, &bounds].into_iter()
+                    .find(|candidate| visible_len(candidate) <= detail_width)
+                    .map_or("range too wide", String::as_str);
+                rows.push(FrameRow::plain(format!("{indent}{detail}")));
+            }
         } else {
             let row = &panel.text[unified - numeric_len];
-            let mut flag = changed(row.changed);
-            let label_width = if single_body_row {
-                // Unlike the value, the label need not reserve three cells
-                // for hanging indent. Keep the identity before the badge.
-                let room = width.saturating_sub(1);
-                if row.changed && visible_len(&row.label) + visible_len(flag) > room {
-                    flag = " custom";
-                }
-                room
+            let label = row.label.as_str();
+            let grid = width >= MIN_GRID_WIDTH && visible_len(label) <= label_slot;
+            if grid {
+                let label = crate::render::fit(label, label_slot, symbols);
+                let label_pad = label_slot.saturating_sub(visible_len(&label));
+                rows.push(settings_primary_row(
+                    marker, Some(settings_type_glyph(&row.key, symbols)), (&label, label_pad),
+                    &[("  ", style_plain), grid_badge(row.changed)], theme,
+                ));
             } else {
-                detail_width
-            };
-            let label = settings_excerpt(&row.label, label_width.saturating_sub(visible_len(flag)), symbols);
-            rows.push(format!("{marker} {label}{flag}"));
+                let mut flag = compact_badge(row.changed);
+                let label_width = if single_body_row {
+                    // One-row text keeps the old W−1 exception to use the
+                    // spare right inset for identity plus the compact badge.
+                    let room = width.saturating_sub(1);
+                    if row.changed && visible_len(label) + visible_len(flag) > room {
+                        flag = " custom";
+                    }
+                    room
+                } else {
+                    detail_width
+                };
+                let label = settings_excerpt(label, label_width.saturating_sub(visible_len(flag)), symbols);
+                rows.push(settings_primary_row(
+                    marker, None, (&label, 0), &[(flag, style_changed)], theme,
+                ));
+            }
+            let indent = if grid { DETAIL_INSET } else { indent };
+            let detail_width = width.saturating_sub(visible_len(indent));
             let value = if row.value.is_empty() && single_body_row {
                 "(unset)".to_string()
             } else if row.value.is_empty() {
                 settings_excerpt("(unset, the conversation's own model)", detail_width, symbols)
             } else {
-                // Model ids often share a long prefix. Keep the distinguishing suffix.
                 settings_model_id(&row.value, detail_width, symbols)
             };
-            rows.push(format!("{indent}{value}"));
+            rows.push(FrameRow::plain(format!("{indent}{value}")));
         }
     }
 
     // The viewport, not the projection, knows if the selected limit is on screen.
-    rows.push(settings_footer((columns, rows_count), query, false, symbols));
+    rows.push(FrameRow::plain(settings_footer((columns, rows_count), query, false, symbols)));
     (rows, row_lines)
+}
+
+/// The plain projection uses the same fixed row indexes as the live view.
+pub fn settings_panel_view(
+    state: &ClientState,
+    selected: Option<usize>,
+    query: &str,
+    size: (usize, usize),
+    symbols: &crate::render::Symbols,
+) -> (Vec<String>, Vec<usize>) {
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
+    let (rows, starts) = settings_panel_projection(state, selected, query, size, symbols, theme);
+    (rows.into_iter().map(|row| row.text).collect(), starts)
 }
 
 fn settings_escape(query: &str) -> &'static str {
