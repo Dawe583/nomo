@@ -6396,6 +6396,69 @@ impl PalettePanel {
     }
 }
 
+// Fit whole graphemes using the same cell widths as Ratatui's Paragraph.
+// Keep this row out of the scalar-based panel fitting passes: e.g. 👩‍💻
+// occupies two cells there, not the four cells of its separate pictographs.
+fn palette_query_row(
+    background: &str,
+    columns: usize,
+    filter: &str,
+    chrome: &PanelChrome<'_>,
+) -> FrameRow {
+    use ratatui::buffer::CellWidth;
+
+    let (symbols, theme) = (chrome.symbols, chrome.theme);
+    let prefix = icon(symbols, "\u{2315} ", "/ ");
+    let cursor = symbols.cursor.to_string();
+    let budget = chrome.inner_width - 2 - visible_len(prefix) - visible_len(&cursor);
+    let dots = icon(symbols, "…", "..");
+    let clean: String = filter.chars().map(|ch| sanitize(ch, symbols)).collect();
+    let span = Span::raw(clean.as_str());
+    let mut tail = std::collections::VecDeque::new();
+    let mut used = 0;
+    let mut clipped = false;
+    for glyph in span.styled_graphemes(Style::default()) {
+        let cells = usize::from(glyph.symbol.cell_width());
+        if cells == 0 {
+            continue;
+        }
+        tail.push_back((glyph.symbol, cells));
+        used += cells;
+        if !clipped && used > budget {
+            clipped = true;
+            used += visible_len(dots);
+        }
+        while used > budget {
+            let Some((_, removed)) = tail.pop_front() else { break };
+            used -= removed;
+        }
+    }
+    let mut query = String::new();
+    if clipped {
+        query.push_str(dots);
+    }
+    for (glyph, _) in tail {
+        query.push_str(glyph);
+    }
+
+    // Match the normal centered splice and keep both background margins.
+    let left = (columns - chrome.inner_width - 2) / 2;
+    let end = left + chrome.inner_width + 2;
+    let bar = chrome.glyphs().vertical.to_string();
+    styled_segments(&[
+        (&pad(background, left, symbols), Style::default()),
+        (&bar, theme.style(Tone::Border)),
+        (" ", Style::default()),
+        (prefix, theme.style(Tone::Accent)),
+        ("/", theme.style(Tone::Muted)),
+        (&query, theme.style(Tone::Fg)),
+        (&cursor, theme.style(Tone::Accent)),
+        (&" ".repeat(budget - used), Style::default()),
+        (&bar, theme.style(Tone::Border)),
+        (&cells_window(background, end, columns - end, symbols), Style::default()),
+    ])
+}
+
 /// Overlay the palette panel: filter line at the top, rows below. Empty wire
 /// palette is honest, no fabricated fallback commands.
 pub fn overlay_palette_panel(
@@ -6419,18 +6482,22 @@ pub fn overlay_palette_panel(
         start = filtered.len().saturating_sub(max_visible);
     }
     let chrome = PanelChrome::new(inner_width, symbols, theme);
-    let mut content: Vec<FrameRow> = Vec::new();
-    content.push(chrome.row_styled(&[
-        (" ", Style::default()),
-        (icon(symbols, "\u{2315} ", "/ "), theme.style(Tone::Accent)),
-        ("/", theme.style(Tone::Muted)),
-        (&panel.filter, theme.style(Tone::Fg)),
-        (symbols.cursor.to_string().as_str(), theme.style(Tone::Accent)),
-    ]));
+    // Reserve the first slot; the grapheme-aware row is painted last.
+    let mut content = vec![chrome.blank()];
     if wire_empty {
-        content.push(chrome.plain(" no palette commands on the wire", Tone::Muted));
+        let message = if inner_width < 32 {
+            " No commands"
+        } else {
+            " no palette commands on the wire"
+        };
+        content.push(chrome.plain(message, Tone::Muted));
     } else if filtered.is_empty() {
-        content.push(chrome.plain(" no commands match the filter", Tone::Muted));
+        let message = if inner_width < 29 {
+            " No matches"
+        } else {
+            " no commands match the filter"
+        };
+        content.push(chrome.plain(message, Tone::Muted));
     } else {
         for (index, command) in filtered
             .iter()
@@ -6465,6 +6532,30 @@ pub fn overlay_palette_panel(
             ]));
         }
     }
+    // Enter only inserts a live selection into the composer for review.
+    let controls = if filtered.get(panel.selected).is_some() {
+        [
+            " Up/Down  Enter fills draft  Esc close",
+            " Up/Down  Enter fills draft  Esc",
+            " Enter fills draft  Esc",
+        ]
+        .into_iter()
+        .find(|hint| visible_len(hint) <= inner_width)
+        .unwrap_or(" Enter insert  Esc")
+    } else {
+        " Esc close"
+    };
+    content.push(chrome.plain(controls, Tone::Info));
+    let hint = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 1;
+    if let Some(row) = frame.get_mut(hint) {
+        *row = FrameRow::plain(" ".repeat(columns));
+    }
+    // Same center as render_panel. The result cap leaves both controls
+    // and both borders in the frame even at the 24 x 8 minimum.
+    let query_at = rows_count.saturating_sub(content.len() + 2) / 2 + 1;
+    let query = frame.get(query_at).map(|row| {
+        palette_query_row(&row.text, columns, &panel.filter, &chrome)
+    });
     render_panel(
         frame,
         columns,
@@ -6474,6 +6565,9 @@ pub fn overlay_palette_panel(
         "commands",
         content,
     );
+    if let (Some(row), Some(query)) = (frame.get_mut(query_at), query) {
+        *row = query;
+    }
 }
 
 // ---------------------------------------------------------------------------

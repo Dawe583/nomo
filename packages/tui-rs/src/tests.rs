@@ -3476,6 +3476,109 @@ fn short_palette_keeps_the_selected_result_below_the_filter() {
 }
 
 #[test]
+fn palette_keeps_the_caret_and_complete_graphemes_through_draw_lines() {
+    use crate::render::FrameRow;
+    use crate::theme::{ColorTheme, UiTheme};
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let marker = if symbols.ascii { ".." } else { "…" };
+        let suffix = "x".repeat(13 - visible_len(marker));
+        let cursor = symbols.cursor.to_string();
+        let bar = crate::render::border_glyphs(symbols).vertical.to_string();
+        // 24 columns: 18 inner cells, 13 of them available for the filter.
+        let cases = [
+            (format!("xxe\u{301}{suffix}"), format!("{marker}{suffix}"), 13),
+            (format!("{}👩‍💻", "x".repeat(11)), format!("{}👩‍💻", "x".repeat(11)), 13),
+            (
+                format!("{}👩‍💻", "x".repeat(80)),
+                format!("{marker}{}👩‍💻", "x".repeat(suffix.len() - 2)),
+                13,
+            ),
+            (
+                format!("{}界", "x".repeat(80)),
+                format!("{marker}{}界", "x".repeat(suffix.len() - 2)),
+                13,
+            ),
+            ("pu\u{30a}l".to_string(), "pu\u{30a}l".to_string(), 3),
+            ("ｶﾞ".to_string(), "ｶﾞ".to_string(), 2),
+        ];
+        for (raw, expected, cells) in cases {
+            let panel = PalettePanel { filter: raw, selected: 0 };
+            for color in [false, true] {
+                let theme = UiTheme::new(ColorTheme::Default, color);
+                let mut frame = vec![FrameRow::plain(format!("L{}R", " ".repeat(22))); 8];
+                overlay_palette_panel(&mut frame, 24, 8, &panel, &[], false, symbols, theme);
+                let row = &frame[2];
+                let prefix = if symbols.ascii { " / /" } else { " ⌕ /" };
+                assert_eq!(
+                    row.text,
+                    format!("L {bar}{prefix}{expected}{cursor}{}{bar} R", " ".repeat(13 - cells))
+                );
+                let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+                terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                let buffer = terminal.backend().buffer();
+                assert_eq!(buffer[(2, 2)].symbol(), bar);
+                assert_eq!(buffer[((7 + cells) as u16, 2)].symbol(), cursor);
+                assert_eq!(buffer[(21, 2)].symbol(), bar);
+                assert_eq!(buffer[(23, 2)].symbol(), "R");
+            }
+        }
+    }
+}
+
+#[test]
+fn palette_describes_real_controls_and_suppresses_stale_chat_hints() {
+    use crate::render::{brand_extra_rows, chat_panel_margin_y, FrameRow};
+    let commands = [palette_command("new", "start a fresh session")];
+    let refs = [&commands[0]];
+    for (columns, rows) in [
+        (24, 8), (28, 8), (29, 10), (30, 8), (34, 10), (35, 10), (37, 12),
+        (38, 12), (40, 12), (43, 16), (44, 18), (64, 22), (80, 24), (120, 40),
+    ] {
+        for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            for (wire_empty, has_match, selected) in [
+                (true, false, 0), (false, false, 0), (false, true, 0), (false, true, 1)
+            ] {
+                let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
+                let hint = chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 1;
+                frame[hint] = FrameRow::plain(format!("{:<columns$}", "i prompt  q quit"));
+                let mut panel = PalettePanel::new();
+                panel.selected = selected;
+                let filtered: &[_] = if has_match { &refs } else { &[] };
+                overlay_palette_panel(
+                    &mut frame, columns, rows, &panel, filtered, wire_empty,
+                    symbols, crate::theme::UiTheme::default(),
+                );
+                let text = frame.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+                assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
+                assert!(!text.contains("i prompt") && !text.contains("q quit"));
+                let active = has_match && selected == 0;
+                let controls = match (active, columns) {
+                    (false, _) => " Esc close",
+                    (true, 0..=28) => " Enter insert  Esc",
+                    (true, 29..=37) => " Enter fills draft  Esc",
+                    (true, 38..=43) => " Up/Down  Enter fills draft  Esc",
+                    (true, _) => " Up/Down  Enter fills draft  Esc close",
+                };
+                let inner = 58usize.min(columns - 6);
+                let bar = crate::render::border_glyphs(symbols).vertical;
+                let intact = |line: &str| text.contains(format!("{bar}{line:<inner$}{bar}").as_str());
+                assert!(intact(controls), "{text}");
+                assert_eq!(text.contains("Enter"), active);
+                if wire_empty {
+                    let msg = if columns < 38 { " No commands" } else { " no palette commands on the wire" };
+                    assert!(intact(msg), "{text}");
+                } else if !has_match {
+                    let msg = if columns < 35 { " No matches" } else { " no commands match the filter" };
+                    assert!(intact(msg), "{text}");
+                } else {
+                    assert!(text.contains("/new"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn palette_selection_moves_within_filtered() {
     let commands = vec![
         palette_command("a", "first"),
