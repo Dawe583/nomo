@@ -619,6 +619,69 @@ fn anchored_scroll_math() {
     assert_eq!(anchored_scroll(20, 40, 18, 20), 20);
 }
 
+#[test]
+fn resize_preserves_the_reader_across_the_run_rail_threshold() {
+    use crate::render::{transcript_rich_lines, transcript_width};
+    use crate::theme::{ColorTheme, UiTheme};
+    use crate::ResizeAnchor;
+
+    let texts: Vec<_> = (1..=20).map(|i| format!("row{i:02}{}", "a".repeat(75))).collect();
+    let mut state = transcript_with(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":21,"kind":"assistant","text":"Fit ready","at":"t"}}}"#,
+    );
+    let project = |cols: usize, rail: usize| {
+        transcript_rich_lines(
+            &state,
+            transcript_width(cols) - rail,
+            &ASCII_SYMBOLS,
+            UiTheme::new(ColorTheme::Default, false),
+        )
+    };
+    let wide = project(104, 28);
+    let narrow = project(100, 26);
+    let no_rail = project(99, 0);
+    assert_eq!((wide.len(), narrow.len(), no_rail.len()), (62, 62, 42));
+    let budget = body_budget(104, 40);
+    let max = wide.len() - budget;
+    let small = no_rail.len() - budget;
+    let home = ResizeAnchor::capture(&wide, max, max).unwrap();
+    assert_eq!(home.restore(&narrow, max), Some(max));
+    assert_eq!(home.restore(&no_rail, small), Some(small));
+    let back = ResizeAnchor::capture(&no_rail, small, small).unwrap();
+    assert_eq!(back.restore(&narrow, max), Some(max));
+    assert!(ResizeAnchor::capture(&wide, max, 0).is_none());
+    assert!(ResizeAnchor::capture(&wide, 0, 0).is_none());
+
+    // PageDown starts on the continuation of event 8. If it collapses
+    // to one row, show that row, not its spacer or the next event.
+    let reader = ResizeAnchor::capture(&wide, max, max - budget).unwrap();
+    assert_eq!(reader.restore(&narrow, max), Some(max - budget));
+    assert_eq!(reader.restore(&no_rail, small), Some(small - 14));
+    assert_eq!(reader.restore(&no_rail, 10), Some(0));
+    assert_eq!(reader.restore(&no_rail[16..], 4), None);
+}
+
+#[test]
+fn resize_keeps_a_separator_above_its_next_message() {
+    use crate::render::FrameRow;
+    use crate::ResizeAnchor;
+
+    let mut a = FrameRow::plain("alpha".into());
+    a.source = Some(3);
+    let mut b = FrameRow::plain("beta".into());
+    b.source = Some(9);
+    let gap = FrameRow::plain(String::new());
+    let short = [a.clone(), gap.clone(), b.clone()];
+    let tall = [a.clone(), a, gap, b];
+    let divider = ResizeAnchor::capture(&short, 2, 1).unwrap();
+    assert_eq!(divider.restore(&tall, 3), Some(1));
+    assert_eq!(divider.restore(&tall[3..], 0), Some(0));
+    // Source-less streaming rows have no stable identity to restore.
+    assert!(ResizeAnchor::capture(&[FrameRow::plain("…".into())], 1, 1).is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Frame honesty
 // ---------------------------------------------------------------------------

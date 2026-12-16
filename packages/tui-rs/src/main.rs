@@ -808,14 +808,48 @@ fn jump_to_match(
     }
 }
 
-fn transcript_len(
-    app: &ClientState,
-    width: usize,
-    symbols: &render::Symbols,
-    theme: theme::UiTheme,
-    cache: &mut render::MarkdownCache,
-) -> usize {
-    render::transcript_rich_lines_cached(app, width, symbols, theme, cache).len()
+/// One-shot position for a reader, never a persistent "Home" mode.
+/// Transcript separators have no source, so follow the message below one.
+enum ResizeAnchor {
+    Message { seq: u64, row: usize },
+    Before(u64),
+}
+
+impl ResizeAnchor {
+    fn capture(lines: &[render::FrameRow], max_scroll: usize, scroll: usize) -> Option<Self> {
+        if scroll == 0 {
+            return None; // Following the tail, including when everything fits.
+        }
+        let top = max_scroll.saturating_sub(scroll);
+        match lines.get(top)?.source {
+            Some(seq) => {
+                let row = lines[..top]
+                    .iter()
+                    .rev()
+                    .take_while(|r| r.source == Some(seq))
+                    .count();
+                Some(Self::Message { seq, row })
+            }
+            None => Some(Self::Before(lines.get(top + 1)?.source?)),
+        }
+    }
+
+    fn restore(&self, lines: &[render::FrameRow], max_scroll: usize) -> Option<usize> {
+        let top = match *self {
+            Self::Message { seq, row } => {
+                let first = line_index_of_seq(lines, seq)?;
+                // A shorter wrap must never spill into a different message.
+                let within = lines[first + 1..]
+                    .iter()
+                    .take(row)
+                    .take_while(|r| r.source == Some(seq))
+                    .count();
+                first + within
+            }
+            Self::Before(seq) => line_index_of_seq(lines, seq)?.saturating_sub(1),
+        };
+        Some(max_scroll.saturating_sub(top))
+    }
 }
 
 /// Install the SIGHUP-ignore disposition BEFORE the input thread starts
@@ -1139,6 +1173,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.pet_enabled = pet_on;
     app.pet_placement = pet_place;
     let mut scroll = 0usize;
+    let mut resize_anchor: Option<ResizeAnchor> = None;
     let mut composer: Option<Composer> = None;
     // Slash completion menu state: the selected row and whether Esc/Tab
     // dismissed it for the current draft. Editing the draft reopens it.
@@ -1692,6 +1727,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let budget = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
         let mut updated = false;
         let mut session_changed = false;
+        let mut transcript_replaced = false;
         while let Ok(input) = rx.try_recv() {
             match input {
                 Input::Event(event) => {
@@ -1702,6 +1738,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // visible notice, all in addition to the diagnostics
                     // the state layer keeps.
                     match &event {
+                        protocol::ServerEvent::Snapshot(_) => {
+                            transcript_replaced = true;
+                        }
                         protocol::ServerEvent::DocumentContent(result) => {
                             if document_read_pending.as_deref() == Some(result.path.as_str()) {
                                 document_read_pending = None;
@@ -2429,8 +2468,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
         let tail_rows = app.take_tail_appended();
-        let total = transcript_len(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
-        let mut max_scroll = total.saturating_sub(budget);
+        // A snapshot replaces retained history, even within the same
+        // session. Cached assistant rows key on seq and byte length, which
+        // can both match different text in the replacement.
+        if transcript_replaced {
+            markdown_cache = render::MarkdownCache::new();
+        }
+        let (max_scroll, resized) = {
+            let lines = render::transcript_rich_lines_cached(
+                &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+            );
+            let max = lines.len().saturating_sub(budget);
+            let anchor = resize_anchor.take();
+            let position = if session_changed {
+                None
+            } else {
+                anchor.and_then(|a| a.restore(&lines, max))
+            };
+            (max, position)
+        };
         if session_changed {
             scroll = 0;
             // The composer draft is session-scoped exactly like the
@@ -2504,6 +2560,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             recovery_overlay = None;
             undo_accept_key = None;
             undo_preview_pending = None;
+        } else if let Some(position) = resized {
+            // The projected rows already include any simultaneous append.
+            scroll = position;
         } else if !tail_rows.is_empty() {
             let growth = tail_growth(&tail_rows, body_width, &symbols);
             scroll = anchored_scroll(0, growth, scroll, max_scroll);
@@ -8796,12 +8855,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::Resize(columns, rows) => {
+                // Capture at the old, rail-adjusted width. The next frame
+                // resolves the new rail and body budget before clamping.
+                if scroll > 0 {
+                    let lines = render::transcript_rich_lines_cached(
+                        &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+                    );
+                    resize_anchor = ResizeAnchor::capture(&lines, max_scroll, scroll);
+                }
                 size = (columns, rows);
                 follow_setting = true;
-                let width = render::transcript_width(columns as usize);
-                max_scroll = transcript_len(&app, width, &symbols, ui_theme, &mut markdown_cache)
-                    .saturating_sub(body_budget_with_bands_and_draft(size.0 as usize, rows as usize, band_rows, draft_rows_for(&composer, size.0 as usize, rows as usize)));
-                scroll = scroll.min(max_scroll);
                 redraw = true;
             }
             _ => {}
