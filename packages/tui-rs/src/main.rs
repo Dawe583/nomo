@@ -749,11 +749,6 @@ fn take_utf16_units(text: &str, max: usize) -> String {
     text[..end].to_string()
 }
 
-/// Rich transcript length through the shared cache: scroll math must measure
-/// exactly the rows the renderer draws, or the viewport drifts whenever
-/// markdown consumption changes wrap counts.
-/// Jump the viewport so the search state's current match sits at the top of
-/// the viewport. Returns the new bottom-relative scroll offset.
 /// Composer draft rows at this terminal size: one when the composer is
 /// closed, otherwise the wrapped+capped count the frame assembly uses, so
 /// scroll math and paint never disagree while a draft grows.
@@ -786,25 +781,86 @@ fn draft_set_keyed(store: &mut crate::draft_store::DraftStore, key: &str, value:
     }
 }
 
-fn jump_to_match(
-    app: &ClientState,
-    search: &search::Search,
-    columns: usize,
-    width: usize,
-    symbols: &render::Symbols,
-    theme: theme::UiTheme,
-    cache: &mut render::MarkdownCache,
-    rows_count: usize,
-    band_rows: usize,
-) -> usize {
-    let lines = render::transcript_rich_lines_cached(app, width, symbols, theme, cache);
-    match line_index_of_seq(&lines, search.target_seq()) {
-        Some(line) => search::scroll_to_line(
-            lines.len(),
-            render::body_budget_with_bands(columns, rows_count, band_rows),
-            line,
-        ),
-        None => 0,
+/// Input and resize use the exact transcript slice the previous frame
+/// painted. Optional bands, including the NIB reaction, are resolved only
+/// after header placement, tool priority and wrapping are known.
+#[derive(Default)]
+struct ChatViewport {
+    visible: bool,
+    offset: usize,
+    max_scroll: usize,
+    page: usize,
+    anchor: Option<ResizeAnchor>,
+    search: Option<u64>,
+}
+
+impl ChatViewport {
+    fn at_oldest(&self) -> bool {
+        self.visible && self.offset >= self.max_scroll
+    }
+
+    fn capture(
+        &self,
+        app: &ClientState,
+        width: usize,
+        symbols: &render::Symbols,
+        theme: theme::UiTheme,
+        cache: &mut render::MarkdownCache,
+    ) -> Option<ResizeAnchor> {
+        if self.offset == 0 || self.anchor.is_some() {
+            return None;
+        }
+        let lines = render::transcript_rich_lines_cached(app, width, symbols, theme, cache);
+        ResizeAnchor::capture(&lines, self.max_scroll, self.offset)
+    }
+
+    fn paint(
+        &mut self,
+        columns: usize,
+        rows: usize,
+        app: &ClientState,
+        options: &FrameOptions,
+        cache: &mut render::MarkdownCache,
+        growth: usize,
+    ) -> Vec<render::FrameRow> {
+        self.visible = options.chat_base_visible;
+        render::frame_lines_impl(columns, rows, app, options, Some(cache), |lines, page, offset| {
+            // An overlay can hide NIB and temporarily fit the entire
+            // transcript. Do not let a covered frame put a reader at End.
+            let max = lines.len().saturating_sub(page);
+            if !self.visible && offset > 0 {
+                self.offset = anchored_scroll(0, growth, offset, usize::MAX);
+                self.max_scroll = lines.len().saturating_sub(self.page);
+                // Preview a resize behind the overlay without consuming
+                // the source anchor, even when every row currently fits.
+                return self.anchor.as_ref()
+                    .and_then(|a| a.restore(lines, max))
+                    .unwrap_or(self.offset);
+            }
+            let resized = self.anchor.take().and_then(|a| a.restore(lines, max));
+            let position = if let Some(seq) = self.search.take() {
+                // A new match notice changes the available height itself.
+                line_index_of_seq(lines, seq)
+                    .map(|line| search::scroll_to_line(lines.len(), page, line))
+                    .unwrap_or(0)
+            } else if let Some(restored) = resized {
+                // The projected rows already include any simultaneous append.
+                restored
+            } else {
+                // Preserve the first visible row across band/draft changes.
+                // Offset zero must always follow the tail.
+                let at = anchored_scroll(0, growth, offset, lines.len());
+                if at == 0 {
+                    0
+                } else {
+                    (at + self.page).saturating_sub(page).min(max)
+                }
+            };
+            self.max_scroll = max;
+            self.page = page;
+            self.offset = position;
+            position
+        })
     }
 }
 
@@ -1172,8 +1228,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (pet_on, pet_place) = pet_preference_read();
     app.pet_enabled = pet_on;
     app.pet_placement = pet_place;
-    let mut scroll = 0usize;
-    let mut resize_anchor: Option<ResizeAnchor> = None;
+    let mut viewport = ChatViewport::default();
     let mut composer: Option<Composer> = None;
     // Slash completion menu state: the selected row and whether Esc/Tab
     // dismissed it for the current draft. Editing the draft reopens it.
@@ -1724,13 +1779,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Drain every queued protocol input before painting.
         let body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-        let budget = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize));
         let mut updated = false;
         let mut session_changed = false;
         let mut transcript_replaced = false;
+        let mut reader_before_drain = None;
         while let Ok(input) = rx.try_recv() {
             match input {
                 Input::Event(event) => {
+                    // A tail append can also remove NIB. Remember the
+                    // actual source before either the text or bands change.
+                    if !updated {
+                        reader_before_drain = viewport.capture(
+                            &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+                        );
+                    }
                     // Undo wire events are consumed by the mutation flow
                     // before the generic state application: the preview
                     // answer opens the confirmation overlay, the acceptance
@@ -2468,27 +2530,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
         let tail_rows = app.take_tail_appended();
+        if !tail_rows.is_empty() && !transcript_replaced && viewport.anchor.is_none() {
+            viewport.anchor = reader_before_drain;
+        }
         // A snapshot replaces retained history, even within the same
         // session. Cached assistant rows key on seq and byte length, which
         // can both match different text in the replacement.
         if transcript_replaced {
             markdown_cache = render::MarkdownCache::new();
         }
-        let (max_scroll, resized) = {
-            let lines = render::transcript_rich_lines_cached(
-                &app, body_width, &symbols, ui_theme, &mut markdown_cache,
-            );
-            let max = lines.len().saturating_sub(budget);
-            let anchor = resize_anchor.take();
-            let position = if session_changed {
-                None
-            } else {
-                anchor.and_then(|a| a.restore(&lines, max))
-            };
-            (max, position)
-        };
         if session_changed {
-            scroll = 0;
+            viewport = ChatViewport::default();
             // The composer draft is session-scoped exactly like the
             // TypeScript restore-on-switch: the previous session's text is
             // already safe in the store because the sync ran before the
@@ -2560,14 +2612,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             recovery_overlay = None;
             undo_accept_key = None;
             undo_preview_pending = None;
-        } else if let Some(position) = resized {
-            // The projected rows already include any simultaneous append.
-            scroll = position;
-        } else if !tail_rows.is_empty() {
-            let growth = tail_growth(&tail_rows, body_width, &symbols);
-            scroll = anchored_scroll(0, growth, scroll, max_scroll);
         }
-        scroll = scroll.min(max_scroll);
 
         // A startup view is a one-shot request, not a keypress. Wait for
         // the first snapshot and its session reset; project access always
@@ -2601,22 +2646,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Scrollback paging: hitting the oldest retained row with more
-        // history available requests exactly one older page.
-        if scroll >= max_scroll
-            && !matches!(
-                share_state.as_ref().map(|state| &state.phase),
-                Some(SharePhase::Paging { .. })
-            )
-        {
-            if let Some(before) = app.page_request_needed() {
-                let line = transcript_page_intent(&app.session_id, Some(before), None);
-                emit(&mut protocol_out, line)?;
-                app.note_page_requested(before);
-            }
-        }
-
-
         let settings_paused = (settings_panel_scroll.is_some() || settings_edit.is_some())
             && !render::settings_fit(size.0 as usize, size.1 as usize);
         if redraw || updated {
@@ -2624,13 +2653,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // a switch can only advertise the incoming session's own draft.
             let session = app.has_active_session().then_some(app.session_id.as_str());
             app.has_prompt_draft = composer.is_none() && !draft_store.get_or_empty(session).is_empty();
-            let mut lines = render::frame_lines_cached(
+            let mut lines = viewport.paint(
                 size.0 as usize,
                 size.1 as usize,
                 &app,
                 &FrameOptions {
                     symbols: &symbols,
-                    scroll,
+                    scroll: viewport.offset,
                     composer: composer.as_ref(),
                     theme: ui_theme,
                     notice: notice.as_deref(),
@@ -2683,6 +2712,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     run_elapsed_secs: run_started.map(|start| start.elapsed().as_secs()),
                 },
                 &mut markdown_cache,
+                tail_growth(&tail_rows, body_width, &symbols),
             );
             // Slash completion menu: shown while the composer holds a bare
             // `/command` draft, unless Esc/Tab dismissed it. Painted before
@@ -3310,6 +3340,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(splash) =
                         crate::pet::render_pet_splash_frame(size.0 as usize, row.saturating_sub(1))
                     {
+                        viewport.visible = false;
                         for (line, text) in lines.iter_mut().zip(splash) {
                             *line = render::FrameRow::plain(text);
                         }
@@ -3325,6 +3356,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // the env var, which the production server never sets.
             if std::env::var_os("NOMO_TUI_FORCE_PANIC").is_some() {
                 panic!("forced panic for verification");
+            }
+        }
+
+        // Scrollback paging: hitting the oldest retained row with more
+        // history available requests exactly one older page.
+        if viewport.at_oldest()
+            && !matches!(
+                share_state.as_ref().map(|state| &state.phase),
+                Some(SharePhase::Paging { .. })
+            )
+        {
+            if let Some(before) = app.page_request_needed() {
+                let line = transcript_page_intent(&app.session_id, Some(before), None);
+                emit(&mut protocol_out, line)?;
+                app.note_page_requested(before);
             }
         }
 
@@ -3700,9 +3746,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // older rows and disengages tail-follow; back to
                             // zero re-engages it, same as the keyboard keys.
                             if up {
-                                scroll = (scroll + 3).min(max_scroll);
+                                viewport.offset = (viewport.offset + 3).min(viewport.max_scroll);
                             } else {
-                                scroll = scroll.saturating_sub(3);
+                                viewport.offset = viewport.offset.saturating_sub(3);
                             }
                         }
                         redraw = true;
@@ -5832,18 +5878,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 search::Search::run(&app.transcript, &query);
                             if let Some(active) = state_out {
                                 search_hits = active.matches.iter().copied().collect();
-                                let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-                                scroll = jump_to_match(
-                                    &app,
-                                    &active,
-                                    size.0 as usize,
-                                    width,
-                                    &symbols,
-                                    ui_theme,
-                                    &mut markdown_cache,
-                                    size.1 as usize,
-                                    band_rows,
-                                );
+                                viewport.search = Some(active.target_seq());
                                 search_state = Some(active);
                             } else {
                                 search_state = None;
@@ -6209,7 +6244,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                                     }
                                     SlashAction::ScrollBottom => {
-                                        scroll = 0;
+                                        viewport.offset = 0;
                                         notice = Some("bottom, following the tail".to_string());
                                     }
                                     SlashAction::ClosePanels => {
@@ -8317,39 +8352,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('n') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                         if let Some(active) = search_state.as_mut() {
                             active.next();
-                            scroll = jump_to_match(
-                                &app,
-                                active,
-                                size.0 as usize,
-                                width,
-                                &symbols,
-                                ui_theme,
-                                &mut markdown_cache,
-                                size.1 as usize,
-                                band_rows,
-                            );
+                            viewport.search = Some(active.target_seq());
                             notice = Some(active.describe());
                         }
                         redraw = true;
                     }
                     KeyCode::Char('N') if search_state.is_some() => {
-                        let width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                         if let Some(active) = search_state.as_mut() {
                             active.previous();
-                            scroll = jump_to_match(
-                                &app,
-                                active,
-                                size.0 as usize,
-                                width,
-                                &symbols,
-                                ui_theme,
-                                &mut markdown_cache,
-                                size.1 as usize,
-                                band_rows,
-                            );
+                            viewport.search = Some(active.target_seq());
                             notice = Some(active.describe());
                         }
                         redraw = true;
@@ -8797,34 +8810,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        scroll = (scroll + 1).min(max_scroll);
+                        viewport.offset = (viewport.offset + 1).min(viewport.max_scroll);
                         redraw = true;
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        scroll = scroll.saturating_sub(1);
+                        viewport.offset = viewport.offset.saturating_sub(1);
                         redraw = true;
                     }
                     KeyCode::PageUp => {
-                        scroll = (scroll
-                            + body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)))
-                        .min(max_scroll);
+                        viewport.offset = (viewport.offset + viewport.page).min(viewport.max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
-                        scroll = scroll.saturating_sub(body_budget_with_bands_and_draft(
-                            size.0 as usize,
-                            size.1 as usize,
-                            band_rows,
-                            draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-                        ));
+                        viewport.offset = viewport.offset.saturating_sub(viewport.page);
                         redraw = true;
                     }
                     KeyCode::Home | KeyCode::Char('g') => {
-                        scroll = max_scroll;
+                        viewport.offset = viewport.max_scroll;
                         redraw = true;
                     }
                     KeyCode::End | KeyCode::Char('G') => {
-                        scroll = 0;
+                        viewport.offset = 0;
                         redraw = true;
                     }
                     KeyCode::Esc => {
@@ -8857,11 +8863,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Event::Resize(columns, rows) => {
                 // Capture at the old, rail-adjusted width. The next frame
                 // resolves the new rail and body budget before clamping.
-                if scroll > 0 {
-                    let lines = render::transcript_rich_lines_cached(
+                if viewport.anchor.is_none() {
+                    viewport.anchor = viewport.capture(
                         &app, body_width, &symbols, ui_theme, &mut markdown_cache,
                     );
-                    resize_anchor = ResizeAnchor::capture(&lines, max_scroll, scroll);
                 }
                 size = (columns, rows);
                 follow_setting = true;

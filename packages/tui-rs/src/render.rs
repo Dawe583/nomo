@@ -3711,9 +3711,10 @@ pub fn frame_lines(
     state: &ClientState,
     options: &FrameOptions,
 ) -> Vec<FrameRow> {
-    frame_lines_impl(columns, rows, state, options, None)
+    frame_lines_impl(columns, rows, state, options, None, |_, _, offset| offset)
 }
 
+#[cfg(test)]
 pub fn frame_lines_cached(
     columns: usize,
     rows: usize,
@@ -3721,7 +3722,7 @@ pub fn frame_lines_cached(
     options: &FrameOptions,
     cache: &mut MarkdownCache,
 ) -> Vec<FrameRow> {
-    frame_lines_impl(columns, rows, state, options, Some(cache))
+    frame_lines_impl(columns, rows, state, options, Some(cache), |_, _, offset| offset)
 }
 
 /// The tall brand tile grid, a direct port of the TS `brandHeader`: a 6x6
@@ -3814,12 +3815,13 @@ fn resting_prompt(
     ]
 }
 
-fn frame_lines_impl(
+pub(crate) fn frame_lines_impl(
     columns: usize,
     rows: usize,
     state: &ClientState,
     options: &FrameOptions,
     cache: Option<&mut MarkdownCache>,
+    project: impl FnOnce(&[FrameRow], usize, usize) -> usize,
 ) -> Vec<FrameRow> {
     let terminal_columns = columns.max(1);
     let margin_x = chat_panel_margin_x(terminal_columns);
@@ -4166,10 +4168,8 @@ fn frame_lines_impl(
         }
         None => transcript_rich_lines(state, body_width, symbols, options.theme),
     };
-    // Home and PageUp use the budget before the optional NIB bubble.
-    // If the first painted row is a tool heading, shrinking that budget
-    // can make it unreachable. Keep one page size through the last page
-    // so PageDown skips no lines. The dock caption keeps the reaction.
+    // Keep an expanded leading tool card on its established page size.
+    // The dock caption keeps the reaction when the bubble would cost space.
     let with_bubble = base_budget.saturating_sub(pet_bubble_rows.len()).max(1);
     let budget = if with_bubble < base_budget
         && lines.len() > with_bubble
@@ -4186,7 +4186,7 @@ fn frame_lines_impl(
         with_bubble
     };
     let max_scroll = lines.len().saturating_sub(budget);
-    let clamped_scroll = options.scroll.min(max_scroll);
+    let clamped_scroll = project(&lines, budget, options.scroll).min(max_scroll);
     let start = lines.len().saturating_sub(budget + clamped_scroll);
     let end = (start + budget).min(lines.len());
     let mut body: Vec<FrameRow> = if lines.is_empty() {

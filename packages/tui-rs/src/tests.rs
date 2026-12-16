@@ -620,6 +620,109 @@ fn anchored_scroll_math() {
 }
 
 #[test]
+fn home_and_pages_follow_the_visible_nib_and_band_rows() {
+    use crate::{pet::PetPlacement, render, toast, ChatViewport};
+    let mut stack = toast::ToastStack::new();
+    stack.push("saved", toast::ToastKind::Danger, "Fixture notice", 100, 0);
+    let mut state = state_with_rows(50);
+    state.status = "idle".into();
+    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
+    let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        let toasts = toast::toast_stack_rows(
+            &stack, 104, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
+        );
+        for pet in [false, true] {
+            state.pet_enabled = pet;
+            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            for (height, notice, toast_rows, composer) in [
+                (40, None, &[][..], None),
+                (40, Some("Test"), toasts.as_slice(), None),
+                (36, Some("Test"), toasts.as_slice(), Some(&draft)),
+                (22, None, &[][..], Some(&draft)),
+            ] {
+                let mut cache = render::MarkdownCache::new();
+                let mut view = ChatViewport::default();
+                let mut paint = |view: &mut ChatViewport| {
+                    let opts = FrameOptions {
+                        symbols, scroll: view.offset, composer, theme: crate::theme::UiTheme::default(),
+                        notice, toast_rows, rail_rows: &[], rail_width: 0,
+                        pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+                        editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                    };
+                    view.paint(104, height, &state, &opts, &mut cache, 0)
+                };
+                let tail = paint(&mut view);
+                assert!(view.page == 1 || tail.iter().any(|r| r.text.contains("row-050")));
+                assert_eq!(tail.iter().any(|r| r.text.contains("( NIB: done )")), pet);
+                let top = render::body_top(104, height);
+                view.offset = view.max_scroll; // Home
+                let home = paint(&mut view);
+                assert!(home[top].text.contains("row-001"), "{height}, {pet}: {:?}", home[top].text);
+                // The next two full pages must touch: no overlap or skipped spacer.
+                let page = view.page;
+                assert!(page > 0);
+                assert!(home.iter().any(|r| r.text.contains(&format!("History 1-{page}/"))));
+                view.offset = view.offset.saturating_sub(page);
+                let down = paint(&mut view);
+                assert!(down.iter().any(|r| r.text.contains(&format!("History {}-{}/", page + 1, 2 * page))));
+                view.offset = (view.offset + view.page).min(view.max_scroll);
+                assert_eq!(paint(&mut view)[top].text, home[top].text);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
+    use crate::{render, ChatViewport};
+    let mut state = state_with_rows(11);
+    state.status = "idle".into();
+    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
+    state.pet_enabled = true;
+    state.pet_placement = crate::pet::PetPlacement::Auto;
+    let mut view = ChatViewport::default();
+    let mut cache = render::MarkdownCache::new();
+    let options = FrameOptions {
+        symbols: &ASCII_SYMBOLS, scroll: 0, composer: None, theme: crate::theme::UiTheme::default(),
+        notice: None, toast_rows: &[], rail_rows: &[], rail_width: 0,
+        pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+        editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+    };
+    let tail = view.paint(104, 40, &state, &options, &mut cache, 0);
+    let top = render::body_top(104, 40);
+    assert!(!tail[top].text.contains("row-001"));
+    assert_eq!((view.page, view.max_scroll), (21, 1));
+    let help = FrameOptions { chat_base_visible: false, ..options };
+    view.paint(104, 40, &state, &help, &mut cache, 0);
+    assert!(!view.at_oldest(), "opening Help must not request older history");
+    view.paint(104, 40, &state, &options, &mut cache, 0);
+    view.offset = view.max_scroll;
+    let home = FrameOptions { scroll: view.offset, ..options };
+    let rows = view.paint(104, 40, &state, &home, &mut cache, 0);
+    assert!(rows[top].text.contains("row-001"));
+    assert!(rows.last().unwrap().text.contains("History 1-21/22"));
+    // Help suppresses the bubble. This temporarily makes all rows fit,
+    // but that hidden frame must not switch a reader to tail-follow.
+    let covered = FrameOptions { chat_base_visible: false, scroll: view.offset, ..home };
+    view.paint(104, 40, &state, &covered, &mut cache, 0);
+    assert!(!view.at_oldest());
+    // Simulate a resize while the panel owns the screen. A taller
+    // interim viewport fits everything, but is never the reader's view.
+    let rich = render::transcript_rich_lines(
+        &state, render::transcript_width(104), &ASCII_SYMBOLS, options.theme,
+    );
+    view.anchor = crate::ResizeAnchor::capture(&rich, view.max_scroll, view.offset);
+    view.paint(104, 42, &state, &covered, &mut cache, 0);
+    assert!(view.anchor.is_some());
+    let restored = FrameOptions { chat_base_visible: true, scroll: view.offset, ..covered };
+    let rows = view.paint(104, 40, &state, &restored, &mut cache, 0);
+    assert!(rows[top].text.contains("row-001"), "Help must not move Home to End");
+    assert!(view.at_oldest());
+    assert!(view.anchor.is_none());
+}
+
+#[test]
 fn resize_preserves_the_reader_across_the_run_rail_threshold() {
     use crate::render::{transcript_rich_lines, transcript_width};
     use crate::theme::{ColorTheme, UiTheme};
