@@ -730,6 +730,59 @@ fn transcript_width_keeps_symmetric_insets_without_a_rail_breakpoint() {
 }
 
 #[test]
+fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
+    use crate::mouse_selection::{apply_reverse_highlight, selected_text, MousePoint, MouseSelection};
+    let mut state = state_with_rows(1);
+    let hits = std::collections::HashSet::from([1_u64]);
+    let todo = [String::from("TODO")];
+    for (width, rail_width) in [
+        (104, 0), (39, 0), (40, 0), (55, 0), (56, 0), (71, 0), (72, 0),
+        (104, 28), (120, 32),
+    ] {
+        let inset = crate::render::chat_panel_margin_x(width) + 2;
+        let edge = width - inset - rail_width;
+        let y = crate::render::body_top(width, 24);
+        let limit = crate::frame_selection_limit(width, rail_width);
+        for suffix in ["Z", "界", "e\u{301}"] {
+            // The role mark occupies two cells. Fill the row to its painted edge.
+            let prefix = "a".repeat(edge - inset - 2 - visible_len(suffix));
+            state.transcript[0].text = format!("{prefix}{suffix}");
+            let rows = frame_lines(width, 24, &state, &FrameOptions {
+                symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None,
+                theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
+                rail_rows: if rail_width == 0 { &[] } else { &todo }, rail_width,
+                pet_card_open: false, chat_base_visible: true, search: None,
+                search_hits: Some(&hits), editing: false, dismissed_run_error_seq: None,
+                motion_frame: 0, run_elapsed_secs: None,
+            });
+            let last = MousePoint::new(edge - 1, y);
+            assert_eq!(selected_text(&rows, last, last, limit), suffix, "at width {width}");
+            let mut selection = MouseSelection::default();
+            selection.press(last);
+            let (start, end) = selection.endpoints(limit).unwrap();
+            let mut row = rows[y].clone();
+            apply_reverse_highlight(&mut row, start.x, end.x);
+            let highlighted: String = row.spans.iter()
+                .filter(|(_, _, style)| style.add_modifier.contains(Modifier::REVERSED))
+                .map(|(from, to, _)| &row.text[*from..*to])
+                .collect();
+            assert_eq!(highlighted, suffix);
+            let first = MousePoint::new(edge - visible_len(suffix) - 1, y);
+            let right = MousePoint::new(width - 1, y);
+            let tail = if rail_width == 0 {
+                " ".repeat(inset)
+            } else {
+                assert!(row.text.contains("TODO"));
+                String::new()
+            };
+            for (a, b) in [(first, right), (right, first)] {
+                assert_eq!(selected_text(&rows, a, b, limit), format!("a{suffix}{tail}"));
+            }
+        }
+    }
+}
+
+#[test]
 fn transcript_scrolls_to_oldest_and_newest() {
     let state = state_with_rows(30);
     let bottom = frame_of(&state, 80, 24, 0);

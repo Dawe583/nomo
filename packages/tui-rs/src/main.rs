@@ -1052,6 +1052,17 @@ fn retry_shortcut(
     dispatch_session_branch(app, None, notice, branch_pending, protocol_out)
 }
 
+/// Selection uses screen cells, not the inner wrapping width. Only a
+/// visible status column shortens it; rail_start is one-based.
+fn frame_selection_limit(columns: usize, rail_width: usize) -> usize {
+    use crate::mouse_selection::{mouse_selection_limit, MouseSelectionBounds};
+    let rail_start = (rail_width > 0).then(|| {
+        let body = render::transcript_width(columns).saturating_sub(rail_width).max(1);
+        render::chat_panel_margin_x(columns) + 2 + body + 1
+    });
+    mouse_selection_limit(columns, &MouseSelectionBounds { rail_start, ..Default::default() })
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Caps first: a non-interactive terminal must be refused before the
     // client owns anything. TS workspace-runner.ts:1346 refuses the rust
@@ -1423,6 +1434,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // workspace-runner stash: text plus the cursor position it had.
     let mut stash: Option<(String, usize)> = None;
     let mut painted_rows: Vec<render::FrameRow> = Vec::new();
+    let mut selection_limit = 1;
     let mut prompt_row = None;
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
@@ -3201,7 +3213,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // covers exactly what the operator sees, exactly the TypeScript
             // post-paint pass. Span splitting inside apply_reverse_highlight
             // keeps the row model overlap-free for draw_lines.
-            let selection_limit = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+            // Pin the same bound as the rows that copy-on-release will read.
+            selection_limit = frame_selection_limit(size.0 as usize, rail_width);
             if let Some((select_start, select_end)) = selection.endpoints(selection_limit) {
                 for row_index in select_start.y..=select_end.y {
                     if let Some(row) = lines.get_mut(row_index) {
@@ -3543,12 +3556,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 mouse.row as usize,
                             ))
                         {
-                            let limit = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
                             let copied = crate::mouse_selection::selected_text(
                                 &painted_rows,
                                 anchor,
                                 focus,
-                                limit,
+                                selection_limit,
                             );
                             if !copied.is_empty() {
                                 let sender = copy_tx.clone();
