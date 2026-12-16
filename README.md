@@ -42,7 +42,7 @@
 |:--:|---|---|
 | 🛡️ | **Fail-Closed Write Governance** | Every call is classified `R0` to `R3` from registry cases and target facts. Policy packs decide `Allow`, `Hold` or `Deny`. Unknown tools, unclassified calls, invalid policy, ledger failure and internal errors deny. A held call is rechecked before dispatch: if the arguments change, the policy digest changes, scope is revoked, the hold expires or the caller cancels, the call is refused. |
 | 🔏 | **Cryptographic Hash-Chained Ledger** | Canonical JSON, SHA-256 entry hashes, Ed25519 signatures, an append-only JSONL store, attestations and a feed that verifies the chain before printing. `@nomo/verifier` recomputes hashes, links and signatures with zero dependencies. |
-| 🖥️ | **Rust-Native Terminal Client** | `packages/tui-rs` is the default `nomo tui` frontend over a versioned NDJSON stdio protocol. Six color themes, width-tiered hint chips, slash autocomplete, an interactive minimap, and approvals, ledger, documents, tools, runs and health panels. |
+| 🖥️ | **Rust-Native Terminal Client** | `packages/tui-rs` is the default `nomo tui` frontend over a versioned NDJSON stdio protocol. It supports six color themes, width-tiered hint chips, slash autocomplete and panels for approvals, ledger, documents, tools, runs and health. |
 | 🧭 | **Local Control Plane & Isolated Project Workspace** | `pnpm gui` serves the React/TypeScript client in `apps/control-plane/ui` from a loopback API. The Project Workspace capability is loopback-scoped and project copies are isolated; `normal`, `plan` and `read-only` are server-authoritative; AgentRunner start requires an exact consent digest; no provider or model is defaulted, and nothing silently falls back. |
 | ↩️ | **Guarded Replay & Managed Recovery** | Postgres and S3 connectors capture before-images; the managed runtime stores them in an encrypted vault, refuses drift, and applies a true inverse only when the connector captured enough state. A point-in-time restore is not an inverse. |
 
@@ -89,16 +89,17 @@ Reversibility belongs to a call under declared preconditions, not permanently to
 
 ### Rust TUI
 
-<img src="docs/assets/readme-tui-preview.svg" alt="Illustrative schematic of the NOMO Rust TUI: header, activity strip, transcript with an R3 tool call and a pending hold card, slash command overlay, composer and minimap" width="100%">
+<img src="docs/assets/readme-tui-preview.svg" alt="Illustrative schematic of the NOMO Rust TUI: header, activity strip, transcript with an R3 tool call and a pending hold card, slash command overlay, and composer" width="100%">
 
-*Illustrative schematic of the default `nomo tui` Rust workspace. It is a static rendering of the layout, not a screenshot of a live session.*
+*This schematic combines several Rust TUI states. It is not a screenshot of a live session.*
 
 `nomo tui` opens the Rust client, the default frontend since the 2026-12-03 operator decision. It runs as a native binary in `packages/tui-rs`, connected to the local Workbench over a versioned NDJSON protocol on stdio. The TypeScript frontend remains an explicit fallback for one release cycle: `nomo tui --frontend ts`.
 
 - **Six themes:** `default`, `paper`, `dark`, `high-contrast`, `solarized-light`, `solarized-dark`. `classic` and `nerd` stay TypeScript-only presets that the Rust client refuses.
 - **Slash autocomplete:** `/theme`, `/approvals`, `/compact`, `/todos`, plus sessions, models, tools, ledger, documents, runs, health, policy, memory and projects panels.
 - **Approval flow:** `a` approves and `d` denies the pending hold. The exact operation digest, policy digest, scope, expiry and revocation are rechecked before dispatch.
-- **Operator mechanics:** a minimap rail, search, prompt queue, clipboard copy with an OSC52 fallback, and a durable recovery journal that offers interrupted work on the next launch.
+- **Transcript history:** Scroll with the mouse wheel. With the transcript in focus, use `Page Up` and `Page Down` to move by a page, `Home` for the oldest message, and `End` for the latest.
+- **Operator mechanics:** search, prompt queue, clipboard copy with an OSC52 fallback, and a durable recovery journal that offers interrupted work on the next launch.
 - **Honest failure:** non-TTY, `TERM=dumb` and `CI` are refused with exit 2 before the alternate screen, raw mode, mouse capture or color.
 
 Read the [TUI workspace guide](docs/TUI-WORKSPACE.md) and the [TUI wire protocol](docs/TUI-WIRE-PROTOCOL.md).

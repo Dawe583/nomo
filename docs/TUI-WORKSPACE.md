@@ -53,6 +53,12 @@ TypeScript frontend je v deprecation horizonu jednoho release cycle: zůstává
 plně funkční jako fallback, nové operátorské povrchy se už pro něj neimplementují,
 a po cyklu bez sev-one regresí rust klienta se jeho osud rozhodne znovu.
 
+**Historie chatu.** V klientovi v Rustu posouváš historii kolečkem myši.
+V režimu navigace listuješ po stránkách klávesami `Page Up` a `Page Down`.
+`Home` tě vrátí na začátek historie a `End` na konec. Při psaní tyto dvě klávesy
+přesouvají kurzor v rozepsané zprávě. Minimapu vpravo může zobrazit jen
+klient v TypeScriptu (`nomo tui --frontend ts`).
+
 **Kontrola po aktualizaci.** V interaktivním terminálu spusť
 `nomo tui --view help`. Má se otevřít nápověda, ze které se klávesou `Esc`
 vrátíš do chatu. Nepřidávej `--once`: ověřil bys jen TypeScript, ne klienta
@@ -189,9 +195,9 @@ Vizuální vlna r48 (fixture/PTY, bez živého providera) ověřila:
   12 řádků zůstává jeden řádek transkriptu, menu sedí nad separátorem a stale
   výběr se clampne; `/edit` a hledání jsou z konzumace menu vyloučeny a výběr se
   resetuje jen při skutečné změně draftu;
-- minimap hit band odpovídá malovanému tělu (`BODY_TOP`): horní řádek mapuje na
-  nejstarší, spodní na konec, lišta/separator/footer se odmítnou a drag zůstává
-  clampovaný; transientní stream řádky nerozšiřují settled rozsah;
+- tehdejší minimapa reagovala jen v oblasti přepisu (`BODY_TOP`), od nejstarší
+  zprávy nahoře po nejnovější dole. Lišty do oblasti nepatřily, tažení zůstalo
+  v jejích mezích a průběžné řádky streamu rozsah neměnily;
 - `/compact` se kotví na poslední skutečné wire seq, nikoli na syntetizovaný
   display řádek.
 
@@ -215,8 +221,8 @@ brána boot → send → approve → quit zůstávají neověřené; project wor
 access/apply PTY driver nemá. Nezakládá to nárok na approval ani project-workspace
 gate. `/edit` nelze ve fixture otevřít end-to-end (chybí document.read), takže
 jeho vyloučení je pinované sdíleným predikátem a r48 keyboard cases, ne editorem
-v PTY. Minimap pointer je ověřen focused band testem, ne PTY klikem. Živý
-provider, produkce a fyzická zařízení zůstávají samostatné brány.
+v PTY. V r48 ověřil oblast tehdejší minimapy samostatný test, ne kliknutí
+v PTY. Živý provider, produkce a fyzická zařízení zůstávají samostatné brány.
 
 NOMO neposílá výchozí provider ani model (`providerId` a `defaultModel` jsou
 `null`): konverzace vybírá z ověřeného katalogu a vyřazené identifikátory
