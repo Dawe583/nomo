@@ -4144,8 +4144,7 @@ fn frame_lines_impl(
         rows,
         band_rows,
         draft_rows,
-    )
-    .max(1);
+    );
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
     // and role spans; scroll math uses the same rows the renderer draws, so
@@ -4288,7 +4287,12 @@ fn frame_lines_impl(
         out.push(row);
     }
 
-    if !band_replaces_separator(rows, band_rows) {
+    // When the one-row transcript floor makes NIB cost one extra row,
+    // spend the decorative rule rather than clipping the status or notice.
+    // Use the unfloored budget and the bubble left after tool protection.
+    let bubble_replaces_separator = !pet_bubble_rows.is_empty()
+        && budget + pet_bubble_rows.len() == base_budget + 1;
+    if !band_replaces_separator(rows, band_rows) && !bubble_replaces_separator {
         let rule = border_glyphs(symbols).horizontal;
         let mut separator = FrameRow::plain(pad(
             &format!(" {}", rule.to_string().repeat(columns.saturating_sub(2))),

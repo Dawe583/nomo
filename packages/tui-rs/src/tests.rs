@@ -13806,6 +13806,115 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
+    use crate::{pet::PetPlacement, rail, render};
+    use serde_json::json;
+
+    const W: usize = 104;
+    let events = json!([
+        {"seq":1,"kind":"user","runId":"r1","text":"Stellar spectra",
+         "at":"2026-01-01T00:00:00.000Z"},
+        {"seq":3,"kind":"usage","runId":"r1","text":"tokens","at":"2026-01-01T00:00:02.000Z",
+         "payload":{"total_tokens":128}},
+        {"seq":4,"kind":"assistant","runId":"r1","text":"Fit ready","at":"2026-01-01T00:00:03.000Z",
+         "type":"message.completed"},
+        {"seq":5,"kind":"assistant","runId":"r1","text":"done","at":"2026-01-01T00:00:04.000Z",
+         "type":"run.status","payload":{"status":"completed"}}
+    ]);
+    // Keep the caret in the middle so all five short lines are in the draft window.
+    let text = "draft-A\ndraft-B\ndraft-C\ndraft-D\ndraft-E";
+    let composer = Some(composer_at(text, text.find("\ndraft-D").unwrap()));
+    let theme = crate::theme::UiTheme::default();
+    let mut missing = Vec::new();
+    for snapshot in [false, true] {
+        let mut state = ClientState::new();
+        let base = snapshot_envelope("sess-1", None)
+            .replace("running", "idle")
+            .replace("fixture-model", "demo")
+            .replace("120", "128");
+        let mut envelope: serde_json::Value = serde_json::from_str(&base).unwrap();
+        if snapshot {
+            envelope["event"]["snapshot"]["transcript"] = json!({
+                "sessionId":"sess-1","events":events,"latestSeq":5,"oldestSeq":1,"hasMore":false
+            });
+        }
+        apply_line(&mut state, &envelope.to_string());
+        if !snapshot {
+            for event in events.as_array().unwrap() {
+                apply_line(&mut state, &json!({"version":1,"event":{
+                    "type":"transcript.appended","sessionId":"sess-1","event":event
+                }}).to_string());
+            }
+        }
+        assert_eq!((state.transcript.len(), state.run_events.len()), (2, 2));
+        // The settled loop scans both rings. Never inject a precomposed rail.
+        let mut scan: Vec<rail::RailEvent> =
+            state.transcript.iter().map(rail::RailEvent::from).collect();
+        scan.extend(state.run_events.iter().map(rail::RailEvent::from));
+        scan.sort_by(|a, b| a.at.cmp(b.at));
+        let id = state.run_events.iter().rev().find_map(|e| e.run_id.as_deref());
+        let summary = rail::run_summary_from_events(&scan, id).expect("retained receipt");
+        assert_eq!(summary.tokens, Some(128));
+        let todos = rail::todos_from_transcript(&state.transcript);
+        let children = rail::child_subagents(&state.sessions, &state.session_id);
+        assert!(todos.is_empty() && children.is_empty());
+        let inner = W - 2 * render::chat_panel_margin_x(W);
+        let rail_width = ((inner as f64 * 0.28).floor() as usize).clamp(24, 34);
+        assert_eq!(rail_width, 28);
+
+        // Roomy receipt and same-height pet-off controls isolate the lost strip.
+        for (h, pet) in [(40usize, true), (22, false), (22, true)] {
+            state.pet_enabled = pet;
+            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            assert!(W >= rail::CHAT_RAIL_MIN_WIDTH && h >= rail::CHAT_RAIL_MIN_HEIGHT);
+            let draft = crate::draft_rows_for(&composer, W, h);
+            assert_eq!(draft, 5);
+            let height = render::body_budget_with_bands_and_draft(W, h, 0, draft);
+            let rail_rows = rail::chat_rail_lines(&rail::ChatRailInput {
+                todos: &todos, subagents: &children, run_summary: Some(&summary),
+                width: rail_width, height, now_ms: None, indicator: None,
+            }, &UNICODE_SYMBOLS);
+            let options = FrameOptions {
+                symbols: &UNICODE_SYMBOLS, scroll: 0, composer: composer.as_ref(), theme,
+                notice: None, toast_rows: &[], rail_rows: &rail_rows, rail_width,
+                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+                editing: false, dismissed_run_error_seq: None,
+                motion_frame: 0, run_elapsed_secs: None,
+            };
+            let mut cache = render::MarkdownCache::new();
+            let rows = render::frame_lines_cached(W, h, &state, &options, &mut cache);
+            assert_eq!(rows.len(), h);
+            assert!(rows.iter().all(|row| visible_len(&row.text) == W));
+            let mut term = Terminal::new(TestBackend::new(W as u16, h as u16)).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, Some(h - 1))).unwrap();
+            let buf = term.backend().buffer();
+            let painted: Vec<String> = (0..h).map(|y| {
+                (0..W).map(|x| buf[(x as u16, y as u16)].symbol()).collect()
+            }).collect();
+            let screen = painted.join("\n");
+            if h == 40 {
+                assert!(screen.contains("RUN done") && screen.contains("Fit ready"), "{screen}");
+            }
+            assert_eq!(screen.contains("( NIB: done )"), pet, "{screen}");
+            for label in ["draft-A", "draft-B", "draft-C▌", "draft-D", "draft-E"] {
+                assert_eq!(screen.matches(label).count(), 1, "{label}: {screen}");
+            }
+            let last = painted[h - 1].trim();
+            if h == 22 && pet {
+                if !last.starts_with("idle demo") {
+                    missing.push(format!(
+                        "snapshot={snapshot}, rail rows={}, bottom={last:?}", rail_rows.len()
+                    ));
+                }
+            } else {
+                assert!(last.starts_with("idle demo"), "control: {screen}");
+            }
+        }
+    }
+    assert!(missing.is_empty(), "104x22: clipped settled status with NIB: {missing:?}");
+}
+
+#[test]
 fn chat_rail_tiles_right_of_narrowed_transcript() {
     let state = state_with_rows(8);
     let rail_rows: Vec<String> = (0..20)
