@@ -8020,6 +8020,134 @@ pub(crate) fn picker_label(value: &str, width: usize, symbols: &Symbols, is_id: 
     tail_fit(value, width, symbols)
 }
 
+/// Resolve elisions against the whole filtered provider, not the current
+/// viewport. One raw ID always gets one label, even if it occurs twice.
+fn model_list_labels<'a>(
+    filtered: &[&'a ModelRow],
+    width: usize,
+    symbols: &Symbols,
+) -> std::collections::HashMap<&'a str, String> {
+    use ratatui::buffer::CellWidth;
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    // Paragraph drops standalone zero-cell graphemes. Reserve what is
+    // actually painted, including any sanitized controls, without padding.
+    let key = |value: &str| {
+        if value.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+            return value.trim_end().to_owned();
+        }
+        let clean: String = value.chars().map(|ch| sanitize(ch, symbols)).collect();
+        let span = Span::raw(clean.as_str());
+        let painted: String = span.styled_graphemes(Style::default())
+            .filter(|glyph| glyph.symbol.cell_width() > 0)
+            .map(|glyph| glyph.symbol)
+            .collect();
+        painted.trim_end().to_owned()
+    };
+    let mut labels = HashMap::new();
+    let mut groups = BTreeMap::<String, Vec<&str>>::new();
+    for id in filtered.iter().filter_map(|row| row.model_id.as_deref()) {
+        if labels.contains_key(id) {
+            continue;
+        }
+        let label = picker_label(id, width, symbols, true);
+        groups.entry(key(&label)).or_default().push(id);
+        labels.insert(id, label);
+    }
+    if groups.len() == labels.len() {
+        return labels;
+    }
+
+    // Reserve even the labels of unrelated groups before choosing any
+    // replacements. A literal ID can itself contain an ellipsis.
+    let mut used: HashSet<_> = groups.keys().cloned().collect();
+    let dots = icon(symbols, "…", "...");
+    let short = icon(symbols, "…", "..");
+    // Every rejected numbered alias consumes a different reserved label.
+    // Share one finite pool across the entire redraw, not one per model.
+    let mut serials = 1..=2 * labels.len() + 1;
+    for ids in groups.values_mut().filter(|group| group.len() > 1) {
+        // In reversed order the two neighbours suffice to find an ID's
+        // longest shared tail. Avoid comparing every pair on each redraw.
+        ids.sort_unstable_by(|a, b| a.bytes().rev().cmp(b.bytes().rev()));
+        for (index, &id) in ids.iter().enumerate() {
+            if visible_len(id) <= width {
+                continue;
+            }
+            let shared = |other: &str| id.chars().rev().zip(other.chars().rev())
+                .take_while(|(a, b)| a == b).map(|(ch, _)| ch.len_utf8()).sum::<usize>();
+            let left = if index > 0 { shared(ids[index - 1]) } else { 0 };
+            let right = ids.get(index + 1).map_or(0, |next| shared(next));
+            let pivot = id.len() - left.max(right);
+            let sep = if id.contains('/') { '/' } else { '-' };
+            let inner = id[pivot..].find(sep).map(|i| pivot + i);
+            let mut accept = |text: String| {
+                let cells = visible_len(&text);
+                // The panel refits by scalar. A newly exposed joined glyph
+                // must not push the border off the row on that second pass.
+                (cells <= width && text.chars().map(char_cells).sum::<usize>() == cells
+                    && key(&text) == text.trim_end()
+                    && used.insert(text.trim_end().to_owned())).then_some(text)
+            };
+
+            // Prefer a complete suffix. If its distinguishing part is too
+            // far left, omit the shared tail and mark both cuts explicitly.
+            let mut replacement = None;
+            for end in std::iter::once(id.len()).chain(inner).filter(|_| pivot > 0) {
+                let trail = if end < id.len() { format!("{sep}{dots}") } else { String::new() };
+                let head = &id[..end];
+                let room = width.saturating_sub(visible_len(&trail));
+                if visible_len(head) <= room {
+                    replacement = accept(format!("{head}{trail}"));
+                } else {
+                    let budget = room.saturating_sub(visible_len(dots) + 1);
+                    let mut start = end;
+                    for (i, _) in head.rmatch_indices(sep) {
+                        if visible_len(&head[i + 1..]) > budget {
+                            break;
+                        }
+                        start = i + 1;
+                    }
+                    if start < pivot {
+                        replacement = accept(format!("{dots}{sep}{}{trail}", &head[start..]));
+                    }
+                }
+                if replacement.is_some() {
+                    break;
+                }
+            }
+
+            let replacement = replacement.or_else(|| {
+                // Compact fallback: clip only printable ASCII. For another
+                // script or a joined cluster show the differing code point
+                // rather than splitting a glyph or re-fitting it repeatedly.
+                let stem = if pivot == 0 { id } else { &id[..pivot] };
+                let plain = stem.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+                let escaped;
+                let fragment = if plain {
+                    stem
+                } else {
+                    let point = stem.chars().next_back().unwrap_or_default() as u32;
+                    escaped = format!("{short}U+{point:04X}");
+                    &escaped
+                };
+                let trail = if plain && stem == id { "" } else { short };
+                std::iter::once(String::new())
+                    .chain(serials.by_ref().map(|n| format!("#{n} ")))
+                    .find_map(|prefix| {
+                        let room = width.saturating_sub(prefix.len() + visible_len(trail));
+                        let text = tail_fit(fragment, room, symbols);
+                        accept(format!("{prefix}{text}{trail}"))
+                    })
+            });
+            if let Some(label) = replacement {
+                labels.insert(id, label);
+            }
+        }
+    }
+    labels
+}
+
 /// Separate the searchable name from the exact selected ID. On short
 /// screens the list carries the ID and this strip only adds the name.
 fn model_detail_rows(
@@ -8236,6 +8364,7 @@ pub fn overlay_model_panel(
             model_body.push(styled_segments(&[(message, theme.style(Tone::Muted))]));
         }
         Some(_) => {
+            let labels = model_list_labels(filtered, model_width - 6, symbols);
             let half = body_rows / 2;
             let mut start = picker.selected.saturating_sub(half);
             if start + body_rows > filtered.len() {
@@ -8271,8 +8400,9 @@ pub fn overlay_model_panel(
                 } else {
                     segments.push(("  ".to_string(), Style::default()));
                 }
-                let id = row.model_id.as_deref().unwrap_or(&row.display);
-                let label = picker_label(id, model_width - 6, symbols, true);
+                let label = row.model_id.as_deref()
+                    .and_then(|id| labels.get(id)).cloned()
+                    .unwrap_or_else(|| picker_label(&row.display, model_width - 6, symbols, true));
                 let mut room = (model_width - 6).saturating_sub(visible_len(&label));
                 segments.push((
                     label,

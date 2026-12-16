@@ -13472,6 +13472,178 @@ fn paint_model_panel(
 }
 
 #[test]
+fn models_preserve_distinguishing_segments_when_only_one_choice_is_visible() {
+    use crate::render::{model_rows_for_provider, FrameRow, ModelPickerScope};
+    use crate::slash::{interpret, SlashAction};
+
+    // Both names match, neither is current, and neither has metadata.
+    // A checkmark, price or second list row cannot disambiguate them.
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(
+        r#""modelCatalog":[{"id":"studio","name":"Studio","attached":true,
+          "catalogStatus":"ready","models":[
+            {"id":"laboratory/archive/region-us/sonata-v3","name":"Sonata"},
+            {"id":"laboratory/archive/region-eu/sonata-v3","name":"Sonata"}
+          ]}]"#,
+    ));
+    assert!(matches!(interpret("/models", &state, false), SlashAction::OpenModels));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let rows = model_rows_for_provider(catalog, 0);
+    let mut picker = ModelPicker::for_catalog(ModelPickerScope::Default, catalog, &state.model);
+    let filtered = picker.filtered(&rows);
+    assert_eq!(filtered.len(), 2);
+
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for height in [8usize, 9] {
+            for width in [33usize, 40, 46, 80, 40, 24, 33] {
+                let paint = |picker: &ModelPicker| {
+                    let theme = crate::theme::UiTheme::default();
+                    let mut frame = vec![FrameRow::plain("=".repeat(width)); height];
+                    overlay_model_panel(
+                        &mut frame, width, height, picker, &filtered, Some(catalog), symbols, theme,
+                    );
+                    let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+                    terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                    let buffer = terminal.backend().buffer();
+                    let y = if height == 8 { 4u16 } else { 5 };
+                    let row = (0..width as u16).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+                    assert_eq!(visible_len(&row), width);
+                    assert!(row.contains(symbols.select_marker), "{row}");
+                    row
+                };
+                assert_eq!(picker.chosen_model(&filtered), Some(catalog[0].models[0].id.as_str()));
+                let us = paint(&picker);
+                picker.move_down(&filtered);
+                assert_eq!(picker.chosen_model(&filtered), Some(catalog[0].models[1].id.as_str()));
+                let eu = paint(&picker);
+                assert_ne!(us, eu, "{width}x{height}: Down must reveal a different model");
+                if width >= 33 {
+                    assert!(us.contains("region-us/sonata-v3"), "{width}x{height}: {us}");
+                    assert!(eu.contains("region-eu/sonata-v3"), "{width}x{height}: {eu}");
+                }
+                picker.move_up(&filtered);
+                assert_eq!(paint(&picker), us, "{width}x{height}: Up restores the first model");
+            }
+        }
+    }
+}
+
+#[test]
+fn model_list_reserves_existing_labels_and_keeps_real_ids_in_both_layouts() {
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        let dots = if symbols.ascii { "..." } else { "…" };
+        let narrow = if symbols.ascii { 35 } else { 33 };
+        let literal = format!("laboratory/{dots}/sonata-v3");
+        let reserved = format!("{dots}/region-us/sonata-v3");
+        let other = if symbols.ascii {
+            "laboratory/archive./region-us/sonata-v3"
+        } else {
+            "laboratory/archive/region-us/sonata-v3"
+        };
+        let long = "sonata-175b-instruct-v3-2026-03-19";
+        let wide_us = format!("laboratory/archive/region-us/{long}");
+        let wide_eu = format!("laboratory/archive/region-eu/{long}");
+        let us = "laboratory/archive/region-us/sonata-v3";
+        let eu = "laboratory/archive/region-eu/sonata-v3";
+        for (columns, ids) in [
+            (40, vec![us, us, eu, "laboratory/archive/region-ap/sonata-v3", &literal, &reserved]),
+            (narrow, vec!["studio/archive/region-us/sonata-v3", "studio/archive/region-eu/sonata-v3", other]),
+            (40, vec![us, eu, "simulation/archive/region-us/sonata-v3", "simulation/archive/region-eu/sonata-v3"]),
+            (40, vec!["laboratory/archive/日本/sonata-v3", "laboratory/archive/東京/sonata-v3"]),
+            (40, vec!["laboratory/archive/team-日本/sonata-v3", "laboratory/archive/team-東京/sonata-v3"]),
+            (24, vec!["abcdefghijklmnop", "Xabcdefghijklmnop", "Yabcdefghijklmnop"]),
+            (24, vec!["alpha-early-1-very-long-tail", "alpha-early-2-very-long-tail"]),
+            (40, vec!["laboratory/archive/team-👩‍💻/sonata-v3", "laboratory/archive/team-👨‍💻/sonata-v3"]),
+            (40, vec![us, us]),
+            (87, vec![wide_us.as_str(), wide_eu.as_str()]),
+            (88, vec![&wide_us, &wide_eu]),
+            (96, vec![&wide_us, &wide_eu]),
+        ] {
+            check_model_list_columns(symbols, columns, &ids);
+        }
+    }
+}
+
+#[test]
+fn model_list_does_not_count_an_invisible_grapheme_as_distinct() {
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        check_model_list_columns(symbols, 40, &[
+            "laboratory/archive/region-us/sonata-v3",
+            "laboratory/archive/region-us\u{200b}/sonata-v3",
+        ]);
+    }
+}
+
+#[test]
+fn model_list_fits_emoji_modifiers_without_splitting_or_retrying_the_same_glyph() {
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        check_model_list_columns(symbols, 40, &[
+            "laboratory/archive/team-🧑🏽/sonata-v3",
+            "laboratory/archive/team-🧑🏾/sonata-v3",
+        ]);
+        check_model_list_columns(symbols, 40, &[
+            "lab/q/🧑🏽/production/releases/sonata-v3",
+            "lab/q/🧑🏾/production/releases/sonata-v3",
+        ]);
+    }
+}
+
+fn check_model_list_columns(symbols: &crate::render::Symbols, columns: usize, ids: &[&str]) {
+    use crate::render::{model_rows_for_provider, picker_label, FrameRow, ModelPickerScope};
+    use std::collections::HashSet;
+
+    let entries: Vec<_> = ids.iter().map(|id| serde_json::json!({"id":id, "name":"Test"})).collect();
+    let fragment = format!(r#""modelCatalog":[{{"id":"s","name":"Studio","attached":true,
+        "catalogStatus":"ready","models":{}}}]"#, serde_json::Value::Array(entries));
+    let mut state = ClientState::new();
+    apply_line(&mut state, &snapshot_with_catalog(&fragment));
+    let catalog = state.model_catalog.as_deref().unwrap();
+    let rows = model_rows_for_provider(catalog, 0);
+    let mut picker = ModelPicker::for_catalog(ModelPickerScope::Session, catalog, "absent");
+    let filtered = picker.filtered(&rows);
+    let budget = columns - if columns >= 88 { 37 } else { 12 };
+    let normal: Vec<_> = ids.iter().map(|id| picker_label(id, budget, symbols, true)).collect();
+    let mut seen = HashSet::new();
+    let mut painted = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        assert_eq!(picker.chosen_model(&filtered), Some(*id));
+        let theme = crate::theme::UiTheme::default();
+        let mut frame = vec![FrameRow::plain(" ".repeat(columns)); 8];
+        overlay_model_panel(&mut frame, columns, 8, &picker, &filtered, Some(catalog), symbols, theme);
+        let mut terminal = Terminal::new(TestBackend::new(columns as u16, 8)).unwrap();
+        terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let edge = columns as u16 - 3;
+        assert_eq!(buffer[(edge, 4)].symbol(), if symbols.ascii { "|" } else { "│" }, "{id}");
+        let mut label = String::new();
+        let mut x = edge - budget as u16 - 1;
+        while x < edge - 1 {
+            let glyph = buffer[(x, 4)].symbol();
+            label.push_str(glyph);
+            x += visible_len(glyph).max(1) as u16;
+        }
+        assert_eq!(x, edge - 1);
+        for (glyph, point) in [('🏽', "U+1F3FD"), ('🏾', "U+1F3FE"), ('\u{200b}', "U+200B")] {
+            if id.contains(glyph) {
+                assert!(label.contains(point), "{id}: {label:?}");
+            }
+        }
+        if let Some(earlier) = ids[..index].iter().position(|old| old == id) {
+            assert_eq!(label, painted[earlier]);
+        } else {
+            assert!(seen.insert(label.clone()), "{columns}: {id}: {label:?}");
+        }
+        let already_unique = ids.iter().zip(&normal)
+            .all(|(other, old)| other == id || old != &normal[index]);
+        if already_unique || visible_len(id) <= budget {
+            assert_eq!(label.trim_end(), normal[index].trim_end(), "{id}");
+        }
+        painted.push(label);
+        picker.move_down(&filtered);
+    }
+}
+
+#[test]
 fn model_picker_keeps_similar_ids_and_real_pane_controls_visible() {
     use crate::render::{model_rows_for_provider, FrameRow, ModelPickerScope, Symbols};
 
