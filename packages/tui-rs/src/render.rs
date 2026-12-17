@@ -3886,6 +3886,9 @@ pub(crate) fn frame_lines_impl(
         .saturating_sub(options.rail_width)
         .max(1);
     let composer = options.composer;
+    let released_brand_rows = options.rail.map_or(0, |rail| rail.released_brand_rows);
+    let brand_rows = brand_extra_rows(terminal_columns, rows) - released_brand_rows;
+
 
     // Header.
     let (current, total) = state.session_position();
@@ -3913,7 +3916,7 @@ pub(crate) fn frame_lines_impl(
     // six rows of lattice whenever the terminal has the room for it. The
     // geometry functions already paid for these rows, so paint, scroll math
     // and hit-tests share one truth.
-    if brand_extra_rows(terminal_columns, rows) == 6 {
+    if brand_rows != 0 {
         for mut tile_row in brand_art_rows(columns, symbols, options.theme) {
             tile_row = pad_rich(&tile_row, columns, symbols);
             out.push(tile_row);
@@ -3928,7 +3931,7 @@ pub(crate) fn frame_lines_impl(
     // The wordmark yields to the tall tile grid: repeating `NOMO` under the
     // lattice would be the same fact twice, so the facts row starts at the
     // mode pill whenever the brand rows are on the frame.
-    let brand = if brand_extra_rows(terminal_columns, rows) == 6 {
+    let brand = if brand_rows != 0 {
         ""
     } else {
         " NOMO live"
@@ -4206,7 +4209,7 @@ pub(crate) fn frame_lines_impl(
         rows,
         band_rows,
         draft_rows,
-    );
+    ) + released_brand_rows;
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
     // and role spans; scroll math uses the same rows the renderer draws, so

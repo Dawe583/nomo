@@ -2648,28 +2648,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             0
         };
-        let rail = (rail_width > 0).then(|| {
-            let rail_height = render::body_budget_with_bands_and_draft(
-                size.0 as usize,
-                size.1 as usize,
-                band_rows,
-                draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-            );
-            let indicator =
-                crate::motion::running_indicator(crate::motion::Motion::new(motion_frame, true, false), &symbols);
-            crate::rail::chat_rail_lines(
-                &crate::rail::ChatRailInput {
-                    todos: &rail_todos,
-                    subagents: &rail_subagents,
-                    run_summary: rail_summary.as_ref(),
-                    width: rail_width,
-                    height: rail_height,
-                    now_ms: Some(now_millis() as i64),
-                    indicator: Some(indicator.as_str()),
-                },
-                &symbols,
-            )
-        });
         // A status-only event can toggle the rail and rewrap the reader's
         // page without adding a transcript row. A pending resize wins; End
         // follows the tail because capture returns no anchor there.
@@ -2697,6 +2675,78 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // a switch can only advertise the incoming session's own draft.
             let session = app.has_active_session().then_some(app.session_id.as_str());
             app.has_prompt_draft = composer.is_none() && !draft_store.get_or_empty(session).is_empty();
+            // Exactly the TypeScript chatBaseVisible: every
+            // frame-replacing overlay hides the chat base, so the pet
+            // never docks or perches under one. The composer and the
+            // search input are part of the base itself, never overlays.
+            let chat_base_visible = !(project_panel_open
+                || browser.is_some()
+                || approvals_panel.is_some()
+                || help_scroll.is_some()
+                || usage_panel_scroll.is_some()
+                || ledger_panel_scroll.is_some()
+                || runs_panel_scroll.is_some()
+                || health_panel_scroll.is_some()
+                || memory_panel_scroll.is_some()
+                || context_panel_scroll.is_some()
+                || policy_panel_scroll.is_some()
+                || projects_panel_scroll.is_some()
+                || documents_panel_scroll.is_some()
+                || diff_viewer.is_some()
+                || settings_panel_scroll.is_some()
+                || palette_panel.is_some()
+                || detail_panel.is_some()
+                || undo_overlay.is_some()
+                || settings_edit.is_some()
+                || compact_overlay.is_some()
+                || compact_result_overlay.is_some()
+                || retry_overlay.is_some()
+                || todos_panel_scroll.is_some()
+                || tools_panel_scroll.is_some()
+                || model_picker.is_some()
+                || share_state.is_some()
+                || edit_confirmation.is_some()
+                || recovery_overlay.is_some()
+                || revoke_overlay.is_some()
+                || pet_card_open);
+            let rail = (rail_width > 0).then(|| {
+                let (columns, rows) = (size.0 as usize, size.1 as usize);
+                let draft_rows = draft_rows_for(&composer, columns, rows);
+                let height = render::body_budget_with_bands_and_draft(
+                    columns, rows, band_rows, draft_rows,
+                );
+                let indicator = crate::motion::running_indicator(
+                    crate::motion::Motion::new(motion_frame, true, false), &symbols,
+                );
+                // Keep the compact fallback out of overlays, slash completion
+                // and onboarding. The composer, transient bands and live rail
+                // continue to own their original space.
+                let brand_rows = if chat_base_visible
+                    && band_rows == 0
+                    && app.status == "idle"
+                    && draft_rows >= 5
+                    && editing.is_none()
+                    && search_input.is_none()
+                    && composer.as_ref().is_some_and(|draft| !draft.text.trim_start().starts_with('/'))
+                {
+                    render::brand_extra_rows(columns, rows)
+                } else {
+                    0
+                };
+                crate::rail::chat_rail_with_receipt_budget(
+                    &crate::rail::ChatRailInput {
+                        todos: &rail_todos,
+                        subagents: &rail_subagents,
+                        run_summary: rail_summary.as_ref(),
+                        width: rail_width,
+                        height,
+                        now_ms: Some(now_millis() as i64),
+                        indicator: Some(indicator.as_str()),
+                    },
+                    &symbols,
+                    brand_rows,
+                )
+            });
             let mut lines = viewport.paint(
                 size.0 as usize,
                 size.1 as usize,
@@ -2711,40 +2761,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     rail: rail.as_ref(),
                     rail_width,
                     pet_card_open,
-                    // Exactly the TypeScript chatBaseVisible: every
-                    // frame-replacing overlay hides the chat base, so the pet
-                    // never docks or perches under one. The composer and the
-                    // search input are part of the base itself, never overlays.
-                    chat_base_visible: !(project_panel_open
-                        || browser.is_some()
-                        || approvals_panel.is_some()
-                        || help_scroll.is_some()
-                        || usage_panel_scroll.is_some()
-                        || ledger_panel_scroll.is_some()
-                        || runs_panel_scroll.is_some()
-                        || health_panel_scroll.is_some()
-                        || memory_panel_scroll.is_some()
-                        || context_panel_scroll.is_some()
-                        || policy_panel_scroll.is_some()
-                        || projects_panel_scroll.is_some()
-                        || documents_panel_scroll.is_some()
-                        || diff_viewer.is_some()
-                        || settings_panel_scroll.is_some()
-                        || palette_panel.is_some()
-                        || detail_panel.is_some()
-                        || undo_overlay.is_some()
-                        || settings_edit.is_some()
-                        || compact_overlay.is_some()
-                        || compact_result_overlay.is_some()
-                        || retry_overlay.is_some()
-                        || todos_panel_scroll.is_some()
-                        || tools_panel_scroll.is_some()
-                        || model_picker.is_some()
-                        || share_state.is_some()
-                        || edit_confirmation.is_some()
-                        || recovery_overlay.is_some()
-                        || revoke_overlay.is_some()
-                        || pet_card_open),
+                    chat_base_visible,
                     search: search_input.as_ref(),
                     search_hits: Some(&search_hits),
                     editing: editing.is_some(),

@@ -1470,6 +1470,7 @@ pub struct ChatRailInput<'a> {
 pub struct ChatRail {
     pub rows: Vec<String>,
     pub has_receipt: bool,
+    pub(crate) released_brand_rows: usize,
     pub(crate) compact_child: Option<CompactChild>,
 }
 
@@ -1497,6 +1498,33 @@ impl ChatRail {
         }
         self.rows.get(index).map(String::as_str)
     }
+}
+
+/// Try the compact wordmark for plain chat only when the entire settled
+/// receipt would fit in the freed rows. Keep live-work rail priority and
+/// every already-fitted receipt on the existing layout.
+pub(crate) fn chat_rail_with_receipt_budget(
+    input: &ChatRailInput,
+    symbols: &Symbols,
+    brand_rows: usize,
+) -> ChatRail {
+    let normal = chat_rail_lines(input, symbols);
+    if brand_rows == 0
+        || input.height == 0
+        || normal.has_receipt
+        || !input.todos.is_empty() || !input.subagents.is_empty()
+        || !input.run_summary.is_some_and(|summary| summary.outcome == Some(RunOutcome::Done))
+    {
+        return normal;
+    }
+    let mut compact = chat_rail_lines(
+        &ChatRailInput { height: input.height + brand_rows, ..*input }, symbols,
+    );
+    if !compact.has_receipt {
+        return normal;
+    }
+    compact.released_brand_rows = brand_rows;
+    compact
 }
 
 pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> ChatRail {
@@ -1663,7 +1691,7 @@ pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> ChatRail {
         }
         _ => None,
     };
-    ChatRail { rows, has_receipt, compact_child }
+    ChatRail { rows, has_receipt, released_brand_rows: 0, compact_child }
 }
 
 // ---------------------------------------------------------------------------

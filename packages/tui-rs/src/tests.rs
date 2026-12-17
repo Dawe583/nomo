@@ -14217,7 +14217,7 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
+fn settled_run_keeps_reply_receipt_and_status_beside_five_draft_lines() {
     use crate::{pet::PetPlacement, rail, render};
     use serde_json::json;
 
@@ -14273,18 +14273,18 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
         let rail_width = ((inner as f64 * 0.28).floor() as usize).clamp(24, 34);
         assert_eq!(rail_width, 28);
 
-        // Roomy receipt and same-height pet-off controls isolate the lost strip.
-        for (h, pet) in [(40usize, true), (22, false), (22, true)] {
+        // Resize across the old logo breakpoint at both pet settings.
+        for (h, pet) in [(21usize, false), (22, false), (28, false), (21, true), (22, true), (28, true), (40, true)] {
             state.pet_enabled = pet;
             state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
             assert!(W >= rail::CHAT_RAIL_MIN_WIDTH && h >= rail::CHAT_RAIL_MIN_HEIGHT);
             let draft = crate::draft_rows_for(&composer, W, h);
             assert_eq!(draft, 5);
             let height = render::body_budget_with_bands_and_draft(W, h, 0, draft);
-            let rail = rail::chat_rail_lines(&rail::ChatRailInput {
+            let rail = rail::chat_rail_with_receipt_budget(&rail::ChatRailInput {
                 todos: &todos, subagents: &children, run_summary: Some(&summary),
                 width: rail_width, height, now_ms: None, indicator: None,
-            }, &UNICODE_SYMBOLS);
+            }, &UNICODE_SYMBOLS, render::brand_extra_rows(W, h));
             let options = FrameOptions {
                 symbols: &UNICODE_SYMBOLS, scroll: 0, composer: composer.as_ref(), theme,
                 notice: None, toast_rows: &[], rail: Some(&rail), rail_width,
@@ -14303,8 +14303,10 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
                 (0..W).map(|x| buf[(x as u16, y as u16)].symbol()).collect()
             }).collect();
             let screen = painted.join("\n");
-            if h == 40 {
-                assert!(screen.contains("RUN done") && screen.contains("Fit ready"), "{screen}");
+            for label in ["Fit ready", "RUN done", "time 4s", "tokens 128", "tools 0", "files 0", "tests n/a"] {
+                if screen.matches(label).count() != 1 {
+                    missing.push(format!("snapshot={snapshot}, height={h}, pet={pet}: missing {label:?}"));
+                }
             }
             assert_eq!(screen.contains("( NIB: done )"), pet, "{screen}");
             for label in ["draft-A", "draft-B", "draft-C▌", "draft-D", "draft-E"] {
@@ -14322,7 +14324,7 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
             }
         }
     }
-    assert!(missing.is_empty(), "104x22: clipped settled status with NIB: {missing:?}");
+    assert!(missing.is_empty(), "resizing the settled run lost visible content: {missing:?}");
 }
 
 #[test]
