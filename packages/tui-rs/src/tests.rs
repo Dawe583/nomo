@@ -1165,6 +1165,32 @@ fn short_chat_draft_keeps_the_logical_caret_in_view() {
     }
 }
 
+#[test]
+fn compact_slash_argument_shows_the_caret_and_draft_tail() {
+    // Restore the same draft at the same insertion point, with and without
+    // a slash command. Focus comes from frame options; never submit either.
+    let state = ClientState::new();
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    let argument = "Prověř souřadnice severního pobřeží. Srovnej výsledky měření \
+                    s výpočtem, vysvětli odchylku a zkontroluj polohu 海 na mapě.";
+    for prefix in ["", "/plan "] {
+        let prompt = format!("{prefix}{argument}");
+        let draft = composer_at(&prompt, prompt.len());
+        let rows = frame_rows_with_composer(&state, 40, 8, 0, Some(&draft));
+        terminal
+            .draw(|frame| draw_lines(frame, &rows, theme, None))
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        let row: String = (0..40).map(|x| cells[(x, 6)].symbol()).collect();
+
+        assert!(
+            row.contains("na mapě.▏"),
+            "focused {prefix:?} draft must show its tail and caret at 40x8, got {row:?}"
+        );
+    }
+}
+
 fn assert_draft_viewport(rows: usize, text: &str, cursor: usize, expected: &[&str]) {
     const WIDTH: usize = 40;
     let draft = composer_at(text, cursor);

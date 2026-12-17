@@ -987,6 +987,18 @@ impl Composer {
             .collect()
     }
 
+    /// Keep the command-token display unchanged while completing its name.
+    /// Only a caret in a non-empty argument needs the draft viewport.
+    fn caret_in_slash_argument(&self) -> bool {
+        let Some((command, rest)) = self.text.trim_start().split_once(char::is_whitespace) else {
+            return false;
+        };
+        let argument = rest.trim_start();
+        command.len() > 1
+            && !argument.is_empty()
+            && self.cursor >= self.text.len() - argument.len()
+    }
+
     /// Keep the insertion point visible in the single-row draft preview.
     /// display() emits one sanitized scalar per input scalar, with the
     /// marker at the logical cursor. Literal marker characters are input too.
@@ -4679,7 +4691,7 @@ pub(crate) fn frame_lines_impl(
                     && !options.editing
                     && pending.is_empty()
                     && failed_row.is_none()
-                    && !buffer.text.trim_start().starts_with('/') =>
+                    && (!slash_draft || buffer.caret_in_slash_argument()) =>
             {
                 let prefix = if columns > visible_len(prefix) { prefix } else { "" };
                 let room = columns.saturating_sub(visible_len(prefix));
