@@ -1165,6 +1165,59 @@ fn short_chat_draft_keeps_the_logical_caret_in_view() {
     }
 }
 
+fn assert_draft_viewport(rows: usize, text: &str, cursor: usize, expected: &[&str]) {
+    const WIDTH: usize = 40;
+    let draft = composer_at(text, cursor);
+    for (symbols, caret) in [(&ASCII_SYMBOLS, "|"), (&UNICODE_SYMBOLS, "▌")] {
+        let options = FrameOptions {
+            symbols, motion_frame: 0, composer: Some(&draft), scroll: 0,
+            theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
+            rail_rows: &[], rail_width: 0, pet_card_open: false, chat_base_visible: true,
+            search: None, search_hits: None, editing: false,
+            dismissed_run_error_seq: None, run_elapsed_secs: None,
+        };
+        let frame = frame_lines(WIDTH, rows, &fixture_state(), &options);
+        assert_eq!(frame.len(), rows);
+        assert_eq!(composer_draft_rows(text, WIDTH, rows), expected.len());
+        let edge = crate::render::border_glyphs(symbols).vertical;
+        let actual: Vec<_> = frame[rows - 2 - expected.len()..rows - 2].iter().map(|row| {
+            assert_eq!(visible_len(&row.text), WIDTH);
+            row.text.trim().strip_prefix(edge).unwrap().strip_suffix(edge).unwrap().trim()
+        }).collect();
+        let wanted: Vec<_> = expected.iter().map(|s| s.replace('~', caret)).collect();
+        assert_eq!(actual, wanted, "40x{rows}, byte {cursor}");
+        assert_eq!((draft.text.as_str(), draft.cursor), (text, cursor));
+    }
+}
+
+#[test]
+fn draft_viewport_keeps_fitting_lines_stationary_and_preserves_blank_lines() {
+    let text = "01\n02\n03\n04\n05";
+    assert_draft_viewport(16, text, text.len(), &["01", "02", "03", "04", "05~"]);
+    assert_draft_viewport(16, text, 0, &["~01", "02", "03", "04", "05"]);
+    assert_draft_viewport(16, "01\n02", 0, &["~01", "02", ""]);
+    assert_draft_viewport(16, "01\n02", 5, &["01", "02~", ""]);
+    assert_draft_viewport(16, "01", 2, &["", "01~", ""]);
+    assert_draft_viewport(16, "01\n\n03", 6, &["01", "", "03~"]);
+}
+
+#[test]
+fn draft_viewport_fills_the_box_at_both_ends_of_a_long_draft() {
+    let text = "1\n2\n3\n4\n5\n6\n7\n8\n9";
+    assert_draft_viewport(16, text, 0, &["~1", "2", "3", "4", "5"]);
+    assert_draft_viewport(16, text, 8, &["3", "4", "~5", "6", "7"]);
+    assert_draft_viewport(16, text, text.len(), &["5", "6", "7", "8", "9~"]);
+    assert_draft_viewport(24, text, text.len(), &["3", "4", "5", "6", "7", "8", "9~"]);
+}
+
+#[test]
+fn draft_viewport_counts_the_extra_wrapped_row_created_by_the_caret() {
+    // At 40 columns there are 34 text cells. The caret alone wraps onto row four.
+    let full = "界".repeat(17);
+    let text = format!("Plzeň\ntwo\n{full}");
+    assert_draft_viewport(24, &text, text.len(), &["two", &full, "~"]);
+}
+
 #[test]
 fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
     let state = ClientState::new();

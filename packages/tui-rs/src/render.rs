@@ -4480,10 +4480,9 @@ pub(crate) fn frame_lines_impl(
     };
     let label = label_owned.as_str();
     let content_style = content_tone.map_or(Style::default(), |tone| options.theme.style(tone));
-    // Multi-row draft: the buffer wraps at the interior width exactly like
-    // the TypeScript composer; the caret line rides the middle of the
-    // viewport, with blank rows padding the document edges. Approval bands
-    // and the facts row stay single-row.
+    // Multi-row drafts wrap at the interior width. Approval bands and the
+    // facts row stay single-row.
+    let boxed = composer_chrome_rows(rows) == 3 && columns >= 8;
     let mut content_rows: Vec<Vec<(String, Style)>> = Vec::new();
     if let Some(buffer) = composer {
         if composer_chrome_rows(rows) == 3 {
@@ -4515,22 +4514,20 @@ pub(crate) fn frame_lines_impl(
                 .flat_map(|(index, line)| line.matches(caret_glyph).map(move |_| index))
                 .nth(preceding)
                 .unwrap_or(0);
-            // The box always occupies exactly `draft_rows` content rows:
-            // the budget already paid for them, short drafts pad with
-            // blank rows around the caret line exactly like the TypeScript
-            // odd-height composer, long drafts window around it.
+            // Center a fitting draft as a block. For overflow, follow the
+            // caret but stop at either edge before padding displaces text.
             let height = draft_rows.max(1);
-            let start = cursor_line as isize - (height / 2) as isize;
+            let start = cursor_line.saturating_sub(height / 2);
+            let (start, top_padding) = if boxed {
+                (start.min(lines.len().saturating_sub(height)), height.saturating_sub(lines.len()) / 2)
+            } else {
+                // Very narrow terminals flatten the old caret window into one row.
+                (start, (height / 2).saturating_sub(cursor_line))
+            };
             for row_index in 0..height {
-                let line_index = start + row_index as isize;
-                let line_text = if line_index >= 0 {
-                    lines
-                        .get(line_index as usize)
-                        .cloned()
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                };
+                let line_text = row_index.checked_sub(top_padding)
+                    .and_then(|offset| lines.get(start + offset))
+                    .map_or("", String::as_str);
                 let line_text: String = line_text
                     .chars()
                     .map(|ch| if ch == caret_glyph { ch } else { sanitize(ch, symbols) })
@@ -4539,7 +4536,6 @@ pub(crate) fn frame_lines_impl(
             }
         }
     }
-    let boxed = composer_chrome_rows(rows) == 3 && columns >= 8;
     let prompt_row = out.len() + usize::from(boxed);
     if resting {
         let width = if boxed { columns - 4 } else { columns };
