@@ -7335,6 +7335,64 @@ fn settings_eight_row_reviewer_value_is_readable_but_not_clickable() {
 }
 
 #[test]
+fn settings_nine_rows_keep_the_first_result_detail_visible_without_an_extra_hit() {
+    use crate::render::{overlay_settings_panel, pad, settings_row_hit, FrameRow};
+
+    let mut state = settings_state_full();
+    let panel = state.settings_panel.as_mut().unwrap();
+    panel.numeric.insert(0, numeric_row("maxTurns", "Turns per run", 12.0, 20.0, 1.0, 20.0));
+    panel.text[0].label = "Reviewer model".to_string();
+    panel.text[0].value = "lab/model-r7".to_string();
+    panel.text[0].changed = true;
+    let theme = crate::theme::UiTheme::default();
+
+    for columns in [40, 72] {
+        for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            for (query, section, label, detail) in [
+                ("reviewer", "selections", "Reviewer model", "lab/model-r7"),
+                ("turns", "run limits", "Turns per run", "1-20"),
+                ("", "run limits", "Turns per run", "1-20"),
+            ] {
+                let (content, starts) = crate::slash::settings_panel_projection(
+                    &state, Some(0), query, (columns, 9), symbols, theme,
+                );
+                let paint = |scroll| {
+                    let mut frame = vec![FrameRow::plain(" ".repeat(columns)); 9];
+                    frame[8] = FrameRow::plain(pad("live status", columns, symbols));
+                    overlay_settings_panel(
+                        &mut frame, columns, 9, (&content, &starts), scroll, symbols, theme,
+                    );
+                    frame
+                };
+                let hit = |scroll, row| settings_row_hit(columns, 9, content.len(), scroll, &starts, row, 10);
+                let frame = paint(0);
+                assert!(frame[3].text.contains(section));
+                assert!(frame[4].text.contains(label) && frame[4].text.contains(symbols.select_marker));
+                assert!(frame[5].text.contains(detail),
+                    "{columns}x9 {query:?}: selected setting detail {detail:?} missing from {:?}", frame[5].text);
+                if query != "reviewer" {
+                    assert!(frame[4].text.split_whitespace().any(|word| word == "12"));
+                    assert!(frame[5].text.contains("default 20"));
+                }
+                assert!(frame[6].text.contains("Enter edit"));
+                assert!(frame[6].text.contains(if query.is_empty() { "Esc close" } else { "Esc clear" }));
+                assert_eq!(frame[8].text.trim(), "live status");
+                assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
+                assert_eq!([hit(0, 3), hit(0, 4), hit(0, 5), hit(0, 6)],
+                    [None, Some(0), None, None]);
+
+                // Scrolling to the real detail keeps that row interactive and
+                // must not duplicate it in the spare separator.
+                let followed = paint(1);
+                assert!(followed[3].text.contains(label) && followed[4].text.contains(detail));
+                assert_eq!(followed.iter().filter(|row| row.text.contains(detail)).count(), 1);
+                assert_eq!([hit(1, 3), hit(1, 4), hit(1, 5)], [Some(0), Some(0), None]);
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_compact_rows_preserve_values_actions_and_click_targets() {
     let mut state = settings_state_full();
     let panel = state.settings_panel.as_mut().unwrap();

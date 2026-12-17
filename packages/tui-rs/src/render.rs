@@ -8640,10 +8640,13 @@ pub fn overlay_settings_panel(
         rows.push(chrome.plain(&format!(" {line}"), tone));
     }
     rows.resize(2 + visible, chrome.blank());
-    if visible == 1 && row_lines.contains(&start) {
-        // At eight rows the lower rule is spare chrome. Reflect the visible
-        // row's facts or model value without adding a click target.
-        rows.push(chrome.plain(&format!(" {}", content[start + 1].text), Tone::Muted));
+    let reflect_detail = (visible == 1 && row_lines.contains(&start))
+        || (visible == 2 && start == 1 && row_lines.first() == Some(&(start + 1)));
+    if let Some(detail) = body.get(visible).filter(|_| reflect_detail) {
+        // At eight rows only the label fits. At nine rows the initial
+        // heading and label fill both body lines. Reuse the spare lower
+        // rule for the hidden detail without creating a click target.
+        rows.push(chrome.plain(&format!(" {}", detail.text), Tone::Muted));
     } else {
         rows.push(chrome.divider());
     }
