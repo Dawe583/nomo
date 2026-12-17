@@ -1619,6 +1619,32 @@ pub fn chat_panel_margin_y(rows: usize) -> usize {
     }
 }
 
+fn draft_combining_mark(ch: char) -> bool {
+    matches!(ch, '\u{0300}'..='\u{036f}') && char_cells(ch) == 0
+}
+
+fn draft_attachable_base(ch: char, cells: usize) -> bool {
+    cells > 0 && !ch.is_whitespace() && !ch.is_control()
+}
+
+/// Project an interior byte cursor to the end of an attached diacritic run
+/// for boxed painting only. Inserting a paint marker inside the run would
+/// turn the marker into the base for the remaining marks.
+fn boxed_draft_paint_cursor(text: &str, cursor: usize) -> usize {
+    let mut remaining = text[cursor..].chars().peekable();
+    if !remaining.peek().copied().is_some_and(draft_combining_mark) {
+        return cursor;
+    }
+    let base = text[..cursor].chars().rev().find(|&ch| !draft_combining_mark(ch));
+    if !base.is_some_and(|ch| draft_attachable_base(ch, char_cells(ch))) {
+        return cursor;
+    }
+    cursor + remaining
+        .take_while(|&ch| draft_combining_mark(ch))
+        .map(char::len_utf8)
+        .sum::<usize>()
+}
+
 /// Shift one assembled row right by `margin` spaces and pad it back to full
 /// terminal width. Space cells are one byte each, so span byte ranges move
 /// exactly `margin` positions and the right fill is exactly `margin` spaces
@@ -1636,15 +1662,24 @@ fn wrap_draft_lines(text: &str, width: usize) -> Vec<String> {
         let mut part_width = 0usize;
         let mut space_start: Option<usize> = None;
         let mut space_end = 0usize;
+        let mut attachable_base = false;
         for ch in line.chars() {
-            let ch_width = char_cells(ch).max(1);
+            let cells = char_cells(ch);
             let whitespace = ch == ' ' || ch == '\t';
+            // Keep ordinary combining diacritics with their base, even at
+            // the hard edge. Do not treat emoji joiners or variation
+            // selectors as width-neutral: they can change the cluster width.
+            if attachable_base && draft_combining_mark(ch) {
+                part.push(ch);
+                continue;
+            }
+            let ch_width = cells.max(1);
             if !part.is_empty() && part_width + ch_width > width {
                 if let Some(ss) = space_start {
                     if ss > 0 {
-                        let before: String = part.chars().take(ss).collect();
-                        out.push(before);
-                        part = part.chars().skip(space_end).collect();
+                        let rest = part.split_off(space_end);
+                        part.truncate(ss);
+                        out.push(std::mem::replace(&mut part, rest));
                         part_width = visible_len(&part);
                         space_start = None;
                     }
@@ -1655,17 +1690,19 @@ fn wrap_draft_lines(text: &str, width: usize) -> Vec<String> {
                     space_start = None;
                 }
                 if whitespace && part.is_empty() {
+                    attachable_base = false;
                     continue;
                 }
             }
-            let point_start = part.chars().count();
+            let point_start = part.len();
             part.push(ch);
             part_width += ch_width;
+            attachable_base = draft_attachable_base(ch, cells);
             if whitespace {
                 if space_end != point_start || space_start.is_none() {
                     space_start = Some(point_start);
                 }
-                space_end = part.chars().count();
+                space_end = part.len();
             }
         }
         out.push(part);
@@ -4525,9 +4562,8 @@ pub(crate) fn frame_lines_impl(
     if let Some(buffer) = composer {
         if composer_chrome_rows(rows) == 3 {
             let text_width = columns.saturating_sub(4).max(1);
-            // The caret travels inside the text through the wrap, exactly
-            // like the TypeScript composer cursor marker, so wrapping
-            // cannot desynchronize it from the logical cursor position.
+            // The painted caret travels through the wrap with the draft.
+            // Its visual position can differ from the editor byte offset.
             // The glyph itself is the TS typeCursor blink (workspace.ts
             // :15174, `typeCursor(editing, motion)`): both frames are one
             // cell wide, so - exactly like TypeScript - the animation can
@@ -4541,7 +4577,7 @@ pub(crate) fn frame_lines_impl(
                 .next()
                 .unwrap_or(symbols.cursor);
             let mut marked = buffer.text.clone();
-            let cursor = buffer.cursor.min(marked.len());
+            let cursor = boxed_draft_paint_cursor(&marked, buffer.cursor.min(marked.len()));
             // A Markdown table, identifier or pasted bar can contain the
             // blinking glyph. Wrapping drops whitespace but never reorders
             // these glyphs, so follow the inserted occurrence, not the first.

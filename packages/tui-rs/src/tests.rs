@@ -1219,6 +1219,61 @@ fn draft_viewport_counts_the_extra_wrapped_row_created_by_the_caret() {
 }
 
 #[test]
+fn boxed_draft_keeps_the_caron_on_the_last_cell_before_a_wrap() {
+    // At 40 columns the box has 34 text cells starting at x=3. Both
+    // spellings of ř must fill one cell, even at the hard wrap.
+    for last in ["r", "ř", "r\u{30c}"] {
+        let text = format!("Příliš{}{last}海Z", "q".repeat(27));
+        let draft = composer_at(&text, text.len());
+        let rows = frame_rows_with_composer(&fixture_state(), 40, 22, 0, Some(&draft));
+        let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
+        let mut term = Terminal::new(TestBackend::new(40, 22)).unwrap();
+        term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+        let cells = term.backend().buffer();
+        assert_eq!(cells[(36, 17)].symbol(), last, "last cell for {text:?}");
+        assert_eq!(cells[(3, 18)].symbol(), "海");
+        assert_eq!(cells[(5, 18)].symbol(), "Z");
+        assert_eq!(cells[(6, 18)].symbol(), "▌");
+        assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), text.len()));
+    }
+}
+
+#[test]
+fn boxed_draft_paints_a_split_cursor_after_the_attached_diacritics() {
+    // At 40 columns the user letter and the paint-only caret occupy the
+    // last two cells; the wide following character starts the next row.
+    for (symbols, caret) in [(&UNICODE_SYMBOLS, "▌"), (&ASCII_SYMBOLS, "|")] {
+        let start = format!("Příliš{caret}{}r", "q".repeat(25));
+        for (marks, inside) in [
+            ("\u{30c}", 0),
+            ("\u{30c}\u{301}", 0),
+            ("\u{30c}\u{301}", "\u{30c}".len()),
+        ] {
+            let text = format!("{start}{marks}海Z");
+            let cursor = start.len() + inside;
+            let draft = composer_at(&text, cursor);
+            let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
+            let options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&draft), theme, notice: None,
+                toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
+                chat_base_visible: true, search: None, search_hits: None, editing: false,
+                dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+            };
+            let rows = frame_lines(40, 22, &fixture_state(), &options);
+            let mut term = Terminal::new(TestBackend::new(40, 22)).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+            let cells = term.backend().buffer();
+            assert_eq!(cells[(9, 17)].symbol(), caret, "literal marker is unchanged");
+            assert_eq!(cells[(35, 17)].symbol(), format!("r{marks}"), "{text:?} at {cursor}");
+            assert_eq!(cells[(36, 17)].symbol(), caret, "synthetic marker has no accent");
+            assert_eq!(cells[(3, 18)].symbol(), "海");
+            assert_eq!(cells[(5, 18)].symbol(), "Z");
+            assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), cursor));
+        }
+    }
+}
+
+#[test]
 fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
     let state = ClientState::new();
     for (symbols, motion_frame, caret) in [
