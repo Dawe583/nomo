@@ -4310,17 +4310,43 @@ pub(crate) fn frame_lines_impl(
     // separator. They arrive pre-wrapped and right-aligned from the pet
     // module at the panel width, the budget already paid for every row,
     // and an idle pet never prints one, so the rows are never furniture.
-    for bubble in &pet_bubble_rows {
-        let mut row = FrameRow::plain(pad(bubble, columns, symbols));
-        paint_whole(&mut row, options.theme.style(Tone::Muted));
-        out.push(row);
+    // A notice can take the last nominal body row while the viewport still
+    // paints its one-row floor. In this exact shortfall, spend both optional
+    // rows on the footer. The dock still says "done"; keep the draft, body
+    // projection and all overlay/hit coordinates above this seam unchanged.
+    let yield_notice_chrome = base_budget == 0
+        && budget == 1
+        && options.notice.is_some_and(|notice| !notice.trim().is_empty())
+        && options.toast_rows.is_empty()
+        && options.chat_base_visible
+        && !options.pet_card_open
+        && options.search.is_none()
+        && options.search_hits.is_none_or(|hits| hits.is_empty())
+        && !options.editing
+        && composer.is_some()
+        && !slash_draft
+        && state.status == "idle"
+        && pet_dock_caption_visible
+        && pet_state == crate::pet::PetState::Done
+        // A pending approval already suppresses the bubble at composition.
+        && pet_bubble_rows.len() == 1
+        && body_budget_with_bands_and_draft(terminal_columns, rows, 0, draft_rows) == 1;
+    if !yield_notice_chrome {
+        for bubble in &pet_bubble_rows {
+            let mut row = FrameRow::plain(pad(bubble, columns, symbols));
+            paint_whole(&mut row, options.theme.style(Tone::Muted));
+            out.push(row);
+        }
     }
 
     // A one-row transcript floor or a full rail may spend the separator
     // on NIB. Count only the bubble left after tool protection.
     let bubble_replaces_separator = !pet_bubble_rows.is_empty()
         && budget + pet_bubble_rows.len() == base_budget + 1;
-    if !band_replaces_separator(rows, band_rows) && !bubble_replaces_separator {
+    if !yield_notice_chrome
+        && !band_replaces_separator(rows, band_rows)
+        && !bubble_replaces_separator
+    {
         let rule = border_glyphs(symbols).horizontal;
         let mut separator = FrameRow::plain(pad(
             &format!(" {}", rule.to_string().repeat(columns.saturating_sub(2))),
