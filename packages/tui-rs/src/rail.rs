@@ -614,6 +614,20 @@ pub fn subagent_state_word(status: Option<&str>) -> &'static str {
     }
 }
 
+/// A single session's reported state is not a result. The workbench can
+/// return to idle on a budget limit, and unknown leaves the outcome open.
+/// Share this projection between the full card and its compact heading.
+fn singleton_state_word(status: Option<&str>) -> &'static str {
+    let raw = status.unwrap_or_default();
+    match subagent_state_word(status) {
+        "done" if raw.eq_ignore_ascii_case("idle") => "idle",
+        "done" if !raw.eq_ignore_ascii_case("done") && !raw.eq_ignore_ascii_case("completed") => {
+            "unknown"
+        }
+        word => word,
+    }
+}
+
 /// Elapsed seconds measured from the child's own timestamps, exactly the TS
 /// subagentDurationSeconds: a running child measures to the supplied clock, a
 /// finished one to its last recorded update, and missing timestamps yield
@@ -668,12 +682,12 @@ fn subagent_title_row(entry: &RailSubagent, width: usize, symbols: &Symbols) -> 
 
 fn subagent_state_row(
     entry: &RailSubagent,
+    state: &str,
     width: usize,
     now_ms: Option<i64>,
     symbols: &Symbols,
 ) -> String {
     let seconds = subagent_duration_seconds(entry, now_ms);
-    let state = subagent_state_word(entry.status.as_deref());
     let row = match seconds {
         Some(value) => format!("  {state} · {}", format_subagent_duration(value)),
         None => format!("  {state}"),
@@ -683,13 +697,14 @@ fn subagent_state_row(
 
 fn subagent_card(
     entry: &RailSubagent,
+    state: &str,
     width: usize,
     now_ms: Option<i64>,
     symbols: &Symbols,
 ) -> Vec<String> {
     let mut rows = vec![
         subagent_title_row(entry, width, symbols),
-        subagent_state_row(entry, width, now_ms, symbols),
+        subagent_state_row(entry, state, width, now_ms, symbols),
     ];
     if let Some(activity) = subagent_activity_line(entry, width, symbols) {
         rows.push(activity);
@@ -719,7 +734,14 @@ pub fn subagent_rail_lines(
     }
     let cards: Vec<Vec<String>> = entries
         .iter()
-        .map(|entry| subagent_card(entry, width, now_ms, symbols))
+        .map(|entry| {
+            let state = if entries.len() == 1 {
+                singleton_state_word(entry.status.as_deref())
+            } else {
+                subagent_state_word(entry.status.as_deref())
+            };
+            subagent_card(entry, state, width, now_ms, symbols)
+        })
         .collect();
     let full: usize = cards.iter().map(|card| card.len()).sum();
     if full <= entry_budget {
@@ -1448,6 +1470,33 @@ pub struct ChatRailInput<'a> {
 pub struct ChatRail {
     pub rows: Vec<String>,
     pub has_receipt: bool,
+    pub(crate) compact_child: Option<CompactChild>,
+}
+
+/// A single child's identity and status must survive together. Keep the
+/// projection from the same input as the regular rail: its tail may already
+/// be truncated before the renderer knows the final body height.
+pub(crate) struct CompactChild {
+    heading_with_state: String,
+    title: String,
+    state: String,
+}
+
+impl ChatRail {
+    pub(crate) fn painted_row(&self, index: usize, height: usize) -> Option<&str> {
+        if let Some(child) = &self.compact_child {
+            // Keep both TODO rows. At five rows omit only the internal
+            // divider; at four put the state in the static heading.
+            match (height, index) {
+                (4, 2) => return Some(&child.heading_with_state),
+                (5, 2) => return Some("SUBAGENTS 1"),
+                (4 | 5, 3) => return Some(&child.title),
+                (5, 4) => return Some(&child.state),
+                _ => {}
+            }
+        }
+        self.rows.get(index).map(String::as_str)
+    }
 }
 
 pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> ChatRail {
@@ -1602,7 +1651,19 @@ pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> ChatRail {
         }
     }
     rows.truncate(maximum);
-    ChatRail { rows, has_receipt }
+    let compact_child = match input.subagents {
+        [child] if input.todos.len() == 1 && !has_receipt && maximum >= 4 => {
+            let state = singleton_state_word(child.status.as_deref());
+            let sep = if symbols.ascii { "-" } else { "·" };
+            Some(CompactChild {
+                heading_with_state: format!("SUBAGENTS 1 {sep} {state}"),
+                title: subagent_title_row(child, width, symbols),
+                state: format!("  {state}"),
+            })
+        }
+        _ => None,
+    };
+    ChatRail { rows, has_receipt, compact_child }
 }
 
 // ---------------------------------------------------------------------------
@@ -2209,7 +2270,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        let ChatRail { rows, has_receipt } = chat_rail_lines(&input, symbols());
+        let ChatRail { rows, has_receipt, .. } = chat_rail_lines(&input, symbols());
         assert!(has_receipt);
         // Order: TODO rows, rule, SUBAGENTS rows, rule, RUN rows.
         let todo_at = rows.iter().position(|r| r.starts_with("TODO")).unwrap();
@@ -2224,6 +2285,52 @@ mod tests {
         assert_eq!(rules, 2);
         // The receipt is shown whole or not at all.
         assert_eq!(rows.len() - run_at, 6);
+    }
+
+    #[test]
+    fn singleton_child_retains_its_reported_state_when_the_board_grows() {
+        let tasks = [todo("review", false, None)];
+        for (status, expected) in [
+            (Some("unknown"), "unknown"), (Some("idle"), "idle"), (None, "unknown"),
+            (Some(""), "unknown"), (Some("unrecognized"), "unknown"),
+            (Some("IDLE"), "idle"), (Some("done"), "done"), (Some("completed"), "done"),
+            (Some("error"), "failed"), (Some("canceled"), "cancelled"),
+            (Some("running"), "running"), (Some("paused"), "paused"),
+            (Some("queued"), "queued"), (Some("stopping"), "stopping"),
+        ] {
+            let child = RailSubagent { status: status.map(str::to_owned), ..Default::default() };
+            for count in [1, 0] {
+                let panel = chat_rail_lines(&ChatRailInput {
+                    todos: &tasks[..count], subagents: std::slice::from_ref(&child),
+                    run_summary: None, width: 26, height: 6, now_ms: None, indicator: None,
+                }, symbols());
+                for height in [4, 5, 6] {
+                    let row = if count == 0 || height == 4 { 2 } else { height - 1 };
+                    let label = panel.painted_row(row, height).unwrap().trim();
+                    assert_eq!(label.split_whitespace().last(), Some(expected),
+                        "status={status:?}, todos={count}, rows={height}, label={label}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn singleton_child_never_compacts_a_different_board_or_a_granted_receipt() {
+        let tasks = [todo("SUBAGENTS 1", false, None), todo("more", false, None)];
+        let kids = [subagent("a", Some("TODO 0/1"), "running"), subagent("b", None, "failed")];
+        let summary = RunSummary { outcome: Some(RunOutcome::Done), ..Default::default() };
+        for (n, m, height) in [(0, 1, 5), (1, 0, 5), (1, 2, 5), (2, 1, 5), (2, 2, 6), (1, 1, 13)] {
+            let panel = chat_rail_lines(&ChatRailInput {
+                todos: &tasks[..n], subagents: &kids[..m], run_summary: Some(&summary),
+                width: 26, height, now_ms: None, indicator: None,
+            }, symbols());
+            assert_eq!(panel.has_receipt, height == 13);
+            for painted in [4, 5] {
+                for index in 0..painted {
+                    assert_eq!(panel.painted_row(index, painted), panel.rows.get(index).map(String::as_str));
+                }
+            }
+        }
     }
 
     #[test]
@@ -2272,7 +2379,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        let ChatRail { rows, has_receipt } = chat_rail_lines(&input, symbols());
+        let ChatRail { rows, has_receipt, .. } = chat_rail_lines(&input, symbols());
         assert!(!has_receipt);
         assert!(!rows.iter().any(|r| r.starts_with("RUN")));
     }

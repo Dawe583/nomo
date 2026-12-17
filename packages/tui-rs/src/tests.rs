@@ -900,7 +900,7 @@ fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
     use crate::mouse_selection::{apply_reverse_highlight, selected_text, MousePoint, MouseSelection};
     let mut state = state_with_rows(1);
     let hits = std::collections::HashSet::from([1_u64]);
-    let todo = crate::rail::ChatRail { rows: vec!["TODO".into()], has_receipt: false };
+    let todo = crate::rail::ChatRail { rows: vec!["TODO".into()], ..Default::default() };
     for (width, rail_width) in [
         (104, 0), (39, 0), (40, 0), (55, 0), (56, 0), (71, 0), (72, 0),
         (104, 28), (120, 32),
@@ -14263,6 +14263,76 @@ fn run_receipt_keeps_the_test_verdict_beside_nib_and_toasts() {
 }
 
 #[test]
+fn singleton_child_state_fits_the_painted_rail_not_the_pre_bubble_budget() {
+    use crate::{pet::PetPlacement, rail, render, ChatViewport};
+
+    let mut state = state_with_rows(50);
+    state.status = "idle".into();
+    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
+    let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
+    let task = rail::TodoItem {
+        text: "Refit curve".into(), done: false, status: Some(rail::TodoStatus::InProgress),
+    };
+    let child = rail::RailSubagent {
+        id: "c1".into(), title: Some("Survey".into()), model: Some("demo".into()),
+        ..Default::default()
+    };
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        // With the same five-row allocation, a visible bubble leaves four
+        // real rows, while a quiet pet leaves all five. Neither spends the
+        // composer separator or changes the page to make room.
+        for (w, h, pet, page, status) in [
+            (104, 27, true, 4, "cancelled"), (104, 27, false, 5, "cancelled"),
+            (100, 28, true, 5, "cancelled"), (100, 29, true, 6, "cancelled"),
+            (100, 26, false, 4, "unknown"), (104, 28, true, 5, "unknown"),
+            (104, 27, true, 4, "error"), (104, 28, true, 5, "running"),
+        ] {
+            state.pet_enabled = pet;
+            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            let width = ((w - 4) * 28usize / 100).clamp(24, 34);
+            let height = render::body_budget_with_bands_and_draft(w, h, 0, 5);
+            let entry = rail::RailSubagent { status: Some(status.into()), ..child.clone() };
+            let panel = rail::chat_rail_lines(&rail::ChatRailInput {
+                todos: std::slice::from_ref(&task), subagents: &[entry], run_summary: None,
+                width, height, now_ms: None, indicator: None,
+            }, symbols);
+            let options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
+                notice: None, toast_rows: &[], rail: Some(&panel), rail_width: width,
+                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+            };
+            let mut view = ChatViewport::default();
+            let mut cache = render::MarkdownCache::new();
+            let rows = view.paint(w, h, &state, &options, &mut cache, 0);
+            let top = render::body_top(w, h);
+            let edge = crate::frame_selection_limit(w, width);
+            let right: Vec<_> = rows[top..top + page].iter().map(|r| {
+                r.text.chars().skip(edge).collect::<String>().trim_end().to_owned()
+            }).collect();
+            assert_eq!(view.page, page);
+            assert_eq!(rows.len(), h);
+            assert_eq!(rows[top + page].text.contains("( NIB: done )"), pet);
+            assert!(rows[h - 8].text.contains("Draft"));
+            assert!(rows[h - 1].text.trim_start().starts_with("idle"));
+            assert!(right[0].starts_with("TODO 0/1"));
+            assert_eq!(right[1], "[~] Refit curve");
+            let word = if status == "error" { "failed" } else { status };
+            let title = "▸ Survey · demo";
+            match page {
+                4 => {
+                    let sep = if symbols.ascii { "-" } else { "·" };
+                    assert_eq!(right[2], format!("SUBAGENTS 1 {sep} {word}"), "{right:?}");
+                    assert_eq!(right[3], title);
+                }
+                5 => assert_eq!(&right[2..], &["SUBAGENTS 1", title, &format!("  {word}")]),
+                _ => assert_eq!(right, panel.rows),
+            }
+        }
+    }
+}
+
+#[test]
 fn chat_rail_tiles_right_of_narrowed_transcript() {
     let state = state_with_rows(8);
     let rail_rows: Vec<String> = (0..20)
@@ -14274,7 +14344,7 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
             }
         })
         .collect();
-    let rail = crate::rail::ChatRail { rows: rail_rows, has_receipt: false };
+    let rail = crate::rail::ChatRail { rows: rail_rows, ..Default::default() };
     let rail_width = 24usize;
     let options = FrameOptions {
         symbols: &UNICODE_SYMBOLS,

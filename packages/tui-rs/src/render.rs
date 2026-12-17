@@ -4235,7 +4235,9 @@ pub(crate) fn frame_lines_impl(
             // Heading labels remain readable even without accent colour.
             let zone_end = 2 + body_width;
             let mut tiled = pad_rich(&indented, zone_end, symbols);
-            if let Some(rail_text) = options.rail.and_then(|rail| rail.rows.get(body_row_index)) {
+            if let Some(rail_text) = options.rail.and_then(|rail| {
+                rail.painted_row(body_row_index, budget)
+            }) {
                 let fitted = fit(rail_text, options.rail_width, symbols);
                 let padding = options.rail_width.saturating_sub(visible_len(&fitted));
                 let segment = format!("{}{}", fitted, " ".repeat(padding));
