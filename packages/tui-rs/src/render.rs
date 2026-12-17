@@ -4311,9 +4311,10 @@ pub(crate) fn frame_lines_impl(
     // module at the panel width, the budget already paid for every row,
     // and an idle pet never prints one, so the rows are never furniture.
     // A notice can take the last nominal body row while the viewport still
-    // paints its one-row floor. In this exact shortfall, spend both optional
-    // rows on the footer. The dock still says "done"; keep the draft, body
-    // projection and all overlay/hit coordinates above this seam unchanged.
+    // paints its one-row floor. Yield the divider and, if docked, the
+    // redundant done bubble. With the pet disabled only the divider costs
+    // a row. Preserve the draft, body projection and overlay hit targets.
+    let pending = state.pending_approvals();
     let yield_notice_chrome = base_budget == 0
         && budget == 1
         && options.notice.is_some_and(|notice| !notice.trim().is_empty())
@@ -4326,10 +4327,13 @@ pub(crate) fn frame_lines_impl(
         && composer.is_some()
         && !slash_draft
         && state.status == "idle"
-        && pet_dock_caption_visible
         && pet_state == crate::pet::PetState::Done
-        // A pending approval already suppresses the bubble at composition.
-        && pet_bubble_rows.len() == 1
+        && ((pet_dock_caption_visible && pet_bubble_rows.len() == 1)
+            || (!state.pet_enabled
+                && pet_bubble_rows.is_empty()
+                && pending.is_empty()
+                && composer_chrome_rows(rows) == 3
+                && columns >= 8))
         && body_budget_with_bands_and_draft(terminal_columns, rows, 0, draft_rows) == 1;
     if !yield_notice_chrome {
         for bubble in &pet_bubble_rows {
@@ -4358,7 +4362,6 @@ pub(crate) fn frame_lines_impl(
     }
 
     // Footer rows.
-    let pending = state.pending_approvals();
     // The composer rides a three-row rounded box exactly like the TS draft
     // frame: the rail names the mode and the key hints, the content row
     // carries exactly one thing - the search input, the composer draft, the

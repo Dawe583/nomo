@@ -14263,6 +14263,57 @@ fn run_receipt_keeps_the_test_verdict_beside_nib_and_toasts() {
 }
 
 #[test]
+fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
+    use crate::{pet::PetPlacement, rail, render, ChatViewport};
+    const NOTICE: &str = "Selection sent to terminal clipboard.";
+    let mut state = state_with_rows(50);
+    state.status = "idle".into();
+    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
+    state.pet_enabled = false;
+    state.pet_placement = PetPlacement::Off;
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (w, h, count) in [(104, 22, 5), (99, 22, 5), (104, 25, 7)] {
+            let text = (1..=count).map(|i| format!("Draft row {i}")).collect::<Vec<_>>().join("\n");
+            let draft = composer_at(&text, text.len());
+            assert_eq!(composer_draft_rows(&draft.text, w, h), count);
+            assert_eq!(render::body_budget_with_bands_and_draft(w, h, 0, count), 1);
+            let rail_width = if w >= 100 { 28 } else { 0 };
+            let empty_rail = rail::ChatRail::default();
+            let mut view = ChatViewport::default();
+            let mut cache = render::MarkdownCache::new();
+            let mut options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
+                notice: None, toast_rows: &[], rail: (rail_width > 0).then_some(&empty_rail),
+                rail_width, pet_card_open: false, chat_base_visible: true, search: None,
+                search_hits: None, editing: false, dismissed_run_error_seq: None,
+                motion_frame: 0, run_elapsed_secs: None,
+            };
+            view.paint(w, h, &state, &options, &mut cache, 0);
+            view.offset = 1;
+            options.scroll = view.offset;
+            let before = view.paint(w, h, &state, &options, &mut cache, 0);
+            options.notice = Some(NOTICE);
+            let after = view.paint(w, h, &state, &options, &mut cache, 0);
+            let top = render::body_top(w, h);
+            assert_eq!((view.page, view.offset), (1, 1));
+            assert_eq!(after.len(), h);
+            assert_eq!(after[h - 1].text.trim(), NOTICE, "{w}x{h}: clipped copy notice without pet");
+            assert_eq!(after[top].source, Some(50));
+            assert_eq!(after[top].text, before[top].text);
+            assert_eq!(after[top].spans, before[top].spans);
+            assert!(after[top + 1].text.contains("Draft"));
+            for y in top + 1..h - 1 {
+                assert_eq!(after[y].text, before[y + 1].text, "{w}x{h}, row {y}");
+            }
+            options.notice = None;
+            let restored = view.paint(w, h, &state, &options, &mut cache, 0);
+            assert_eq!(restored.iter().map(|r| &r.text).collect::<Vec<_>>(),
+                before.iter().map(|r| &r.text).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
 fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
     use crate::mouse_selection::{selected_text, MousePoint};
     use crate::{pet::PetPlacement, rail, render, ChatViewport};
