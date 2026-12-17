@@ -4288,18 +4288,36 @@ pub(crate) fn frame_lines_impl(
                 rail.painted_row(body_row_index, budget)
             }) {
                 let fitted = fit(rail_text, options.rail_width, symbols);
-                let padding = options.rail_width.saturating_sub(visible_len(&fitted));
-                let segment = format!("{}{}", fitted, " ".repeat(padding));
-                let heading = segment.starts_with("TODO")
-                    || segment.starts_with("SUBAGENTS")
-                    || segment.starts_with("RUN");
+                let mut padding = options.rail_width.saturating_sub(visible_len(&fitted));
+                // Spend existing padding on a gap only when the padding
+                // and clipping measures agree. Joined emoji can measure
+                // narrower as a string than they do in the scalar clipper.
+                // Keep the old paint in that case, rather than losing part
+                // of a label on the final pass.
+                let consistent_width = |text: &str| {
+                    let mut scalar = [0; 4];
+                    text.is_ascii()
+                        || text.chars().map(|ch| visible_len(ch.encode_utf8(&mut scalar)))
+                            .sum::<usize>() == visible_len(text)
+                };
+                if padding > 0 && !fitted.is_empty()
+                    && consistent_width(&tiled.text)
+                    && consistent_width(&fitted)
+                {
+                    tiled.text.push(' ');
+                    padding -= 1;
+                }
+                let heading = fitted.starts_with("TODO")
+                    || fitted.starts_with("SUBAGENTS")
+                    || fitted.starts_with("RUN");
                 let style = if heading {
                     options.theme.styled(Tone::Accent, Modifier::BOLD)
                 } else {
                     options.theme.style(Tone::Muted)
                 };
                 let start = tiled.text.len();
-                tiled.text.push_str(&segment);
+                tiled.text.push_str(&fitted);
+                tiled.text.push_str(&" ".repeat(padding));
                 tiled.spans.push((start, tiled.text.len(), style));
             }
             out.push(pad_rich(&tiled, columns, symbols));

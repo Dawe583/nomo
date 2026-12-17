@@ -14564,7 +14564,9 @@ fn singleton_child_state_fits_the_painted_rail_not_the_pre_bubble_budget() {
             let top = render::body_top(w, h);
             let edge = crate::frame_selection_limit(w, width);
             let right: Vec<_> = rows[top..top + page].iter().map(|r| {
-                r.text.chars().skip(edge).collect::<String>().trim_end().to_owned()
+                let segment = r.text.chars().skip(edge).collect::<String>();
+                // A full-width block divider has no spare cell for a gutter.
+                segment.strip_prefix(' ').unwrap_or(&segment).trim_end().to_owned()
             }).collect();
             assert_eq!(view.page, page);
             assert_eq!(rows.len(), h);
@@ -14584,6 +14586,118 @@ fn singleton_child_state_fits_the_painted_rail_not_the_pre_bubble_budget() {
                 5 => assert_eq!(&right[2..], &["SUBAGENTS 1", title, &format!("  {word}")]),
                 _ => assert_eq!(right, panel.rows),
             }
+        }
+    }
+}
+
+#[test]
+fn receipt_rail_keeps_complete_todos_beside_joined_emoji() {
+    use crate::{rail, render};
+    const W: usize = 100;
+    const H: usize = 44;
+    let mut state = state_with_rows(13);
+    state.status = "idle".into();
+    state.pet_enabled = false;
+    for (i, event) in state.transcript.iter_mut().take(12).enumerate() {
+        event.kind = "user".into();
+        event.text = format!("Check 👩‍🔬👩‍🔬 column {i}");
+    }
+    state.transcript.last_mut().unwrap().text = "Ready".into();
+    let task = rail::TodoItem {
+        text: "xxxxxxxxxxxxxxxxxxxZ".into(), done: false,
+        status: Some(rail::TodoStatus::Pending),
+    };
+    let tasks = vec![task; 8];
+    let child = rail::RailSubagent {
+        id: "c1".into(), title: Some("Survey".into()), model: Some("demo".into()),
+        ..Default::default()
+    };
+    let summary = rail::RunSummary {
+        outcome: Some(rail::RunOutcome::Done), tokens: Some(128), ..Default::default()
+    };
+    let theme = crate::theme::UiTheme::default();
+    let panel = rail::chat_rail_lines(&rail::ChatRailInput {
+        todos: &tasks, subagents: &[child], run_summary: Some(&summary),
+        width: 26, height: render::body_budget(W, H), now_ms: None, indicator: None,
+    }, &UNICODE_SYMBOLS);
+    assert!(panel.has_receipt);
+    let label = "[ ] xxxxxxxxxxxxxxxxxxxZ";
+    assert_eq!(panel.rows.iter().filter(|row| row.as_str() == label).count(), 8);
+    let options = FrameOptions {
+        symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None, theme, notice: None, toast_rows: &[],
+        rail: Some(&panel), rail_width: 26, pet_card_open: false, chat_base_visible: true,
+        search: None, search_hits: None, editing: false, dismissed_run_error_seq: None,
+        motion_frame: 0, run_elapsed_secs: None,
+    };
+    let rows = frame_lines(W, H, &state, &options);
+    let mut term = Terminal::new(TestBackend::new(W as u16, H as u16)).unwrap();
+    term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+    let buf = term.backend().buffer();
+    let painted: Vec<String> = (0..H as u16).map(|y| {
+        (0..W as u16).map(|x| buf[(x, y)].symbol()).collect()
+    }).collect();
+    assert_eq!(painted.iter().filter(|row| row.contains(label)).count(), 8,
+        "paint must keep every TODO's final letter beside joined emoji");
+    assert!(painted.iter().any(|row| row.matches("👩‍🔬").count() == 2));
+}
+
+#[test]
+fn fitted_run_labels_have_space_after_a_full_transcript_row() {
+    use crate::{rail, render};
+    const H: usize = 40;
+    const FULL_TOKENS: u64 = 9_999_999_999_999_999_999;
+    let mut state = state_with_rows(1);
+    state.status = "idle".into();
+    state.pet_enabled = false;
+    state.transcript[0].kind = "user".into();
+    state.transcript[0].text = format!("row01{}", "a".repeat(75));
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (w, rail_width, edge, tokens) in [
+            (100usize, 26usize, 70usize, 128),
+            (104, 28, 72, 128),
+            (100, 26, 70, FULL_TOKENS),
+            (104, 28, 72, FULL_TOKENS),
+        ] {
+            let summary = rail::RunSummary {
+                outcome: Some(rail::RunOutcome::Done),
+                ms: Some(22_000), tokens: Some(tokens), tools: Some(2), files: Some(1),
+                tests: Some(true),
+            };
+            let panel = rail::chat_rail_lines(&rail::ChatRailInput {
+                todos: &[], subagents: &[], run_summary: Some(&summary),
+                width: rail_width, height: render::body_budget(w, H), now_ms: None,
+                indicator: None,
+            }, symbols);
+            assert!(panel.has_receipt);
+            let theme = crate::theme::UiTheme::default();
+            let opts = FrameOptions {
+                symbols, scroll: 0, composer: None, theme, notice: None, toast_rows: &[],
+                rail: Some(&panel), rail_width, pet_card_open: false, chat_base_visible: true,
+                search: None, search_hits: None, editing: false, dismissed_run_error_seq: None,
+                motion_frame: 0, run_elapsed_secs: None,
+            };
+            let rows = frame_lines(w, H, &state, &opts);
+            let mut term = Terminal::new(TestBackend::new(w as u16, H as u16)).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+            let buf = term.backend().buffer();
+            let top = render::body_top(w, H) as u16;
+            let edge = edge as u16;
+            assert_eq!(buf[(edge - 1, top)].symbol(), "a", "transcript keeps its final cell");
+            assert_eq!(buf[(edge, top)].symbol(), " ", "{w}: a receipt must not touch the text");
+            assert!(buf[(edge + 1, top)].modifier.contains(Modifier::BOLD));
+            let full = "tokens 9999999999999999999";
+            let expected = ["RUN done", "time 22s", if tokens == 128 { "tokens 128" } else { full },
+                "tools 2", "files 1", "tests passed"];
+            for (i, label) in expected.iter().enumerate() {
+                let painted: String = (edge..w as u16)
+                    .map(|x| buf[(x, top + i as u16)].symbol()).collect();
+                let prefix = if w == 100 && i == 2 && tokens == FULL_TOKENS { "" } else { " " };
+                assert_eq!(painted.trim_end(), format!("{prefix}{label}"), "{w}: row {i}");
+            }
+            // No rail means no gutter and no sacrificed transcript cell.
+            let plain = frame_lines(w, H, &state, &FrameOptions { rail: None, rail_width: 0, ..opts });
+            assert!(plain[top as usize].text.contains(&state.transcript[0].text));
+            assert!(!plain.iter().any(|row| row.text.contains("RUN done")));
         }
     }
 }
