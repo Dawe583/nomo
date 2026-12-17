@@ -113,7 +113,7 @@ fn frame_rows_with_composer(
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -186,7 +186,7 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
                 toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -646,7 +646,7 @@ fn home_and_pages_follow_the_visible_nib_and_band_rows() {
                 let mut paint = |view: &mut ChatViewport| {
                     let opts = FrameOptions {
                         symbols, scroll: view.offset, composer, theme: crate::theme::UiTheme::default(),
-                        notice, toast_rows, rail_rows: &[], rail_width: 0,
+                        notice, toast_rows, rail: None, rail_width: 0,
                         pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
                         editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
                     };
@@ -685,7 +685,7 @@ fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
     let mut cache = render::MarkdownCache::new();
     let options = FrameOptions {
         symbols: &ASCII_SYMBOLS, scroll: 0, composer: None, theme: crate::theme::UiTheme::default(),
-        notice: None, toast_rows: &[], rail_rows: &[], rail_width: 0,
+        notice: None, toast_rows: &[], rail: None, rail_width: 0,
         pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
         editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
     };
@@ -822,7 +822,7 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
                 toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -854,7 +854,7 @@ fn transcript_edges_are_clear_at_every_scroll_position() {
                 for scroll in [0, 17, usize::MAX, 0] {
                     let options = FrameOptions {
                         symbols, scroll, composer: None, theme, notice: None,
-                        toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+                        toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
                         chat_base_visible: true, search: None, search_hits: None, editing: false,
                         dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
                     };
@@ -900,7 +900,7 @@ fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
     use crate::mouse_selection::{apply_reverse_highlight, selected_text, MousePoint, MouseSelection};
     let mut state = state_with_rows(1);
     let hits = std::collections::HashSet::from([1_u64]);
-    let todo = [String::from("TODO")];
+    let todo = crate::rail::ChatRail { rows: vec!["TODO".into()], has_receipt: false };
     for (width, rail_width) in [
         (104, 0), (39, 0), (40, 0), (55, 0), (56, 0), (71, 0), (72, 0),
         (104, 28), (120, 32),
@@ -916,7 +916,7 @@ fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
             let rows = frame_lines(width, 24, &state, &FrameOptions {
                 symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None,
                 theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-                rail_rows: if rail_width == 0 { &[] } else { &todo }, rail_width,
+                rail: (rail_width > 0).then_some(&todo), rail_width,
                 pet_card_open: false, chat_base_visible: true, search: None,
                 search_hits: Some(&hits), editing: false, dismissed_run_error_seq: None,
                 motion_frame: 0, run_elapsed_secs: None,
@@ -997,7 +997,7 @@ fn resting_prompt_yields_to_search_overlays_and_decisions() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: Some("fixture notice"),
         toast_rows: &[],
-        rail_rows: &[],
+        rail: None,
         rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -1042,7 +1042,7 @@ fn short_prompt_preserves_stop_notice_and_one_transcript_row() {
             let frame = frame_lines(columns, rows, &state, &FrameOptions {
                 symbols: &UNICODE_SYMBOLS, scroll: 0, composer,
                 theme: crate::theme::UiTheme::default(),
-                notice: Some("Stop requested."), toast_rows: &[], rail_rows: &[],
+                notice: Some("Stop requested."), toast_rows: &[], rail: None,
                 rail_width: 0, pet_card_open: false, chat_base_visible: true,
                 search: None, search_hits: None, editing: false,
                 dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: Some(12),
@@ -1090,7 +1090,7 @@ fn composer_right_corners_align_with_the_content_edge() {
             for composer in [None, Some(&draft)] {
                 let options = FrameOptions {
                     symbols, scroll: 0, composer, theme, notice: None,
-                    toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+                    toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
                     chat_base_visible: true, search: None, search_hits: None, editing: false,
                     dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
                 };
@@ -1120,7 +1120,7 @@ fn streaming_composer_highlight_stays_inside_the_box() {
     let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, true);
     let options = FrameOptions {
         symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None, theme, notice: None,
-        toast_rows: &[], rail_rows: &[], rail_width: 0, pet_card_open: false,
+        toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
         chat_base_visible: true, search: None, search_hits: None, editing: false,
         dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
     };
@@ -1172,7 +1172,7 @@ fn assert_draft_viewport(rows: usize, text: &str, cursor: usize, expected: &[&st
         let options = FrameOptions {
             symbols, motion_frame: 0, composer: Some(&draft), scroll: 0,
             theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-            rail_rows: &[], rail_width: 0, pet_card_open: false, chat_base_visible: true,
+            rail: None, rail_width: 0, pet_card_open: false, chat_base_visible: true,
             search: None, search_hits: None, editing: false,
             dismissed_run_error_seq: None, run_elapsed_secs: None,
         };
@@ -1233,7 +1233,7 @@ fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
         let options = FrameOptions {
             symbols, motion_frame, composer: Some(&draft), scroll: 0,
             theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-            rail_rows: &[], rail_width: 0, pet_card_open: false, chat_base_visible: true,
+            rail: None, rail_width: 0, pet_card_open: false, chat_base_visible: true,
             search: None, search_hits: None, editing: false,
             dismissed_run_error_seq: None, run_elapsed_secs: None,
         };
@@ -1276,7 +1276,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -1311,7 +1311,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -1342,7 +1342,7 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -2344,7 +2344,7 @@ fn timed_run_keeps_the_stop_hint_whole_without_displacing_input() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: None,
         toast_rows: &[],
-        rail_rows: &[],
+        rail: None,
         rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -4043,7 +4043,7 @@ fn notice_band_renders_above_the_footer() {
                 "/vim is not available in the Rust frontend yet, use nomo tui (TypeScript) for it",
             ),
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -4098,7 +4098,7 @@ fn strip_row_position_with_and_without_notice() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("probe notice"),
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
             pet_card_open: false,
         chat_base_visible: true,
@@ -4173,7 +4173,7 @@ fn notice_band_coexists_with_the_open_composer() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("Prompt copied to clipboard."),
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -4358,7 +4358,7 @@ fn search_hit_rows_get_gutter_marker() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -4397,7 +4397,7 @@ fn search_hit_rows_get_gutter_marker() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -4444,7 +4444,7 @@ fn search_input_renders_find_prompt() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -13053,7 +13053,7 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         theme,
         notice: Some("a visible notice"),
         toast_rows: &[],
-        rail_rows: &[],
+        rail: None,
         rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -13330,7 +13330,7 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: Some("notice"),
         toast_rows: &[],
-        rail_rows: &[],
+        rail: None,
         rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
@@ -14142,13 +14142,13 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
             let draft = crate::draft_rows_for(&composer, W, h);
             assert_eq!(draft, 5);
             let height = render::body_budget_with_bands_and_draft(W, h, 0, draft);
-            let rail_rows = rail::chat_rail_lines(&rail::ChatRailInput {
+            let rail = rail::chat_rail_lines(&rail::ChatRailInput {
                 todos: &todos, subagents: &children, run_summary: Some(&summary),
                 width: rail_width, height, now_ms: None, indicator: None,
             }, &UNICODE_SYMBOLS);
             let options = FrameOptions {
                 symbols: &UNICODE_SYMBOLS, scroll: 0, composer: composer.as_ref(), theme,
-                notice: None, toast_rows: &[], rail_rows: &rail_rows, rail_width,
+                notice: None, toast_rows: &[], rail: Some(&rail), rail_width,
                 pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
                 editing: false, dismissed_run_error_seq: None,
                 motion_frame: 0, run_elapsed_secs: None,
@@ -14175,7 +14175,7 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
             if h == 22 && pet {
                 if !last.starts_with("idle demo") {
                     missing.push(format!(
-                        "snapshot={snapshot}, rail rows={}, bottom={last:?}", rail_rows.len()
+                        "snapshot={snapshot}, rail rows={}, bottom={last:?}", rail.rows.len()
                     ));
                 }
             } else {
@@ -14184,6 +14184,82 @@ fn settled_run_keeps_status_below_five_draft_lines_with_nib() {
         }
     }
     assert!(missing.is_empty(), "104x22: clipped settled status with NIB: {missing:?}");
+}
+
+#[test]
+fn run_receipt_keeps_the_test_verdict_beside_nib_and_toasts() {
+    use crate::mouse_selection::{selected_text, MousePoint};
+    use crate::{pet::PetPlacement, rail, render, toast, ChatViewport};
+
+    let mut state = state_with_rows(50);
+    state.status = "idle".into();
+    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
+    state.pet_enabled = true;
+    state.pet_placement = PetPlacement::Auto;
+    let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
+    let mut stack = toast::ToastStack::new();
+    stack.push("saved", toast::ToastKind::Danger, "Fixture notice", 100, 0);
+
+    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+        for (w, h, toast, tests) in [
+            (104, 21, false, None),
+            (104, 28, false, Some(false)),
+            (100, 29, true, Some(true)),
+            (144, 29, false, Some(false)),
+        ] {
+            let toasts = if toast {
+                toast::toast_stack_rows(
+                    &stack, w, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
+                )
+            } else {
+                Vec::new()
+            };
+            let draft_rows = composer_draft_rows(&draft.text, w, h);
+            let height = render::body_budget_with_bands_and_draft(w, h, toasts.len(), draft_rows);
+            let rail_width = (((w - 4) as f64 * 0.28).floor() as usize).clamp(24, 34);
+            let summary = rail::RunSummary {
+                outcome: Some(rail::RunOutcome::Done), ms: Some(19000), tokens: Some(128),
+                tools: Some(2), files: Some(1), tests,
+            };
+            let receipt = rail::chat_rail_lines(&rail::ChatRailInput {
+                todos: &[], subagents: &[], run_summary: Some(&summary),
+                width: rail_width, height, now_ms: None, indicator: None,
+            }, symbols);
+            assert!(receipt.has_receipt);
+            assert_eq!(receipt.rows.len(), 6);
+            let options = FrameOptions {
+                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
+                notice: None, toast_rows: &toasts, rail: Some(&receipt), rail_width,
+                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
+                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+            };
+            let mut view = ChatViewport::default();
+            let mut cache = render::MarkdownCache::new();
+            let rows = view.paint(w, h, &state, &options, &mut cache, 0);
+            let top = render::body_top(w, h);
+            let edge = crate::frame_selection_limit(w, rail_width);
+            for (index, metric) in receipt.rows.iter().enumerate() {
+                let row = &rows[top + index].text;
+                assert_eq!(row.chars().skip(edge).collect::<String>().trim(), metric, "{w}x{h}: {row}");
+            }
+            assert_eq!(view.page, 6);
+            assert_eq!(rows.len(), h);
+            assert!(rows[top + view.page + toasts.len()].text.contains("( NIB: done )"));
+            assert!(rows[h - 8].text.contains("Draft"));
+            assert!(rows[h - 1].text.trim_start().starts_with("idle"));
+            let from = MousePoint::new(6, top + 4);
+            let into_rail = MousePoint::new(w - 1, top + 4);
+            assert_eq!(selected_text(&rows, from, into_rail, edge).trim(), "row-050");
+            if toast {
+                let y = top + 6;
+                let targets = render::PaintedOverlays::from_frame(w, &rows, &toasts);
+                assert!(rows[y].text.contains("Fixture notice"));
+                assert_eq!(targets.toast_hit(y, w - 3), Some("saved"));
+                assert_eq!(targets.toast_hit(y - 1, w - 3), None);
+                assert_eq!(targets.toast_hit(y + 1, w - 3), None);
+            }
+        }
+    }
 }
 
 #[test]
@@ -14198,6 +14274,7 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
             }
         })
         .collect();
+    let rail = crate::rail::ChatRail { rows: rail_rows, has_receipt: false };
     let rail_width = 24usize;
     let options = FrameOptions {
         symbols: &UNICODE_SYMBOLS,
@@ -14206,7 +14283,7 @@ fn chat_rail_tiles_right_of_narrowed_transcript() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: None,
         toast_rows: &[],
-        rail_rows: &rail_rows,
+        rail: Some(&rail),
         rail_width,
         pet_card_open: false,
         chat_base_visible: true,
@@ -14364,7 +14441,7 @@ fn frame_rows_of_with_card(
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
             pet_card_open,
             chat_base_visible: true,
@@ -14826,7 +14903,7 @@ fn dismissed_error_rail_returns_to_draft() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail_rows: &[],
+            rail: None,
             rail_width: 0,
             pet_card_open: false,
         chat_base_visible: true,
@@ -15034,7 +15111,7 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
             state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
             let options = FrameOptions {
                 symbols, scroll: 0, composer: Some(&composer), theme,
-                notice: None, toast_rows: &toasts, rail_rows: &[], rail_width: 0,
+                notice: None, toast_rows: &toasts, rail: None, rail_width: 0,
                 pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
                 editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
             };
@@ -15106,7 +15183,7 @@ fn slash_suggestions_fit_below_the_nib_signal_card_without_overwriting_it() {
         for (w, h, expect_menu) in [(72, 24, false), (104, 40, true)] {
             let options = FrameOptions {
                 symbols, scroll: 0, composer: Some(&composer), theme,
-                notice: Some("NIB signal"), toast_rows: &[], rail_rows: &[], rail_width: 0,
+                notice: Some("NIB signal"), toast_rows: &[], rail: None, rail_width: 0,
                 pet_card_open: true, chat_base_visible: false, search: None, search_hits: None,
                 editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
             };

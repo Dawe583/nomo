@@ -3467,7 +3467,7 @@ pub struct FrameOptions<'a> {
     /// transcript text width already paid for, row-aligned with the body,
     /// with no space set aside for navigation. Empty whenever the rail
     /// is not requested, and then `rail_width` is zero.
-    pub rail_rows: &'a [String],
+    pub rail: Option<&'a crate::rail::ChatRail>,
     /// Cells the rail column occupies, subtracted from the transcript text
     /// width so wrapping, scroll math and paint share one truth. Exactly
     /// the TypeScript `chatRailWidth`: zero when the rail is absent.
@@ -4182,6 +4182,14 @@ pub(crate) fn frame_lines_impl(
     {
         pet_bubble_rows.clear();
         base_budget
+    } else if with_bubble < base_budget
+        && pet_bubble_rows.len() == 1
+        && options.rail_width > 0
+        && options.rail.is_some_and(|rail| rail.has_receipt && rail.rows.len() == base_budget)
+    {
+        // The receipt ends on the last row. Let NIB replace the decorative
+        // separator, not the last metric of a complete RUN receipt.
+        base_budget
     } else {
         with_bubble
     };
@@ -4227,7 +4235,7 @@ pub(crate) fn frame_lines_impl(
             // Heading labels remain readable even without accent colour.
             let zone_end = 2 + body_width;
             let mut tiled = pad_rich(&indented, zone_end, symbols);
-            if let Some(rail_text) = options.rail_rows.get(body_row_index) {
+            if let Some(rail_text) = options.rail.and_then(|rail| rail.rows.get(body_row_index)) {
                 let fitted = fit(rail_text, options.rail_width, symbols);
                 let padding = options.rail_width.saturating_sub(visible_len(&fitted));
                 let segment = format!("{}{}", fitted, " ".repeat(padding));
@@ -4306,9 +4314,8 @@ pub(crate) fn frame_lines_impl(
         out.push(row);
     }
 
-    // When the one-row transcript floor makes NIB cost one extra row,
-    // spend the decorative rule rather than clipping the status or notice.
-    // Use the unfloored budget and the bubble left after tool protection.
+    // A one-row transcript floor or a full rail may spend the separator
+    // on NIB. Count only the bubble left after tool protection.
     let bubble_replaces_separator = !pet_bubble_rows.is_empty()
         && budget + pet_bubble_rows.len() == base_budget + 1;
     if !band_replaces_separator(rows, band_rows) && !bubble_replaces_separator {

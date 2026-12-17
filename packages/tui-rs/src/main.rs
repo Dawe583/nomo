@@ -1237,6 +1237,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.pet_enabled = pet_on;
     app.pet_placement = pet_place;
     let mut viewport = ChatViewport::default();
+    // Capture the reader against the last frame before draining new events.
+    let mut body_width = render::transcript_width(size.0 as usize);
     let mut composer: Option<Composer> = None;
     // Slash completion menu state: the selected row and whether Esc/Tab
     // dismissed it for the current draft. Editing the draft reopens it.
@@ -1634,11 +1636,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             Vec::new()
         };
-        // Every overlay band row - the notice band plus each visible toast
-        // row - costs exactly one transcript row, the TypeScript
-        // chatOverlays accounting. One number feeds the frame budget, the
-        // scroll math, and the slash menu budget.
-        let band_rows = usize::from(notice.is_some()) + toast_rows.len();
         // Approval expiry watch, exactly the TypeScript watchHoldsForExpiry:
         // a hold inside its last minute warns once per second on a sticky
         // toast (the stable id updates in place instead of stacking), and a
@@ -1678,70 +1675,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        // Chat rail composition, exactly the TypeScript workspace ordering:
-        // scan the inputs once per iteration, derive width and rows from the
-        // same scan, and hand both to the frame so wrapping, scroll math and
-        // paint can never disagree about how wide the transcript pane is.
-        // The rail is requested only when the terminal itself clears the
-        // size gate and at least one block has something to say.
-        let rail_todos = crate::rail::todos_from_transcript(&app.transcript);
-        let rail_subagents = crate::rail::child_subagents(&app.sessions, &app.session_id);
-        let rail_summary = if app.run_events.is_empty() {
-            None
-        } else {
-            let latest_run_id = app
-                .run_events
-                .iter()
-                .rev()
-                .find_map(|event| event.run_id.as_deref());
-            latest_run_id.and_then(|run_id| {
-                let mut scan: Vec<crate::rail::RailEvent> =
-                    Vec::with_capacity(app.transcript.len() + app.run_events.len());
-                scan.extend(app.transcript.iter().map(crate::rail::RailEvent::from));
-                scan.extend(app.run_events.iter().map(crate::rail::RailEvent::from));
-                // Both inputs arrive seq-sorted; the receipt timing reads the
-                // window ends, so the merged scan orders by the wire clock.
-                scan.sort_by(|left, right| left.at.cmp(right.at));
-                crate::rail::run_summary_from_events(&scan, Some(run_id))
-            })
-        };
-        let rail_requested = size.0 as usize >= crate::rail::CHAT_RAIL_MIN_WIDTH
-            && size.1 as usize >= crate::rail::CHAT_RAIL_MIN_HEIGHT
-            && (!rail_todos.is_empty() || !rail_subagents.is_empty() || rail_summary.is_some());
-        let rail_width = if rail_requested {
-            // Exactly the TypeScript chatRailWidth: 28% of the margin-free
-            // chat width, clamped into the readable 24..34 cell band.
-            let inner = (size.0 as usize)
-                .saturating_sub(2 * render::chat_panel_margin_x(size.0 as usize))
-                .max(1);
-            ((inner as f64 * 0.28).floor() as usize).clamp(24, 34)
-        } else {
-            0
-        };
-        let rail_rows: Vec<String> = if rail_width > 0 {
-            let rail_height = render::body_budget_with_bands_and_draft(
-                size.0 as usize,
-                size.1 as usize,
-                band_rows,
-                draft_rows_for(&composer, size.0 as usize, size.1 as usize),
-            );
-            let indicator =
-                crate::motion::running_indicator(crate::motion::Motion::new(motion_frame, true, false), &symbols);
-            crate::rail::chat_rail_lines(
-                &crate::rail::ChatRailInput {
-                    todos: &rail_todos,
-                    subagents: &rail_subagents,
-                    run_summary: rail_summary.as_ref(),
-                    width: rail_width,
-                    height: rail_height,
-                    now_ms: Some(now_millis() as i64),
-                    indicator: Some(indicator.as_str()),
-                },
-                &symbols,
-            )
-        } else {
-            Vec::new()
-        };
         // The strip chip mirrors the queue uniformly instead of editing
         // every mutation site: the loop head is the one place the mirror
         // cannot drift.
@@ -1791,11 +1724,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         // Drain every queued protocol input before painting.
-        let body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
         let mut updated = false;
         let mut session_changed = false;
         let mut transcript_replaced = false;
         let mut reader_before_drain = None;
+        let mut snapshot_reader_row = None;
         while let Ok(input) = rx.try_recv() {
             match input {
                 Input::Event(event) => {
@@ -1814,6 +1747,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // the state layer keeps.
                     match &event {
                         protocol::ServerEvent::Snapshot(_) => {
+                            // A replacement may reuse a sequence for different content.
+                            // Keep just the reader's source, never the whole transcript.
+                            if !transcript_replaced {
+                                snapshot_reader_row = reader_before_drain.as_ref().and_then(|anchor| {
+                                    let seq = match *anchor {
+                                        ResizeAnchor::Message { seq, .. } | ResizeAnchor::Before(seq) => seq,
+                                    };
+                                    app.transcript.iter()
+                                        .find(|row| row.seq == seq && !row.payload_capped)
+                                        .cloned()
+                                });
+                            }
                             transcript_replaced = true;
                         }
                         protocol::ServerEvent::DocumentContent(result) => {
@@ -2543,9 +2488,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Paged rows prepend at the head, and cap drops happen at the head ,
         // neither moves bottom-relative scroll offsets.
         let tail_rows = app.take_tail_appended();
-        if !tail_rows.is_empty() && !transcript_replaced && viewport.anchor.is_none() {
-            viewport.anchor = reader_before_drain;
-        }
         // A snapshot replaces retained history, even within the same
         // session. Cached assistant rows key on seq and byte length, which
         // can both match different text in the replacement.
@@ -2659,6 +2601,87 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        // Use the same post-drain session, draft and notice for the body
+        // and its receipt, even on the first frame after a snapshot switch.
+        // Every overlay band row - the notice band plus each visible toast
+        // row - costs exactly one transcript row, the TypeScript
+        // chatOverlays accounting. One number feeds the frame budget, the
+        // scroll math, and the slash menu budget.
+        let band_rows = usize::from(notice.is_some()) + toast_rows.len();
+        // Chat rail composition, exactly the TypeScript workspace ordering:
+        // scan the inputs once per iteration, derive width and rows from the
+        // same scan, and hand both to the frame so wrapping, scroll math and
+        // paint can never disagree about how wide the transcript pane is.
+        // The rail is requested only when the terminal itself clears the
+        // size gate and at least one block has something to say.
+        let rail_todos = crate::rail::todos_from_transcript(&app.transcript);
+        let rail_subagents = crate::rail::child_subagents(&app.sessions, &app.session_id);
+        let rail_summary = if app.run_events.is_empty() {
+            None
+        } else {
+            let latest_run_id = app
+                .run_events
+                .iter()
+                .rev()
+                .find_map(|event| event.run_id.as_deref());
+            latest_run_id.and_then(|run_id| {
+                let mut scan: Vec<crate::rail::RailEvent> =
+                    Vec::with_capacity(app.transcript.len() + app.run_events.len());
+                scan.extend(app.transcript.iter().map(crate::rail::RailEvent::from));
+                scan.extend(app.run_events.iter().map(crate::rail::RailEvent::from));
+                // Both inputs arrive seq-sorted; the receipt timing reads the
+                // window ends, so the merged scan orders by the wire clock.
+                scan.sort_by(|left, right| left.at.cmp(right.at));
+                crate::rail::run_summary_from_events(&scan, Some(run_id))
+            })
+        };
+        let rail_requested = size.0 as usize >= crate::rail::CHAT_RAIL_MIN_WIDTH
+            && size.1 as usize >= crate::rail::CHAT_RAIL_MIN_HEIGHT
+            && (!rail_todos.is_empty() || !rail_subagents.is_empty() || rail_summary.is_some());
+        let rail_width = if rail_requested {
+            // Exactly the TypeScript chatRailWidth: 28% of the margin-free
+            // chat width, clamped into the readable 24..34 cell band.
+            let inner = (size.0 as usize)
+                .saturating_sub(2 * render::chat_panel_margin_x(size.0 as usize))
+                .max(1);
+            ((inner as f64 * 0.28).floor() as usize).clamp(24, 34)
+        } else {
+            0
+        };
+        let rail = (rail_width > 0).then(|| {
+            let rail_height = render::body_budget_with_bands_and_draft(
+                size.0 as usize,
+                size.1 as usize,
+                band_rows,
+                draft_rows_for(&composer, size.0 as usize, size.1 as usize),
+            );
+            let indicator =
+                crate::motion::running_indicator(crate::motion::Motion::new(motion_frame, true, false), &symbols);
+            crate::rail::chat_rail_lines(
+                &crate::rail::ChatRailInput {
+                    todos: &rail_todos,
+                    subagents: &rail_subagents,
+                    run_summary: rail_summary.as_ref(),
+                    width: rail_width,
+                    height: rail_height,
+                    now_ms: Some(now_millis() as i64),
+                    indicator: Some(indicator.as_str()),
+                },
+                &symbols,
+            )
+        });
+        // A status-only event can toggle the rail and rewrap the reader's
+        // page without adding a transcript row. A pending resize wins; End
+        // follows the tail because capture returns no anchor there.
+        let prior_width = body_width;
+        body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
+        let reflow = body_width != prior_width && (!transcript_replaced
+            || snapshot_reader_row.is_some_and(|row| app.transcript.contains(&row)));
+        let appended = !tail_rows.is_empty() && !transcript_replaced;
+        if !session_changed && viewport.anchor.is_none() && (reflow || appended) {
+            viewport.anchor = reader_before_drain;
+        }
+
         let settings_paused = (settings_panel_scroll.is_some() || settings_edit.is_some())
             && !render::settings_fit(size.0 as usize, size.1 as usize);
         if redraw || updated {
@@ -2685,7 +2708,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     theme: ui_theme,
                     notice: notice.as_deref(),
                     toast_rows: &toast_rows,
-                    rail_rows: &rail_rows,
+                    rail: rail.as_ref(),
                     rail_width,
                     pet_card_open,
                     // Exactly the TypeScript chatBaseVisible: every
@@ -2743,8 +2766,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     suggestion_cache_draft = buffer.text.clone();
                     suggestion_cache = slash::suggestions(&buffer.text);
                 }
-                // The event drain can raise a notice after the scroll budget.
-                let band_rows = usize::from(notice.is_some()) + toast_rows.len();
                 if render::slash_menu_visible(
                     size.0 as usize,
                     size.1 as usize,

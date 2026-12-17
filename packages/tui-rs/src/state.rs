@@ -26,7 +26,7 @@ pub const TRANSCRIPT_CAP: usize = 2000;
 /// even a long run with margin, and the receipt only ever scans the newest.
 pub const RUN_EVENTS_CAP: usize = 400;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptRow {
     pub seq: u64,
     pub kind: String,

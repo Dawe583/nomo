@@ -1442,11 +1442,19 @@ pub struct ChatRailInput<'a> {
     pub indicator: Option<&'a str>,
 }
 
-pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> Vec<String> {
+/// Only an allocated, complete receipt may displace a decorative rule.
+/// A settled run can also be present but yield its space to live work.
+#[derive(Default)]
+pub struct ChatRail {
+    pub rows: Vec<String>,
+    pub has_receipt: bool,
+}
+
+pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> ChatRail {
     let width = input.width.max(1);
     let maximum = input.height;
     if maximum < 1 {
-        return Vec::new();
+        return ChatRail::default();
     }
     let has_todos = !input.todos.is_empty();
     let has_subagents = !input.subagents.is_empty();
@@ -1496,7 +1504,7 @@ pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> Vec<String> 
     }
     let shown: Vec<&Block> = blocks.iter().filter(|block| block.floor <= maximum).collect();
     if shown.is_empty() {
-        return Vec::new();
+        return ChatRail::default();
     }
     let separators = shown.len().saturating_sub(1);
     let available = maximum.saturating_sub(separators);
@@ -1549,6 +1557,7 @@ pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> Vec<String> 
         }
     }
     let mut rows: Vec<String> = Vec::new();
+    let mut has_receipt = false;
     let rule = fit(&"─".repeat(width), width, symbols);
     for (index, block) in shown.iter().enumerate() {
         let budget = granted[index];
@@ -1583,14 +1592,17 @@ pub fn chat_rail_lines(input: &ChatRailInput, symbols: &Symbols) -> Vec<String> 
                         rows.push(rule.clone());
                     }
                     if let Some(summary) = input.run_summary {
-                        rows.extend(run_summary_lines(summary, width, symbols));
+                        let receipt = run_summary_lines(summary, width, symbols);
+                        has_receipt = receipt.len() == summary_rows
+                            && rows.len() + receipt.len() <= maximum;
+                        rows.extend(receipt);
                     }
                 }
             }
         }
     }
     rows.truncate(maximum);
-    rows
+    ChatRail { rows, has_receipt }
 }
 
 // ---------------------------------------------------------------------------
@@ -2141,7 +2153,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        assert!(chat_rail_lines(&input, symbols()).is_empty());
+        assert!(chat_rail_lines(&input, symbols()).rows.is_empty());
     }
 
     #[test]
@@ -2156,7 +2168,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        assert!(chat_rail_lines(&input, symbols()).is_empty());
+        assert!(chat_rail_lines(&input, symbols()).rows.is_empty());
     }
 
     #[test]
@@ -2173,7 +2185,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        assert!(chat_rail_lines(&input, symbols()).is_empty());
+        assert!(chat_rail_lines(&input, symbols()).rows.is_empty());
     }
 
     #[test]
@@ -2197,7 +2209,8 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        let rows = chat_rail_lines(&input, symbols());
+        let ChatRail { rows, has_receipt } = chat_rail_lines(&input, symbols());
+        assert!(has_receipt);
         // Order: TODO rows, rule, SUBAGENTS rows, rule, RUN rows.
         let todo_at = rows.iter().position(|r| r.starts_with("TODO")).unwrap();
         let sub_at = rows.iter().position(|r| r.starts_with("SUBAGENTS")).unwrap();
@@ -2231,7 +2244,7 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        let rows = chat_rail_lines(&input, symbols());
+        let rows = chat_rail_lines(&input, symbols()).rows;
         assert!(rows.len() <= 8);
         assert!(rows.iter().any(|r| r.starts_with("TODO")));
         assert!(rows.iter().any(|r| r.starts_with("SUBAGENTS")));
@@ -2259,7 +2272,8 @@ mod tests {
             now_ms: None,
             indicator: None,
         };
-        let rows = chat_rail_lines(&input, symbols());
+        let ChatRail { rows, has_receipt } = chat_rail_lines(&input, symbols());
+        assert!(!has_receipt);
         assert!(!rows.iter().any(|r| r.starts_with("RUN")));
     }
 
