@@ -279,6 +279,27 @@ covers only the packages named publishable, which today is
 publishable package needs a dependency, the offline install will fail here
 rather than quietly reaching the network.
 
+### Native terminal: checkout and consumer receipts
+
+The verifier package gate above does **not** exercise the standalone
+`@dawe583/nomo` CLI prepared by `scripts/src/package-github-cli.mjs`.
+Before calling the default native `nomo tui` supported, record two distinct
+receipts. An unrun or inconclusive check stays pending.
+
+| Receipt | Required observation |
+| --- | --- |
+| Source checkout | Name the reviewed commit/tree, locked Rust toolchain/deps and native executable digest. Run the native tests by exact name (zero matches is not a pass). In a real PTY, open Find on a local transcript, enter a long query with a distinctive tail, resize 80×24 → 24×16 → 24×15 → 24×8 → 80×24, and check Home, an interior insertion point and End. Compare two near-identical tails; preserve the cursor, complete buffer and correct matching row. Check ASCII and Unicode with color on and off. |
+| Installed standalone CLI | For **each** advertised OS, CPU and ABI, record the exact release tarball digest and candidate revision. Install that unchanged archive and its declared dependencies into a clean consumer directory, without a source checkout, preinstalled native executable, frontend override or forced TypeScript mode. From an unrelated working directory, start plain `nomo tui` in a real PTY; identify the launched package-owned executable and its digest, verify typed input and a resize, then exit cleanly. Record target, commands, observations and exit outcome. |
+
+Keep receipts outside the artifact; identify which reviewed source produced the
+tested package. Source-only passes, package contents, a mock entry point,
+`--help`, or a TypeScript fallback do not establish native installation. If
+there is no reviewed target payload, label that edition JS-only and stop the
+native release check; do not generate a dummy payload to fill the table.
+
+Harness ranking and Ledger replay demonstrations are separate product evidence:
+a synthetic result does not clear either terminal gate.
+
 ### Suites outside the Node gate
 
 `scripts/src/check-tests.mjs` now also runs the Python suite,
