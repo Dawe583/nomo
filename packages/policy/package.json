@@ -29,8 +29,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/policy"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/policy"
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/policy"
 }

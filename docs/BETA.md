@@ -5,7 +5,7 @@
 > record; the handbook is the operating guide.
 
 **Scope update (2026-10-27):** No desktop application is part of the current
-Harness goal. Use the local web interface or CLI from a private source checkout.
+Harness goal. Use the local web interface or CLI from a source checkout.
 Do not run historical desktop build or install steps below. Existing
 `apps/desktop` files and historical evidence remain unchanged; they are not part
 of the remaining acceptance plan. OpenAI compatibility means outbound provider
@@ -29,14 +29,15 @@ documents, with no access to the visitor's computer or connected accounts.
 
 ## Installing and updating on a machine
 
-For a fresh install, clone the private repository into the default install tree
+For a fresh install, clone the public repository into the default install tree
 and run its installer:
 
-git clone --depth 1 https://github.com/Dawe583/void.git "$HOME/.local/share/nomo-cli" &&
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli" &&
 bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
 ```
 
-This needs existing Git credentials and repository read access. The installer
+The repository is public, so the clone needs no Git credentials. The installer
 reuses this checkout. `bash scripts/install-nomo.sh --help` prints its contract.
 
 What it does, in order:
@@ -59,15 +60,15 @@ The installer does not change your shell profile. Add `$HOME/.local/bin` to
 launcher without opening the TUI. `NOMO_HOME` is read by both installer and
 launcher, so a custom tree needs no script edit.
 
-The repository is private, so a first-run clone needs credentials the machine
-already holds: a `gh auth login`, a git credential helper, or an SSH remote.
-Verified 2026-10-02: the repository reports `private: true` over the GitHub
-API. With no access, `git clone` prints its own refusal and the script stops
-there under `set -e`, before the dependency install and before the launcher is
+The repository is public, so a first-run clone needs no Git credentials. If the
+clone fails, `git clone` prints its own refusal and the script stops there
+under `set -e`, before the dependency install and before the launcher is
 written, so nothing is left half-installed. The exit code on that path is
 git's own rather than the installer's documented 1, because `set -e` propagates
 whatever `git clone` returned; a caller branching on the installer's documented
-codes should treat any nonzero value as failure.
+codes should treat any nonzero value as failure. Historical note: the
+2026-10-02 verification recorded the repository as `private: true` over the
+GitHub API; that is no longer the case.
 
 There is no published tarball and no registry entry to install from. Every
 workspace manifest is private, which is why the install is a clone plus a
@@ -162,15 +163,15 @@ hosted app requires a public HTTPS provider and cannot reach localhost.
 
 No desktop build or desktop install is part of the current beta path.
 
-## Private web and CLI beta tester guide
+## Web and CLI beta tester guide
 
-This repository is private. Testers need repository read access from its owner.
-There is no published package or desktop download. The supported test path uses
-a source checkout and the local web interface or CLI.
+This repository is public. There is no published package or desktop download.
+The supported test path uses a source checkout and the local web interface or
+CLI.
 
 ### Supported install prerequisites
 
-- Git access to the private repository, Node.js 24 or newer, and pnpm.
+- A clone of the public repository, Node.js 24 or newer, and pnpm.
 - `scripts/install-nomo.sh` installs the source-based CLI launcher and
   dependencies. It does not install a desktop app.
 - To use the local browser interface, run `pnpm gui` from the checkout or
@@ -180,8 +181,8 @@ a source checkout and the local web interface or CLI.
 
 1. Use a fresh OS account or disposable test machine. Do not remove an existing
    NOMO installation or reuse a workspace with real data.
-2. Clone the private repository with the command above after the owner grants
-   read access; run the source installer.
+2. Clone the public repository with the command above; no credentials are
+   needed. Run the source installer.
 3. Start the local web interface from the installed source tree with
    `cd "${NOMO_HOME:-$HOME/.local/share/nomo-cli}" && pnpm gui`. Open the local
    URL shown by the server. Do not configure a provider key, sign in, or connect

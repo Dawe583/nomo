@@ -99,12 +99,12 @@ for (const directory of directories) {
     if (directory !== ".") {
       assert.deepEqual(data.repository, {
         type: "git",
-        url: "git+https://github.com/Dawe583/void.git",
+        url: "git+https://github.com/Dawe583/nomo.git",
         directory,
       });
       assert.equal(
         data.homepage,
-        `https://github.com/Dawe583/void/tree/main/${directory}`,
+        `https://github.com/Dawe583/nomo/tree/main/${directory}`,
       );
     }
   });

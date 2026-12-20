@@ -242,7 +242,7 @@ test("a missing tree refuses, explains the recovery, and runs no CLI", () => {
     assert.notEqual(run.status, 0, "a launcher with no tree must not report success");
     assert.match(run.stderr, /no NOMO install at/);
     assert.match(run.stderr, /install-nomo\.sh/);
-    assert.match(run.stderr, /git clone https:\/\/github\.com\/Dawe583\/void\.git/);
+    assert.match(run.stderr, /git clone https:\/\/github\.com\/Dawe583\/nomo\.git/);
     assert.equal(readLog(box.argvLog), null, "nothing may be exec'd when the tree is gone");
   } finally {
     rmSync(box.home, { recursive: true, force: true });

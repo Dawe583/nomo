@@ -237,7 +237,7 @@ test("every markdown link to a file resolves", () => {
 });
 
 test("the handbook says there is no default provider, and means it", () => {
-  // README.md shipped "TokenRouter / GLM 5.3 Free" here for months after the
+  // README.md shipped a vendor model name here for months after the
   // default changed. A handbook repeating a default that no longer exists
   // would be the same defect again, so the gate asserts the opposite of what
   // it used to: that neither edition promises a reader a default at all.

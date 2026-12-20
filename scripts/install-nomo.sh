@@ -151,10 +151,10 @@ else
   # `set -e` would let git's own 128 escape here, and this script documents 1
   # for a failed clone. A caller checking one exit code must not have to know
   # which tool failed.
-  if ! git clone --depth 1 https://github.com/Dawe583/void.git "$NOMO_HOME"; then
+  if ! git clone --depth 1 https://github.com/Dawe583/nomo.git "$NOMO_HOME"; then
     echo "error: cloning NOMO into $NOMO_HOME failed." >&2
-    echo "       Check the network, and check that you can reach a private" >&2
-    echo "       repository. If NOMO_HOME was created by a failed earlier run," >&2
+    echo "       Check the network and whether https://github.com/Dawe583/nomo.git is reachable." >&2
+    echo "       If NOMO_HOME was created by a failed earlier run," >&2
     echo "       remove it and run this again." >&2
     exit 1
   fi
@@ -223,7 +223,7 @@ entry="\$NOMO_HOME/$entry"
 if [ ! -f "\$entry" ]; then
   echo "error: no NOMO install at \$NOMO_HOME (\$entry is missing)" >&2
   echo "       run scripts/install-nomo.sh from a NOMO checkout, or clone the tree yourself:" >&2
-  echo "       git clone https://github.com/Dawe583/void.git \"\$NOMO_HOME\"" >&2
+  echo "       git clone https://github.com/Dawe583/nomo.git \"\$NOMO_HOME\"" >&2
   exit 1
 fi
 # exec, not a subshell: the TUI owns the terminal, so this process must keep

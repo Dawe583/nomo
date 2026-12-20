@@ -147,6 +147,13 @@ node --version
 pnpm --version
 ```
 
+Naklonuj veřejný repozitář:
+
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git
+cd nomo
+```
+
 Z Git checkoutu nainstaluj workspace a zpřístupni jeho příkaz `nomo`:
 
 ```sh

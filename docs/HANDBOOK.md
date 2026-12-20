@@ -151,6 +151,13 @@ node --version
 pnpm --version
 ```
 
+Clone the public repository:
+
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git
+cd nomo
+```
+
 From a Git checkout, install the workspace and link its `nomo` command:
 
 ```sh

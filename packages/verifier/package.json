@@ -25,10 +25,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/verifier"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/verifier",
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/verifier",
   "engines": {
     "node": ">=24"
   },

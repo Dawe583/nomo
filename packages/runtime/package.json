@@ -26,8 +26,8 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Dawe583/void.git",
+    "url": "git+https://github.com/Dawe583/nomo.git",
     "directory": "packages/runtime"
   },
-  "homepage": "https://github.com/Dawe583/void/tree/main/packages/runtime"
+  "homepage": "https://github.com/Dawe583/nomo/tree/main/packages/runtime"
 }

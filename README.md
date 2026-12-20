@@ -140,11 +140,14 @@ Commit the regenerated project with the change. `pnpm apple:project:check` prove
 
 ### 1. Install the `nomo` executable
 
+Clone the public repository into the default install tree and run the installer:
+
 ```sh
-bash scripts/install-nomo.sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli"
+bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
 ```
 
-Prerequisites are Node.js 24 or newer, git and pnpm; Rust and cargo are optional and enable the default TUI frontend. The installer clones the repository into `$HOME/.local/share/nomo-cli`, installs from the lockfile, builds the Rust TUI when cargo is available, and writes a launcher at `$HOME/.local/bin/nomo`. It does not edit PATH. The repository is private, so a first clone needs credentials the machine already holds: a git credential helper or `gh auth login`.
+Prerequisites are Node.js 24 or newer, git and pnpm; Rust and cargo are optional and enable the default TUI frontend. The installer clones the repository into `$HOME/.local/share/nomo-cli` when no checkout exists there, installs from the lockfile, builds the Rust TUI when cargo is available, and writes a launcher at `$HOME/.local/bin/nomo`. It does not edit PATH. The repository is public, so cloning needs no credentials.
 
 Set `NOMO_HOME` to choose another tree. `VOID_HOME` is honoured as the compatibility alias, and NOMO settings take precedence over the legacy aliases, including when the NOMO value is explicitly empty. Without a Rust toolchain, `nomo tui` prints the build instruction and `--frontend ts` remains usable. See the [beta runbook](docs/BETA.md) for setup and rollback.
 
