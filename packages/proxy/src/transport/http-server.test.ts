@@ -23,8 +23,10 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
   await writeFile(policyPath, "version: 1\nrules:\n  - match: {}\n    decision: allow\n");
   const ledgerDir = join(directory, "ledger");
   const validToken = "A".repeat(43);
-  const wrongAudienceToken = "B".repeat(43);
+  const unknownToken = "B".repeat(43);
   const expiredToken = "C".repeat(43);
+  const wrongResourceToken = "E".repeat(43);
+  const insufficientScopeToken = "F".repeat(43);
   const targetMessages: Array<Record<string, unknown>> = [];
   let targetClosed = false;
   const identity = {
@@ -107,9 +109,14 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     proxyOptions,
     port: 0,
     authorizationServer: "https://auth.example.test",
+    scopesSupported: ["aws.s3.bucket.delete", "mcp:tools"],
+    requiredScopes: ["aws.s3.bucket.delete"],
     resolveGrant(token, upstreamId) {
       if (upstreamId !== "fixture-upstream") return null;
       if (token === expiredToken) return { ...identity, expiresAt: Date.now() - 1 };
+      if (token === wrongResourceToken)
+        return { ...identity, resource: "https://other-resource.example.test/mcp" };
+      if (token === insufficientScopeToken) return { ...identity, toolScope: ["other.tool"] };
       return token === validToken ? identity : null;
     },
     validateGrant(token, upstreamId, toolName) {
@@ -159,8 +166,8 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
   assert.equal(unauthorized.status, 401);
   const challenge = unauthorized.headers.get("www-authenticate") ?? "";
   assert.match(challenge, /^Bearer/);
-  assert.match(challenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource"/);
-  assert.doesNotMatch(challenge, /error=/);
+  assert.match(challenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/);
+  assert.match(challenge, /error="invalid_token"/);
   assert.equal(targetMessages.length, 0);
 
   const metadataResponse = await fetch(
@@ -173,6 +180,7 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     resource: server.url.href,
     authorization_servers: ["https://auth.example.test/"],
     bearer_methods_supported: ["header"],
+    scopes_supported: ["aws.s3.bucket.delete", "mcp:tools"],
   });
   const pathMetadata = await fetch(
     new URL("/.well-known/oauth-protected-resource/mcp", server.url),
@@ -205,14 +213,29 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
   assert.doesNotMatch(missingChallenge, /error=/);
   assert.equal(targetMessages.length, 0);
 
-  const wrongAudience = await post({
+  const unknown = await post({
     jsonrpc: "2.0",
     id: 8,
     method: "server/discover",
     params: { _meta: currentMeta },
-  }, wrongAudienceToken);
-  assert.equal(wrongAudience.status, 401);
-  assert.match(wrongAudience.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+  }, unknownToken);
+  assert.equal(unknown.status, 401);
+  const unknownChallenge = unknown.headers.get("www-authenticate") ?? "";
+  assert.match(unknownChallenge, /error="invalid_token"/);
+  assert.match(unknownChallenge, /resource_metadata=/);
+  assert.equal((await unknown.json() as { error?: string }).error, "invalid_token");
+  const wrongResource = await post({
+    jsonrpc: "2.0",
+    id: 11,
+    method: "server/discover",
+    params: { _meta: currentMeta },
+  }, wrongResourceToken);
+  assert.equal(wrongResource.status, 401);
+  assert.match(wrongResource.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+  assert.match(
+    (await wrongResource.json() as { error_description?: string }).error_description ?? "",
+    /issued for this resource/,
+  );
   const expired = await post({
     jsonrpc: "2.0",
     id: 9,
@@ -220,6 +243,22 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     params: { _meta: currentMeta },
   }, expiredToken);
   assert.equal(expired.status, 401);
+  assert.match(expired.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+  assert.equal(targetMessages.length, 0);
+
+  const insufficientScope = await post({
+    jsonrpc: "2.0",
+    id: 12,
+    method: "server/discover",
+    params: { _meta: currentMeta },
+  }, insufficientScopeToken);
+  assert.equal(insufficientScope.status, 403);
+  const scopeChallenge = insufficientScope.headers.get("www-authenticate") ?? "";
+  assert.match(scopeChallenge, /^Bearer/);
+  assert.match(scopeChallenge, /error="insufficient_scope"/);
+  assert.match(scopeChallenge, /scope="aws\.s3\.bucket\.delete"/);
+  assert.match(scopeChallenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/);
+  assert.equal((await insufficientScope.json() as { error?: string }).error, "insufficient_scope");
   assert.equal(targetMessages.length, 0);
 
   const originRejected = await post({
@@ -435,6 +474,35 @@ test("rechecks a grant after hold approval and before upstream dispatch", async 
   assert.equal(targetMessages.filter((message) => message.method === "tools/call").length, 0);
 });
 
+test("rejects malformed scope configuration before listening", async () => {
+  const base = {
+    upstreamId: "fixture-upstream",
+    port: 0,
+    resolveGrant: () => null,
+    validateGrant: () => null,
+    proxyOptions: {} as never,
+  };
+  await assert.rejects(
+    startLocalMcpHttpServer({ ...base, scopesSupported: [""] }),
+    (error: unknown) => error instanceof TypeError && /scopesSupported/.test(error.message),
+  );
+  await assert.rejects(
+    startLocalMcpHttpServer({ ...base, scopesSupported: ["has space"] }),
+    (error: unknown) => error instanceof TypeError && /scopesSupported/.test(error.message),
+  );
+  await assert.rejects(
+    startLocalMcpHttpServer({ ...base, requiredScopes: [] }),
+    (error: unknown) => error instanceof TypeError && /requiredScopes/.test(error.message),
+  );
+  await assert.rejects(
+    startLocalMcpHttpServer({
+      ...base,
+      requiredScopes: Array.from({ length: 65 }, (_, index) => `scope${index}`),
+    }),
+    (error: unknown) => error instanceof RangeError && /requiredScopes/.test(error.message),
+  );
+});
+
 test("keeps the grant token out of the ledger and the upstream request", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "nomo-token-containment-"));
   const policyPath = join(directory, "policy.yml");
@@ -561,6 +629,34 @@ test("keeps the grant token out of the ledger and the upstream request", async (
   });
   const responseText = await call.text();
   assert.equal(call.status, 200, "the in-scope call must succeed for this proof to mean anything");
+
+  // Without an authorizationServer the endpoint stays local-grant-only: no
+  // Protected Resource Metadata is published and no challenge advertises one.
+  const unpublished = await fetch(
+    new URL("/.well-known/oauth-protected-resource/mcp", server.url),
+  );
+  assert.equal(unpublished.status, 404);
+  const unpublishedRoot = await fetch(
+    new URL("/.well-known/oauth-protected-resource", server.url),
+  );
+  assert.equal(unpublishedRoot.status, 404);
+  const noCredentials = await fetch(server.url, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2026-07-28",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "server/discover",
+      params: { _meta: currentMeta },
+    }),
+  });
+  assert.equal(noCredentials.status, 401);
+  assert.equal(noCredentials.headers.get("www-authenticate"), "Bearer");
+  await noCredentials.text();
 
   // The upstream saw the tools/call, so the request really was dispatched.
   assert.equal(targetMessages.filter((message) => message.method === "tools/call").length, 1);
