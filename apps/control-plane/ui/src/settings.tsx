@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, items, json, type Row } from "./api";
 import { Badge, Dialog, ErrorBox, JsonDetail, useApi, useText } from "./ui";
-import { DESKTOP_DOWNLOADS } from "./desktop-downloads";
+import { NOMO_RELEASES_URL, NOMO_TUI_GUIDE_URL } from "./desktop-downloads";
 import { providerMatrix } from "./provider-matrix.ts";
 import { GALLERY_PATH } from "./gallery-path";
 // NOMO has no default provider and no default model. The panel below reports
@@ -48,38 +48,32 @@ export function Settings({
       <WorkspaceControls />
       <section aria-labelledby="install-heading">
         <h2 id="install-heading">{t("Aplikace NOMO", "NOMO apps")}</h2>
-        <h3>macOS</h3>
+        <h3>{t("Desktop pro macOS a Windows", "Desktop for macOS and Windows")}</h3>
         <p>
           {t(
-            "Lokální desktopová beta 4 pro Apple Silicon. macOS 13.5 nebo novější. Obsahuje vlastní NOMO runtime.",
-            "Local desktop beta 4 for Apple Silicon. Requires macOS 13.5 or later. Includes its own NOMO runtime.",
+            "Předpřipravené instalátory zatím nejsou zveřejněné. Stránka vydání na GitHubu ukazuje aktuální stav a dnes na ní žádné instalační soubory nejsou.",
+            "Prebuilt installers are not published yet. The GitHub releases page shows the current status, and it carries no installer assets today.",
           )}
         </p>
-        <a className="button" href={DESKTOP_DOWNLOADS.macos}>
-          {t("Stáhnout pro macOS (.dmg)", "Download for macOS (.dmg)")}
+        <a className="button" href={NOMO_RELEASES_URL}>
+          {t("Zkontrolovat stav vydání", "Check release status")}
         </a>
         <p className="muted">
           {t(
-            "Beta zatím nemá notarizaci Apple. Gatekeeper může instalaci zablokovat. Verze pro Intel zatím není dostupná.",
-            "This beta is not Apple-notarized. Gatekeeper may block installation. An Intel build is not available yet.",
+            "Notarizovaný build pro macOS a podepsaný build pro Windows jsou stále v plánu.",
+            "A notarized macOS build and a signed Windows build are both still to come.",
           )}
         </p>
-        <h3>Windows</h3>
+        <h3>{t("Terminálový pracovní prostor", "Terminal workspace")}</h3>
         <p>
           {t(
-            "Lokální desktopová beta 4 pro Windows 10 nebo 11 na x64. Vyžaduje WebView2 a obsahuje vlastní NOMO runtime.",
-            "Local desktop beta 4 for Windows 10 or 11 on x64. Requires WebView2 and includes its own NOMO runtime.",
+            "Dnes spustíte pracovní prostor ze zdrojového kódu. Potřebujete Node.js 24 nebo novější a pnpm 10.",
+            "Run the workspace from source today. Requires Node.js 24 or later and pnpm 10.",
           )}
         </p>
-        <a className="button" href={DESKTOP_DOWNLOADS.windows}>
-          {t("Stáhnout pro Windows (.exe)", "Download for Windows (.exe)")}
+        <a className="button" href={NOMO_TUI_GUIDE_URL}>
+          {t("Návod k nastavení terminálu", "Terminal setup guide")}
         </a>
-        <p className="muted">
-          {t(
-            "Beta není podepsaná. Windows SmartScreen může zobrazit varování. Klíče pracovního prostoru zůstávají ve Windows Credential Manageru.",
-            "This beta is unsigned. Windows SmartScreen may warn. Workspace keys stay in Windows Credential Manager.",
-          )}
-        </p>
         <h3>iOS / iPadOS</h3>
         <details>
           <summary>

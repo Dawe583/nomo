@@ -3,29 +3,32 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { DESKTOP_DOWNLOADS } from "./desktop-downloads.ts";
+import { NOMO_RELEASES_URL, NOMO_TUI_GUIDE_URL } from "./desktop-downloads.ts";
 
-test("desktop download links match the published beta 4 assets", async () => {
-  assert.match(
-    DESKTOP_DOWNLOADS.macos,
-    /desktop-v0\.1\.0-beta\.4\/VOID_0\.1\.0_aarch64\.dmg$/,
+const root = join(import.meta.dirname, "../../../..");
+const sitePath = join(root, "site/index.html");
+const constantsPath = join(root, "apps/control-plane/ui/src/desktop-downloads.ts");
+
+test("desktop destinations point at the releases page and the TUI guide", () => {
+  assert.equal(NOMO_RELEASES_URL, "https://github.com/Dawe583/nomo/releases");
+  assert.equal(
+    NOMO_TUI_GUIDE_URL,
+    "https://github.com/Dawe583/nomo/blob/main/docs/TUI-WORKSPACE.md",
   );
-  assert.match(
-    DESKTOP_DOWNLOADS.windows,
-    /desktop-v0\.1\.0-beta\.4\/VOID_0\.1\.0_x64-setup\.exe$/,
-  );
-  const site = await readFile(
-    join(import.meta.dirname, "../../../../site/index.html"),
-    "utf8",
-  );
-  assert.match(
-    site,
-    new RegExp(DESKTOP_DOWNLOADS.macos.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-  );
-  assert.match(
-    site,
-    new RegExp(
-      DESKTOP_DOWNLOADS.windows.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-    ),
-  );
+});
+
+test("no download URL for an unpublished desktop asset is advertised", async () => {
+  for (const path of [sitePath, constantsPath]) {
+    const text = await readFile(path, "utf8");
+    assert.doesNotMatch(text, /\/releases\/download\//, path);
+    assert.doesNotMatch(text, /SHA256SUMS/, path);
+  }
+});
+
+test("the public page offers the releases page instead of a GUI binary", async () => {
+  const site = await readFile(sitePath, "utf8");
+  assert.match(site, new RegExp(NOMO_RELEASES_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(site, /Download (macOS|Windows) GUI/);
+  assert.match(site, /not currently published|not published/i);
+  assert.match(site, /#terminal-setup/);
 });

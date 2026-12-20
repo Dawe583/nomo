@@ -1,6 +1,6 @@
-export const DESKTOP_DOWNLOADS = {
-  macos:
-    "https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/VOID_0.1.0_aarch64.dmg",
-  windows:
-    "https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/VOID_0.1.0_x64-setup.exe",
-} as const;
+// No prebuilt desktop installer is published today: every desktop release
+// carries zero assets, so a direct asset URL would 404. These are the honest
+// destinations for desktop users until a build is actually uploaded.
+export const NOMO_RELEASES_URL = "https://github.com/Dawe583/nomo/releases";
+export const NOMO_TUI_GUIDE_URL =
+  "https://github.com/Dawe583/nomo/blob/main/docs/TUI-WORKSPACE.md";

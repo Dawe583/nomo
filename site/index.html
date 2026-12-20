@@ -10,8 +10,9 @@
       name="description"
       content="NOMO reverses one write in a live system and leaves everything
       else alone. For a managed Postgres restore the receipt is written into
-      your own schema, so you can check it with SQL and without us. Download
-      for macOS or Windows, or run the terminal workspace from source."
+      your own schema, so you can check it with SQL and without us. Run the
+      terminal workspace from source today; prebuilt desktop installers are not
+      published yet."
     />
     <meta name="theme-color" content="#f6f0e3" />
     <meta
@@ -20,7 +21,7 @@
     />
     <meta
       property="og:description"
-      content="Windows and macOS desktop beta and the NOMO terminal workspace. Download, inspect, and run locally."
+      content="The NOMO terminal workspace, runnable from source today, and the status of the not yet published macOS and Windows desktop builds."
     />
     <meta property="og:url" content="https://dawe583.github.io/void/" />
     <link rel="canonical" href="https://dawe583.github.io/void/" />
@@ -33,7 +34,7 @@
       crossorigin
     />
     <link rel="stylesheet" href="./styles.css" />
-    <title>Get NOMO, Windows, macOS &amp; terminal downloads</title>
+    <title>Get NOMO: terminal workspace today, desktop builds in progress</title>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
@@ -67,7 +68,7 @@
             <a class="button primary" href="#downloads"
               >Get NOMO <span aria-hidden="true">↓</span></a
             >
-            <p class="small">Desktop beta / terminal workspace / open source</p>
+            <p class="small">Terminal workspace today / open source</p>
           </div>
           <div
             class="terminal"
@@ -112,18 +113,18 @@
           aria-labelledby="downloads-title"
         >
           <div class="section-heading">
-            <p class="eyebrow">Available today</p>
+            <p class="eyebrow">Status today</p>
             <h2 id="downloads-title">Choose your interface.</h2>
           </div>
           <div class="download-grid">
             <article>
               <div class="release-type">
-                <span>[ GUI ]</span><span class="badge">Beta 4</span>
+                <span>[ GUI ]</span><span class="badge">Not published</span>
               </div>
               <h3>NOMO for macOS</h3>
               <p>
-                The desktop app with a local runtime included. Download the disk
-                image, then drag NOMO into Applications.
+                The desktop app with a local runtime included has no prebuilt
+                download yet. There is no disk image to install today.
               </p>
               <dl class="specs">
                 <div>
@@ -136,40 +137,38 @@
                 </div>
                 <div>
                   <dt>Download</dt>
-                  <dd>DMG · 41.7 MiB</dd>
+                  <dd>None published</dd>
                 </div>
                 <div>
-                  <dt>Released</dt>
-                  <dd>14 September 2026</dd>
+                  <dt>Status</dt>
+                  <dd>Planned desktop build</dd>
                 </div>
               </dl>
               <a
-                class="button primary"
-                href="https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/VOID_0.1.0_aarch64.dmg"
-                >Download macOS GUI <span aria-hidden="true">↓</span></a
+                class="button"
+                href="https://github.com/Dawe583/nomo/releases"
+                >Check release status <span aria-hidden="true">↗</span></a
               >
               <p class="release-note">
-                This beta is not Apple-notarized. Gatekeeper may block
-                installation. An Intel installer is not available.
+                Prebuilt desktop assets are not currently published, so there is
+                no DMG, no installer and no checksum file to verify. The
+                terminal workspace below runs today.
               </p>
               <div class="text-links">
-                <a
-                  href="https://github.com/Dawe583/nomo/releases/tag/desktop-v0.1.0-beta.4"
-                  >Release notes</a
-                ><a
-                  href="https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/SHA256SUMS.txt"
-                  >SHA-256 checksums</a
+                <a href="#terminal-setup">Run the TUI</a
+                ><a href="https://github.com/Dawe583/nomo/releases"
+                  >GitHub releases</a
                 >
               </div>
             </article>
             <article>
               <div class="release-type">
-                <span>[ GUI ]</span><span class="badge">Beta 4</span>
+                <span>[ GUI ]</span><span class="badge">Not published</span>
               </div>
               <h3>NOMO for Windows</h3>
               <p>
-                The same guarded workspace, with a local runtime and searchable
-                / commands. Run the installer to get started.
+                The same guarded workspace for Windows also has no prebuilt
+                download yet. There is no installer to run today.
               </p>
               <dl class="specs">
                 <div>
@@ -182,29 +181,27 @@
                 </div>
                 <div>
                   <dt>Download</dt>
-                  <dd>EXE · 25.5 MiB</dd>
+                  <dd>None published</dd>
                 </div>
                 <div>
-                  <dt>Released</dt>
-                  <dd>14 September 2026</dd>
+                  <dt>Status</dt>
+                  <dd>Planned desktop build</dd>
                 </div>
               </dl>
               <a
-                class="button primary"
-                href="https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/VOID_0.1.0_x64-setup.exe"
-                >Download Windows GUI <span aria-hidden="true">↓</span></a
+                class="button"
+                href="https://github.com/Dawe583/nomo/releases"
+                >Check release status <span aria-hidden="true">↗</span></a
               >
               <p class="release-note">
-                This beta is unsigned. Windows SmartScreen may warn. Workspace
-                keys stay in your Windows Credential Manager.
+                No EXE and no checksum file are published, so there is nothing to
+                sign or verify yet. The terminal workspace below runs on any
+                system with Node.js.
               </p>
               <div class="text-links">
-                <a
-                  href="https://github.com/Dawe583/nomo/releases/tag/desktop-v0.1.0-beta.4"
-                  >Release notes</a
-                ><a
-                  href="https://github.com/Dawe583/nomo/releases/download/desktop-v0.1.0-beta.4/SHA256SUMS.txt"
-                  >SHA-256 checksums</a
+                <a href="#terminal-setup">Run the TUI</a
+                ><a href="https://github.com/Dawe583/nomo/releases"
+                  >GitHub releases</a
                 >
               </div>
             </article>
