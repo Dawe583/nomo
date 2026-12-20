@@ -1,5 +1,5 @@
 FROM node:24-slim
-LABEL org.opencontainers.image.source="https://github.com/Dawe583/void"
+LABEL org.opencontainers.image.source="https://github.com/Dawe583/nomo"
 WORKDIR /void
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./

@@ -133,7 +133,7 @@ The run does not certify the current source revision. The Windows-native
 Credential Manager tests and fresh NSIS installed WebView/export smoke require
 a Windows machine; hosted runner use is not part of the project gate.
 Published installers and checksums:
-https://github.com/Dawe583/void/releases/tag/desktop-v0.1.0-beta.4 .
+https://github.com/Dawe583/nomo/releases/tag/desktop-v0.1.0-beta.4 .
 
 
 ## 2026-10-04 host verification on Windows (replaces the macOS audit as the

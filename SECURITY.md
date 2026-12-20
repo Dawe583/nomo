@@ -8,7 +8,7 @@ Report it privately to the maintainer through the platform's private channel:
 **Security Advisories** on either forge. GitLab has *Security > Report a
 vulnerability* on `sitespot1/void`, which opens a confidential issue only the
 maintainer can see; GitHub has *Security advisories > Report a vulnerability* on
-`Dawe583/void`. Both reach the same person and neither puts the report on a
+`Dawe583/nomo`. Both reach the same person and neither puts the report on a
 public timeline.
 
 Include the platform and Node version, the commit you tested, the exact command
