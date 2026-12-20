@@ -106,6 +106,7 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     upstreamId: "fixture-upstream",
     proxyOptions,
     port: 0,
+    authorizationServer: "https://auth.example.test",
     resolveGrant(token, upstreamId) {
       if (upstreamId !== "fixture-upstream") return null;
       if (token === expiredToken) return { ...identity, expiresAt: Date.now() - 1 };
@@ -156,7 +157,52 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     params: { _meta: currentMeta },
   }, "invalid-grant");
   assert.equal(unauthorized.status, 401);
-  assert.match(unauthorized.headers.get("www-authenticate") ?? "", /^Bearer/);
+  const challenge = unauthorized.headers.get("www-authenticate") ?? "";
+  assert.match(challenge, /^Bearer/);
+  assert.match(challenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource"/);
+  assert.doesNotMatch(challenge, /error=/);
+  assert.equal(targetMessages.length, 0);
+
+  const metadataResponse = await fetch(
+    new URL("/.well-known/oauth-protected-resource", server.url),
+  );
+  assert.equal(metadataResponse.status, 200);
+  assert.equal(metadataResponse.headers.get("cache-control"), "no-store");
+  const metadata = await metadataResponse.json();
+  assert.deepEqual(metadata, {
+    resource: server.url.href,
+    authorization_servers: ["https://auth.example.test/"],
+    bearer_methods_supported: ["header"],
+  });
+  const pathMetadata = await fetch(
+    new URL("/.well-known/oauth-protected-resource/mcp", server.url),
+  );
+  assert.equal(pathMetadata.status, 200);
+  assert.deepEqual(await pathMetadata.json(), metadata);
+  const metadataPost = await fetch(
+    new URL("/.well-known/oauth-protected-resource", server.url),
+    { method: "POST" },
+  );
+  assert.equal(metadataPost.status, 405);
+
+  const missingGrant = await fetch(server.url, {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2026-07-28",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "server/discover",
+      params: { _meta: currentMeta },
+    }),
+  });
+  assert.equal(missingGrant.status, 401);
+  const missingChallenge = missingGrant.headers.get("www-authenticate") ?? "";
+  assert.match(missingChallenge, /resource_metadata=/);
+  assert.doesNotMatch(missingChallenge, /error=/);
   assert.equal(targetMessages.length, 0);
 
   const wrongAudience = await post({
@@ -166,6 +212,7 @@ test("serves current MCP through the grant and existing proxy path", async (t) =
     params: { _meta: currentMeta },
   }, wrongAudienceToken);
   assert.equal(wrongAudience.status, 401);
+  assert.match(wrongAudience.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
   const expired = await post({
     jsonrpc: "2.0",
     id: 9,

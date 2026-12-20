@@ -22,6 +22,9 @@ export type LocalMcpHttpServerOptions = Readonly<{
   upstreamId: string;
   proxyOptions: LocalProxyRpcBridgeOptions;
   port?: number;
+  /** Issuer URL advertised by Protected Resource Metadata. When omitted, the
+   * endpoint remains the local-grant-only surface and publishes no metadata. */
+  authorizationServer?: string;
   resolveGrant: (token: string, upstreamId: string) => LocalGrantIdentity | null;
   validateGrant: (
     token: string,
@@ -51,6 +54,9 @@ export async function startLocalMcpHttpServer(
   const port = options.port ?? 0;
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535)
     throw new RangeError("Local MCP port must be between 0 and 65535");
+  const authorizationServer = options.authorizationServer === undefined
+    ? null
+    : absoluteHttpUrl(options.authorizationServer, "authorizationServer");
 
   const bridge = createLocalProxyRpcBridge(options.proxyOptions);
   const maxRequestBodySize =
@@ -100,6 +106,14 @@ export async function startLocalMcpHttpServer(
     throw new Error("Local MCP listener has no TCP address");
   }
   const url = new URL(`http://127.0.0.1:${address.port}/mcp`);
+  const metadataUrl = new URL("/.well-known/oauth-protected-resource", url);
+  const metadata = authorizationServer === null
+    ? null
+    : Object.freeze({
+        resource: url.href,
+        authorization_servers: [authorizationServer],
+        bearer_methods_supported: ["header"],
+      });
   let closePromise: Promise<void> | null = null;
   return Object.freeze({
     url,
@@ -126,6 +140,23 @@ export async function startLocalMcpHttpServer(
       writeJson(response, 400, { error: "invalid_request_target" });
       return;
     }
+    if (pathname === metadataUrl.pathname || pathname === `${metadataUrl.pathname}/mcp`) {
+      if (metadata === null) {
+        writeJson(response, 404, { error: "not_found" });
+        return;
+      }
+      if (request.method !== "GET") {
+        response.writeHead(405, { allow: "GET", "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "method_not_allowed" }));
+        return;
+      }
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      });
+      response.end(JSON.stringify(metadata));
+      return;
+    }
     if (pathname !== "/mcp") {
       writeJson(response, 404, { error: "not_found" });
       return;
@@ -137,12 +168,12 @@ export async function startLocalMcpHttpServer(
     }
     const token = bearerToken(request.headers.authorization);
     if (!token) {
-      writeUnauthorized(response, "missing-grant");
+      writeUnauthorized(response, "missing-grant", metadata === null ? undefined : metadataUrl);
       return;
     }
     const identity = resolveIdentity(options.resolveGrant, token, options.upstreamId);
     if (!identity) {
-      writeUnauthorized(response, "invalid-or-expired-grant");
+      writeUnauthorized(response, "invalid-or-expired-grant", metadata === null ? undefined : metadataUrl);
       return;
     }
     const authenticatedRequest = request as IncomingMessage & { auth?: AuthInfo };
@@ -237,12 +268,41 @@ function asJsonObject(value: unknown): Record<string, unknown> {
 function writeUnauthorized(
   response: ServerResponse,
   reason: "missing-grant" | "invalid-or-expired-grant",
+  metadataUrl?: URL,
 ): void {
+  const parameters: string[] = [];
+  if (metadataUrl) parameters.push(`resource_metadata="${metadataUrl.href}"`);
+  if (reason === "invalid-or-expired-grant") {
+    parameters.push(
+      'error="invalid_token"',
+      'error_description="The local agent grant is invalid or expired"',
+    );
+  }
+  const challenge = parameters.length === 0 ? "Bearer" : `Bearer ${parameters.join(", ")}`;
   response.writeHead(401, {
-    "www-authenticate": "Bearer",
+    "www-authenticate": challenge,
     "content-type": "application/json",
   });
   response.end(JSON.stringify({ error: "invalid_local_agent_grant", reason }));
+}
+
+function absoluteHttpUrl(value: string, name: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new TypeError(`${name} must be an absolute URL`);
+  }
+  if (
+    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new TypeError(`${name} must be an http(s) issuer URL without credentials, query or fragment`);
+  }
+  return parsed.href;
 }
 
 function writeJson(
