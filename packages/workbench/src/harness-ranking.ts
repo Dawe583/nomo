@@ -43,6 +43,7 @@
  */
 
 import type { HarnessEntry } from "./learned-harness.ts";
+import { screenTerms } from "./harness-query-screen.ts";
 
 /** Term to weight. Higher means the operator's own words rather than ours. */
 export type QueryTerms = ReadonlyMap<string, number>;
@@ -410,9 +411,10 @@ export function rankEntries(
   // One index build and one IDF table per turn, reused from the turn before
   // when the chain has not moved.
   const corpus = cachedCorpus(entries);
-  const idf = idfFor(corpus, terms);
+  const candidates = screenTerms(corpus.texts, terms);
+  const idf = idfFor(corpus, candidates);
   const scored: RankedEntry[] = entries
-    .map((entry, index) => ({ entry, score: scoreTexts(corpus.texts[index] ?? fields(entry), terms, idf) }))
+    .map((entry, index) => ({ entry, score: scoreTexts(corpus.texts[index] ?? fields(entry), candidates, idf) }))
     .filter((ranked) => ranked.score > 0)
     .sort((a, b) => (b.score === a.score ? (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0) : b.score - a.score));
 

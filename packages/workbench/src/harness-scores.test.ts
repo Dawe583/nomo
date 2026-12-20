@@ -746,3 +746,158 @@ test("aggregation refuses unknown arms, tampered records and missing weights", (
   );
   assert.throws(() => aggregateArmRewards(["a"], [], { breach: 0.5, cost: 1 } as never), /weights\.latency/);
 });
+
+test("unreversed document operations count completions a successful undo inverted", () => {
+  // The supplementary statistic, outside the scoring criteria: two document
+  // writes provably completed, one of them inverted by a successful signed
+  // undo. first_pass_rate stays unmeasured throughout, because the retry
+  // link it would need does not exist.
+  const forward = (hash: string, operationId: string) => ({
+    hash,
+    body: {
+      tool: "void_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId,
+    },
+  });
+  const undo = entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard(
+    [[forward("hash-a", "op-1"), forward("hash-b", "op-2"), undo]],
+    "t0",
+  );
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 2,
+    reversed: 1,
+    unreversedRate: 0.5,
+  });
+  assert.equal(board.metrics.first_pass_rate.n, 0);
+  assert.equal(board.metrics.first_pass_rate.mean, null);
+  assert.ok(unmeasuredMetrics(board).includes("first_pass_rate"));
+});
+
+test("unreversed document operations linkage crosses case groupings", () => {
+  // Grouped by call shape, the undo sits in a different case than the write
+  // it corrects; the chain-scoped scan still attributes the inversion.
+  const writeCase = [{
+    hash: "hash-a",
+    body: {
+      tool: "void_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "op-1",
+    },
+  }];
+  const undoCase = [entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  })];
+  const board = measureBoard([writeCase, undoCase], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 1,
+    unreversedRate: 0,
+  });
+});
+
+test("unreversed document operations count a reversal only when the undo itself completed", () => {
+  // A failed or unknown undo is not a completed correction, so the write it
+  // tried to invert stays unreversed.
+  const write = {
+    hash: "hash-a",
+    body: {
+      tool: "void_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "op-1",
+    },
+  };
+  const failedUndo = entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:failed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard([[write, failedUndo]], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 0,
+    unreversedRate: 1,
+  });
+});
+
+test("unreversed document operations skip records without their own evidence", () => {
+  // No ordering or tool-name pairing is estimated: a completion without an
+  // operationId, or one whose chain hash the miner cannot read, does not
+  // count at all. The undo record itself is never a forward operation.
+  const board = measureBoard([[
+    decided("execute:completed"),
+    entry({
+      tool: "void_workspace_undo",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId: "undo-op-1",
+      reversal: { seq: 1, digest: "hash-not-present" },
+    }),
+  ]], "t0");
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 0,
+    reversed: 0,
+    unreversedRate: null,
+  });
+});
+
+test("supplementary statistics stay out of metrics, guardrails and the verdict", () => {
+  const undo = entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 1, digest: "hash-a" },
+  });
+  const board = measureBoard([[undo]], "t0");
+  assert.ok(!("unreversedDocumentOperations" in board.metrics));
+  assert.ok(!("unreversedDocumentOperations" in board.guardrails));
+  assert.equal(SCORE_METRICS["unreversedDocumentOperations" as never], undefined);
+});
+
+test("retried completions count as one operation for the unreversed stat", () => {
+  // index.ts reversalFor: a retried operation appends more than one completed
+  // record and the undo names the latest hash. Counting records would report
+  // one undone operation as half reversed.
+  const forward = (hash: string, operationId: string) => ({
+    hash,
+    body: {
+      tool: "void_workspace_write",
+      klass: "r1",
+      decision: "execute:completed",
+      operationId,
+    },
+  });
+  const undo = entry({
+    tool: "void_workspace_undo",
+    klass: "r1",
+    decision: "execute:completed",
+    operationId: "undo-op-1",
+    reversal: { seq: 2, digest: "hash-new" },
+  });
+  const board = measureBoard(
+    [[forward("hash-old", "op-1"), forward("hash-new", "op-1"), undo]],
+    "t0",
+  );
+  assert.deepEqual(board.supplementary.unreversedDocumentOperations, {
+    completed: 1,
+    reversed: 1,
+    unreversedRate: 0,
+  });
+});
