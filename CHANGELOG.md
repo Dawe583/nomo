@@ -2,6 +2,25 @@
 
 All notable user-facing changes since the first repository commit.
 
+## 1.0.1 - 2026-12-20
+
+Source-level release-readiness update. Local verification only; not a production, hosted-deployment, or sales-readiness claim. Includes commits `eeac657d` through `8b63d710` and the follow-up release-readiness changes described below.
+
+### Changed
+- Active onboarding, package metadata, installer, handbook setup, container build, security policy, public demo, and site links now use `Dawe583/nomo` instead of stale `Dawe583/void` references. The README and beta guide describe the public repository clone flow. (eeac657d, 46365363)
+- Active demo and GUI paths no longer default to GLM. The public demo uses NVIDIA NIM Llama 3.3 70B, GUI fixtures use gpt-oss-120b, and the free-model retry table keeps only the verified `text.pollinations.ai` entry for `gpt-oss-20b`. The retired-id deny-list is unchanged. (7375f633)
+- Workbench gained the PR #151 Rust/Wasm retrieval prefilter with an inline module and TypeScript fallback, plus supplementary unreversed-document counts kept outside scoring criteria and guardrails. Added cancellation-order coverage, the r62 PTY restart-persistence driver, and updated r23cd verification. (48d3824e)
+- The local MCP HTTP endpoint can opt in to RFC 9728 protected-resource metadata at `/.well-known/oauth-protected-resource` and its path-aware `/mcp` form. When configured, metadata advertises `scopes_supported`, Bearer challenges include `resource_metadata`, invalid tokens and wrong resources return `invalid_token`, and a grant missing `requiredScopes` returns `403 insufficient_scope`. Default local-grant behavior is unchanged. (fd642e22 and follow-up OAuth resource-conformance work)
+- The public site and control-plane settings no longer link to absent desktop beta DMG, EXE, or checksum assets. They state that prebuilt desktop installers are not currently published and point to the releases page and terminal setup. (follow-up downloads-truth work)
+- Workbench uses one fail-closed retired/GLM model predicate in both session validation and provider-catalog construction. Retired and GLM-family rows in the pinned manifest cannot appear as configurable descriptors, defaults, or import state, while the pinned manifest bytes stay unchanged. (follow-up retired-model-filter work)
+
+### Removed
+- Removed the retired GLM master prompt, GLM agent roster files, and their changelog entry. (f5ceeca7)
+
+### Internal
+- Recorded release-readiness audit follow-up nodes in the task graph. No runtime behavior change. (8b63d710)
+- Added the 1.0.1 changelog entry and `docs/RELEASE-NOTES-1.0.1.md`; local verification does not replace production, hosted, legal, or clean-machine checks.
+
 ## Unreleased
 - Replaced the default interactive `nomo tui` frontend with the Rust terminal
   client after it reached read and mutation parity across the workspace
