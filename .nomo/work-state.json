@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-19",
+ "updatedAt": "2026-12-20T00:28:00Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -10595,6 +10595,204 @@
     "No commit, push, tag, release, deploy, or hosted job performed."
    ],
    "stopCondition": "Stop before claiming Milestone A complete or wiring an authorization server that has not been implemented and conformance-tested."
+  },
+  {
+   "id": "finalize-release-contributions-20261220",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "site/index.html",
+    "apps/control-plane/ui/src/desktop-downloads.ts",
+    "apps/control-plane/ui/src/desktop-downloads.test.ts",
+    "apps/control-plane/ui/src/settings.tsx",
+    "packages/workbench/src/provider-catalog.ts",
+    "packages/workbench/src/provider-catalog.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/retired-models.ts",
+    "packages/proxy/src/transport/http-server.ts",
+    "packages/proxy/src/transport/http-server.test.ts",
+    "packages/proxy/src/index.ts",
+    "CHANGELOG.md",
+    "docs/RELEASE-NOTES-1.0.1.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "All four child assignments finish with observed verification evidence or a concrete blocker.",
+    "Owned diffs are reviewed by the parent, committed in logical commits and pushed to origin/main.",
+    "A v1.0.1 GitHub release/tag and remaining blocker disposition are recorded honestly after verification."
+   ],
+   "verifier": [
+    "pnpm run typecheck",
+    "pnpm --filter @nomo/workbench test",
+    "node --test packages/proxy/src/transport/http-server.test.ts apps/control-plane/ui/src/desktop-downloads.test.ts",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Parent reviewed the combined diff in owned paths. Four logical commits were pushed to origin/main: 6f31b6e1 (desktop installer truth), 23f9b789 (retired/GLM model filtering), 247d165b (MCP OAuth resource conformance), 18fe8c51 (1.0.1 changelog and release notes).",
+    "Annotated tag v1.0.1 points at 18fe8c51 and was pushed to origin. GitHub release v1.0.1 is published (not draft, not prerelease, latest) at https://github.com/Dawe583/nomo/releases/tag/v1.0.1 with no binary assets, matching the honest no-prebuilt-assets status.",
+    "Parent verification after integration: pnpm --filter @nomo/workbench test 1649 tests / 1646 pass / 0 fail / 3 skipped; pnpm --filter @nomo/proxy test 203/203; pnpm --filter @void/control-plane-ui test 165/165; docs truth/release/handbook 26/26; pnpm run typecheck exit 0; ./nomo --version printed nomo 1.0.1; git diff --check exit 0.",
+    "Parent integrity checks: packages/workbench/src/provider-manifest.json diff exit 0 (bytes unchanged); no changes under packages/tui-rs, nomo-web or docs/memory/vault; node scripts/src/work-graph-check.mjs reported all zero violations before the final graph record.",
+    "Remaining blockers are recorded, not claimed done: no production Vercel/Supabase credentials or hosted deployment verified; pricing/Polar/legal decisions pending; no prebuilt desktop assets exist; MCP OAuth Milestone A still lacks an authorization server, PKCE, introspection and revocation; PR #151 protected tui-rs credential masking was not ported; npm/GitHub Packages publication was not performed.",
+    "One additional broad invocation of root `pnpm test` was stopped at the 300 second command timeout without a result; it is not counted as verification. The full per-package suites and typecheck above are the recorded evidence."
+   ],
+   "stopCondition": "Stop only after all ready child work is integrated, verified, committed and pushed, or after recording concrete missing authority, credentials or product decisions that block remaining release actions.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 4,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-20T00:15:00Z",
+     "scope": "Continue the release-readiness work with four parallel subagents, maximize verified GitHub contributions and push completed work to origin."
+    },
+    "assignments": [
+     {
+      "id": "finalize-release-contributions-20261220/downloads-truth",
+      "status": "done",
+      "owner": "pi-sub-1",
+      "goal": "Remove dead desktop download links from the public site and control-plane UI because every published release currently has no assets and the desktop app is out of current scope; present honest CLI/TUI source/install guidance and update the pinned test.",
+      "inputs": [
+       "site/index.html",
+       "apps/control-plane/ui/src/desktop-downloads.ts",
+       "apps/control-plane/ui/src/desktop-downloads.test.ts",
+       "apps/control-plane/ui/src/settings.tsx",
+       "docs/RELEASE-1.0.1-MATRIX.md"
+      ],
+      "allowedPaths": [
+       "site/index.html",
+       "apps/control-plane/ui/src/desktop-downloads.ts",
+       "apps/control-plane/ui/src/desktop-downloads.test.ts",
+       "apps/control-plane/ui/src/settings.tsx"
+      ],
+      "actions": [
+       "Read project contract and applicable skills",
+       "Inspect source and tests before editing",
+       "Edit allowed paths only",
+       "Run the narrow verifier and report exact output",
+       "Report changed files and limitations"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Site and control-plane UI contain no direct https://github.com/Dawe583/nomo/releases/download/... links for missing assets and no SHA256SUMS link for absent assets; GUI download cards explain that prebuilt desktop assets are unavailable and point to source/setup or the release page; test pins this honest behavior.",
+      "verifier": "node --test apps/control-plane/ui/src/desktop-downloads.test.ts; rg -n \"releases/download|SHA256SUMS\" site/index.html apps/control-plane/ui/src/desktop-downloads.ts || true; pnpm --filter @void/control-plane-ui exec tsc --noEmit",
+      "resourceLimit": "20 minutes; narrow checks only; no dependency installs, no full test suite, no concurrent heavy test runs",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails, or if an edit would leave owned paths; report exact blocker. Do not edit outside owned paths, run git commit/push/tag, touch protected paths, install dependencies, or access secrets/production.",
+      "acceptanceEvidence": [
+       "Changed site/index.html, apps/control-plane/ui/src/desktop-downloads.ts, apps/control-plane/ui/src/desktop-downloads.test.ts and apps/control-plane/ui/src/settings.tsx. Removed dead releases/download DMG, EXE and SHA256SUMS links; desktop cards and settings state prebuilt installers are not published and point to the releases page and TUI setup guide.",
+       "Verification observed: node --test apps/control-plane/ui/src/desktop-downloads.test.ts 3/3 pass; pnpm --filter @void/control-plane-ui exec tsc --noEmit exit 0; pnpm --filter @void/control-plane-ui test 165/165 pass; git diff --check exit 0. The only rg match for releases/download|SHA256SUMS is the negative assertion regex in desktop-downloads.test.ts:24.",
+       "Committed as 6f31b6e1 on origin/main. Not verified: browser render and production deployment of the UI/site."
+      ]
+     },
+     {
+      "id": "finalize-release-contributions-20261220/retired-model-filter",
+      "status": "done",
+      "owner": "pi-sub-2",
+      "goal": "Ensure retired GLM model ids from the pinned provider manifest can never appear in user-facing configurable provider descriptors or provider state, without rewriting the byte-pinned provider-manifest.json. Keep the generated manifest reproducible and tests honest.",
+      "inputs": [
+       "packages/workbench/src/provider-catalog.ts",
+       "packages/workbench/src/provider-catalog.test.ts",
+       "packages/workbench/src/index.ts",
+       "packages/workbench/src/provider-manifest.json",
+       "packages/workbench/src/provider-defaults.ts"
+      ],
+      "allowedPaths": [
+       "packages/workbench/src/provider-catalog.ts",
+       "packages/workbench/src/provider-catalog.test.ts",
+       "packages/workbench/src/index.ts",
+       "packages/workbench/src/retired-models.ts"
+      ],
+      "actions": [
+       "Read project contract and applicable skills",
+       "Inspect source and tests before editing",
+       "Edit allowed paths only",
+       "Run the narrow verifier and report exact output",
+       "Report changed files and limitations"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "A shared retired-model predicate is used by Workbench session validation and provider descriptor construction; no configurable descriptor model/model list matches a retired model id or a GLM family id; zai/zhipu/provider rows do not expose GLM; pinned manifest bytes remain unchanged; coverage tests classify omissions explicitly.",
+      "verifier": "node --test packages/workbench/src/provider-catalog.test.ts packages/workbench/src/provider-defaults.test.ts packages/workbench/src/workbench.test.ts; pnpm --filter @nomo/workbench run typecheck",
+      "resourceLimit": "20 minutes; narrow checks only; no dependency installs, no full test suite, no concurrent heavy test runs",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails, or if an edit would leave owned paths; report exact blocker. Do not edit outside owned paths, run git commit/push/tag, touch protected paths, install dependencies, or access secrets/production.",
+      "acceptanceEvidence": [
+       "Changed packages/workbench/src/retired-models.ts (new shared RETIRED_MODEL_IDS and isRetiredModelId with fail-closed /glm/i guard), provider-catalog.ts, provider-catalog.test.ts and index.ts. Session validation, configurable descriptors, default selection, unavailable-model rows and import-route state use the shared predicate; assertProviderDescriptorInManifest rejects retired/GLM ids.",
+       "Verification observed: targeted provider/workbench tests 71/71 pass; full pnpm --filter @nomo/workbench test 1649 tests / 1646 pass / 0 fail / 3 skipped; pnpm --filter @nomo/workbench run typecheck exit 0; git diff --exit-code -- packages/workbench/src/provider-manifest.json exit 0.",
+       "Committed as 23f9b789 on origin/main. Limitation: the generated manifest still contains historical rows; they are filtered fail-closed at runtime as required."
+      ]
+     },
+     {
+      "id": "finalize-release-contributions-20261220/oauth-resource-conformance",
+      "status": "done",
+      "owner": "pi-sub-3",
+      "goal": "Harden the inbound MCP OAuth resource-server slice using the installed @modelcontextprotocol/server OAuth helpers: strict expected resource comparison, required-scope 403 insufficient_scope, scopes_supported metadata and invalid_token challenges, while preserving local grant rechecks.",
+      "inputs": [
+       "packages/proxy/src/transport/http-server.ts",
+       "packages/proxy/src/transport/http-server.test.ts",
+       "packages/proxy/node_modules/@modelcontextprotocol/server/dist/index.d.mts"
+      ],
+      "allowedPaths": [
+       "packages/proxy/src/transport/http-server.ts",
+       "packages/proxy/src/transport/http-server.test.ts",
+       "packages/proxy/src/index.ts"
+      ],
+      "actions": [
+       "Read project contract and applicable skills",
+       "Inspect source and tests before editing",
+       "Edit allowed paths only",
+       "Run the narrow verifier and report exact output",
+       "Report changed files and limitations"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "LocalMcpHttpServerOptions supports optional scopesSupported and requiredScopes; PRM is built with SDK buildOAuthProtectedResourceMetadata and includes scopes_supported; /mcp uses verifyBearerToken + bearerAuthChallengeResponse with expectedResource and requiredScopes; 401 invalid tokens and 403 insufficient_scope carry WWW-Authenticate with resource_metadata; token remains unforwarded; per-call validateGrant and hold recheck still work; tests cover missing, malformed, wrong resource, expired and missing-scope cases.",
+      "verifier": "node --test packages/proxy/src/transport/http-server.test.ts; pnpm --filter @nomo/proxy run typecheck",
+      "resourceLimit": "20 minutes; narrow checks only; no dependency installs, no full test suite, no concurrent heavy test runs",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails, or if an edit would leave owned paths; report exact blocker. Do not edit outside owned paths, run git commit/push/tag, touch protected paths, install dependencies, or access secrets/production.",
+      "acceptanceEvidence": [
+       "Changed packages/proxy/src/transport/http-server.ts and http-server.test.ts. Added validated optional scopesSupported and requiredScopes; PRM advertises scopes_supported; Bearer verification uses SDK verifyBearerToken with expectedResource and an OAuthTokenVerifier over resolveGrant; failures use bearerAuthChallengeResponse for 401 invalid_token, wrong resource and 403 insufficient_scope with scope and resource_metadata.",
+       "Preserved per-call validateGrant and hold-approval rechecks, local grant-only default with no PRM when authorizationServer is unset, Origin/Host checks and token non-forwarding. Tests cover metadata, missing/invalid/expired/wrong-resource tokens, insufficient scope, rechecks and configuration rejection.",
+       "Verification observed: node --test packages/proxy/src/transport/http-server.test.ts 4/4 pass; pnpm --filter @nomo/proxy test 203/203 pass; pnpm --filter @nomo/proxy run typecheck exit 0; git diff --check exit 0.",
+       "Committed as 247d165b on origin/main. Limitation: no Authorization Server, RFC 8414 metadata, PKCE flow, token endpoint, introspection or revocation; Milestone A remains incomplete."
+      ]
+     },
+     {
+      "id": "finalize-release-contributions-20261220/release-notes",
+      "status": "done",
+      "owner": "pi-sub-4",
+      "goal": "Prepare honest 1.0.1 release notes and changelog entries for the commits pushed on 2026-12-19/20, separating verified local changes from remaining release/sales blockers and not claiming production readiness.",
+      "inputs": [
+       "CHANGELOG.md",
+       "README.md",
+       "docs/RELEASE-1.0.1-MATRIX.md",
+       "docs/RELEASE.md",
+       "docs/GIT-LOG or git log"
+      ],
+      "allowedPaths": [
+       "CHANGELOG.md",
+       "docs/RELEASE-NOTES-1.0.1.md"
+      ],
+      "actions": [
+       "Read project contract and applicable skills",
+       "Inspect source and tests before editing",
+       "Edit allowed paths only",
+       "Run the narrow verifier and report exact output",
+       "Report changed files and limitations"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "CHANGELOG.md has a concise 1.0.1 section (or Unreleased notes) covering onboarding/metadata alignment, stale Dawe583/void cleanup, GLM master-prompt and active-default removal, PR #151 salvage, and MCP protected-resource metadata; docs/RELEASE-NOTES-1.0.1.md gives highlights, verification boundaries, install/run commands, and explicit remaining blockers; no claim that pricing, hosted deploy, legal or desktop assets are complete.",
+      "verifier": "git diff --check -- CHANGELOG.md docs/RELEASE-NOTES-1.0.1.md; node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs",
+      "resourceLimit": "20 minutes; narrow checks only; no dependency installs, no full test suite, no concurrent heavy test runs",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails, or if an edit would leave owned paths; report exact blocker. Do not edit outside owned paths, run git commit/push/tag, touch protected paths, install dependencies, or access secrets/production.",
+      "acceptanceEvidence": [
+       "Added CHANGELOG.md section 1.0.1 and docs/RELEASE-NOTES-1.0.1.md; parent expanded both with the final follow-up changes and integrated verification evidence. Historical entries were preserved and no en/em dash characters were introduced.",
+       "Verification observed: node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs 26/26 pass; git diff --check exit 0. Release notes distinguish local verification from production, hosted, legal and sales readiness and state all remaining blockers.",
+       "Committed as 18fe8c51 on origin/main."
+      ]
+     }
+    ]
+   }
   }
  ]
 }
