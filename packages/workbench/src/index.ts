@@ -83,6 +83,7 @@ import {
   UNAVAILABLE_PROVIDER_MODEL_TRANSPORTS,
   UNAVAILABLE_PROVIDER_MODELS,
 } from "./provider-catalog.ts";
+import { isRetiredModelId } from "./retired-models.ts";
 
 import {
   documentView,
@@ -452,13 +453,6 @@ export type SessionView = {
    */
   readonly hostOnly?: boolean;
 };
-/** Model ids that earlier releases shipped as defaults are retired on sight: the
- * workspace picks from its own validated catalog or has no model at all. */
-const RETIRED_MODEL_IDS = [
-  "openai-fast",
-  "muse-spark-1.3-contributor-free",
-  "z-ai/glm-5.3-free",
-];
 /** Domain separator for the agent-conversation request digest, versioned
  * because the derivation changed: v1 hashed only the messages added since the
  * previous turn plus a count, so two conversations reaching the same tail with
@@ -1757,9 +1751,7 @@ export class Workbench {
       )
         ? preferences.defaultAgentPreset
         : "default";
-      const retiredModel = RETIRED_MODEL_IDS.includes(
-        preferences.defaultModel ?? "",
-      );
+      const retiredModel = isRetiredModelId(preferences.defaultModel ?? "");
       this.preferences = {
         ...this.preferences,
         ...preferences,
@@ -1776,7 +1768,7 @@ export class Workbench {
         // vendor's model. A workspace with a validated catalog re-picks from it;
         // one without has no model until a provider is configured.
         const replacement = saved.catalog?.find(
-          (model) => !RETIRED_MODEL_IDS.includes(model.id),
+          (model) => !isRetiredModelId(model.id),
         )?.id;
         if (replacement) this.preferences.defaultModel = replacement;
         else delete this.preferences.defaultModel;

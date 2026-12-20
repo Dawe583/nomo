@@ -18,6 +18,7 @@ import {
 } from "./provider-adapters/reasoning-control.ts";
 
 import { readFileSync } from "node:fs";
+import { isRetiredModelId } from "./retired-models.ts";
 
 /** Source declarations pinned by the approved provider-coverage contract. */
 export const PROVIDER_SOURCE_BASELINE = {
@@ -287,6 +288,7 @@ for (const provider of PROVIDER_MODEL_MANIFEST.providers) {
   for (const model of provider.models) {
     if (model.kind !== "chat" || !IMPLEMENTED_TRANSPORTS.has(model.transport))
       continue;
+    if (isRetiredModelId(model.id)) continue;
     const transport = model.transport as ImplementedProviderTransport;
     const vertexDynamic =
       transport === "google-vertex" &&
@@ -342,6 +344,7 @@ for (const provider of PROVIDER_MODEL_MANIFEST.providers) {
     const defaultModel = provider.models.find(
       (candidate) =>
         candidate.id === provider.defaultModel &&
+        !isRetiredModelId(candidate.id) &&
         candidate.kind === "chat" &&
         candidate.transport === transport &&
         candidate.endpoint === model.endpoint &&
@@ -391,6 +394,7 @@ export const CONFIGURABLE_PROVIDER_DESCRIPTORS:
 export type ProviderImportUnavailableReason =
   | "unknown-provider"
   | "no-api-key-transport"
+  | "no-configurable-models"
   | "endpoint-requires-options"
   | "adapter-rejects-provider";
 
@@ -488,13 +492,34 @@ export function providerImportRoute(providerId: string): ProviderImportRoute {
     if (descriptor) return { status: "api-key", descriptor };
   }
   if (!descriptors.length) {
-    const known = PROVIDER_MODEL_MANIFEST.providers.some(
+    const manifestProviders = PROVIDER_MODEL_MANIFEST.providers.filter(
       (provider) =>
         provider.status === "in-scope" && provider.providerId === providerId,
     );
+    const known = manifestProviders.length > 0;
+    const hasConfigurableSourceModel = manifestProviders.some((provider) =>
+      provider.models.some(
+        (model) =>
+          model.kind === "chat" &&
+          IMPLEMENTED_TRANSPORTS.has(model.transport) &&
+          !isRetiredModelId(model.id),
+      ),
+    );
+    const hasRetiredImplementedChatModel = manifestProviders.some((provider) =>
+      provider.models.some(
+        (model) =>
+          model.kind === "chat" &&
+          IMPLEMENTED_TRANSPORTS.has(model.transport) &&
+          isRetiredModelId(model.id),
+      ),
+    );
     return {
       status: "unsupported",
-      reason: known ? "no-api-key-transport" : "unknown-provider",
+      reason: !known
+        ? "unknown-provider"
+        : !hasConfigurableSourceModel && hasRetiredImplementedChatModel
+          ? "no-configurable-models"
+          : "no-api-key-transport",
     };
   }
   const apiKeyDescriptors = descriptors.filter(
@@ -548,7 +573,9 @@ export const UNAVAILABLE_PROVIDER_MODELS = Object.freeze(
       throw new Error(`Provider model blocker does not match one in-scope provider: ${key}`);
     const models = providers[0].models.filter(
       (model) =>
-        model.kind === "chat" && model.transport === blocker.transportId,
+        model.kind === "chat" &&
+        model.transport === blocker.transportId &&
+        !isRetiredModelId(model.id),
     );
     if (
       !models.length ||
@@ -755,6 +782,8 @@ export function assertProviderDescriptorInManifest(
     config.model !== config.model.trim()
   )
     throw new Error("A manifest model is required.");
+  if (isRetiredModelId(config.model))
+    throw new Error("Retired or GLM provider models cannot be configured.");
 
   const providers = PROVIDER_MODEL_MANIFEST.providers.filter(
     (provider) =>
