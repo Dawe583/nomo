@@ -32,7 +32,7 @@ import { envValue } from "./env.mjs";
 /** The public demo has no operator to ask, so it chooses its own configuration
  * and says so in one place. This is the demo's model, not a product default:
  * NOMO ships none, and `/status` reports this value so the UI can show it. */
-export const DEMO_MODEL = "z-ai/glm-5.3-flash";
+export const DEMO_MODEL = "meta/llama-3.3-70b-instruct";
 
 /** The public demo's own tool set.
  *
@@ -62,10 +62,10 @@ export function demoFailureMessage(error) {
   if (error instanceof ProviderRequestError) {
     const reason =
       error.status === 429
-        ? "TokenRouter is rate limited (HTTP 429). Try again later."
+        ? "The demo provider is rate limited (HTTP 429). Try again later."
         : [401, 403].includes(error.status)
-          ? `TokenRouter rejected the demo credentials or model access (HTTP ${error.status}). The workspace owner needs to check the demo provider configuration.`
-          : `TokenRouter could not complete the request (HTTP ${error.status}). Try again later.`;
+          ? `The demo provider rejected the credentials or model access (HTTP ${error.status}). The workspace owner needs to check the demo provider configuration.`
+          : `The demo provider could not complete the request (HTTP ${error.status}). Try again later.`;
     return reason + preserved;
   }
   return "The demo could not finish this reply. Try again later." + preserved;
@@ -154,8 +154,8 @@ export function demoRouter(dependencies = {}) {
     const workspace = stored ? storage.decrypt(stored) : createWorkspace();
     return {
       available: true,
-      model: "GLM 5.3 Free",
-      provider: "TokenRouter",
+      model: "Llama 3.3 70B",
+      provider: "NVIDIA NIM",
       status: state.status,
       messages: state.visible,
       files: workspace.files,
@@ -193,7 +193,7 @@ export function demoRouter(dependencies = {}) {
     res.json({
       available: true,
       model: DEMO_MODEL,
-      provider: "tokenrouter",
+      provider: "nvidia",
     }),
   );
   router.post("/start", async (req, res) => {

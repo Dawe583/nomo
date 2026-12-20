@@ -198,7 +198,7 @@ test("migrates legacy generic provider state to compatible and retires the legac
   });
   new LocalStorage(dir).save(
     state([
-      { id: "z-ai/glm-5.3-free", name: "Retired model" },
+      { id: "openai-fast", name: "Retired model" },
       { id: "catalog-model", name: "Catalog model" },
     ]),
   );

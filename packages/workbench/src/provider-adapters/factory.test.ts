@@ -310,7 +310,7 @@ test("Prime Inference uses the official OpenAI-compatible route and Prime catalo
       if (url.endsWith("/models"))
         return Response.json({
           object: "list",
-          data: [{ id: "z-ai/glm-5.3", object: "model" }],
+          data: [{ id: "fixture/model", object: "model" }],
         });
       return new Response(
         [
@@ -326,15 +326,15 @@ test("Prime Inference uses the official OpenAI-compatible route and Prime catalo
     },
   );
   await assert.rejects(
-    client.complete("z-ai/glm-5.3", [], [], new AbortController().signal),
+    client.complete("fixture/model", [], [], new AbortController().signal),
     /not present in the Prime Inference model catalog/,
   );
   assert.equal(requests.length, 0);
 
-  assert.deepEqual(await client.models(), [{ id: "z-ai/glm-5.3", name: "z-ai/glm-5.3" }]);
+  assert.deepEqual(await client.models(), [{ id: "fixture/model", name: "fixture/model" }]);
   const deltas: string[] = [];
   const reply = await client.complete(
-    "z-ai/glm-5.3",
+    "fixture/model",
     [],
     [],
     new AbortController().signal,

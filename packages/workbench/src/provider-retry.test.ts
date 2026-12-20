@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CompatibleProvider, ProviderRequestError } from './provider.ts';
-import { FREE_MODEL_BY_ORIGIN, TOKENROUTER_URL } from './provider-defaults.ts';
-const config = { baseUrl: TOKENROUTER_URL, apiKey: 'fixture-secret' };
+import { FREE_MODEL_BY_ORIGIN } from './provider-defaults.ts';
+const config = { baseUrl: 'https://text.pollinations.ai/openai', apiKey: 'fixture-secret' };
 // The free model is named per origin rather than as one global default model.
-const freeModel = FREE_MODEL_BY_ORIGIN['https://api.tokenrouter.com'];
+const freeModel = FREE_MODEL_BY_ORIGIN['https://text.pollinations.ai'];
 const answer = () => Response.json({ choices: [{ message: { role: 'assistant', content: 'Ready' }, finish_reason: 'stop' }] });
 
-test('free TokenRouter retries transient rejection with identical model, messages and tools', async () => {
+test('free Pollinations retries transient rejection with identical model, messages and tools', async () => {
   const bodies: string[] = [];
   const p = new CompatibleProvider(config, async (_url, options) => {
     bodies.push(String(options?.body));
@@ -27,7 +27,7 @@ test('retry is bounded and excludes paid models, other providers, auth errors an
     { status: 403, expected: 1 },
     { status: 400, expected: 1 },
     { status: 429, wait: '12', expected: 1 },
-    { status: 503, model: 'z-ai/glm-5.3', expected: 1 },
+    { status: 503, model: 'paid/model', expected: 1 },
     { status: 503, baseUrl: 'https://other.example/v1', expected: 1 },
   ]) {
     let calls = 0;

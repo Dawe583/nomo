@@ -6,16 +6,15 @@
  * as choosing for the operator.
  */
 
-/** The no-cost model each origin serves, keyed by that origin. A transient
- * rejection of the named model is retried; a paid model on the same endpoint is
- * never retried, and neither is any model this table does not name. Naming the
- * model per endpoint is what keeps the guard from becoming "retry everything".
- * TokenHarbor has no preset because it is a hand-typed endpoint, and it is
- * listed here for the same reason: the guard tests the origin, not a preset. */
+/** The no-cost model each origin serves, keyed by that origin. Only origins
+ * with a verified non-GLM free model are listed. A transient rejection of the
+ * named model is retried; a paid model on the same endpoint is never retried,
+ * and neither is any model this table does not name. Naming the model per
+ * endpoint is what keeps the guard from becoming "retry everything".
+ * TokenRouter and TokenHarbor publish no unauthenticated model catalog, so
+ * they have no entry here; the guard tests the origin, not a preset. */
 export const FREE_MODEL_BY_ORIGIN: Readonly<Record<string, string>> = {
-  "https://api.tokenrouter.com": "z-ai/glm-5.3-flash",
-  "https://text.pollinations.ai": "z-ai/glm-5.3-flash",
-  "https://tokenharbor.ai": "z-ai/glm-5.3-flash",
+  "https://text.pollinations.ai": "gpt-oss-20b",
 };
 
 /** Public endpoints. A preset is a choice, so these stay exported. */

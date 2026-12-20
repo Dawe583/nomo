@@ -54,13 +54,13 @@ test("stream preserves split UTF-8 and CRLF frames, text, tools and final usage"
     }) +
     "data: [DONE]\r\n\r\n";
   const provider = new CompatibleProvider(config, async (_url, init) => {
-    assert.equal(JSON.parse(String(init?.body)).model, "z-ai/glm-5.3-free");
+    assert.equal(JSON.parse(String(init?.body)).model, "fixture/model");
     assert.equal(JSON.parse(String(init?.body)).stream, true);
     return stream(text);
   });
   const deltas: string[] = [];
   const result = await provider.complete(
-    "z-ai/glm-5.3-free",
+    "fixture/model",
     [],
     [],
     new AbortController().signal,

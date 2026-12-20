@@ -612,7 +612,7 @@ window.NOMO_VIEWS.chat = function (root) {
   }
 
   function newChat() {
-    var def = (F.routing && F.routing.def) || ((F.models || [])[0] || {}).id || "z-ai/glm-5.3";
+    var def = (F.routing && F.routing.def) || ((F.models || [])[0] || {}).id || "openai/gpt-oss-120b";
     chat = window.NOMO_CHATS.create(def);
     location.hash = "#/chat?" + chat.id;
     paint();

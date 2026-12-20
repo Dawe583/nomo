@@ -76,7 +76,7 @@ test('local import uses fixed endpoint, hides key, selects valid model and survi
 });
 
 test('Prime TokenRouter import takes the first validated catalog model when none is configured', async t => {
-  const f = await fixture(t, async () => Response.json({ data: [{ id: 'other' }, { id: 'z-ai/glm-5.3-flash' }, { id: 'muse-spark-1.3-contributor-free' }] }));
+  const f = await fixture(t, async () => Response.json({ data: [{ id: 'other' }, { id: 'fixture/model' }, { id: 'muse-spark-1.3-contributor-free' }] }));
   await f.save('.prime/agent/models.json', { providers: { tokenrouter: { baseUrl: 'https://api.tokenrouter.com/v1', apiKey: key } } });
   const result = await importDesktopProvider('prime:tokenrouter', f.env, f.app);
   // There is no product default to keep any more, so the import takes the
@@ -194,12 +194,12 @@ test('desktop API blocks remote mode and hostile origins and rejects extra impor
 });
 
 test('TokenRouter JSONC import preserves strings, accepts comments and rejects substituted endpoints', async t => {
-  const f = await fixture(t, async () => Response.json({ data: [{ id: 'z-ai/glm-5.3-free' }] }));
+  const f = await fixture(t, async () => Response.json({ data: [{ id: 'fixture/model' }] }));
   const file = '.config/opencode/opencode.jsonc';
   const content = `// settings\n{"provider":{"tokenrouter":{"options":{/* comment */"baseURL":"https://api.tokenrouter.com/v1","apiKey":"${key}",},},},"literal":"// ,} /* untouched */",}`;
   await f.save(file, content);
   assert.equal((await desktopSetup(f.env)).sources.find(s => s.id === 'opencode:tokenrouter')?.available, true);
-  assert.equal((await importDesktopProvider('opencode:tokenrouter', f.env, f.app)).defaultModel, 'z-ai/glm-5.3-free');
+  assert.equal((await importDesktopProvider('opencode:tokenrouter', f.env, f.app)).defaultModel, 'fixture/model');
   await f.save(file, content.replace('api.tokenrouter.com', 'attacker.example'));
   await assert.rejects(importDesktopProvider('opencode:tokenrouter', f.env, f.app), /unavailable/);
 });
