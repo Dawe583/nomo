@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-10",
+ "updatedAt": "2026-12-19",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -10155,6 +10155,446 @@
     "commits bb3ba508d3 (pet port + integration), a37a151845 (no-dash compliance) pushed origin+gitlab"
    ],
    "stopCondition": "pet.rs internals may be further refined; integration API is stable so any refinement compiles or reverts"
+  },
+  {
+   "id": "p0-release-sales-readiness-20261218",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    ".nomo/work-state.json",
+    "README.md",
+    "docs/BETA.md",
+    "docs/HANDBOOK.md",
+    "docs/HANDBOOK.cs.md",
+    "scripts/install-nomo.sh",
+    "scripts/src/install-nomo.test.mjs",
+    "scripts/package.json",
+    "packages/agent-policy/package.json",
+    "packages/cli/package.json",
+    "packages/connectors/package.json",
+    "packages/ledger/package.json",
+    "packages/policy/package.json",
+    "packages/proxy/package.json",
+    "packages/registry/package.json",
+    "packages/runtime/package.json",
+    "packages/sdk/package.json",
+    "packages/verifier/package.json",
+    "packages/workbench/package.json",
+    "apps/control-plane/package.json",
+    "scripts/src/release-packaging.test.mjs"
+   ],
+   "protectedPaths": [
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "P0 release-readiness slice: onboarding docs and installer point at public Dawe583/nomo; manifests canonical; PR #151 reconciliation and MCP OAuth gap map produced; targeted checks pass; graph validates."
+   ],
+   "verifier": [
+    "node scripts/src/work-graph-check.mjs",
+    "targeted per-assignment checks recorded before completion",
+    "git diff --check on parent-owned changes"
+   ],
+   "evidence": [
+    "Parent verified owned diff boundaries: only README.md, docs/BETA.md, docs/HANDBOOK.md, docs/HANDBOOK.cs.md, scripts/install-nomo.sh, scripts/src/install-nomo.test.mjs, 13 package manifests, scripts/src/release-packaging.test.mjs, and .nomo/work-state.json changed; no files in packages/tui-rs/ or other protected paths changed.",
+    "Parent ran: bash -n scripts/install-nomo.sh exit 0; node --test scripts/src/install-nomo.test.mjs scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs scripts/src/release-packaging.test.mjs -> 76 pass, 0 fail, 1 skipped, exit 0.",
+    "Parent ran: pnpm run typecheck -> exit 0; node scripts/src/work-graph-check.mjs -> 0 errors/exit 0; git diff --check -> exit 0; 13/13 manifests parse consumer repository.url/homepage to github.com/Dawe583/nomo.",
+    "Review deliverables: PR #151 selective-salvage verdict and Milestone A MCP OAuth gap map captured in assignments. Follow-ups discovered but not edited: stale Dawe583/void in server.json, Dockerfile, SECURITY.md, docs/DECISIONS.md, site/index.html, apps/control-plane/ui/src/desktop-downloads.ts and historical docs; tag/GitHub release 1.0.1 absent; no production env/Supabase live proof.",
+    "No commit, push, tag, release, deploy, hosted job, or external mutation performed. Subagent reports retained under /tmp/nomo-subagents-20261218/ (ephemeral); acceptance evidence is summarized here."
+   ],
+   "stopCondition": "Continue safe ready assignments; stop a node after one targeted repair failure or missing authority; do not push, tag, publish, deploy or mutate external accounts.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 4,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-18T19:52:41Z",
+     "scope": "Start the audit follow-up with four parallel subagents: onboarding truth, release metadata, PR #151 reconciliation, and MCP OAuth gap map; local edits only."
+    },
+    "assignments": [
+     {
+      "id": "p0-release-sales-readiness-20261218/onboarding-truth",
+      "status": "done",
+      "owner": "pi-sub-1",
+      "goal": "Make public onboarding truthful and usable: README, BETA, HANDBOOK and installer point at the public Dawe583/nomo repository with a working clone/install path; remove stale private-repository claims.",
+      "inputs": [
+       "README.md",
+       "docs/BETA.md",
+       "docs/HANDBOOK.md",
+       "docs/HANDBOOK.cs.md",
+       "scripts/install-nomo.sh",
+       "scripts/src/install-nomo.test.mjs"
+      ],
+      "allowedPaths": [
+       "README.md",
+       "docs/BETA.md",
+       "docs/HANDBOOK.md",
+       "docs/HANDBOOK.cs.md",
+       "scripts/install-nomo.sh",
+       "scripts/src/install-nomo.test.mjs"
+      ],
+      "actions": [
+       "Read project contract and applicable documentation skills",
+       "Edit allowed paths only",
+       "Run bash -n and targeted install/doc checks",
+       "Report diff and evidence"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Updated onboarding docs and installer clone URL with README quickstart including a clone step; install-nomo test expectation updated; no stale private-repository or Dawe583/void.git install claims in owned files.",
+      "verifier": "bash -n scripts/install-nomo.sh; node --test scripts/src/install-nomo.test.mjs scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs; git diff --check -- <owned paths>",
+      "resourceLimit": "20 minutes; narrow checks only; no dependency installs, no full test suite",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails; report exact blocker. Do not edit outside owned paths.",
+      "acceptanceEvidence": [
+       "Owned 6 files changed: README.md, docs/BETA.md, docs/HANDBOOK.md, docs/HANDBOOK.cs.md, scripts/install-nomo.sh, scripts/src/install-nomo.test.mjs.",
+       "Public clone/install wording and URLs aligned to https://github.com/Dawe583/nomo.git; installer logic unchanged.",
+       "bash -n scripts/install-nomo.sh observed exit 0; combined targeted test invocation by parent: 76 pass, 0 fail, 1 skipped, exit 0; git diff --check exit 0; rg for repository is private|private repository|Dawe583/void in owned paths returned no matches."
+      ]
+     },
+     {
+      "id": "p0-release-sales-readiness-20261218/release-metadata",
+      "status": "done",
+      "owner": "pi-sub-2",
+      "goal": "Update package repository metadata from legacy Dawe583/void to canonical Dawe583/nomo and keep the release-packaging gate coherent.",
+      "inputs": [
+       "package.json files with repository fields",
+       "scripts/src/release-packaging.test.mjs"
+      ],
+      "allowedPaths": [
+       "scripts/package.json",
+       "packages/agent-policy/package.json",
+       "packages/cli/package.json",
+       "packages/connectors/package.json",
+       "packages/ledger/package.json",
+       "packages/policy/package.json",
+       "packages/proxy/package.json",
+       "packages/registry/package.json",
+       "packages/runtime/package.json",
+       "packages/sdk/package.json",
+       "packages/verifier/package.json",
+       "packages/workbench/package.json",
+       "apps/control-plane/package.json",
+       "scripts/src/release-packaging.test.mjs"
+      ],
+      "actions": [
+       "Inspect repository fields and release-packaging assertions",
+       "Edit allowed paths only",
+       "Run targeted release-packaging test and syntax checks",
+       "Report diff and evidence"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "All owned manifests use git+https://github.com/Dawe583/nomo.git and https://github.com/Dawe583/nomo/tree/main/<directory>; release-packaging test updated to the same canonical URLs and passing.",
+      "verifier": "node --test scripts/src/release-packaging.test.mjs; git diff --check -- <owned paths>",
+      "resourceLimit": "15 minutes; narrow checks only; no dependency installs, no full test suite",
+      "stopCondition": "Stop after one targeted repair if an owned check still fails; report exact blocker. Do not edit outside owned paths.",
+      "acceptanceEvidence": [
+       "13 manifests changed only repository.url to git+https://github.com/Dawe583/nomo.git and homepage tree URL to https://github.com/Dawe583/nomo/tree/main/<dir>.",
+       "scripts/src/release-packaging.test.mjs expected URLs updated to match; 29 pass, 1 skipped, 0 fail in child run and included in parent combined run 76 pass, 0 fail, 1 skipped.",
+       "Parent JSON parse verified 13/13 manifests canonical; git diff --check exit 0; no private flags, names, versions, or dependency fields changed."
+      ]
+     },
+     {
+      "id": "p0-release-sales-readiness-20261218/pr151-review",
+      "status": "done",
+      "owner": "pi-sub-3",
+      "goal": "Produce an evidence-backed reconciliation report for open PR #151 against current main: which of its changes are already in main, which remain valuable, conflicts/risks, and a concrete merge/rebase/close recommendation.",
+      "inputs": [
+       "open PR #151",
+       "current main 943c0146",
+       "docs/agent-work-system.md",
+       "AGENTS.local.md"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read-only gh pr view/diff/log inspection",
+       "Compare PR head content with current main",
+       "Run git diff/status read-only commands only",
+       "Report findings"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Concise report: PR #151 scope, current-main overlap, missing commits/files, verification evidence claimed and its limits, recommended next action; no repository or external mutations.",
+      "verifier": "Evidence cites exact PR/commit/file comparisons and commands observed; no writes.",
+      "resourceLimit": "15 minutes; read-only only; no gh mutations or fetches that write repo files",
+      "stopCondition": "If PR data is unavailable, report the exact failure and stop. Never edit files or GitHub state.",
+      "acceptanceEvidence": [
+       "Read-only reconciliation: PR #151 head 9dada907 has stale base 74651dae, 81 commits behind main 943c0146; GitHub reports mergeable CONFLICTING/DIRTY; whole-branch merge rejected.",
+       "Most TUI commits are already superseded on main (motion gating, cancellation, caret visibility, draft sizing, compact readability, rail marker).",
+       "Four salvage areas: Wasm retrieval screen (harness-rs/screen.rs, workbench harness-query-screen.ts, harness-ranking.ts), harness-scores supplementary unreversed-operations stat and retry grouping, r62 reviewer restart PTY driver plus r_tool_activity/r23cd test fixes, and credential masking for tool previews (preserve main AUTHORIZATION/BEARER masking). Recommended: selective cherry-pick/port then close PR #151; no merge or remote mutation performed. Details in /tmp/nomo-subagents-20261218/out-3.txt (ephemeral)."
+      ]
+     },
+     {
+      "id": "p0-release-sales-readiness-20261218/mcp-oauth-gap-map",
+      "status": "done",
+      "owner": "pi-sub-4",
+      "goal": "Map the gap between current inbound MCP HTTP/local identity code and product-v1 Milestone A MCP authorization requirements, producing a file-level implementation and conformance-test map.",
+      "inputs": [
+       "docs/superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md Milestone A",
+       "docs/superpowers/specs/2026-10-08-nomo-agent-identity-fleet-capability-map.md",
+       "packages/proxy/src/transport/http-server.ts",
+       "cloud/oauth.mjs",
+       "public MCP authorization specification via Scrapling read-only GET if reachable"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read-only source and docs inspection",
+       "Use Scrapling basic GET with --no-stealthy-headers for public spec only",
+       "Map existing helpers vs missing protocol pieces",
+       "Report file-level implementation and test map"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Concise gap map: current boundary evidence, exact Milestone A requirements missing/present, affected source files, candidate conformance test cases, security risks and smallest first implementation slice; no writes.",
+      "verifier": "Every claimed gap or existing piece cites an exact local file/symbol or public spec URL; no repository mutations.",
+      "resourceLimit": "20 minutes; read-only only; no browser automation, no auth, no network mutations",
+      "stopCondition": "If public spec is unreachable, use local spec documents and state the limitation. Never edit files.",
+      "acceptanceEvidence": [
+       "Read-only source inspection plus public Scrapling GET of modelcontextprotocol.io 2026-07-28 authorization and authorization-server-discovery pages.",
+       "Current inbound MCP HTTP server is loopback-only, local 60s opaque grants with audience nomo-inbound-proxy, basic Bearer challenge, no PRM, authorization-server metadata, PKCE, resource parameter, scope 403, OAuth verifier adapter, or product entrypoint that starts it; cloud/oauth.mjs is outbound connector OAuth only.",
+       "Milestone A gaps mapped; smallest slice is PRM + OAuth challenge/verification in packages/proxy/src/transport/http-server.ts using already pinned @modelcontextprotocol/server helpers; AS choice, durable registry, rotation/revocation and credential broker remain open. Details in /tmp/nomo-subagents-20261218/out-4.txt (ephemeral)."
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "remove-glm-master-prompt-20261218",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "docs/GLM-5.3-MASTER-PROMPT.md",
+    ".opencode/agent/aw-*.md",
+    ".opencode/agent/nomo-docs.md",
+    "CHANGELOG.md",
+    ".ua/**",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**"
+   ],
+   "acceptance": [
+    "The archived GLM-5.3 master prompt and its obsolete AW-00 agent configs are removed from the worktree.",
+    "No worktree document, agent config, changelog entry, or tracked understanding index references the removed prompt.",
+    "Active OpenCode doc-writer config no longer routes to a GLM model.",
+    "Tracked JSON indexes stay parseable with no dangling graph edges or deleted-file entries."
+   ],
+   "verifier": [
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/no-dash.test.mjs",
+    "rg / git grep for GLM-5.3-MASTER-PROMPT and master prompt finds no worktree matches",
+    "node JSON parse and dangling-edge check over .ua/knowledge-graph.json, fingerprints.json, scan-result.json, meta.json",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Deleted docs/GLM-5.3-MASTER-PROMPT.md and seven obsolete .opencode/agent/aw-*.md configs (event, ia, judge, provider, runtime, secrets, token-auditor).",
+    "Changed .opencode/agent/nomo-docs.md model from tokenrouter/z-ai/glm-5.3-free to opencode/muse-spark-1.3-contributor-free; removed the changelog bullet naming e3093e56 (workbench master prompt).",
+    "Pruned the removed document from .ua/knowledge-graph.json (1 node, 2 edges), fingerprints.json, intermediate/scan-result.json (1464 -> 1463 files), and meta.json (analyzedFiles 1463); verified 4707 nodes, 9629 edges, 0 dangling edges and 0 GLM-5.3-MASTER-PROMPT references across all four JSON files.",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/no-dash.test.mjs: 14 pass, 0 fail, exit 0; git grep for GLM-5.3-MASTER-PROMPT/master prompt returned no worktree matches; git diff --check exit 0.",
+    "No commit, push, deploy, or external mutation performed. Remaining GLM model strings in product catalogs, historical plans, and browser snapshots are separate from the removed master prompt and were not edited.",
+    "Restored .ua JSON files from HEAD and reapplied minimal removals preserving original float and unicode escape formatting; diff is now only the removed document, its two edges, and file-count adjustments."
+   ],
+   "stopCondition": "Stop if removing the prompt requires deleting product model catalog entries, rewriting historical commits, or touching dependency locks; report those as separate decisions."
+  },
+  {
+   "id": "sync-main-42858896-20261219",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "docs/RELEASE.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "Local main matches origin/main after preserving the uncommitted P0 and GLM-cleanup diffs.",
+    "The pulled release documentation is present and the local launcher still runs.",
+    "GitHub state is checked for new commits, PRs, issues, and releases."
+   ],
+   "verifier": [
+    "git fetch origin --prune && git pull --ff-only origin main",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/no-dash.test.mjs scripts/src/install-nomo.test.mjs scripts/src/release-packaging.test.mjs scripts/src/handbook.test.mjs",
+    "pnpm run typecheck",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check",
+    "./nomo --version"
+   ],
+   "evidence": [
+    "git fetch origin --prune advanced origin/main 943c0146..42858896 with 2 commits; git pull --ff-only succeeded. The only remote change was docs/RELEASE.md (+21 lines) from merged PR #152, adding native terminal checkout and installed-consumer receipts.",
+    "Local uncommitted P0 onboarding/metadata and GLM prompt cleanup changes were preserved; no overlap with docs/RELEASE.md.",
+    "GitHub check: PR #151 remains OPEN (head 9dada907, base 74651dae, updated 2026-12-13); new open issue #153 \"TUI: let users explicitly save a default color theme\" created 2026-12-19T19:31:50Z; no new release or 1.0.1 tag (latest release remains VOID Desktop beta 4).",
+    "Verification: node --test over 6 scripts test files -> 79 tests, 78 pass, 0 fail, 1 skipped, exit 0; pnpm run typecheck -> exit 0; node scripts/src/work-graph-check.mjs -> 0 errors, exit 0; git diff --check -> exit 0; ./nomo --version -> nomo 1.0.1; .ua integrity -> 4707 nodes, 9629 edges, 0 dangling, 1463 files, 0 GLM-5.3-MASTER-PROMPT refs.",
+    "No commit, push, tag, release, deploy, or hosted job performed."
+   ],
+   "stopCondition": "Stop before committing, pushing, publishing, or deploying; report any new remote change that overlaps the preserved local diffs instead of overwriting it."
+  },
+  {
+   "id": "release-truth-stale-void-links-20261219",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "Dockerfile",
+    "SECURITY.md",
+    "server.json",
+    "site/index.html",
+    "apps/control-plane/ui/src/desktop-downloads.ts",
+    "docs/WINDOWS-DESKTOP.md",
+    ".ua/knowledge-graph.json",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "Active product metadata, security link, download links, site links, and server manifest point at the public Dawe583/nomo repository.",
+    "Historical records and the separate GitLab remote keep their historical URLs.",
+    "Targeted release packaging, doc-truth, download-link tests, typecheck, JSON parse, and diff check pass."
+   ],
+   "verifier": [
+    "git grep -n -E \"Dawe583/void|io.github.Dawe583/void\" -- server.json Dockerfile SECURITY.md site/index.html apps/control-plane/ui/src/desktop-downloads.ts docs/WINDOWS-DESKTOP.md",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/no-dash.test.mjs scripts/src/release-packaging.test.mjs apps/control-plane/ui/src/desktop-downloads.test.ts",
+    "pnpm run typecheck",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Changed active GitHub repository URLs from Dawe583/void to Dawe583/nomo in Dockerfile, SECURITY.md (GitHub advisory link only), server.json name and repository URL, apps/control-plane/ui/src/desktop-downloads.ts, site/index.html, docs/WINDOWS-DESKTOP.md, and the .ua knowledge-graph summary for server.json. GitLab sitespot1/void and historical documents were not edited.",
+    "git grep over the edited active files returns no Dawe583/void or io.github.Dawe583/void references.",
+    "Verification: node --test over doc-truth, docs-release, no-dash, release-packaging, and desktop-downloads tests -> 45 tests, 44 pass, 0 fail, 1 skipped, exit 0; pnpm run typecheck -> exit 0; server.json and .ua/knowledge-graph.json parse as JSON; git diff --check -> exit 0.",
+    "GitHub API confirms Dawe583/void redirects to Dawe583/nomo. All four published GitHub releases currently expose assets: [], so the macOS and Windows download links on site/index.html still have no release asset to resolve; this is a release-asset/site decision independent of the repository rename.",
+    "No commit, push, tag, release, deploy, or hosted job performed."
+   ],
+   "stopCondition": "Stop before removing or rewriting download links, uploading release assets, or editing historical records; report missing release assets as a separate release blocker."
+  },
+  {
+   "id": "glm-active-purge-20261219",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/workbench/src/provider-defaults.ts",
+    "packages/workbench/src/provider-defaults.test.ts",
+    "packages/workbench/src/provider-retry.test.ts",
+    "packages/workbench/src/provider-stream.test.ts",
+    "packages/workbench/src/workbench.test.ts",
+    "packages/workbench/src/provider-adapters/factory.test.ts",
+    "packages/workbench/src/index.ts",
+    "apps/control-plane/api/desktop-setup.test.ts",
+    "cloud/demo.mjs",
+    "gui-web/app.js",
+    "gui-web/fixtures.js",
+    "gui-web/views/chat.js",
+    "scripts/src/handbook.test.mjs",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "No active default, demo, GUI fixture or test routes to a GLM model.",
+    "The free-model retry table names only a verified non-GLM free model.",
+    "Targeted tests and full workbench typecheck/tests pass."
+   ],
+   "verifier": [
+    "rg -n -i glm over edited active code paths",
+    "node --test packages/workbench/src/provider-defaults.test.ts packages/workbench/src/provider-retry.test.ts packages/workbench/src/provider-stream.test.ts packages/workbench/src/workbench.test.ts packages/workbench/src/provider-adapters/factory.test.ts apps/control-plane/api/desktop-setup.test.ts cloud/demo.test.mjs scripts/src/handbook.test.mjs",
+    "pnpm --filter @nomo/workbench test",
+    "pnpm run typecheck",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Removed GLM mappings from FREE_MODEL_BY_ORIGIN. Only https://text.pollinations.ai remains, mapped to gpt-oss-20b after the public Pollinations model list returned openai-fast with gpt-oss-20b as an alias. TokenRouter and TokenHarbor publish 401 unauthenticated catalogs, so they have no free-model entry.",
+    "Changed cloud/demo.mjs to DEMO_MODEL meta/llama-3.3-70b-instruct with generic provider errors and NVIDIA NIM / Llama 3.3 70B labels. Replaced GLM ids in gui-web fixtures/app/chat and in the provider/control-plane/handbook tests.",
+    "Remaining active references are intentional: packages/workbench/src/index.ts RETIRED_MODEL_IDS denies z-ai/glm-5.3-free so an old workspace cannot revive it, provider-defaults.ts has only the phrase non-GLM, and packages/workbench/src/provider-manifest.json is the byte-pinned generated external catalog.",
+    "Verification: targeted 132 tests passed; full @nomo/workbench suite ran 1645 tests with 1642 pass, 0 fail, 3 skipped; pnpm run typecheck exited 0; git diff --check exited 0.",
+    "No commit, push, tag, release, deploy, or hosted job performed."
+   ],
+   "stopCondition": "Stop before editing the protected TUI tree, regenerating the pinned provider manifest, or publishing; report any remaining GLM reference instead of hiding it."
+  },
+  {
+   "id": "pr151-salvage-20261219",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/harness-rs/screen.rs",
+    "packages/harness-rs/README.md",
+    "packages/workbench/src/harness-query-screen.ts",
+    "packages/workbench/src/harness-query-screen.test.ts",
+    "packages/workbench/src/harness-ranking.ts",
+    "packages/workbench/src/harness-scores.ts",
+    "packages/workbench/src/harness-scores.test.ts",
+    "packages/workbench/src/agent-runners/cancellation-order.test.ts",
+    "scripts/rust-tui-pty/r62_verify.py",
+    "scripts/rust-tui-pty/r23cd_verify.py",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "Salvaged non-TUI PR #151 work is ported without editing packages/tui-rs.",
+    "Wasm retrieval screen, supplementary score statistic and cancellation-order tests pass.",
+    "The two reviewer/archive PTY drivers pass on the current main binary."
+   ],
+   "verifier": [
+    "rustc --edition=2021 --test packages/harness-rs/screen.rs",
+    "node --test packages/workbench/src/harness-query-screen.test.ts packages/workbench/src/harness-ranking.test.ts",
+    "node --test packages/workbench/src/harness-scores.test.ts packages/workbench/src/agent-runners/cancellation-order.test.ts",
+    "python3 scripts/rust-tui-pty/r62_verify.py",
+    "python3 scripts/rust-tui-pty/r23cd_verify.py",
+    "pnpm --filter @nomo/workbench test",
+    "pnpm run typecheck"
+   ],
+   "evidence": [
+    "Ported PR #151 files: packages/harness-rs/screen.rs and README.md, harness-query-screen.ts/test.ts, harness-ranking.ts screenTerms hook, harness-scores.ts/test.ts supplementary.unreversedDocumentOperations, cancellation-order.test.ts, r62_verify.py and the r23cd_verify.py picker assertion.",
+    "Not ported: TUI credential masking and r_tool_activity_verify.py, because they require protected packages/tui-rs changes. A trial run of r_tool_activity_verify.py failed at 120x40 and 80x40 with unmasked INK99/VIOLET9 canaries; the script was removed rather than left failing.",
+    "Verification: rust screen test 1/1 passed; inline Wasm is 207 bytes with SHA-256 750a0a983f36af54edb8c4cb0695e62b40a5cb0d4eceac3b532dd07258fb9bfb, zero imports and a fixed 64 KiB memory; query-screen plus ranking 42/42 passed; harness-scores 63/63 passed; cancellation-order 14/14 passed; r62 all checks passed; r23cd all checks passed; full workbench 1645 tests (1642 pass, 3 skipped); root typecheck exited 0.",
+    "No commit, push, tag, release, deploy, or hosted job performed."
+   ],
+   "stopCondition": "Stop before editing packages/tui-rs; report the credential-masking gap as blocked on that protected tree rather than claiming PR #151 is fully merged."
+  },
+  {
+   "id": "mcp-oauth-prm-slice-20261219",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/proxy/src/transport/http-server.ts",
+    "packages/proxy/src/transport/http-server.test.ts",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "The local MCP resource can publish RFC 9728-style Protected Resource Metadata when an authorization server issuer is configured.",
+    "401 responses carry a Bearer challenge with resource_metadata and invalid_token where applicable.",
+    "No metadata or challenge pointer is published when no authorization server is configured."
+   ],
+   "verifier": [
+    "node --test packages/proxy/src/transport/http-server.test.ts",
+    "pnpm --filter @nomo/proxy run typecheck",
+    "pnpm run typecheck"
+   ],
+   "evidence": [
+    "Added optional authorizationServer to LocalMcpHttpServerOptions, validated as an absolute http(s) issuer URL without credentials, query or fragment. When set, GET /.well-known/oauth-protected-resource and /.well-known/oauth-protected-resource/mcp return resource, authorization_servers and bearer_methods_supported.",
+    "401 challenges now use Bearer resource_metadata=...; invalid-or-expired grants add error=invalid_token and error_description, while missing grants carry only resource_metadata. Non-GET metadata requests return 405; POST /mcp behavior is unchanged.",
+    "Verification: proxy transport test file 3/3 passed; @nomo/proxy typecheck exited 0; root pnpm run typecheck exited 0.",
+    "Limitation: this is only the resource-side PRM and challenge slice. No Authorization Server metadata, PKCE, resource parameter, scope/audience validation, token introspection or revocation is implemented; Milestone A is not complete.",
+    "No commit, push, tag, release, deploy, or hosted job performed."
+   ],
+   "stopCondition": "Stop before claiming Milestone A complete or wiring an authorization server that has not been implemented and conformance-tested."
   }
  ]
 }
