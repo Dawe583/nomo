@@ -21308,16 +21308,6 @@
       "totalLines": 44,
       "hasStructuralAnalysis": false
     },
-    "docs/GLM-5.3-MASTER-PROMPT.md": {
-      "filePath": "docs/GLM-5.3-MASTER-PROMPT.md",
-      "contentHash": "a0b11a9b00e7c2c88fb190660d8e65005e6eb7eccf4f94ff126749908fe472c6",
-      "functions": [],
-      "classes": [],
-      "imports": [],
-      "exports": [],
-      "totalLines": 891,
-      "hasStructuralAnalysis": false
-    },
     "docs/GUI-ALLINONE-PLAN.md": {
       "filePath": "docs/GUI-ALLINONE-PLAN.md",
       "contentHash": "e039fd1da800b6287cd5a77ae71e4395ba46caba9968bce9a742433f52fde446",

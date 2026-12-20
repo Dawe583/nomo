@@ -1726,12 +1726,6 @@
       "fileCategory": "docs"
     },
     {
-      "path": "docs/GLM-5.3-MASTER-PROMPT.md",
-      "language": "markdown",
-      "sizeLines": 890,
-      "fileCategory": "docs"
-    },
-    {
       "path": "docs/GUI-ALLINONE-PLAN.md",
       "language": "markdown",
       "sizeLines": 168,
@@ -8824,7 +8818,7 @@
       "fileCategory": "config"
     }
   ],
-  "totalFiles": 1464,
+  "totalFiles": 1463,
   "filteredByIgnore": 901,
   "estimatedComplexity": "very-large",
   "importMap": {
@@ -9809,7 +9803,6 @@
     "docs/EVIDENCE-FIXES-VERIFICATION.md": [],
     "docs/EVIDENCE-INTEGRITY-REVIEW.md": [],
     "docs/GITHUB-PACKAGES.md": [],
-    "docs/GLM-5.3-MASTER-PROMPT.md": [],
     "docs/GUI-ALLINONE-PLAN.md": [],
     "docs/GUI-COMMANDS.md": [],
     "docs/GUI-COMPACT-VERIFICATION.md": [],

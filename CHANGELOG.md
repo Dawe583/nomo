@@ -1307,7 +1307,6 @@ textarea { outline: none }` outranked `:focus-visible`, and the halo painted
 - b2d3e9f1: Added the package scaffold and authoritative context pack.
 - 4a157891: Added the terminal interface workstream to the plan.
 - e9f55b1f: Added a visual preview for the terminal interface.
-- e3093e56: Added the workbench master prompt.
 - af093034: Added the terminal render model.
 - c074fd5f: Added the Agent Workbench workstream.
 - 1107eecb: Added the append only ledger, canonical form, signing, and verification.

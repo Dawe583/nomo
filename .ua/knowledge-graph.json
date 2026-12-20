@@ -61012,7 +61012,7 @@
    "type": "config",
    "name": "server.json",
    "filePath": "server.json",
-   "summary": "MCP registry server manifest describing the published io.github.Dawe583/void package as NOMO, with its version and the packages/cli source subfolder.",
+   "summary": "MCP registry server manifest describing the published io.github.Dawe583/nomo package as NOMO, with its version and the packages/cli source subfolder.",
    "tags": [
     "configuration",
     "mcp",
@@ -61665,20 +61665,6 @@
     "distribution"
    ],
    "complexity": "simple"
-  },
-  {
-   "id": "document:docs/GLM-5.3-MASTER-PROMPT.md",
-   "type": "document",
-   "name": "Archived VOID 2.0 master prompt for GLM-5.3",
-   "filePath": "docs/GLM-5.3-MASTER-PROMPT.md",
-   "summary": "Archived multi-phase master prompt for the earlier VOID workbench direction, defining role, mission, repository rules, and the Scout-through-Evidence work-package protocol; not current product authority.",
-   "tags": [
-    "documentation",
-    "archived",
-    "prompt",
-    "workflow"
-   ],
-   "complexity": "complex"
   },
   {
    "id": "document:docs/GUI-ALLINONE-PLAN.md",
@@ -133356,20 +133342,6 @@
    "weight": 0.5
   },
   {
-   "source": "document:docs/GLM-5.3-MASTER-PROMPT.md",
-   "target": "document:docs/CONTEXT.md",
-   "type": "documents",
-   "direction": "forward",
-   "weight": 0.5
-  },
-  {
-   "source": "document:docs/GLM-5.3-MASTER-PROMPT.md",
-   "target": "document:docs/DECISIONS.md",
-   "type": "documents",
-   "direction": "forward",
-   "weight": 0.5
-  },
-  {
    "source": "document:docs/ADAPTER-CONFORMANCE.md",
    "target": "file:packages/cli/bin/nomo.mjs",
    "type": "documents",
@@ -145915,7 +145887,6 @@
     "document:docs/EVIDENCE-FIXES-VERIFICATION.md",
     "document:docs/EVIDENCE-INTEGRITY-REVIEW.md",
     "document:docs/GITHUB-PACKAGES.md",
-    "document:docs/GLM-5.3-MASTER-PROMPT.md",
     "document:docs/GUI-ALLINONE-PLAN.md",
     "document:docs/GUI-COMMANDS.md",
     "document:docs/GUI-COMPACT-VERIFICATION.md",
