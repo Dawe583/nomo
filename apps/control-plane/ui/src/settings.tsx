@@ -5,7 +5,11 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, items, json, type Row } from "./api";
 import { Badge, Dialog, ErrorBox, JsonDetail, useApi, useText } from "./ui";
-import { NOMO_RELEASES_URL, NOMO_TUI_GUIDE_URL } from "./desktop-downloads";
+import {
+  NOMO_RELEASES_URL,
+  NOMO_TUI_GUIDE_URL,
+  NOMO_WEB_APP_URL,
+} from "./desktop-downloads";
 import { providerMatrix } from "./provider-matrix.ts";
 import { GALLERY_PATH } from "./gallery-path";
 // NOMO has no default provider and no default model. The panel below reports
@@ -82,8 +86,8 @@ export function Settings({
           <ol>
             <li>
               {t(
-                "Otevřete void-tui.vercel.app v Safari.",
-                "Open void-tui.vercel.app in Safari.",
+                `Otevřete ${NOMO_WEB_APP_URL} v Safari.`,
+                `Open ${NOMO_WEB_APP_URL} in Safari.`,
               )}
             </li>
             <li>
