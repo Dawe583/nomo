@@ -20,7 +20,7 @@ Callback URLs for the production app:
 - Vercel: `https://nomo-vercel-services.vercel.app/api/integrations/vercel/callback`
 - Supabase: `https://nomo-vercel-services.vercel.app/api/integrations/supabase/callback`
 
-For a different canonical deployment origin, set server variable `NOMO_PUBLIC_ORIGIN` and register the corresponding callbacks. Preview deployment URLs do not automatically become authorized callbacks. The project moved teams in late 2026: the former `void-tui.vercel.app` origin is dead, so provider-side registrations must carry the current origin above - a callback pointing at the old domain can never complete.
+For a different canonical deployment origin, set server variable `NOMO_PUBLIC_ORIGIN` and register the corresponding callbacks. The value is the origin only: the app appends `/api/integrations/<provider>/callback` itself, and trailing slashes in the value are ignored rather than producing a doubled slash. When the variable is unset or empty the app falls back to `https://nomo-vercel-services.vercel.app`. Preview deployment URLs do not automatically become authorized callbacks. The project moved teams in late 2026: the former `void-tui.vercel.app` origin is dead, so provider-side registrations must carry the current origin above - a callback pointing at the old domain can never complete. `cloud/integrations-defaults.test.mjs` pins this default and the override without a database or network call.
 
 ### GitHub
 

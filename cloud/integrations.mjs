@@ -14,8 +14,12 @@ import {
 const prefix = "integration:";
 const providerCatalog = (id, config) =>
   id === "vercel" ? vercelCatalog(config) : catalog(config);
-const callbackBase = () =>
-  (process.env.NOMO_PUBLIC_ORIGIN || "https://void-tui.vercel.app") +
+const DEFAULT_PUBLIC_ORIGIN = "https://nomo-vercel-services.vercel.app";
+// The configured origin owns the host only; a trailing slash must not produce
+// `//api/integrations`. Exported so a unit test can pin the default and the
+// override without a database.
+export const callbackBase = (origin = process.env.NOMO_PUBLIC_ORIGIN) =>
+  (origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "") +
   "/api/integrations";
 const epoch = () => hash(process.env.NOMO_CONTROL_TOKEN || "");
 const cookieName = (id) => `__Host-void-oauth-${id}`;
