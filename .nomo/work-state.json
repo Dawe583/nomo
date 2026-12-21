@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-20T00:28:00Z",
+ "updatedAt": "2026-12-21T19:38:11Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -10789,6 +10789,237 @@
        "Added CHANGELOG.md section 1.0.1 and docs/RELEASE-NOTES-1.0.1.md; parent expanded both with the final follow-up changes and integrated verification evidence. Historical entries were preserved and no en/em dash characters were introduced.",
        "Verification observed: node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs 26/26 pass; git diff --check exit 0. Release notes distinguish local verification from production, hosted, legal and sales readiness and state all remaining blockers.",
        "Committed as 18fe8c51 on origin/main."
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "swarm-contributions-wave2-20261221",
+   "status": "done",
+   "owner": "pi-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/theme.rs",
+    "scripts/rust-tui-pty/r153_154_155_verify.py",
+    "packages/proxy/src/transport/local-oauth-authorization-server.ts",
+    "packages/proxy/src/transport/local-oauth-authorization-server.test.ts",
+    "apps/control-plane/ui/src/desktop-downloads.ts",
+    "apps/control-plane/ui/src/desktop-downloads.test.ts",
+    "apps/control-plane/ui/src/settings.tsx",
+    "CHANGELOG.md",
+    "docs/MCP-OAUTH-LOCAL-SERVER.md",
+    "docs/TUI-INTERACTION-MATRIX.md",
+    "docs/TUI-WORKSPACE.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "All five wave-2 assignments have parent-verified evidence or an explicit blocker; no subagent self-report is counted as verification.",
+    "Every owned diff is reviewed, checked and committed locally only; no push, tag, release, deploy or hosted action is performed without a new explicit request.",
+    "GitHub was rechecked read-only and its observed state is recorded without mutating remote issues, PRs, releases or workflows."
+   ],
+   "verifier": [
+    "cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+    "python3 scripts/rust-tui-pty/r153_154_155_verify.py",
+    "pnpm --filter @nomo/proxy test",
+    "node --test apps/control-plane/ui/src/*.test.ts",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs",
+    "pnpm run typecheck",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Wave-2 swarm execution, recorded honestly: attempt 1 (five opencode free children, pids 58317/58319/58321/58324/58326) hit 429 FreeUsageLimitError before edits. Attempt 2 (nvidia nemotron) completed only the read-only GitHub triage report; two other children produced no usable edits and subagent 2 stalled with empty output. Attempt 3 (nvidia sub2, pids 68858/68863) was killed after 24+ minutes with broken partial revocation edits. The parent reset those partial edits and reimplemented TUI, UI, proxy and docs work directly from source; no push was performed.",
+    "TUI #153/#154/#155 committed as 4fbd1d79: /theme save and /theme forget use versioned state in tui_state_dir() with atomic 0600 writes and safe fallback; Settings displays retryBaseDelayMs with an ms suffix while editors and wire values keep the raw integer; compact Help below 24 columns or 8 rows paints a fitting Help/Esc indicator and freezes hidden scroll offset. Parent verification: cargo test 735 passed, 0 failed; debug and release builds succeeded with 4 pre-existing pet.rs dead-code warnings; PTY driver scripts/rust-tui-pty/r153_154_155_verify.py ended with 110 PASS, 0 FAIL and exit 0 (all checks passed).",
+    "Proxy RFC 7009 revocation committed as 507d23c2: metadata advertises POST /revoke, form-encoded token handling validates required single token, rejects wrong content type, duplicates, malformed input and oversized bodies, removes known tokens idempotently, returns empty 200 with no-store for unknown or expired tokens, and the local MCP endpoint immediately rejects a revoked bearer token with invalid_token. Parent verification: local-oauth-authorization-server.test.ts 5/5 pass, combined with http-server.test.ts 9/9 pass, full @nomo/proxy suite 208 passed, 0 failed, root pnpm run typecheck exit 0.",
+    "UI canonical origin committed as c0b9ca9c: NOMO_WEB_APP_URL pins https://nomo-vercel-services.vercel.app/ and control-plane settings iOS steps import it instead of the retired void-tui deployment; the test forbids both dead deployments. Parent verification: node --test apps/control-plane/ui/src/*.test.ts 166 passed, 0 failed; pnpm --filter @void/control-plane-ui run typecheck exit 0.",
+    "Docs committed as 62a8886e: CHANGELOG.md Unreleased records the TUI wave, revocation, canonical origin and local authorization-server slice; docs/MCP-OAUTH-LOCAL-SERVER.md documents metadata, POST /revoke and honest limitations; TUI matrix and workspace note the 735-test crate run and 110/110 PTY driver. Parent verification: doc-truth, docs-release and handbook tests 26 passed, 0 failed; ASCII dash scan found 0 en/em dashes in edited docs.",
+    "Fresh read-only GitHub recheck after the local commits: remote main is b4878ce8a50c82a383adec6d6a42fabbcee97e70, while local main was 7 workstream commits ahead (271032f8, 7338e86f, 57548e3e, c0b9ca9c, 507d23c2, 4fbd1d79, 62a8886e) before this graph record, making 8 unpushed local commits after it; nothing was pushed. Open PRs: #151 CONFLICTING/DIRTY, #140 CONFLICTING/DIRTY draft, #138 CONFLICTING/DIRTY draft, #135 MERGEABLE/UNSTABLE draft, #133 CONFLICTING/DIRTY draft. Open issues 13; releases show NOMO 1.0.1 latest plus four desktop beta pre-releases; recent workflow runs (2026-11-12/13) completed failure; workflows remain three disabled plus workflow_dispatch publish-nomo-github-package.yml. No remote writes were made.",
+    "Repository hygiene: git diff --check exit 0 before commits; cargo fmt --check is not clean at HEAD (948 hunks across 15 files, including pre-existing render/slash/tests drift), so formatting was not applied to avoid unrelated rewrites and is not counted as a gate. Remaining limits: MCP OAuth Milestone A is still incomplete (no refresh tokens, introspection, DCR, persistence or Workbench wiring); PR dispositions and hosted production actions need explicit user decisions."
+   ],
+   "stopCondition": "Stop after each assignment has parent-verified evidence or a concrete blocker, owned changes are committed locally without any unauthorized push or remote mutation, and remaining limits are recorded.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 5,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-21T18:11:24Z",
+     "scope": "Run five parallel workstreams for TUI issues 153-155, local OAuth RFC 7009 revocation, canonical UI origin, read-only GitHub triage and docs; edit protected paths packages/tui-rs/**, nomo-web/** and docs/memory/vault/** only where authorized; commit locally only, with no push without a new explicit request.",
+     "protectedPathsAuthorized": [
+      "packages/tui-rs/**",
+      "nomo-web/**",
+      "docs/memory/vault/**"
+     ],
+     "commitPolicy": "commit locally only; no push without a new explicit request"
+    },
+    "assignments": [
+     {
+      "id": "swarm-contributions-wave2-20261221/tui-153-155",
+      "status": "done",
+      "owner": "pi-main",
+      "goal": "Implement TUI issue #153 saved default color theme, #154 Retry base delay ms display and #155 compact Help visibility, with crate tests and a PTY verifier.",
+      "inputs": [
+       "packages/tui-rs/src/theme.rs",
+       "packages/tui-rs/src/render.rs",
+       "packages/tui-rs/src/slash.rs",
+       "packages/tui-rs/src/main.rs",
+       "packages/tui-rs/src/tests.rs",
+       "/tmp/nomo-issue-153.json",
+       "/tmp/nomo-issue-154.json",
+       "/tmp/nomo-issue-155.json"
+      ],
+      "allowedPaths": [
+       "packages/tui-rs/**",
+       "scripts/rust-tui-pty/**"
+      ],
+      "actions": [
+       "Read project contract and applicable skills",
+       "Inspect issue bodies and existing TUI source",
+       "Edit allowed paths only",
+       "Run cargo tests and builds",
+       "Run the PTY verifier and report exact output"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Saved theme default persists versioned palette only with safe fallback and env override; retry delay shows ms without changing raw editor values; compact Help keeps an indicator and freezes/restores hidden scroll offset; tests and PTY driver pass.",
+      "verifier": "cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml; python3 scripts/rust-tui-pty/r153_154_155_verify.py",
+      "resourceLimit": "Parent takeover after failed subagent attempts; run narrow crate and PTY checks only, no dependency installs or protected-path churn.",
+      "stopCondition": "Stop after parent verification passes or a concrete blocker is recorded; commit locally only and do not push.",
+      "acceptanceEvidence": [
+       "Subagent attempts failed or were killed; parent reimplemented the changes in theme.rs, render.rs, slash.rs, main.rs, tests.rs and added scripts/rust-tui-pty/r153_154_155_verify.py.",
+       "Parent observed cargo test 735 passed, 0 failed; debug and release builds succeeded with 4 pre-existing pet.rs warnings; PTY driver 110 PASS, 0 FAIL, exit 0.",
+       "Committed locally as 4fbd1d79; not pushed. Limit: PTY driver exercises the local fixture and terminal paths, not every real terminal emulator."
+      ]
+     },
+     {
+      "id": "swarm-contributions-wave2-20261221/oauth-revocation",
+      "status": "done",
+      "owner": "pi-main",
+      "goal": "Implement RFC 7009 token revocation in the local MCP OAuth authorization server slice and document the contract.",
+      "inputs": [
+       "packages/proxy/src/transport/local-oauth-authorization-server.ts",
+       "packages/proxy/src/transport/local-oauth-authorization-server.test.ts",
+       "/tmp/nomo-swarm-wave2-20261221/prompt-2-resume.md"
+      ],
+      "allowedPaths": [
+       "packages/proxy/src/transport/local-oauth-authorization-server.ts",
+       "packages/proxy/src/transport/local-oauth-authorization-server.test.ts"
+      ],
+      "actions": [
+       "Read existing authorization-server implementation and tests",
+       "Implement POST /revoke and metadata",
+       "Add end-to-end revocation tests",
+       "Run narrow tests, full proxy suite and typecheck"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "POST /revoke removes known access tokens, handles invalid requests predictably, advertises revocation_endpoint, preserves idempotent empty 200 semantics, and invalidates tokens at the local MCP endpoint.",
+      "verifier": "node --test packages/proxy/src/transport/local-oauth-authorization-server.test.ts packages/proxy/src/transport/http-server.test.ts; pnpm --filter @nomo/proxy test; pnpm --filter @nomo/proxy run typecheck",
+      "resourceLimit": "Parent takeover after subagent stall; no new dependencies and no changes outside the two transport files.",
+      "stopCondition": "Stop after parent verification passes or a concrete blocker is recorded; commit locally only and do not push.",
+      "acceptanceEvidence": [
+       "Subagent 2 stalled for 24+ minutes with empty output and broken partial edits; pids 68858/68863 were killed and parent restored the files before reimplementing.",
+       "Parent observed local-oauth-authorization-server.test.ts 5/5 pass; with http-server.test.ts 9/9 pass; full @nomo/proxy suite 208 passed, 0 failed; pnpm --filter @nomo/proxy run typecheck exit 0.",
+       "Committed locally as 507d23c2; not pushed. Limit: revocation is in-process only and does not persist across restarts."
+      ]
+     },
+     {
+      "id": "swarm-contributions-wave2-20261221/ui-canonical-origin",
+      "status": "done",
+      "owner": "pi-main",
+      "goal": "Replace the dead void-tui deployment URL in control-plane settings iOS steps with the canonical NOMO web origin and pin it with tests.",
+      "inputs": [
+       "apps/control-plane/ui/src/desktop-downloads.ts",
+       "apps/control-plane/ui/src/desktop-downloads.test.ts",
+       "apps/control-plane/ui/src/settings.tsx"
+      ],
+      "allowedPaths": [
+       "apps/control-plane/ui/src/desktop-downloads.ts",
+       "apps/control-plane/ui/src/desktop-downloads.test.ts",
+       "apps/control-plane/ui/src/settings.tsx"
+      ],
+      "actions": [
+       "Inspect existing download constants and settings copy",
+       "Add canonical URL constant and use it",
+       "Update tests to pin canonical origin and forbid dead domains",
+       "Run UI tests and typecheck"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Settings iOS steps name https://nomo-vercel-services.vercel.app/ via one exported constant and tests fail on retired deployment URLs.",
+      "verifier": "node --test apps/control-plane/ui/src/*.test.ts; pnpm --filter @void/control-plane-ui run typecheck",
+      "resourceLimit": "Parent takeover after failed subagent attempt; no live network calls and no UI dependency changes.",
+      "stopCondition": "Stop after parent verification passes or a concrete blocker is recorded; commit locally only and do not push.",
+      "acceptanceEvidence": [
+       "Parent implemented NOMO_WEB_APP_URL and updated settings.tsx plus desktop-downloads.test.ts after the subagent attempt produced no usable diff.",
+       "Parent observed node --test apps/control-plane/ui/src/*.test.ts 166 passed, 0 failed; pnpm --filter @void/control-plane-ui run typecheck exit 0.",
+       "Committed locally as c0b9ca9c; not pushed. Limit: no live browser run of the hosted control plane was performed."
+      ]
+     },
+     {
+      "id": "swarm-contributions-wave2-20261221/github-readonly-triage",
+      "status": "done",
+      "owner": "pi-sub-4",
+      "goal": "Recheck GitHub read-only for remote main, open PRs, issues, releases and workflow runs without mutating anything.",
+      "inputs": [
+       "git remote origin/main ref",
+       "gh CLI read-only queries"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Query remote main and compare with local HEAD",
+       "List open PRs with mergeability",
+       "List open issues, releases and recent workflow runs",
+       "Report evidence and limitations without writes"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Read-only snapshot of GitHub state and actionable next steps, explicitly noting no fetch or remote mutation.",
+      "verifier": "gh api repos/Dawe583/nomo/commits/main; gh pr list --state open; gh issue list --state open; gh release list; gh run list",
+      "resourceLimit": "15 minute read-only window; no fetch, push, PR/issue edits, release changes or workflow dispatches.",
+      "stopCondition": "Stop after snapshot is reported; make no remote changes.",
+      "acceptanceEvidence": [
+       "Subagent report recorded remote main b4878ce8, 3 local unpushed commits at that time, latest release v1.0.1 plus four desktop beta pre-releases, and PRs #151/#140/#138/#133 conflicting with #135 mergeable draft; explicitly no fetch or remote mutation.",
+       "Parent fresh read-only recheck confirmed remote main b4878ce8 and five open PR states, 13 open issues, same releases, and recent failed workflow runs dated 2026-11-12/13; no remote writes were performed.",
+       "Limitation: no fetch was done, so remote refs reflect the API snapshot at query time; PR mergeability and workflow failures were not investigated further."
+      ]
+     },
+     {
+      "id": "swarm-contributions-wave2-20261221/docs-and-changelog",
+      "status": "done",
+      "owner": "pi-main",
+      "goal": "Record the wave-2 TUI, revocation and canonical-origin work in CHANGELOG and TUI/MCP operator docs without unsupported claims.",
+      "inputs": [
+       "CHANGELOG.md",
+       "docs/MCP-OAUTH-LOCAL-SERVER.md",
+       "docs/TUI-INTERACTION-MATRIX.md",
+       "docs/TUI-WORKSPACE.md"
+      ],
+      "allowedPaths": [
+       "CHANGELOG.md",
+       "docs/MCP-OAUTH-LOCAL-SERVER.md",
+       "docs/TUI-INTERACTION-MATRIX.md",
+       "docs/TUI-WORKSPACE.md"
+      ],
+      "actions": [
+       "Inspect existing Unreleased and TUI evidence sections",
+       "Add accurate entries with ASCII punctuation only",
+       "Run doc-truth, docs-release and handbook tests",
+       "Check edited docs for forbidden dashes"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "CHANGELOG Unreleased and operator docs accurately describe shipped local work and remaining MCP OAuth Milestone A limitations; doc tests pass.",
+      "verifier": "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs",
+      "resourceLimit": "Parent takeover after failed subagent attempt; edit only the four allowed documentation paths and do not overstate completion.",
+      "stopCondition": "Stop after doc tests pass or a concrete blocker is recorded; commit locally only and do not push.",
+      "acceptanceEvidence": [
+       "Parent added four Unreleased CHANGELOG entries and created docs/MCP-OAUTH-LOCAL-SERVER.md with RFC 8414 metadata, POST /revoke rules and explicit Milestone A limitations; updated TUI matrix and workspace evidence.",
+       "Parent observed doc-truth, docs-release and handbook tests 26 passed, 0 failed; ASCII dash scan found 0 en/em dashes in edited docs.",
+       "Committed locally as 62a8886e; not pushed. Limit: MCP OAuth Milestone A remains incomplete."
       ]
      }
     ]
