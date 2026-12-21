@@ -14,10 +14,14 @@
  *  - `POST /token`: `application/x-www-form-urlencoded` only, S256 verifier
  *    check against the stored challenge, strict binding checks, one-time code
  *    consumption, then an opaque 43-character bearer access token.
+ *  - `POST /revoke`: RFC 7009 token revocation, form-encoded only. Known
+ *    access tokens are removed immediately; unknown, expired and already
+ *    revoked tokens receive the same empty 200 response so token validity is
+ *    never disclosed. Revocation is idempotent and never resurrects a token.
  *
- * Not provided: dynamic client registration, refresh tokens, revocation,
- * introspection, a persistent client or token registry, or multi-process
- * state. Everything lives in process memory and disappears on `close()`.
+ * Not provided: dynamic client registration, refresh tokens, introspection,
+ * a persistent client or token registry, or multi-process state. Everything
+ * lives in process memory and disappears on `close()`.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
@@ -181,10 +185,12 @@ export async function startLocalOAuthAuthorizationServer(
   const issuer = new URL(`http://127.0.0.1:${address.port}`).href;
   const authorizationEndpoint = new URL("authorize", issuer).href;
   const tokenEndpoint = new URL("token", issuer).href;
+  const revocationEndpoint = new URL("revoke", issuer).href;
   const metadata = Object.freeze({
     issuer,
     authorization_endpoint: authorizationEndpoint,
     token_endpoint: tokenEndpoint,
+    revocation_endpoint: revocationEndpoint,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code"],
     code_challenge_methods_supported: ["S256"],
@@ -287,6 +293,20 @@ export async function startLocalOAuthAuthorizationServer(
         return;
       }
       await handleAuthorize(query, response);
+      return;
+    }
+
+    if (pathname === "/revoke") {
+      if (request.method !== "POST") {
+        response.writeHead(405, {
+          allow: "POST",
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(JSON.stringify({ error: "invalid_request" }));
+        return;
+      }
+      await handleRevoke(request, response);
       return;
     }
 
@@ -611,6 +631,58 @@ export async function startLocalOAuthAuthorizationServer(
     }));
   }
 
+  async function handleRevoke(
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    const contentType = request.headers["content-type"];
+    if (typeof contentType !== "string" || !isFormUrlEncoded(contentType)) {
+      writeTokenError(
+        response,
+        400,
+        "invalid_request",
+        "content-type must be application/x-www-form-urlencoded",
+      );
+      return;
+    }
+    const body = await readBoundedBody(request, MAX_FORM_BODY_BYTES);
+    if (body === "too-large") {
+      writeTokenError(response, 413, "invalid_request", "request body is too large");
+      return;
+    }
+    if (body === "error") {
+      writeTokenError(response, 400, "invalid_request", "request body could not be read");
+      return;
+    }
+    const form = new URLSearchParams(body);
+    for (const name of new Set(form.keys())) {
+      if (form.getAll(name).length !== 1) {
+        writeTokenError(response, 400, "invalid_request", "a parameter was repeated");
+        return;
+      }
+    }
+    const token = single(form, "token");
+    if (token === null || token === undefined) {
+      writeTokenError(response, 400, "invalid_request", "token is required");
+      return;
+    }
+    if (!isRevocationToken(token)) {
+      writeTokenError(response, 400, "invalid_request", "token is malformed");
+      return;
+    }
+    // optional token_type_hint is accepted for any value and ignored; tokens
+    // are looked up in one opaque map, so the hint cannot change behavior.
+    // Removing the record is immediate and idempotent: resolveGrant and
+    // validateGrant fail, and an unknown or already revoked token leaves the
+    // map unchanged. Expired records are not resurrected.
+    tokens.delete(token);
+    response.writeHead(200, {
+      "cache-control": "no-store",
+      pragma: "no-cache",
+    });
+    response.end();
+  }
+
   function consumeCode(code: string): AuthorizationCodeRecord | null {
     const record = codes.get(code);
     if (record === undefined) return null;
@@ -762,6 +834,11 @@ function canonicalResource(value: string): string | null {
   if (parsed.username !== "" || parsed.password !== "") return null;
   if (parsed.hash !== "") return null;
   return parsed.href;
+}
+
+function isRevocationToken(value: string): boolean {
+  return value.length > 0 && value.length <= MAX_FORM_BODY_BYTES &&
+    value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 function isClientId(value: string): boolean {

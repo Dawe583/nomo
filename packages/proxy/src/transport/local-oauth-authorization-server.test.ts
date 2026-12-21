@@ -285,6 +285,7 @@ test("local OAuth authorization server issues metadata, codes and opaque tokens 
     issuer: as.issuer,
     authorization_endpoint: `${as.issuer}authorize`,
     token_endpoint: `${as.issuer}token`,
+    revocation_endpoint: `${as.issuer}revoke`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code"],
     code_challenge_methods_supported: ["S256"],
@@ -297,7 +298,7 @@ test("local OAuth authorization server issues metadata, codes and opaque tokens 
     undefined,
   );
   assert.equal(
-    (metadata as { revocation_endpoint?: string }).revocation_endpoint,
+    (metadata as { introspection_endpoint?: string }).introspection_endpoint,
     undefined,
   );
 
@@ -618,6 +619,189 @@ test("local OAuth authorization server issues metadata, codes and opaque tokens 
     assertNoRedirect(response);
     assert.equal(fixture.consentCalls.length, before);
   }
+});
+
+test("local OAuth authorization server revokes access tokens per RFC 7009", async (t) => {
+  const fixture = await startFixture();
+  t.after(async () => {
+    await fixture.close();
+  });
+  const { as, resource, server } = fixture;
+
+  const metadata = await fetch(
+    new URL("/.well-known/oauth-authorization-server", as.issuer),
+  ).then((response) => response.json() as Promise<{ revocation_endpoint?: string }>);
+  assert.equal(metadata.revocation_endpoint, `${as.issuer}revoke`);
+
+  const revoke = (
+    parameters: URLSearchParams,
+    contentType: string | null = "application/x-www-form-urlencoded",
+  ) => fetch(new URL("revoke", as.issuer), {
+    method: "POST",
+    headers: contentType === null ? {} : { "content-type": contentType },
+    body: parameters.toString(),
+  });
+  const rawRevoke = (body: string) => fetch(new URL("revoke", as.issuer), {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  const postList = (token: string, id: number) => fetch(server.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/list",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/list",
+      params: { _meta: currentMeta },
+    }),
+  });
+  const issueAccessToken = async (): Promise<string> => {
+    const issued = await authorize(fixture);
+    const response = await exchange(fixture, {
+      grant_type: "authorization_code",
+      code: approvedCode(issued.response),
+      redirect_uri: REDIRECT_URI,
+      client_id: "nomo-test-client",
+      resource,
+      code_verifier: issued.verifier,
+    });
+    assert.equal(response.status, 200);
+    return (await response.json() as { access_token: string }).access_token;
+  };
+
+  const accessToken = await issueAccessToken();
+  const beforeUsable = fixture.targetMessages.length;
+  const usable = await postList(accessToken, 1);
+  assert.equal(usable.status, 200);
+  const afterUsable = fixture.targetMessages.length;
+  assert.ok(afterUsable > beforeUsable);
+  assert.notEqual(as.resolveGrant(accessToken, "fixture-upstream"), null);
+
+  // Non-POST is refused without redirecting or leaking state.
+  const getResponse = await fetch(new URL("revoke", as.issuer));
+  assert.equal(getResponse.status, 405);
+  assert.equal(getResponse.headers.get("allow"), "POST");
+  assert.equal(getResponse.headers.get("cache-control"), "no-store");
+  assertNoRedirect(getResponse);
+  const putResponse = await fetch(new URL("revoke", as.issuer), { method: "PUT" });
+  assert.equal(putResponse.status, 405);
+  assert.equal(putResponse.headers.get("allow"), "POST");
+
+  // Request-shape validation: JSON errors, no redirect, no-store.
+  const jsonContentType = await fetch(new URL("revoke", as.issuer), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: accessToken }),
+  });
+  await tokenFailure(jsonContentType, 400, "invalid_request");
+  assert.equal(jsonContentType.headers.get("cache-control"), "no-store");
+  const missingContentType = await revoke(new URLSearchParams({ token: accessToken }), null);
+  await tokenFailure(missingContentType, 400, "invalid_request");
+  const missingToken = await rawRevoke("token_type_hint=access_token");
+  await tokenFailure(missingToken, 400, "invalid_request");
+  const duplicateToken = await rawRevoke(`token=${accessToken}&token=${accessToken}`);
+  await tokenFailure(duplicateToken, 400, "invalid_request");
+  const duplicateHint = await rawRevoke(
+    `token=${accessToken}&token_type_hint=access_token&token_type_hint=refresh_token`,
+  );
+  await tokenFailure(duplicateHint, 400, "invalid_request");
+  const malformedToken = await rawRevoke("token=bad%00token");
+  await tokenFailure(malformedToken, 400, "invalid_request");
+  const oversized = await revoke(new URLSearchParams({ token: "x".repeat(9 * 1024) }));
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.headers.get("cache-control"), "no-store");
+  const oversizedBody = await oversized.json() as { error?: string };
+  assert.equal(oversizedBody.error, "invalid_request");
+  // None of the rejected requests changed the live token.
+  assert.notEqual(as.resolveGrant(accessToken, "fixture-upstream"), null);
+
+  // Unknown tokens and arbitrary hints return the same empty 200 response.
+  const unknownToken = "Z".repeat(43);
+  const unknownResponse = await revoke(
+    new URLSearchParams({ token: unknownToken, token_type_hint: "access_token" }),
+  );
+  assert.equal(unknownResponse.status, 200);
+  assert.equal(unknownResponse.headers.get("cache-control"), "no-store");
+  assert.equal(unknownResponse.headers.get("pragma"), "no-cache");
+  assert.equal(await unknownResponse.text(), "");
+  const unknownHint = await revoke(
+    new URLSearchParams({ token: "unknown-token-value", token_type_hint: "future_hint" }),
+  );
+  assert.equal(unknownHint.status, 200);
+  assert.equal(await unknownHint.text(), "");
+
+  // Revoke a known token with an unknown hint: RFC 7009 requires best-effort
+  // processing regardless of the hint.
+  const revokeResponse = await revoke(
+    new URLSearchParams({ token: accessToken, token_type_hint: "future_hint" }),
+  );
+  assert.equal(revokeResponse.status, 200);
+  assert.equal(revokeResponse.headers.get("cache-control"), "no-store");
+  assert.equal(await revokeResponse.text(), "");
+
+  // Revocation is immediate through every grant path and never reaches upstream.
+  assert.equal(as.resolveGrant(accessToken, "fixture-upstream"), null);
+  assert.equal(as.validateGrant(accessToken, "fixture-upstream", "aws.s3.bucket.delete"), null);
+  const afterRevoke = await postList(accessToken, 2);
+  assert.equal(afterRevoke.status, 401);
+  assert.match(afterRevoke.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+  assert.equal(fixture.targetMessages.length, afterUsable);
+
+  // Idempotent repeat and hint tolerance; the token stays revoked.
+  for (const hint of ["refresh_token", "access_token"]) {
+    const again = await revoke(new URLSearchParams({ token: accessToken, token_type_hint: hint }));
+    assert.equal(again.status, 200);
+    assert.equal(again.headers.get("cache-control"), "no-store");
+    assert.equal(await again.text(), "");
+  }
+  assert.equal(as.resolveGrant(accessToken, "fixture-upstream"), null);
+  assert.equal((await postList(accessToken, 3)).status, 401);
+
+  // A second independent token stays usable until its own revocation.
+  const secondToken = await issueAccessToken();
+  assert.equal((await postList(secondToken, 4)).status, 200);
+  const revokeSecond = await revoke(
+    new URLSearchParams({ token: secondToken, token_type_hint: "access_token" }),
+  );
+  assert.equal(revokeSecond.status, 200);
+  assert.equal(await revokeSecond.text(), "");
+  assert.equal((await postList(secondToken, 5)).status, 401);
+  assert.equal(as.resolveGrant(accessToken, "fixture-upstream"), null);
+
+  // Expired tokens are also answered with the same empty 200 and stay invalid.
+  const expiring = await startFixture({ accessTokenTtlSeconds: 1 });
+  t.after(async () => {
+    await expiring.close();
+  });
+  const expiredIssued = await authorize(expiring);
+  const expiredResponse = await exchange(expiring, {
+    grant_type: "authorization_code",
+    code: approvedCode(expiredIssued.response),
+    redirect_uri: REDIRECT_URI,
+    client_id: "nomo-test-client",
+    resource: expiring.resource,
+    code_verifier: expiredIssued.verifier,
+  });
+  assert.equal(expiredResponse.status, 200);
+  const expiredToken = (await expiredResponse.json() as { access_token: string }).access_token;
+  await new Promise((resolve) => setTimeout(resolve, 1_150));
+  assert.equal(expiring.as.resolveGrant(expiredToken, "fixture-upstream"), null);
+  const revokeExpired = await fetch(new URL("revoke", expiring.as.issuer), {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: expiredToken }).toString(),
+  });
+  assert.equal(revokeExpired.status, 200);
+  assert.equal(revokeExpired.headers.get("cache-control"), "no-store");
+  assert.equal(await revokeExpired.text(), "");
+  assert.equal(expiring.as.resolveGrant(expiredToken, "fixture-upstream"), null);
 });
 
 test("authorization codes and access tokens expire", async (t) => {
