@@ -201,6 +201,19 @@ Vizuální vlna r48 (fixture/PTY, bez živého providera) ověřila:
 - `/compact` se kotví na poslední skutečné wire seq, nikoli na syntetizovaný
   display řádek.
 
+Vlna r153-r155 (2026-12-21): `/theme save` uloží aktuální barevnou paletu jako
+výchozí paletu spuštění do verzovaného `tui/state/theme.json` v lokálním TUI
+stavu, `/theme forget` ji odstraní a ponechá aktuální sezení beze změny; běžné
+přepnutí a `/theme reset` zůstávají jen pro aktuální sezení a platná proměnná
+`NOMO_TUI_THEME` má přednost. Poškozený nebo nepodporovaný uložený záznam se
+bezpečně ignoruje a selhání zápisu se ohlásí bez vrácení palety. Nastavení
+zobrazuje `Retry base delay` s jednotkou `ms` v širokém i kompaktním režimu a
+editor, výchozí hodnoty, meze a změnové značky si ponechávají holé celé číslo.
+Pod 24 sloupců nebo 8 řádků kreslí nápověda kompaktní indikátor `? help` a
+`Esc`, zmrazí skrytý posun klávesnicí i kolečkem a po zvětšení obnoví původní
+pozici; Escape vrátí neodeslaný draft. Ověřeno crate testy (735 passed) a
+produkčním PTY driverem `r153_154_155_verify.py` (110/110).
+
 Limity této evidence: vizuální a compact PTY cesty prošly pod default Node 24
 bez transform shimu. Isolated approval PTY smoke (throwaway `/tmp` skript
 odstraněný po běhu, skutečný kontrolující terminál přes `pty.fork`, výchozí

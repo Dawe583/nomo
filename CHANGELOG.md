@@ -22,6 +22,10 @@ Source-level release-readiness update. Local verification only; not a production
 - Added the 1.0.1 changelog entry and `docs/RELEASE-NOTES-1.0.1.md`; local verification does not replace production, hosted, legal, or clean-machine checks.
 
 ## Unreleased
+- The native Rust TUI can now remember the current color palette as the launch default with `/theme save`, remove it with `/theme forget`, and keep plain switching and `/theme reset` session-only while `NOMO_TUI_THEME` still wins; invalid or unwritable saved state falls back safely without reverting the current palette. Settings shows the Retry base delay value with an `ms` suffix in wide and compact layouts while editors, defaults, bounds and change indicators keep the raw integer, and compact Help below 24 columns or 8 rows paints a fitting Help/Esc indicator that freezes hidden scrolling and restores the same position when the terminal grows.
+- The local MCP OAuth authorization server slice now advertises and implements RFC 7009 token revocation at `POST /revoke`; a revoked access token is refused by the local MCP HTTP endpoint immediately, while unknown or already revoked tokens still return 200.
+- OAuth callback and public site links now use the canonical `https://nomo-vercel-services.vercel.app/` origin, and the control plane settings iOS steps name that live address instead of the retired `void-tui.vercel.app` deployment.
+- Added the local MCP OAuth authorization server slice with an authorization-code + PKCE loopback flow and RFC 8414 metadata, plus its operator documentation, without claiming the full MCP OAuth milestone is complete.
 - Replaced the default interactive `nomo tui` frontend with the Rust terminal
   client after it reached read and mutation parity across the workspace
   protocol, panels and approvals. The TypeScript interactive frontend is

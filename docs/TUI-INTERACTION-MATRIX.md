@@ -8,8 +8,9 @@ honestly, and no screen is invented.
 
 Verification driver legend: a token such as `r52` names the PTY driver
 `r52_verify.py` under `scripts/rust-tui-pty/`, run against the production
-binary in a real PTY; `cargo` means the crate unit
-suite (`cargo test`, 656 tests); `battery` means the visual matrix battery
+binary in a real PTY; `r153_154_155` names `r153_154_155_verify.py`; `cargo`
+means the crate unit
+suite (`cargo test`, 735 tests); `battery` means the visual matrix battery
 (`scripts/rust-tui-pty/final_battery.sh`, 41/41 in the 2026-12-13 gate);
 `gate` means the repo-wide `node scripts/src/check-tests.mjs` run of
 2026-12-13 (25/26 suites green, the one failure proven a tree-motion artifact).
@@ -77,7 +78,8 @@ fabricated zeros.
 | ledger evidence | `l` or /ledger | workspace chains | r19, cargo |
 | status detail | /status | status overlay | cargo |
 | approvals | /approvals | approval inbox, hold/deny/approve flow | r49 |
-| help | /help | key reference overlay | cargo |
+| help | ? or /help | key reference overlay; below 24 columns or 8 rows a compact Help/Esc indicator fits the viewport, freezes hidden keyboard and wheel scrolling, restores the same position when grown, and Escape returns to the intact draft; clipped safely at tiny sizes | cargo, r153_154_155 |
+| theme | /theme [color|symbol] [list|preview|reset|save|forget] | session-only switching and reset; save records only versioned palette id in local TUI state; forget removes it without altering the active palette; NOMO_TUI_THEME wins; invalid or unwritable state falls back safely | cargo, r153_154_155 |
 | todos | rail-integrated | todo.updated wire events, tool-kind rows | cargo, battery |
 | subagents | rail-integrated | id/title/model/status rows | cargo, battery |
 
@@ -89,7 +91,7 @@ fabricated zeros.
 | share | /share, y applies | paged transcript preview, redacted document, digest-confirmed export | r25, r40 |
 | retry | /retry [SEQ], y confirms | branches at target seq, fixed TS prompt, fresh key | r38 |
 | rewind / recovery | panel flow | recovery mutations | r27 |
-| settings write | /settings key value writes directly; row activation in the panel (Enter/Space or double-click) opens the edit overlay pre-filled, a full composer - Enter emits the patch, Esc cancels | server validates against registry ranges, never a clamp | r21, r23b |
+| settings write | /settings key value writes directly; row activation in the panel (Enter/Space or double-click) opens the edit overlay pre-filled, a full composer - Enter emits the patch, Esc cancels | server validates against registry ranges, never a clamp; Retry base delay displays with the `ms` suffix in wide and compact layouts while the editor keeps the raw integer | r21, r23b, r153_154_155 |
 | rename | /rename T | free text verbatim | r23cd |
 | archive | /archive | no confirmation, browser opens at acceptance | r45 |
 | model select | `m` browser or /model exact-id | new sessions only, footer shows next while diverged | r42, r50 |
@@ -124,7 +126,10 @@ palette preview, list+preview split at width 100+. Follow-up: composer pixel
 height contract 184.5 px default with env override (issue 145 requirement 1),
 motion integration (running_indicator, approval_pulse, type_cursor, gauge),
 toast stack integration, mouse selection integration, full right-edge rail
-port, splash frame at boot.
+port, splash frame at boot. Issue 153 stores and forgets the saved color
+palette without changing session-only switching, issue 154 shows the Retry
+base delay unit in wide and compact Settings, and issue 155 keeps compact Help
+visible with frozen hidden scrolling and a restored position.
 
 ## 9. Honest gaps
 
