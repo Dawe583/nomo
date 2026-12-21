@@ -2965,6 +2965,83 @@ fn help_shows_its_own_controls_without_spending_a_shortcut_row() {
 }
 
 #[test]
+fn compact_help_paints_an_indicator_and_freezes_the_hidden_offset() {
+    use crate::render::{help_compact, help_scrolled, overlay_help_panel, visible_len, FrameRow};
+    let state = fixture_state();
+    let lines: Vec<_> = (0..60).map(|i| format!("binding {i:02}")).collect();
+    let theme = crate::theme::UiTheme::default();
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        // The 24x8 boundary is the normal panel; everything below is compact.
+        assert!(!help_compact(24, 8));
+        assert!(!help_compact(80, 24));
+        assert_eq!(help_scrolled(24, 8, 5, false, crate::render::help_page_rows(8)), 6);
+        assert_eq!(help_scrolled(80, 24, 5, false, crate::render::help_page_rows(24)), 13);
+        assert_eq!(help_scrolled(80, 24, 5, true, 3), 2);
+        for (columns, rows) in [(23, 8), (24, 7), (20, 4), (10, 2), (8, 2), (5, 1), (1, 1)] {
+            assert!(help_compact(columns, rows), "{columns}x{rows}");
+            // Hidden keyboard and wheel movement never shift the offset.
+            assert_eq!(help_scrolled(columns, rows, 5, false, 8), 5, "{columns}x{rows}");
+            assert_eq!(help_scrolled(columns, rows, 5, true, 3), 5, "{columns}x{rows}");
+            let mut frame: Vec<FrameRow> = frame_rows_of(&state, columns, rows, 0);
+            let untouched: Vec<_> = frame.iter().skip(1).cloned().collect();
+            let returned = overlay_help_panel(&mut frame, columns, rows, &lines, 5, symbols, theme);
+            assert_eq!(returned, 5, "{columns}x{rows} keeps the hidden position");
+            assert_eq!(frame.len(), rows, "{columns}x{rows} paints every row only where present");
+            assert_eq!(&frame[1..], untouched.as_slice(), "{columns}x{rows} only the indicator row");
+            let text = frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+            if columns >= 4 {
+                assert!(text.contains("help"), "{columns}x{rows} indicator: {text}");
+            }
+            if columns >= 8 {
+                assert!(text.contains("Esc"), "{columns}x{rows} keeps Escape visible: {text}");
+            }
+            assert!(
+                frame.iter().all(|row| visible_len(&row.text) == columns),
+                "{columns}x{rows} clipped to the viewport"
+            );
+            if symbols.ascii {
+                assert!(frame[0].text.is_ascii(), "{columns}x{rows} ascii indicator");
+            }
+        }
+        // Growing back restores the exact shortcut at the frozen offset.
+        let mut compact = frame_rows_of(&state, 23, 8, 0);
+        assert_eq!(overlay_help_panel(&mut compact, 23, 8, &lines, 5, symbols, theme), 5);
+        let mut grown = frame_rows_of(&state, 80, 24, 0);
+        assert_eq!(overlay_help_panel(&mut grown, 80, 24, &lines, 5, symbols, theme), 5);
+        assert!(grown.iter().any(|row| row.text.contains("binding 05")), "{symbols:?}");
+        // The boundary viewport paints the normal catalog, not the indicator.
+        let mut boundary = frame_rows_of(&state, 24, 8, 0);
+        overlay_help_panel(&mut boundary, 24, 8, &lines, 5, symbols, theme);
+        let boundary_text = boundary.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(boundary_text.contains("? help"), "{boundary_text}");
+        assert!(boundary_text.contains("binding 05"), "{boundary_text}");
+    }
+}
+
+#[test]
+fn compact_help_leaves_an_unsent_draft_intact() {
+    use crate::render::{overlay_help_panel, visible_len, FrameRow};
+    let state = fixture_state();
+    let lines: Vec<_> = (0..60).map(|i| format!("binding {i:02}")).collect();
+    let mut draft = crate::render::Composer::new();
+    draft.set("unsent draft text");
+    for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+        for (columns, rows) in [(23, 8), (24, 7)] {
+            let mut frame: Vec<FrameRow> = frame_rows_with_composer(&state, columns, rows, 0, Some(&draft));
+            overlay_help_panel(&mut frame, columns, rows, &lines, 5, symbols, crate::theme::UiTheme::default());
+            assert!(frame.iter().any(|row| row.text.contains("unsent draft")), "{columns}x{rows}");
+            assert!(frame.iter().all(|row| visible_len(&row.text) == columns), "{columns}x{rows}");
+        }
+        // At normal size the panel owns the screen, but the draft state is
+        // never consumed or sent; closing Help restores the same composer.
+        let mut frame: Vec<FrameRow> = frame_rows_with_composer(&state, 80, 24, 0, Some(&draft));
+        overlay_help_panel(&mut frame, 80, 24, &lines, 5, symbols, crate::theme::UiTheme::default());
+        assert!(frame.iter().all(|row| visible_len(&row.text) == 80));
+        assert_eq!(draft.text, "unsent draft text");
+    }
+}
+
+#[test]
 fn help_panel_overlay_exact_width_scrollable_and_generated() {
     let state = fixture_state();
     let lines = help_rows(58, &UNICODE_SYMBOLS);
@@ -6372,6 +6449,124 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         "{:?}",
         lines
     );
+}
+
+#[test]
+fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
+    use crate::render::visible_len;
+    use crate::slash::{settings_panel_view, settings_row_infos};
+
+    for (value, shown) in [(100.0, "100ms"), (1000.0, "1000ms"), (60000.0, "60000ms")] {
+        let panel = WireSettingsPanel {
+            numeric: vec![
+                numeric_row("retryAttempts", "Provider retry attempts", 3.0, 3.0, 1.0, 10.0),
+                numeric_row(
+                    "retryBaseDelayMs",
+                    "Retry base delay",
+                    value,
+                    1000.0,
+                    100.0,
+                    60000.0,
+                ),
+                numeric_row(
+                    "retryMaxDelayMs",
+                    "Retry max delay",
+                    60000.0,
+                    60000.0,
+                    1000.0,
+                    600000.0,
+                ),
+            ],
+            text: vec![],
+        };
+        let mut state = settings_state(Some(panel));
+        // The wire and the editor pre-fill stay the raw integer.
+        let rows = settings_row_infos(&state);
+        let raw = (value as i64).to_string();
+        assert_eq!(rows[1].key, "retryBaseDelayMs");
+        assert_eq!(rows[1].value, raw, "editor pre-fill keeps the raw integer");
+        assert!(!rows[1].value.contains("ms"));
+        // Editing that raw value round-trips to the same wire integer.
+        let mut sink: Vec<u8> = Vec::new();
+        let mut pending = std::collections::HashSet::new();
+        let outcome = crate::emit_settings_patch(
+            &mut sink,
+            &mut pending,
+            "retryBaseDelayMs",
+            true,
+            &rows[1].value,
+        )
+        .expect("no io error");
+        assert!(outcome.is_none(), "raw value patches: {outcome:?}");
+        let emitted = String::from_utf8(sink).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(emitted.trim()).unwrap();
+        assert_eq!(parsed["intent"]["patch"]["retryBaseDelayMs"], value as i64);
+
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for (columns, rows_count) in [
+                (30, 8),
+                (30, 12),
+                (69, 24),
+                (70, 24),
+                (80, 24),
+            ] {
+                let (lines, starts) =
+                    settings_panel_view(&state, Some(1), "", (columns, rows_count), symbols);
+                assert_eq!(starts.len(), 3, "{columns}x{rows_count}");
+                let base_row = &lines[starts[1]];
+                let max_row = &lines[starts[2]];
+                assert!(
+                    base_row.contains(shown),
+                    "{columns}x{rows_count} ascii={}: {base_row:?} misses {shown}",
+                    symbols.ascii
+                );
+                assert!(base_row.contains("Retry base"), "{columns}x{rows_count}: {base_row:?}");
+                assert!(max_row.contains("Retry max"), "{columns}x{rows_count}: {max_row:?}");
+                assert_ne!(base_row, max_row, "neighbors stay distinguishable");
+                // Keep the full label wherever it fits; compact only where needed.
+                if columns >= 69 {
+                    assert!(
+                        base_row.contains("Retry base delay"),
+                        "{columns}x{rows_count}: {base_row:?}"
+                    );
+                    assert!(
+                        max_row.contains("Retry max delay"),
+                        "{columns}x{rows_count}: {max_row:?}"
+                    );
+                }
+                assert!(
+                    lines.iter().all(|line| visible_len(line) <= columns),
+                    "{columns}x{rows_count} overflows the viewport"
+                );
+                // Defaults and bounds stay raw integers so the constants never
+                // get a unit appended to them.
+                let detail = &lines[starts[1] + 1];
+                assert!(detail.contains("100-60000"), "{columns}x{rows_count}: {detail:?}");
+                assert!(!detail.contains("1000ms"), "{columns}x{rows_count}: {detail:?}");
+                if columns >= 69 {
+                    assert!(detail.contains("default 1000"), "{columns}x{rows_count}: {detail:?}");
+                }
+                if columns >= 70 {
+                    assert!(detail.contains("range 100-60000"), "{columns}x{rows_count}: {detail:?}");
+                }
+            }
+        }
+        // A changed value keeps its change marker; grid rows carry it on the
+        // value row, compact rows keep it in the detail line.
+        state.settings_panel.as_mut().unwrap().numeric[1].changed = true;
+        for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
+            for (columns, rows_count) in [(30, 8), (70, 24), (80, 24)] {
+                let (lines, starts) =
+                    settings_panel_view(&state, Some(1), "", (columns, rows_count), symbols);
+                let combined = format!("{}\n{}", lines[starts[1]], lines[starts[1] + 1]);
+                assert!(
+                    lines[starts[1]].contains(shown) && combined.contains("changed"),
+                    "{columns}x{rows_count}: {:?}",
+                    &lines[starts[1]..starts[1] + 2]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -12790,6 +12985,134 @@ fn discover_lines_group_and_absent_tail() {
     assert!(text.contains("/find"), "{text}");
     assert!(text.contains("/approve"), "{text}");
     assert!(text.contains("/history"), "{text}");
+}
+
+#[test]
+fn theme_save_and_forget_parse_without_switching() {
+    use crate::slash::{theme_command, ThemeOutcome};
+    // Save and forget are their own outcomes; they never switch the palette
+    // or symbol preset and take no arguments.
+    assert!(matches!(
+        theme_command(Some("save"), "unicode", "dark"),
+        ThemeOutcome::Save
+    ));
+    assert!(matches!(
+        theme_command(Some("SAVE"), "ascii", "paper"),
+        ThemeOutcome::Save
+    ));
+    assert!(matches!(
+        theme_command(Some("forget"), "unicode", "dark"),
+        ThemeOutcome::Forget
+    ));
+    assert!(matches!(
+        theme_command(Some("forget"), "ascii", "default"),
+        ThemeOutcome::Forget
+    ));
+    match theme_command(Some("save now"), "unicode", "dark") {
+        ThemeOutcome::Notice(note) => {
+            assert!(note.contains("takes no arguments"), "{note}")
+        }
+        _ => panic!("extra arguments refuse honestly"),
+    }
+    match theme_command(Some("forget all"), "unicode", "dark") {
+        ThemeOutcome::Notice(note) => {
+            assert!(note.contains("takes no arguments"), "{note}")
+        }
+        _ => panic!("extra arguments refuse honestly"),
+    }
+    // The bare detail names both new subcommands and the session-only rule.
+    match theme_command(None, "unicode", "dark") {
+        ThemeOutcome::Detail(rows) => {
+            let text = rows.join("\n");
+            assert!(text.contains("/theme save"), "{text}");
+            assert!(text.contains("/theme forget"), "{text}");
+            assert!(text.contains("holds for this session"), "{text}");
+        }
+        _ => panic!("bare /theme is informational"),
+    }
+    // Reset stays session-only: it never becomes a save or forget outcome.
+    assert!(matches!(
+        theme_command(Some("reset"), "ascii", "dark"),
+        ThemeOutcome::Reset { .. }
+    ));
+}
+
+#[test]
+fn saved_theme_persists_only_versioned_palette_and_falls_back_safely() {
+    use crate::theme::{
+        forget_saved_theme, read_saved_theme, resolve_from_env, write_saved_theme, ColorTheme,
+        SAVED_THEME_VERSION,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "nomo-theme-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("theme.json");
+    assert_eq!(read_saved_theme(&path), None, "missing reads as absent");
+    write_saved_theme(&path, ColorTheme::SolarizedDark).unwrap();
+    assert_eq!(read_saved_theme(&path), Some(ColorTheme::SolarizedDark));
+    let body = std::fs::read_to_string(&path).unwrap();
+    let record: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(record["version"], SAVED_THEME_VERSION);
+    assert_eq!(record["theme"], "solarized-dark");
+    assert_eq!(record.as_object().unwrap().len(), 2, "only version and palette id");
+
+    // Explicit valid env wins over the saved default; no env uses it.
+    let env = vec![("NOMO_TUI_THEME".to_string(), "paper".to_string())];
+    assert_eq!(
+        resolve_from_env(&env, read_saved_theme(&path)),
+        ColorTheme::Paper
+    );
+    assert_eq!(resolve_from_env(&[], read_saved_theme(&path)), ColorTheme::SolarizedDark);
+    assert_eq!(resolve_from_env(&[], Some(ColorTheme::Default)), ColorTheme::Default);
+    // An invalid explicit env value is ignored like any other unknown name.
+    let invalid_env = vec![("NOMO_TUI_THEME".to_string(), "neon".to_string())];
+    assert_eq!(
+        resolve_from_env(&invalid_env, read_saved_theme(&path)),
+        ColorTheme::SolarizedDark
+    );
+
+    // Invalid or unsupported records fall back safely to the default.
+    for invalid in [
+        "{",
+        "{\"version\":1,\"theme\":\"neon\"}",
+        "{\"version\":2,\"theme\":\"dark\"}",
+        "{\"version\":1}",
+        "[]",
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        assert_eq!(read_saved_theme(&path), None, "{invalid}");
+        assert_eq!(
+            resolve_from_env(&[], read_saved_theme(&path)),
+            ColorTheme::Default,
+            "{invalid}"
+        );
+    }
+
+    // Forget removes the record and is idempotent; the caller keeps the
+    // current session theme because saving never touches UiTheme::color.
+    write_saved_theme(&path, ColorTheme::SolarizedLight).unwrap();
+    forget_saved_theme(&path).unwrap();
+    assert_eq!(read_saved_theme(&path), None);
+    forget_saved_theme(&path).unwrap();
+
+    // An unwritable path reports an error and leaves the current session
+    // theme alone; forgetting a directory path also refuses honestly.
+    let blocked = dir.join("blocked");
+    std::fs::create_dir_all(blocked.join("theme.json")).unwrap();
+    let blocked_path = blocked.join("theme.json");
+    assert!(write_saved_theme(&blocked_path, ColorTheme::Dark).is_err());
+    assert!(forget_saved_theme(&blocked_path).is_err());
+    let current = crate::theme::UiTheme::new(ColorTheme::SolarizedDark, false);
+    assert_eq!(current.name, ColorTheme::SolarizedDark);
+    assert!(!current.color, "saving or failing to save never alters color support");
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

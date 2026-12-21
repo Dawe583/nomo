@@ -21,7 +21,7 @@ use crate::theme::{Tone, UiTheme};
 // Symbols
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Symbols {
     pub cursor: char,
     pub newline: char,
@@ -1079,7 +1079,7 @@ use ratatui::style::Style as RatatuiStyle;
 
 // A replacement row clears its old owner. Text (even an exact copy of
 // a toast or slash suggestion) is never treated as an input target.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OverlayRole {
     Plain,
     Body,
@@ -1087,7 +1087,7 @@ enum OverlayRole {
     Slash,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameRow {
     pub text: String,
     overlay_role: OverlayRole,
@@ -5496,6 +5496,32 @@ pub(crate) fn help_page_rows(rows_count: usize) -> usize {
     help_visible_rows(rows_count).min(8)
 }
 
+/// Below either the 24-column or the 8-row minimum the full panel cannot
+/// fit; Help stays open with a compact indicator instead of disappearing.
+pub(crate) fn help_compact(columns: usize, rows_count: usize) -> bool {
+    columns < 24 || rows_count < 8
+}
+
+/// Scroll the Help catalog when it is visible. Compact Help freezes the
+/// hidden offset so keyboard and wheel input cannot drift it; growing back
+/// restores the same shortcut.
+pub(crate) fn help_scrolled(
+    columns: usize,
+    rows_count: usize,
+    scroll: usize,
+    reverse: bool,
+    step: usize,
+) -> usize {
+    if help_compact(columns, rows_count) {
+        return scroll;
+    }
+    if reverse {
+        scroll.saturating_sub(step)
+    } else {
+        scroll.saturating_add(step)
+    }
+}
+
 /// Return the position actually displayed, so the first reverse input
 /// moves immediately even after overscrolling or resizing the terminal.
 pub fn overlay_help_panel(
@@ -5507,7 +5533,19 @@ pub fn overlay_help_panel(
     symbols: &Symbols,
     theme: UiTheme,
 ) -> usize {
-    if columns < 24 || rows_count < 8 {
+    if help_compact(columns, rows_count) {
+        if let Some(row) = frame.get_mut(0) {
+            let label = if columns >= 17 {
+                "? help  Esc close"
+            } else if columns >= 8 {
+                "help Esc"
+            } else if columns >= 4 {
+                "help"
+            } else {
+                "?"
+            };
+            *row = FrameRow::plain(pad(label, columns, symbols));
+        }
         return scroll;
     }
     let inner_width = 60usize.min(columns.saturating_sub(6));

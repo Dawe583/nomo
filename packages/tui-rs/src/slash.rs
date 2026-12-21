@@ -3003,6 +3003,17 @@ fn settings_primary_row(
     styled_segments(&parts)
 }
 
+/// Display the configured value with the unit the retry delay uses. The
+/// editor, defaults and bounds keep the raw integer.
+fn settings_display_value(key: &str, value: f64) -> String {
+    let text = format_number(value);
+    if key == "retryBaseDelayMs" {
+        format!("{text}ms")
+    } else {
+        text
+    }
+}
+
 fn settings_type_glyph(key: &str, symbols: &crate::render::Symbols) -> &'static str {
     let (unicode, ascii) = match key {
         "maxRunTimeoutMs" | "hookTimeoutMs" | "retryBaseDelayMs" | "retryMaxDelayMs"
@@ -3093,7 +3104,7 @@ pub(crate) fn settings_panel_projection(
         let marker = if selected == Some(index) { symbols.select_marker } else { ' ' };
         row_lines.push(rows.len());
         if let Some(row) = panel.numeric.get(unified) {
-            let value = format_number(row.value);
+            let value = settings_display_value(&row.key, row.value);
             let default = format_number(row.default);
             let bounds = format!("{}-{}", format_number(row.min), format_number(row.max));
             let label = row.label.trim();
@@ -5192,6 +5203,8 @@ pub enum ThemeOutcome {
         notice: String,
     },
     Reset { notice: String },
+    Save,
+    Forget,
 }
 
 const SYMBOL_PRESETS: [&str; 2] = ["unicode", "ascii"];
@@ -5226,8 +5239,8 @@ pub fn theme_command(
         let mut rows = vec![
             format!("THEME: color {current_color} | symbols {current_symbols}"),
             String::new(),
-            "Usage: /theme <color|symbol> [symbol] | list | preview | reset".to_string(),
-            "The choice is client-local and holds for this session. NOMO_TUI_THEME and NOMO_TUI_SYMBOLS set the launch defaults.".to_string(),
+            "Usage: /theme <color|symbol> [symbol] | list | preview | reset | save | forget".to_string(),
+            "The choice is client-local and holds for this session. /theme save remembers the current color palette as the launch default; /theme forget removes that saved default. NOMO_TUI_THEME and NOMO_TUI_SYMBOLS override the launch defaults.".to_string(),
             String::new(),
         ];
         rows.extend(theme_list_rows(current_color, current_symbols));
@@ -5244,7 +5257,17 @@ pub fn theme_command(
     }
     if sub == "reset" {
         return ThemeOutcome::Reset {
-            notice: "theme and symbol preset reset to the environment defaults".to_string(),
+            notice: "theme and symbol preset reset to the launch defaults".to_string(),
+        };
+    }
+    if sub == "save" || sub == "forget" {
+        if parts.len() > 1 {
+            return ThemeOutcome::Notice(format!("/theme {sub} takes no arguments"));
+        }
+        return if sub == "save" {
+            ThemeOutcome::Save
+        } else {
+            ThemeOutcome::Forget
         };
     }
     let preview = sub == "preview";
@@ -5284,7 +5307,7 @@ pub fn theme_command(
     }
     let notice = if preview {
         format!(
-            "Preview: {}. In-memory only, the rust client has no confirmation step; /theme reset restores the environment defaults.",
+            "Preview: {}. In-memory only, the rust client has no confirmation step; /theme reset restores the launch defaults.",
             applied.join(" + ")
         )
     } else if color.is_none() {

@@ -937,40 +937,9 @@ pub fn install_sighup_ignore() {
 /// `HOME` and no directory override the preference is not persisted at all.
 /// The live choice still works; only the restart memory is lost.
 fn pet_preference_path() -> Option<std::path::PathBuf> {
-    // The TypeScript petPreferencePath shape: NOMO_DATA_DIR wins directly;
-    // otherwise the workbench tree under NOMO_LEDGER_DIR, falling back to the
-    // ledger dataDir resolution ($HOME/.nomo, or the legacy .void tree when
-    // that is what the machine already carries). The file itself lives in
-    // tui/state/pet.json, the same path the TypeScript client reads and
-    // writes, so both clients share one choice per workspace.
-    // `envValue` semantics: the current spelling wins, the legacy VOID_
-    // spelling answers when it is absent, and an empty value is a value.
-    // Divergence from Node's homedir(): no HOME means no persistence here.
-    // Startup restoration from a legacy-only VOID_ environment is not yet
-    // covered by a PTY driver; that evidence stays open.
-    let env_value = |nomo: &str, legacy: &str| {
-        std::env::var(nomo)
-            .ok()
-            .or_else(|| std::env::var(legacy).ok())
-    };
-    let base = if let Some(dir) = env_value("NOMO_DATA_DIR", "VOID_DATA_DIR") {
-        std::path::PathBuf::from(dir)
-    } else {
-        let ledger = env_value("NOMO_LEDGER_DIR", "VOID_LEDGER_DIR")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                let home = std::env::var("HOME").ok().map(std::path::PathBuf::from)?;
-                let current = home.join(".nomo");
-                if current.exists() {
-                    Some(current)
-                } else {
-                    let legacy = home.join(".void");
-                    Some(if legacy.exists() { legacy } else { current })
-                }
-            })?;
-        ledger.join("workbench")
-    };
-    Some(base.join("tui").join("state").join("pet.json"))
+    // The file lives in tui/state/pet.json beside the saved theme record;
+    // theme::tui_state_dir resolves the same TypeScript placement chain.
+    theme::tui_state_dir().map(|dir| dir.join("pet.json"))
 }
 
 /// Read the saved pet choice; anything unreadable or unknown means the
@@ -3823,11 +3792,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 settings_panel_scroll = Some((at + 3).min(max_scroll));
                             }
                         } else if let Some(at) = help_scroll {
-                            if up {
-                                help_scroll = Some(at.saturating_sub(3));
-                            } else {
-                                help_scroll = Some(at + 3);
-                            }
+                            help_scroll = Some(render::help_scrolled(
+                                size.0 as usize,
+                                size.1 as usize,
+                                at,
+                                up,
+                                3,
+                            ));
                         } else if approvals_panel.is_none()
                             && palette_panel.is_none()
                             && detail_panel.is_none()
@@ -5723,17 +5694,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // The help panel captures every key while it is open.
                 if let Some(at) = help_scroll.as_mut() {
-                    let page = render::help_page_rows(size.1 as usize);
+                    let columns = size.0 as usize;
+                    let rows = size.1 as usize;
+                    let page = render::help_page_rows(rows);
                     match key.code {
                         KeyCode::Esc | KeyCode::Char('?') => help_scroll = None,
                         KeyCode::Up | KeyCode::Char('k') => {
-                            *at = at.saturating_sub(1);
+                            *at = render::help_scrolled(columns, rows, *at, true, 1);
                         }
                         KeyCode::Down | KeyCode::Char('j') => {
-                            *at = at.saturating_add(1).min(usize::MAX / 2);
+                            *at = render::help_scrolled(columns, rows, *at, false, 1);
                         }
-                        KeyCode::PageUp => *at = at.saturating_sub(page),
-                        KeyCode::PageDown => *at = at.saturating_add(page),
+                        KeyCode::PageUp => {
+                            *at = render::help_scrolled(columns, rows, *at, true, page);
+                        }
+                        KeyCode::PageDown => {
+                            *at = render::help_scrolled(columns, rows, *at, false, page);
+                        }
                         _ => {}
                     }
                     redraw = true;
@@ -6612,6 +6589,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             slash::ThemeOutcome::Reset { notice: note } => {
                                                 symbols = symbols_from_env();
                                                 ui_theme = theme::UiTheme::from_env();
+                                                notice = Some(note);
+                                            }
+                                            slash::ThemeOutcome::Save => {
+                                                let note = match theme::saved_theme_path() {
+                                                    Some(path) => match theme::write_saved_theme(
+                                                        &path,
+                                                        ui_theme.name,
+                                                    ) {
+                                                        Ok(()) => format!(
+                                                            "color theme {} saved as the launch default; NOMO_TUI_THEME overrides it",
+                                                            ui_theme.name.id()
+                                                        ),
+                                                        Err(error) => {
+                                                            format!("could not save color theme: {error}")
+                                                        }
+                                                    },
+                                                    None => "could not save color theme: no TUI state directory".to_string(),
+                                                };
+                                                notice = Some(note);
+                                            }
+                                            slash::ThemeOutcome::Forget => {
+                                                let note = match theme::saved_theme_path() {
+                                                    Some(path) => match theme::forget_saved_theme(&path) {
+                                                        Ok(()) => format!(
+                                                            "saved color theme removed; {} stays active for this session",
+                                                            ui_theme.name.id()
+                                                        ),
+                                                        Err(error) => format!(
+                                                            "could not remove saved color theme: {error}"
+                                                        ),
+                                                    },
+                                                    None => "no saved color theme to remove".to_string(),
+                                                };
                                                 notice = Some(note);
                                             }
                                         }

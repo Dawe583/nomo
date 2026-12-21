@@ -7,6 +7,11 @@
 //! text modifier.
 
 use ratatui::style::{Color, Modifier, Style};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The six TS color themes, with exactly the TS ids.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -300,6 +305,157 @@ pub fn detect_caps(env: &[(String, String)], tty: bool) -> Caps {
     }
 }
 
+/// Version stored in the saved default theme record. Only the palette
+/// identifier is persisted; color support, symbol settings and every other
+/// preference stay untouched.
+pub const SAVED_THEME_VERSION: u64 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedThemeRecord {
+    version: u64,
+    theme: String,
+}
+
+/// Resolve the local TUI state directory exactly like the pet preference:
+/// `$NOMO_DATA_DIR`, else `$NOMO_LEDGER_DIR` plus `workbench`, else the
+/// product data dir (`$HOME/.nomo`, or the legacy `$HOME/.void` tree when
+/// that exists) plus `workbench`, then `tui/state`. The legacy `VOID_`
+/// spellings answer when the current spelling is absent, and an empty value
+/// is a value.
+pub(crate) fn tui_state_dir() -> Option<PathBuf> {
+    let env_value = |nomo: &str, legacy: &str| {
+        std::env::var(nomo)
+            .ok()
+            .or_else(|| std::env::var(legacy).ok())
+    };
+    let base = if let Some(dir) = env_value("NOMO_DATA_DIR", "VOID_DATA_DIR") {
+        PathBuf::from(dir)
+    } else {
+        let ledger = env_value("NOMO_LEDGER_DIR", "VOID_LEDGER_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let home = std::env::var("HOME").ok().map(PathBuf::from)?;
+                let current = home.join(".nomo");
+                if current.exists() {
+                    Some(current)
+                } else {
+                    let legacy = home.join(".void");
+                    Some(if legacy.exists() { legacy } else { current })
+                }
+            })?;
+        ledger.join("workbench")
+    };
+    Some(base.join("tui").join("state"))
+}
+
+/// Path of the saved default color palette, beside the pet preference.
+pub fn saved_theme_path() -> Option<PathBuf> {
+    tui_state_dir().map(|dir| dir.join("theme.json"))
+}
+
+/// Read a saved palette record. Missing, unreadable, malformed, unknown
+/// version and unknown palette all read as absent: a saved preference must
+/// never prevent the session from starting with the safe default.
+pub fn read_saved_theme(path: &Path) -> Option<ColorTheme> {
+    let text = fs::read_to_string(path).ok()?;
+    let record: SavedThemeRecord = serde_json::from_str(&text).ok()?;
+    if record.version != SAVED_THEME_VERSION {
+        return None;
+    }
+    ColorTheme::parse(&record.theme)
+}
+
+/// Atomically write the versioned palette record: a private temporary file
+/// in the same directory is fsynced and renamed over the target, so a failed
+/// write leaves any previous record intact. Returns the error so the caller
+/// can report it without changing the active theme.
+pub fn write_saved_theme(path: &Path, theme: ColorTheme) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "theme path has no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("theme.json");
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let body = format!(
+        "{{\n  \"version\": {SAVED_THEME_VERSION},\n  \"theme\": \"{}\"\n}}\n",
+        theme.id()
+    );
+    let result = (|| -> io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            if let Ok(handle) = fs::File::open(dir) {
+                let _ = handle.sync_all();
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Remove the saved palette record. Missing is already forgotten; any other
+/// failure is returned so the caller can report it instead of claiming the
+/// preference was removed.
+pub fn forget_saved_theme(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            #[cfg(unix)]
+            if let Some(dir) = path.parent() {
+                if let Ok(handle) = fs::File::open(dir) {
+                    let _ = handle.sync_all();
+                }
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolve the launch palette: a valid explicit `NOMO_TUI_THEME` wins, then
+/// the saved default palette, then the default palette. An invalid saved
+/// record is represented as `None` by [`read_saved_theme`] and falls through.
+pub fn resolve_from_env(
+    env: &[(String, String)],
+    saved: Option<ColorTheme>,
+) -> ColorTheme {
+    if let Some(theme) = env
+        .iter()
+        .find(|(key, _)| key == "NOMO_TUI_THEME")
+        .and_then(|(_, value)| ColorTheme::parse(value))
+    {
+        return theme;
+    }
+    saved.unwrap_or_default()
+}
+
 /// Immutable per-session theme: palette, active symbol preset name and the
 /// resolved color flag. Passed by reference; there is no global state.
 #[derive(Clone, Copy, Debug)]
@@ -324,15 +480,13 @@ impl UiTheme {
         }
     }
 
-    /// Resolve from the environment: `NOMO_TUI_THEME` chooses the palette
-    /// exactly like TS `resolveThemeConfig`, color follows the TS caps rule.
+    /// Resolve the launch palette from `NOMO_TUI_THEME`, then any saved
+    /// default, then the built-in default. Color support still follows the
+    /// TS caps rule and is never affected by saving a palette.
     pub fn from_env() -> Self {
         let env: Vec<(String, String)> = std::env::vars().collect();
-        let name = env
-            .iter()
-            .find(|(key, _)| key == "NOMO_TUI_THEME")
-            .and_then(|(_, value)| ColorTheme::parse(value))
-            .unwrap_or_default();
+        let saved = saved_theme_path().and_then(|path| read_saved_theme(&path));
+        let name = resolve_from_env(&env, saved);
         Self::new(name, color_enabled_from_env(&env))
     }
 
