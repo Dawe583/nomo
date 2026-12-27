@@ -202,7 +202,7 @@ For Postgres and S3, the [managed runtime](docs/MANAGED-RECOVERY.md) stores capt
 
 `nomo tui` opens the Rust client, the default frontend. It runs as a native binary in `packages/tui-rs`, connected to the local Workbench over a versioned NDJSON protocol on stdio. The TypeScript frontend remains an explicit fallback for one release cycle: `nomo tui --frontend ts`.
 
-- **Themes:** Use `/theme` to choose from `default`, `paper`, `dark`, `high-contrast`, `solarized-light` and `solarized-dark`.
+- **Themes:** Use `/theme` to choose from `default`, `paper`, `dark`, `high-contrast`, `solarized-light`, `solarized-dark`, `omp` and `prime`.
 - **Slash autocomplete:** `/theme`, `/approvals`, `/compact`, `/todos`, plus sessions, models, tools, ledger, documents, runs, health, policy, memory and projects panels.
 - **Approval flow:** `a` approves and `d` denies the pending hold. The exact operation digest, policy digest, scope, expiry and revocation are rechecked before dispatch.
 - **Transcript history:** Scroll with the mouse wheel. With the transcript in focus, use `Page Up` and `Page Down` to move by a page, `Home` for the oldest message, and `End` for the latest.
