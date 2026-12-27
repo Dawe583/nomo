@@ -3167,7 +3167,13 @@ pub(crate) fn settings_panel_projection(
     };
     let room = width.saturating_sub(visible_len(&position) + 1);
     let filter = if query.is_empty() {
-        "type filter".to_string()
+        let preset = current_preset_name(state);
+        let full = format!("type filter    /    preset  {preset}");
+        if visible_len(&full) <= room {
+            full
+        } else {
+            "type filter".to_string()
+        }
     } else {
         format!(
             "filter: {}",
@@ -3247,12 +3253,34 @@ pub(crate) fn settings_panel_projection(
                 let badge = grid_badge(row.changed);
                 let value_gap = " ".repeat(2 + VALUE_WIDTH - visible_len(&value));
                 let label = crate::render::fit(label, label_slot, symbols);
-                let label_pad = label_slot.saturating_sub(visible_len(&label));
+                let mut label_pad = label_slot.saturating_sub(visible_len(&label));
+                // Use only spare label cells. The real value, units, badge,
+                // bounds and mouse row remain in their original positions.
+                let mut meter = String::new();
+                if label_pad >= 14 && row.max > row.min && row.value.is_finite() {
+                    let ratio = ((row.value - row.min) / (row.max - row.min)).clamp(0., 1.);
+                    let filled = (ratio * 10.).round() as usize;
+                    let (on, off) = if symbols.ascii {
+                        ("#", "-")
+                    } else {
+                        ("━", "┄")
+                    };
+                    meter = format!("{}{}  ", on.repeat(filled), off.repeat(10 - filled));
+                    label_pad -= 12;
+                }
                 rows.push(settings_primary_row(
                     marker,
                     Some(settings_type_glyph(&row.key, symbols)),
                     (&label, label_pad),
                     &[
+                        (
+                            &meter,
+                            theme.style(if selected == Some(index) {
+                                Tone::Accent
+                            } else {
+                                Tone::Info
+                            }),
+                        ),
                         ("  ", style_plain),
                         badge,
                         (&value_gap, style_plain),

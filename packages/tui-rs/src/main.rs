@@ -10,7 +10,7 @@
 //!   Ctrl+C / Ctrl+D cancel the active run; with no run, press twice
 //!                   within 800 ms to exit (the TypeScript signalQuitAction)
 //!   Esc             cancel the active run when no overlay owns it
-//!   Tab / i         focus the prompt, or click its content row
+//!   Type directly in Chat. Esc enters navigation, Enter returns to writing.
 //!   s               stop the active run (run.stop)
 //!   [ / ]           cycle sessions (session.select)
 //!   o               sessions browser: sections, filter, inspector
@@ -1512,16 +1512,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // clears. The painted rows are cloned per frame while a selection
     // lives, so the copy reads exactly the cells the operator saw.
     let mut selection = crate::mouse_selection::MouseSelection::default();
-    // The startup splash sits above the prompt for its first 900 ms, once
-    // per process exactly the TypeScript petSplashUntil contract: any key
-    // takes it down early (the key keeps its normal meaning), the loop
-    // clock takes it down on time even when no key arrives, and it never
-    // shows when the pet is off.
-    let mut pet_splash_until: Option<std::time::Instant> = if app.pet_enabled {
-        Some(std::time::Instant::now() + std::time::Duration::from_millis(900))
-    } else {
-        None
-    };
     // The NIB signal card: Alt+Shift+N toggles it, Escape closes it first
     // among the chat overlays, and the frame paints it over the top body
     // rows exactly like the TypeScript ui.petCard surface.
@@ -1555,6 +1545,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut painted_rows: Vec<render::FrameRow> = Vec::new();
     let mut selection_limit = 1;
     let mut prompt_row = None;
+    let mut navigation = false;
+    let mut direct = false;
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
@@ -1582,6 +1574,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // the braille spinner/dots freeze exactly where the run stopped.
     let motion_enabled = motion::enabled_from_env(&env);
     let mut motion_frame: u64 = 0;
+    // Spend a finite number of redraws on entry and keyboard navigation.
+    let mut intro_ticks = if motion_enabled { 32u8 } else { 0 };
     let mut run_started: Option<std::time::Instant> = None;
     let mut exit_error: Option<String> = None;
     let mut server_gone = false;
@@ -2791,6 +2785,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || recovery_overlay.is_some()
                 || revoke_overlay.is_some()
                 || pet_card_open);
+            // Render the live editor without taking draft ownership until input.
+            // Idle shortcuts and async document opens still see an empty editor.
+            direct = chat_base_visible
+                && !navigation
+                && composer.is_none()
+                && search_input.is_none()
+                && search_state.is_none()
+                && editing.is_none()
+                && app.pending_approvals().is_empty()
+                && render::failed_run_rail_row(
+                    &app,
+                    dismissed_run_error
+                        .as_ref()
+                        .filter(|(session, _)| session == &app.session_id)
+                        .map(|(_, seq)| *seq),
+                )
+                .is_none();
+            let mut ready = Composer::new();
+            if direct {
+                ready.set(draft_store.get_or_empty(session));
+            }
             let mut lines = viewport.paint(
                 size.0 as usize,
                 size.1 as usize,
@@ -2798,7 +2813,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &FrameOptions {
                     symbols: &symbols,
                     scroll: viewport.offset,
-                    composer: composer.as_ref(),
+                    composer: composer.as_ref().or(direct.then_some(&ready)),
                     theme: ui_theme,
                     notice: notice.as_deref(),
                     toast_rows: &toast_rows,
@@ -2817,6 +2832,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &mut markdown_cache,
                 tail_growth(&tail_rows, body_width, &symbols),
             );
+            // Full pages own input. Leave the base intact for small-terminal
+            // fallbacks, decision overlays and the NIB card.
+            if !chat_base_visible
+                && size.0 >= 30
+                && size.1 >= 10
+                && !pet_card_open
+                && !project_panel_open
+                && undo_overlay.is_none()
+                && recovery_overlay.is_none()
+                && retry_overlay.is_none()
+                && edit_confirmation.is_none()
+                && revoke_overlay.is_none()
+                && compact_overlay.is_none()
+                && share_state.is_none()
+            {
+                render::page(
+                    &mut lines,
+                    size.0 as usize,
+                    notice.is_some(),
+                    ui_theme,
+                    &symbols,
+                    motion_frame,
+                );
+            }
             // Slash completion menu: shown while the composer holds a bare
             // `/command` draft, unless Esc/Tab dismissed it. Painted before
             // the panels below so a real overlay always wins.
@@ -3412,6 +3451,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ui_theme,
                     )
                 });
+            render::light_edges(&mut lines, ui_theme, &symbols, motion_frame);
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
@@ -3445,20 +3485,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // small-terminal clipping. The startup card may use the space
             // above it but must never hide the field or a decision surface.
             prompt_row = lines.iter().position(|row| row.prompt_target);
-            if let Some(until) = pet_splash_until {
-                if std::time::Instant::now() >= until {
-                    pet_splash_until = None;
-                } else if let Some(row) = prompt_row {
-                    if let Some(splash) =
-                        crate::pet::render_pet_splash_frame(size.0 as usize, row.saturating_sub(1))
-                    {
-                        viewport.visible = false;
-                        for (line, text) in lines.iter_mut().zip(splash) {
-                            *line = render::FrameRow::plain(text);
-                        }
-                    }
-                }
-            }
             painted_overlays =
                 render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
@@ -3541,42 +3567,97 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // drains on the same clock. An idle noticeless session costs
             // zero wakeups beyond the poll itself and the frame stays
             // frozen.
-            if render::run_active(&app) {
+            if render::run_active(&app) || intro_ticks > 0 {
+                intro_ticks = intro_ticks.saturating_sub(1);
                 // Freeze decoration, not the elapsed clock or live status.
                 if motion_enabled {
                     motion_frame = motion_frame.wrapping_add(1);
                 }
                 redraw = true;
-            } else if notice.is_some() || !toasts.is_empty() || pet_splash_until.is_some() {
+            } else if notice.is_some() || !toasts.is_empty() {
                 redraw = true;
             }
             continue;
         }
-        // Tab and a plain left press focus the existing editor. Routing
-        // through the original key path keeps restore, splash dismissal,
-        // overlay capture and dispatch identical; Shift still selects text.
+        // Resolve physical input before translating dashboard clicks to navigation keys.
         let input = event::read()?;
-        let focus_prompt = prompt_row.is_some_and(|row| match &input {
-            Event::Key(key) => {
-                key.code == KeyCode::Tab
-                    && key.kind == KeyEventKind::Press
-                    && key.modifiers.is_empty()
+        if direct {
+            let enter_editor = match &input {
+                Event::Paste(_) => true,
+                Event::Key(k) if k.kind == KeyEventKind::Press => {
+                    if k.code == KeyCode::Esc && !render::run_active(&app) {
+                        navigation = true;
+
+                        redraw = true;
+                        continue;
+                    }
+                    matches!(
+                        k.code,
+                        KeyCode::Char(_)
+                            | KeyCode::Enter
+                            | KeyCode::Backspace
+                            | KeyCode::Left
+                            | KeyCode::Right
+                            | KeyCode::Delete
+                            | KeyCode::Tab
+                            | KeyCode::Up
+                            | KeyCode::Down
+                    ) && (matches!(k.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                        || k.code == KeyCode::Char('j') && k.modifiers == KeyModifiers::CONTROL)
+                }
+                _ => false,
+            };
+            if enter_editor {
+                composer_draft_key = draft_key_for(&app);
+                let mut buffer = Composer::new();
+                buffer.set(
+                    draft_store
+                        .drafts()
+                        .get(&composer_draft_key)
+                        .map(String::as_str)
+                        .unwrap_or(""),
+                );
+                composer = Some(buffer);
+                suggestions_dismissed = false;
+                suggestion_selection = 0;
+                direct = false;
             }
-            Event::Mouse(mouse) => {
-                let margin = render::chat_panel_margin_x(size.0 as usize);
-                mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                    && mouse.modifiers.is_empty()
-                    && mouse.row as usize == row
-                    && (margin..size.0 as usize - margin).contains(&(mouse.column as usize))
+        }
+        let input = match input {
+            Event::Mouse(mouse)
+                if (direct || prompt_row.is_some())
+                    && app.connected
+                    && !app.has_active_session()
+                    && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && mouse.modifiers.is_empty() =>
+            {
+                if let Some(key) =
+                    painted_overlays.shortcut(mouse.row as usize, mouse.column as usize)
+                {
+                    selection.clear();
+                    Event::Key(event::KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE))
+                } else {
+                    Event::Mouse(mouse)
+                }
             }
-            _ => false,
-        });
-        let input = if focus_prompt {
-            selection.clear();
-            Event::Key(event::KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE))
-        } else {
-            input
+            other => other,
         };
+        if motion_enabled && matches!(input, Event::Key(_) | Event::Paste(_)) {
+            intro_ticks = 7;
+        }
+        if let Some(row) = prompt_row {
+            let margin = render::chat_panel_margin_x(size.0 as usize);
+            if matches!(&input, Event::Mouse(mouse) if mouse.kind==MouseEventKind::Down(MouseButton::Left)
+                && mouse.modifiers.is_empty() && mouse.row as usize==row
+                && (margin..size.0 as usize-margin).contains(&(mouse.column as usize)))
+                || matches!(&input,Event::Key(k) if k.code==KeyCode::Enter && k.kind==KeyEventKind::Press)
+            {
+                navigation = false;
+                selection.clear();
+                redraw = true;
+                continue;
+            }
+        }
         match input {
             Event::Mouse(_) | Event::Paste(_)
                 if settings_paused || (compact_overlay.is_some() && !compact_yielding) => {}
@@ -3608,6 +3689,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // copying stops at the transcript text edge so a drag
                     // ending over the rail column pastes no status text.
                     MouseEventKind::Down(MouseButton::Left) => {
+                        // A session click is inspect-only. Opening a conversation
+                        // still takes Enter on the inspector's verified selection.
+                        if mouse.modifiers.is_empty()
+                            && !compact_overlap
+                            && !project_panel_open
+                            && undo_overlay.is_none()
+                            && revoke_overlay.is_none()
+                            && recovery_overlay.is_none()
+                            && retry_overlay.is_none()
+                            && edit_confirmation.is_none()
+                        {
+                            if let Some(panel) = browser.as_mut().filter(|p| p.inspecting.is_none())
+                            {
+                                if let Some(index) = painted_overlays
+                                    .session_at(mouse.row as usize, mouse.column as usize)
+                                {
+                                    match panel.rows(&app).get(index) {
+                                        Some(slash::BrowserRow::Section { id, .. }) => {
+                                            let name = format!("section:{}", id.word());
+                                            if !panel.collapsed.remove(&name) {
+                                                panel.collapsed.insert(name);
+                                            }
+                                        }
+                                        Some(slash::BrowserRow::Entry(entry)) => {
+                                            panel.inspecting = Some(entry.id.clone())
+                                        }
+                                        None => continue,
+                                    }
+                                    panel.cursor = index;
+                                    selection.clear();
+                                    redraw = true;
+                                    continue;
+                                }
+                            }
+                        }
                         // The settings panel answers clicks before the
                         // passive fallback, exactly the TypeScript
                         // hit-target ordering: a click selects the row,
@@ -3922,14 +4038,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // A slow first snapshot must not steal focus from an early action.
                 if !app.connected {
                     initial_view = None;
-                }
-                // The splash is dismissed by any key. The key keeps its
-                // normal meaning, so the dismissal is one redraw rather
-                // than a swallowed keystroke, exactly the TypeScript
-                // dismissPetSplash contract.
-                if pet_splash_until.is_some() {
-                    pet_splash_until = None;
-                    redraw = true;
                 }
                 // The NIB signal card is the topmost chat overlay, so its
                 // Escape close lands before every capture below, exactly the
@@ -6206,6 +6314,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // never costs the draft.
                                 notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
                             } else {
+                                navigation = true;
                                 composer = None;
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
@@ -8660,23 +8769,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         search_state = None;
                         search_hits.clear();
                         notice = Some("search cleared".to_string());
-                        redraw = true;
-                    }
-                    KeyCode::Char('i') => {
-                        // Opening the composer restores this session's draft
-                        // exactly like the TypeScript boot/switch restore:
-                        // `drafts[sessionId ?? "new"] ?? ""`, cursor behind
-                        // the inserted text.
-                        let key = draft_key_for(&app);
-                        let mut buffer = Composer::new();
-                        let restored = draft_store.drafts().get(&key).cloned().unwrap_or_default();
-                        if !restored.is_empty() {
-                            buffer.insert_str(&restored);
-                        }
-                        composer_draft_key = key;
-                        composer = Some(buffer);
-                        suggestions_dismissed = false;
-                        suggestion_selection = 0;
                         redraw = true;
                     }
                     KeyCode::Char('o') => {

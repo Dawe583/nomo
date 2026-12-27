@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-23T17:08:15Z",
+ "updatedAt": "2026-12-27T21:25:56.398Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -11674,6 +11674,68 @@
      }
     ]
    }
+  },
+  {
+   "id": "local-tui-motion-20261227",
+   "status": "done",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [],
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/main.rs",
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/slash.rs",
+    "main checkout: packages/tui-rs/target/release/nomo-tui"
+   ],
+   "inputs": [
+    "Rust frontend at 52b8f22c",
+    "local launcher"
+   ],
+   "acceptance": [
+    "The installed nomo tui shows the new responsive home, editor and panel family. Preserve decision text, fallback modes and hit targets."
+   ],
+   "verifier": [
+    "cargo build --offline --locked --release",
+    "manual local PTY navigation",
+    "git diff --check",
+    "node scripts/src/work-graph-check.mjs"
+   ],
+   "stopCondition": "Local client only. One targeted repair per failed check. No publishing or provider requests.",
+   "evidence": [
+    "cargo build --release --locked --offline -j 3 and cargo check --offline --locked --all-targets -j 3 passed. Four existing pet.rs dead-code warnings.",
+    "Installed release matches worktree SHA-256 78a62c824feb141d6afb53254b24c96816b2854fc53124482486f4adc8a98472. The main launcher remains unchanged.",
+    "Isolated local nomo tui PTY walkthrough at 100x28 reached 16 pages plus slash completion with zero reported overflow. Final 120x38 pass opened Settings and Sessions via mouse. 40x12 ASCII NO_COLOR motion-off rendered home and settings. No live model or external actions, no automated suite. Populated session inspector and confirmation states not exercised.",
+    "rustfmt --check, git diff --check, git apply --check for the source patch on main and node scripts/src/work-graph-check.mjs passed. Worktree retained uncommitted."
+   ]
+  },
+  {
+   "id": "flow-composer-main",
+   "status": "done",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "local-tui-motion-20261227"
+   ],
+   "scope": [
+    "packages/tui-rs/src/**",
+    ".nomo/work-state.json",
+    "docs/TUI-WORKSPACE.md"
+   ],
+   "acceptance": [
+    "Immediate typing, rounded prompt and local main matches GitHub"
+   ],
+   "verifier": [
+    "cargo test --locked --offline",
+    "installed PTY walkthrough",
+    "git diff --check",
+    "git ls-remote origin refs/heads/main"
+   ],
+   "stopCondition": "One targeted repair per failed check. No external model calls.",
+   "evidence": [
+    "cargo test --locked --offline: 689 passed, 3 failed on hint widths. Corrected the navigation labels and help padding. Repeat: 692 passed, 0 failed.",
+    "cargo build --release --locked --offline passed with unused pet code warnings. Installed launcher PTY with release override passed terminal restoration. 90x26 direct iqoS entry, Ctrl+J, navigation and settings round trip preserved both lines. 80x24 bracketed paste and slash completion opened settings. No live model or hosted tests.",
+    "git diff --check and graph validation passed. Local integration and remote SHA confirmation follow in the release handoff."
+   ]
   }
  ]
 }

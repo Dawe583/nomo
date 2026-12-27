@@ -4,6 +4,14 @@
 > [HANDBOOK.cs.md](HANDBOOK.cs.md). Tento dokument popisuje jen terminálové
 > rozhraní a jeho klávesy.
 
+## Psaní a navigace
+
+V Rust klientovi můžeš po spuštění rovnou psát nebo vložit text. Enter odešle zprávu,
+Ctrl+J přidá řádek a `/` otevře nabídku příkazů. V klidovém stavu přepne Esc
+do navigace. Pak `o` otevře konverzace, `S` nastavení a `?` nápovědu.
+Z navigace se k psaní vrátíš Enterem nebo kliknutím do pole. Při aktivním
+běhu má Esc přednostně funkci zastavení. Otevřená nabídka zachytí Esc jako první.
+
 ## Spuštění
 
 Po instalaci závislostí otevře TUI samotné `nomo`. Z klonu GitHubu postupuj

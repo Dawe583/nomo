@@ -14,8 +14,10 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+mod studio;
 use crate::state::ClientState;
 use crate::theme::{Tone, UiTheme};
+pub(crate) use studio::{light_edges, page};
 
 // ---------------------------------------------------------------------------
 // Symbols
@@ -1061,6 +1063,9 @@ enum OverlayRole {
     Plain,
     Body,
     Toast(usize),
+    Launch(usize, usize, usize, usize),
+    Session(usize, usize, usize),
+    PanelEdge(usize, usize),
     Slash,
 }
 
@@ -1761,6 +1766,8 @@ pub fn body_band(columns: usize, rows: usize, band_rows: usize, draft_rows: usiz
 #[derive(Default)]
 pub struct PaintedOverlays {
     pub slash_visible: bool,
+    sessions: Vec<(usize, std::ops::Range<usize>, usize)>,
+    shortcuts: Vec<(usize, std::ops::Range<usize>, char)>,
     toasts: Vec<(usize, std::ops::Range<usize>, String)>,
 }
 
@@ -1775,6 +1782,17 @@ impl PaintedOverlays {
         let right = columns.saturating_sub(margin);
         for (y, row) in rows.iter().enumerate() {
             match row.overlay_role {
+                OverlayRole::Session(index, left, right) => {
+                    result.sessions.push((y, left..right, index))
+                }
+                OverlayRole::Launch(r, count, slot, offset) => {
+                    for i in 0..count {
+                        let x = margin + 2 + offset + i * slot;
+                        result
+                            .shortcuts
+                            .push((y, x..x + slot - 2, studio::link(r * count + i)));
+                    }
+                }
                 OverlayRole::Slash => result.slash_visible = true,
                 OverlayRole::Toast(index) => {
                     if let Some(toast) = toasts.get(index) {
@@ -1786,6 +1804,18 @@ impl PaintedOverlays {
             }
         }
         result
+    }
+
+    pub fn session_at(&self, y: usize, x: usize) -> Option<usize> {
+        self.sessions
+            .iter()
+            .find_map(|(row, range, index)| (*row == y && range.contains(&x)).then_some(*index))
+    }
+
+    pub fn shortcut(&self, y: usize, x: usize) -> Option<char> {
+        self.shortcuts
+            .iter()
+            .find_map(|(row, range, key)| (*row == y && range.contains(&x)).then_some(*key))
     }
 
     pub fn toast_hit(&self, row: usize, column: usize) -> Option<&str> {
@@ -3770,7 +3800,15 @@ fn composer_box_rows(
         format!(" {}", h.to_string().repeat(fill_cells))
     };
     let mut rail = FrameRow::plain(format!("{head}{rail_label}{fill}{}", glyphs.top_right));
-    paint_whole(&mut rail, rail_style);
+    let label_end = head.len() + label.len().min(rail_label.len());
+    let emphasis = if rail_style == Style::default() {
+        rail_style
+    } else {
+        rail_style.add_modifier(Modifier::BOLD)
+    };
+    paint_range(&mut rail, 0, label_end, emphasis);
+    let end = rail.text.len();
+    paint_range(&mut rail, label_end, end, rail_style);
 
     // Content row: `| content...padding |`. Border glyphs ride the rail tone;
     // interior segments keep their own styles, clipped at the fitted length.
@@ -3901,76 +3939,6 @@ pub fn frame_lines_cached(
     )
 }
 
-/// The tall brand tile grid, a direct port of the TS `brandHeader`: a 6x6
-/// tile lattice where the left stem column is five cells wide, the second
-/// tile of row one burns coral, the fifth tile of row four burns cyan, and
-/// the title rides row two in bold accent. Tiles are full blocks in every
-/// symbol preset - the lattice *is* the logo - and the coral/cyan hexes are
-/// brand identity, not theme palette, exactly like the TS fixed hexes.
-fn brand_art_rows(columns: usize, symbols: &Symbols, theme: UiTheme) -> Vec<FrameRow> {
-    const CORAL: ratatui::style::Color = ratatui::style::Color::Rgb(0xff, 0x70, 0x5e);
-    const CYAN: ratatui::style::Color = ratatui::style::Color::Rgb(0x00, 0xa9, 0xbd);
-    // Tile tones per row: stem rows carry five tiles, full rows six.
-    const LATTICE: [&[&str]; 6] = [
-        &["base", "base", "base", "base", "base", "base"],
-        &["stem", "coral", "base", "base", "base"],
-        &["stem", "base", "base", "base", "base"],
-        &["stem", "base", "base", "base", "base"],
-        &["base", "base", "base", "base", "coral2", "base"],
-        &["base", "base", "base", "base", "base", "base"],
-    ];
-    let coral = if theme.color {
-        Style::default().fg(CORAL)
-    } else {
-        Style::default()
-    };
-    let cyan = if theme.color {
-        Style::default().fg(CYAN)
-    } else {
-        Style::default()
-    };
-    let mut rows_out = Vec::new();
-    for (row_index, tones) in LATTICE.iter().enumerate() {
-        let mut row = FrameRow::plain(String::new());
-        for (tile_index, tone) in tones.iter().enumerate() {
-            if tile_index > 0 {
-                row.text.push(' ');
-            }
-            let glyph = if *tone == "stem" {
-                "█████"
-            } else {
-                "██"
-            };
-            let start = row.text.len();
-            row.text.push_str(glyph);
-            let style = match *tone {
-                "coral" => coral,
-                "coral2" => cyan,
-                _ => Style::default(),
-            };
-            if style != Style::default() {
-                row.spans.push((start, row.text.len(), style));
-            }
-        }
-        if row_index == 2 {
-            // The title rides the middle stem row after two spaces, bold
-            // accent, fitted exactly like the TS `columns - 23` budget.
-            let title = fit("NOMO  Chat", columns.saturating_sub(23), symbols);
-            if !title.is_empty() {
-                row.text.push_str("  ");
-                let start = row.text.len();
-                row.text.push_str(&title);
-                let accent = theme.styled(Tone::Accent, Modifier::BOLD);
-                if accent != Style::default() {
-                    row.spans.push((start, row.text.len(), accent));
-                }
-            }
-        }
-        rows_out.push(row);
-    }
-    rows_out
-}
-
 /// The resting field shares the real editor's footprint. Show only that
 /// a draft exists until the operator focuses it, never its private contents.
 fn resting_prompt(
@@ -3986,10 +3954,10 @@ fn resting_prompt(
     } else {
         "Message NOMO"
     };
-    let action = if width >= 28 { "Tab or click" } else { "[Tab]" };
+    let action = "Enter";
     let room = width.saturating_sub(visible_len(action));
     if room < visible_len(marker) + 1 {
-        return vec![("Tab".to_string(), accent)];
+        return vec![("Enter".to_string(), accent)];
     }
     let body = pad(label, room - visible_len(marker) - 1, symbols);
     vec![
@@ -4042,12 +4010,9 @@ pub(crate) fn frame_lines_impl(
     };
 
     let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
-    // The tall brand tile grid opens the frame exactly like the TS workspace:
-    // six rows of lattice whenever the terminal has the room for it. The
-    // geometry functions already paid for these rows, so paint, scroll math
-    // and hit-tests share one truth.
+    // The wordmark shares the original six-row budget with mouse and scroll geometry.
     if brand_rows != 0 {
-        for mut tile_row in brand_art_rows(columns, symbols, options.theme) {
+        for mut tile_row in studio::banner(columns, symbols, options.theme, options.motion_frame) {
             tile_row = pad_rich(&tile_row, columns, symbols);
             out.push(tile_row);
         }
@@ -4199,13 +4164,16 @@ pub(crate) fn frame_lines_impl(
             Some(buffer) if buffer.text.trim_start().starts_with('/') => {
                 ("Commands", "Tab", "Complete", "Enter", "Run")
             }
+            Some(buffer) if buffer.text.is_empty() => {
+                ("Start a conversation", "Enter", "Send", "Esc", "Navigate")
+            }
             Some(_) => ("Your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
             None => (
                 "Start a conversation",
-                "Tab",
-                "Write a prompt",
                 "Enter",
-                "Send",
+                "Chat",
+                "Ctrl+P",
+                "Commands",
             ),
         };
         let actions = [
@@ -4393,6 +4361,20 @@ pub(crate) fn frame_lines_impl(
         viewport
     };
 
+    if first_prompt
+        && composer.is_none_or(|b| b.text.is_empty())
+        && lines.is_empty()
+        && !options.pet_card_open
+    {
+        studio::launch(
+            &mut body,
+            body_width,
+            options.theme,
+            symbols,
+            options.motion_frame,
+        );
+    }
+    let mut previous = None;
     for line in body.drain(..) {
         // Search-hit rows get a visible gutter marker in place of the blank
         // indent, glyph meaning, never color-only.
@@ -4405,8 +4387,30 @@ pub(crate) fn frame_lines_impl(
         } else {
             "  ".to_string()
         };
-        let mut indented = prefix_rich(&gutter, line);
-        indented.overlay_role = OverlayRole::Body;
+        let mut indented =
+            if !hit && line.source.is_some() && !symbols.ascii && !line.text.trim().is_empty() {
+                let marker = if previous == line.source {
+                    "│ "
+                } else {
+                    "╭ "
+                };
+                let mut item = prefix_rich(marker, line);
+                let tint = options.theme.style(if previous == item.source {
+                    Tone::Border
+                } else {
+                    Tone::Info
+                });
+                if tint != Style::default() {
+                    item.spans.insert(0, (0, marker.len(), tint));
+                }
+                item
+            } else {
+                prefix_rich(&gutter, line)
+            };
+        previous = indented.source;
+        if !matches!(indented.overlay_role, OverlayRole::Launch(..)) {
+            indented.overlay_role = OverlayRole::Body;
+        }
         out.push(pad_rich(&indented, columns, symbols));
     }
 
@@ -4512,6 +4516,9 @@ pub(crate) fn frame_lines_impl(
             symbols,
         ));
         paint_whole(&mut separator, options.theme.style(Tone::Rule));
+        if composer.is_some() && !run_active(state) && pending.is_empty() {
+            separator = FrameRow::plain(" ".repeat(columns));
+        }
         out.push(separator);
     }
 
@@ -4743,7 +4750,52 @@ pub(crate) fn frame_lines_impl(
                         }
                     })
                     .collect();
-                content_rows.push(vec![(line_text, content_style)]);
+                if line_text == caret_glyph.to_string()
+                    && buffer.text.is_empty()
+                    && text_width >= 34
+                    && !options.editing
+                {
+                    content_rows.push(vec![
+                        (line_text, options.theme.style(Tone::Accent)),
+                        (
+                            "  Write a message or type /".into(),
+                            options.theme.style(Tone::Muted),
+                        ),
+                    ]);
+                } else if row_index
+                    .checked_sub(top_padding)
+                    .map(|offset| start + offset)
+                    == Some(cursor_line)
+                {
+                    // Locate the inserted cursor, including literal block glyphs in the draft.
+                    let earlier = lines[..cursor_line]
+                        .iter()
+                        .map(|line| line.matches(caret_glyph).count())
+                        .sum::<usize>();
+                    if let Some((at, _)) = line_text
+                        .match_indices(caret_glyph)
+                        .nth(preceding.saturating_sub(earlier))
+                    {
+                        let after = at + caret_glyph.len_utf8();
+                        let lead = if slash_draft && cursor_line == 0 {
+                            options.theme.style(Tone::Info)
+                        } else {
+                            content_style
+                        };
+                        content_rows.push(vec![
+                            (line_text[..at].to_string(), lead),
+                            (
+                                line_text[at..after].to_string(),
+                                options.theme.style(Tone::Accent),
+                            ),
+                            (line_text[after..].to_string(), content_style),
+                        ]);
+                    } else {
+                        content_rows.push(vec![(line_text, content_style)]);
+                    }
+                } else {
+                    content_rows.push(vec![(line_text, content_style)]);
+                }
             }
         }
     }
@@ -4794,6 +4846,23 @@ pub(crate) fn frame_lines_impl(
             run_active(state),
             options.theme.style(Tone::Accent),
         ));
+        if let Some(buffer) = composer.filter(|_| {
+            boxed
+                && options.search.is_none()
+                && !run_active(state)
+                && pending.is_empty()
+                && failed_row.is_none()
+        }) {
+            if let Some(bottom) = out.last_mut() {
+                *bottom = studio::draft_bar(
+                    columns,
+                    buffer,
+                    symbols,
+                    options.theme,
+                    options.motion_frame,
+                );
+            }
+        }
     } else if resting {
         let segments: Vec<_> = content_rows[0]
             .iter()
@@ -5091,7 +5160,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "Ctrl+T", action: "todos checklist panel over the transcript" },
     KeyHelp { context: "global", keys: "Ctrl+L", action: "repaint; press twice within 2 s to arm a fresh start (/clear)" },
     KeyHelp { context: "global", keys: "F5 / Alt+R", action: "retry the newest prompt with confirmation" },
-    KeyHelp { context: "global", keys: "Tab / i", action: "focus the prompt, or click the field" },
+    KeyHelp { context: "global", keys: "Enter", action: "return from navigation to typing" },
     KeyHelp { context: "global", keys: "s", action: "stop the active run (run.stop)" },
     KeyHelp { context: "global", keys: "[ / ]", action: "cycle sessions (session.select)" },
     KeyHelp { context: "global", keys: "o", action: "sessions browser, sections and inspector" },
@@ -5255,7 +5324,7 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     let mut chips = vec![
         ("?", "help"),
         ("Ctrl+P", "cmds"),
-        ("i", "prompt"),
+        ("Enter", "go"),
         ("q", "quit"),
     ];
     // Context-only keys: showing "stop" while idle would be a false claim.
@@ -5710,7 +5779,18 @@ pub fn overlay_help_panel(
         } else {
             Tone::Fg
         };
-        content.push(chrome.plain(&format!(" {line}"), tone));
+        content.push(if matches!(tone, Tone::Accent) {
+            studio::section(&chrome, line)
+        } else if let Some((key, value)) = line.split_once("  ").filter(|(k, _)| !k.is_empty()) {
+            chrome.row_styled(&[
+                (" ", Style::default()),
+                (key, theme.styled(Tone::Info, Modifier::BOLD)),
+                ("  ", Style::default()),
+                (value, theme.style(Tone::Fg)),
+            ])
+        } else {
+            chrome.plain(&format!(" {line}"), tone)
+        });
     }
     content.resize(visible_rows + 1, chrome.blank());
     render_panel(frame, columns, rows_count, &chrome, "?", "help", content);
@@ -5811,7 +5891,11 @@ impl<'a> PanelChrome<'a> {
     }
 
     fn border_style(&self) -> Style {
-        self.theme.style(Tone::Border)
+        if self.theme.color && self.theme.name == crate::theme::ColorTheme::Default {
+            Style::default().fg(ratatui::style::Color::Rgb(67, 99, 127))
+        } else {
+            self.theme.style(Tone::Border)
+        }
     }
 
     /// Top border with an icon and title: `╭─ icon title ─────╮`.
@@ -5848,6 +5932,7 @@ impl<'a> PanelChrome<'a> {
             }
             row.spans.push((label_end, row.text.len(), border));
         }
+        studio::signature(&mut row, fill, self.theme, self.symbols, title);
         row
     }
 
@@ -6040,7 +6125,9 @@ fn render_panel_with_coverage(
     let mut lines: Vec<FrameRow> = Vec::with_capacity(content.len() + 2);
     lines.push(chrome.top(icon, title));
     lines.extend(content);
-    lines.push(chrome.bottom());
+    let mut bottom = chrome.bottom();
+    bottom.overlay_role = OverlayRole::PanelEdge(0, chrome.inner_width);
+    lines.push(bottom);
     let total = lines.len();
     let top = rows_count.saturating_sub(total) / 2;
     splice_panel_styled(
@@ -6136,6 +6223,12 @@ pub fn splice_panel_styled(
         let base = left_padded.len();
         let panel = pad_rich(panel_line, panel_width, symbols);
         let mut row = FrameRow::plain(String::new());
+        if let OverlayRole::PanelEdge(_, n) = panel.overlay_role {
+            row.overlay_role = OverlayRole::PanelEdge(base, n);
+        }
+        if let OverlayRole::Session(index, ..) = panel.overlay_role {
+            row.overlay_role = OverlayRole::Session(index, left_pad + 1, right_start - 1);
+        }
         row.text.push_str(&left_padded);
         row.text.push_str(&panel.text);
         for (start, end, style) in panel.spans {
@@ -6566,17 +6659,34 @@ pub fn overlay_palette_panel(
                 Style::default()
             };
             let glyph = crate::icons::command_icon(&command.command, symbols);
+            let cmd = format!("/{}", command.command);
+            let cmd = if inner_width >= 52 && visible_len(&cmd) <= 16 {
+                pad(&cmd, 16, symbols)
+            } else {
+                cmd
+            };
             content.push(chrome.row_styled(&[
                 (" ", Style::default()),
                 (&format!("{marker} "), marker_style),
                 (glyph, theme.style(Tone::Info)),
                 (" ", Style::default()),
                 (
-                    &format!("/{}", command.command),
-                    theme.styled(Tone::Accent, Modifier::BOLD),
+                    &cmd,
+                    if selected {
+                        marker_style
+                    } else {
+                        theme.style(Tone::Info)
+                    },
                 ),
                 ("  ", theme.style(Tone::Muted)),
-                (&command.description, theme.style(Tone::Fg)),
+                (
+                    &command.description,
+                    if selected {
+                        theme.styled(Tone::Fg, Modifier::BOLD)
+                    } else {
+                        theme.style(Tone::Fg)
+                    },
+                ),
             ]));
         }
     }
@@ -9024,7 +9134,11 @@ pub fn overlay_settings_panel(
         } else {
             Tone::Fg
         };
-        rows.push(chrome.plain(&format!(" {line}"), tone));
+        if matches!(line, "run limits" | "selections") {
+            rows.push(studio::section(&chrome, line));
+        } else {
+            rows.push(chrome.plain(&format!(" {line}"), tone));
+        }
     }
     rows.resize(2 + visible, chrome.blank());
     let reflect_detail = (visible == 1 && row_lines.contains(&start))
@@ -9037,7 +9151,7 @@ pub fn overlay_settings_panel(
     } else {
         rows.push(chrome.divider());
     }
-    rows.push(chrome.plain(&format!(" {}", content[content.len() - 1].text), Tone::Fg));
+    rows.push(studio::page_line(&chrome, &content[content.len() - 1].text));
     // Settings owns the page. Don't leave slivers of Chat in the side
     // gutters; retain the live status strip below the panel.
     clear_picker_page(frame, columns, rows_count - 1);
@@ -9429,6 +9543,15 @@ pub fn overlay_health_panel(
             content.push(chrome.blank());
             continue;
         };
+        if row.state.is_none()
+            && matches!(
+                row.text.as_str(),
+                "HEALTH" | "runtime" | "records" | "integrations"
+            )
+        {
+            content.push(studio::section(&chrome, &row.text));
+            continue;
+        }
         let lane = row.state.as_deref().map(health_style);
         let mut spans: Vec<(usize, usize, Style)> = Vec::new();
         if let Some(lane_style) = lane {
@@ -9523,26 +9646,16 @@ pub fn overlay_paged_panel(
             // headings carry the accent; body rows stay readable text.
             let heading = line.chars().any(|ch| ch.is_ascii_uppercase())
                 && line.chars().all(|ch| !ch.is_ascii_lowercase());
-            let tone = if line.starts_with('\u{25b8}') || line.starts_with('>') || heading {
-                Tone::Accent
+            if heading && visible_len(line) + 10 < inner_width {
+                studio::section(&chrome, line)
             } else {
-                Tone::Fg
-            };
-            chrome.plain(&format!(" {line}"), tone)
+                studio::page_line(&chrome, line)
+            }
         })
         .collect();
     rows.resize(visible_rows, chrome.blank());
-    let position = if content.len() > visible_rows {
-        format!(
-            "{}/{}",
-            (start + visible_rows).min(content.len()),
-            content.len()
-        )
-    } else {
-        String::new()
-    };
-    if !position.is_empty() {
-        rows.push(chrome.row_styled(&[(&position, theme.style(Tone::Muted))]));
+    if content.len() > visible_rows {
+        rows.push(studio::page_position(&chrome, start, end, content.len()));
     }
     render_panel(frame, columns, rows_count, &chrome, icon, title, rows);
 }
@@ -10861,7 +10974,11 @@ pub fn overlay_browser_panel(
                 symbols.cursor
             )
         } else {
-            "type to filter".to_string()
+            if width >= 52 && !flat.is_empty() {
+                "type to filter    /    click a row to inspect".to_string()
+            } else {
+                "type to filter".to_string()
+            }
         };
         rows.push(chrome.plain(&format!(" {filter}"), Tone::Info));
         rows.push(chrome.divider());
@@ -10895,11 +11012,18 @@ pub fn overlay_browser_panel(
             } else {
                 theme.style(tone)
             };
-            rows.push(chrome.row_styled(&[
-                (" ", Style::default()),
-                (marker, style),
-                (&line, style),
-            ]));
+            if matches!(row, BrowserRow::Section { .. }) && visible_len(&line) + 6 <= inner {
+                rows.push(studio::section(&chrome, &format!("{marker}{line}")));
+            } else {
+                rows.push(chrome.row_styled(&[
+                    (" ", Style::default()),
+                    (marker, style),
+                    (&line, style),
+                ]));
+            }
+            if let Some(rendered) = rows.last_mut() {
+                rendered.overlay_role = OverlayRole::Session(index, 0, 0);
+            }
         }
 
         if let Some(row) = current {
@@ -10928,12 +11052,19 @@ pub fn overlay_browser_panel(
             }
             .to_string();
         } else {
-            let message = if width >= 33 {
-                "No sessions yet. /new starts one."
+            let message = if width >= 56 {
+                "No sessions yet. Your first message starts one."
             } else {
                 "No sessions yet."
             };
             rows.push(chrome.plain(&format!(" {message}"), Tone::Muted));
+            if width >= 38 && available >= 3 {
+                rows.push(chrome.blank());
+                rows.push(studio::page_line(
+                    &chrome,
+                    "In Chat    Tab compose   Enter send",
+                ));
+            }
             hint = "Esc close".to_string();
         }
         // Keep the search and key rows stationary as groups fold and
@@ -10941,7 +11072,7 @@ pub fn overlay_browser_panel(
         rows.resize(2 + available.min(state.sessions.len() + 4), chrome.blank());
     }
     rows.push(chrome.divider());
-    rows.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
+    rows.push(studio::page_line(&chrome, &hint));
     clear_picker_page(frame, columns, rows_count);
     render_panel(
         frame,

@@ -1165,7 +1165,7 @@ fn resting_prompt_is_visible_before_focus_and_between_turns() {
             let frame = frame_rows_of(&state, columns, rows, 0);
             let field = &frame[rows - if rows < 16 { 2 } else { 3 }];
             assert!(
-                field.text.contains("› Message NOMO") && field.text.contains("Tab"),
+                field.text.contains("› Message NOMO") && field.text.contains("Enter"),
                 "missing prompt at {columns}x{rows}: {:?}",
                 field.text
             );
@@ -1209,7 +1209,7 @@ fn resting_prompt_yields_to_search_overlays_and_decisions() {
         frame[9].clone()
     };
     let field = paint(&state, &options);
-    assert!(field.text.contains("> Message NOMO") && field.text.contains("Tab"));
+    assert!(field.text.contains("> Message NOMO") && field.text.contains("Enter"));
     assert!(field.spans.is_empty());
     options.chat_base_visible = false;
     assert!(!paint(&state, &options).text.contains("Message NOMO"));
@@ -1814,7 +1814,7 @@ fn first_prompt_guide_fits_and_follows_focus_without_color() {
                 .any(|row| row.text.trim() == text && row.spans.is_empty())
         };
         assert!(has_plain(&idle, "Start a conversation"));
-        assert!(has_plain(&idle, "Tab  Write a prompt    Enter  Send"));
+        assert!(has_plain(&idle, "Enter  Chat    Ctrl+P  Commands"));
         assert!(has_plain(&writing, "Ctrl+J  New line    Esc  Close"));
         assert!(!writing
             .iter()
@@ -3214,7 +3214,7 @@ fn header_hints_are_width_tiered_and_context_sensitive() {
     let idle = HintContext::default();
     // 40 columns: the four essentials fit whole, never truncated mid-chip.
     let narrow = global_hints(40, idle);
-    assert_eq!(narrow, "? help  Ctrl+P cmds  i prompt  q quit");
+    assert_eq!(narrow, "? help  Ctrl+P cmds  Enter go  q quit");
     assert!(
         visible_len(&narrow) < 40,
         "hint row overflows 40: {narrow:?}"
