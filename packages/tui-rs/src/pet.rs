@@ -632,7 +632,10 @@ fn slot_width(template: &str) -> usize {
     let Some(start) = template.find('@') else {
         return 0;
     };
-    template[start..].chars().take_while(|ch| *ch == '@').count()
+    template[start..]
+        .chars()
+        .take_while(|ch| *ch == '@')
+        .count()
 }
 
 fn fill_slot(row: &str, content: &str) -> String {
@@ -1014,13 +1017,7 @@ fn render_pet_rows_with(
     preset: PetSymbolPreset,
 ) -> Vec<String> {
     let block = width.max(PET_WIDTH);
-    let pose = pet_pose(
-        state,
-        motion.frame,
-        motion,
-        preset,
-        pet_pose_kind(state),
-    );
+    let pose = pet_pose(state, motion.frame, motion, preset, pet_pose_kind(state));
     let mut rows: Vec<String> = pose
         .rows
         .iter()
@@ -1046,12 +1043,7 @@ pub fn render_pet_rows(state: PetState, width: usize, frame: u64, ascii: bool) -
     } else {
         PetSymbolPreset::Unicode
     };
-    render_pet_rows_with(
-        state,
-        width,
-        MotionContext::animated(frame),
-        preset,
-    )
+    render_pet_rows_with(state, width, MotionContext::animated(frame), preset)
 }
 
 fn render_pet_mini_with(state: PetState, preset: PetSymbolPreset) -> String {
@@ -1098,21 +1090,14 @@ fn sanitize_text(value: &str) -> String {
 fn is_js_whitespace(point: char) -> bool {
     matches!(
         point,
-        '\t'
-            | '\n'
-            | '\u{000b}'
-            | '\u{000c}'
-            | '\r'
-            | ' '
-            | '\u{00a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
+        '\t' | '\n' | '\u{000b}' | '\u{000c}' | '\r' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -1302,7 +1287,12 @@ pub enum PetPlacement {
 /// Exactly the `petDocked` derivation in TypeScript `workspace.ts`: the chat
 /// base must be visible, the placement must not be `Off` or an explicit
 /// `Perch`, and the terminal must pass [`pet_dock_eligible`].
-pub fn pet_docked(placement: PetPlacement, width: usize, height: usize, chat_visible: bool) -> bool {
+pub fn pet_docked(
+    placement: PetPlacement,
+    width: usize,
+    height: usize,
+    chat_visible: bool,
+) -> bool {
     chat_visible
         && placement != PetPlacement::Off
         && placement != PetPlacement::Perch
@@ -1533,13 +1523,15 @@ pub fn render_pet_splash_frame(columns: usize, rows: usize) -> Option<Vec<String
     let top = rows.saturating_sub(card.len()) / 2;
     Some(
         (0..rows)
-            .map(|row| match row.checked_sub(top).and_then(|index| card.get(index)) {
-                None => " ".repeat(columns),
-                Some(line) => {
-                    let lead = columns.saturating_sub(visible_length(line)) / 2;
-                    pad(&format!("{}{}", " ".repeat(lead), line), columns)
-                }
-            })
+            .map(
+                |row| match row.checked_sub(top).and_then(|index| card.get(index)) {
+                    None => " ".repeat(columns),
+                    Some(line) => {
+                        let lead = columns.saturating_sub(visible_length(line)) / 2;
+                        pad(&format!("{}{}", " ".repeat(lead), line), columns)
+                    }
+                },
+            )
             .collect(),
     )
 }
@@ -1742,10 +1734,7 @@ mod tests {
 
     #[test]
     fn every_state_has_exact_tick_zero_frame() {
-        assert_eq!(
-            animated_rows(PetState::Idle, 0),
-            sit_rows(" o o ", "  .  ")
-        );
+        assert_eq!(animated_rows(PetState::Idle, 0), sit_rows(" o o ", "  .  "));
         assert_eq!(
             animated_rows(PetState::Waiting, 0),
             sit_rows(" o o ", "  _  ")
@@ -1786,7 +1775,13 @@ mod tests {
             let rows = animated_rows(state, 0);
             assert_eq!(rows.len(), PET_HEIGHT);
             for row in rows {
-                assert_eq!(visible_length(&row), PET_WIDTH, "{}: {:?}", state.as_str(), row);
+                assert_eq!(
+                    visible_length(&row),
+                    PET_WIDTH,
+                    "{}: {:?}",
+                    state.as_str(),
+                    row
+                );
             }
         }
     }
@@ -2044,7 +2039,10 @@ mod tests {
 
     #[test]
     fn reaction_matches_state_tool_and_provider() {
-        assert_eq!(pet_reaction(PetState::Idle, PetContext::default()), "NIB: idle");
+        assert_eq!(
+            pet_reaction(PetState::Idle, PetContext::default()),
+            "NIB: idle"
+        );
         assert_eq!(
             pet_reaction(
                 PetState::Thinking,
@@ -2126,7 +2124,10 @@ mod tests {
             assert_eq!(rows.len(), 3);
             for row in rows {
                 assert_eq!(visible_length(&row), width, "width {width}: {row:?}");
-                assert!(row.chars().all(|point| point.is_ascii()), "ascii in any tier: {row:?}");
+                assert!(
+                    row.chars().all(|point| point.is_ascii()),
+                    "ascii in any tier: {row:?}"
+                );
             }
         }
     }
@@ -2235,7 +2236,10 @@ mod tests {
     fn wrap_bubble_falls_back_to_fit_when_no_word_fits() {
         assert_eq!(wrap_bubble("superlongword", 5), vec!["supe.".to_string()]);
         assert_eq!(wrap_bubble("short", 5), vec!["short".to_string()]);
-        assert_eq!(wrap_bubble("aa bb cc", 5), vec!["aa bb".to_string(), "cc".to_string()]);
+        assert_eq!(
+            wrap_bubble("aa bb cc", 5),
+            vec!["aa bb".to_string(), "cc".to_string()]
+        );
     }
 
     #[test]
@@ -2250,32 +2254,43 @@ mod tests {
             confirmation: false,
         };
         assert!(!composer_pet_bubble(base).is_empty());
-        assert!(composer_pet_bubble(ComposerPetBubbleInput { enabled: false, ..base }).is_empty());
-        assert!(composer_pet_bubble(ComposerPetBubbleInput { approval: true, ..base }).is_empty());
-        assert!(composer_pet_bubble(ComposerPetBubbleInput { confirmation: true, ..base }).is_empty());
-        assert!(
-            composer_pet_bubble(ComposerPetBubbleInput { state: PetState::Idle, ..base }).is_empty()
-        );
-        assert!(
-            composer_pet_bubble(ComposerPetBubbleInput { width: PET_BUBBLE_MIN_WIDTH - 1, ..base })
-                .is_empty()
-        );
-        assert!(
-            composer_pet_bubble(ComposerPetBubbleInput {
-                height: COMPOSER_PET_BUBBLE_MIN_HEIGHT - 1,
-                ..base
-            })
-            .is_empty()
-        );
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            enabled: false,
+            ..base
+        })
+        .is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            approval: true,
+            ..base
+        })
+        .is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            confirmation: true,
+            ..base
+        })
+        .is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            state: PetState::Idle,
+            ..base
+        })
+        .is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            width: PET_BUBBLE_MIN_WIDTH - 1,
+            ..base
+        })
+        .is_empty());
+        assert!(composer_pet_bubble(ComposerPetBubbleInput {
+            height: COMPOSER_PET_BUBBLE_MIN_HEIGHT - 1,
+            ..base
+        })
+        .is_empty());
         // The exact boundary rows still draw.
-        assert!(
-            !composer_pet_bubble(ComposerPetBubbleInput {
-                width: PET_BUBBLE_MIN_WIDTH,
-                height: COMPOSER_PET_BUBBLE_MIN_HEIGHT,
-                ..base
-            })
-            .is_empty()
-        );
+        assert!(!composer_pet_bubble(ComposerPetBubbleInput {
+            width: PET_BUBBLE_MIN_WIDTH,
+            height: COMPOSER_PET_BUBBLE_MIN_HEIGHT,
+            ..base
+        })
+        .is_empty());
     }
 
     #[test]
@@ -2287,11 +2302,21 @@ mod tests {
     #[test]
     fn dock_caption_strips_prefix_caps_and_degrades() {
         assert_eq!(
-            composer_pet_dock_caption(PetState::Idle, PetContext::default(), COMPOSER_PET_DOCK_MAX, false),
+            composer_pet_dock_caption(
+                PetState::Idle,
+                PetContext::default(),
+                COMPOSER_PET_DOCK_MAX,
+                false
+            ),
             "\u{25a6} idle"
         );
         assert_eq!(
-            composer_pet_dock_caption(PetState::Idle, PetContext::default(), COMPOSER_PET_DOCK_MAX, true),
+            composer_pet_dock_caption(
+                PetState::Idle,
+                PetContext::default(),
+                COMPOSER_PET_DOCK_MAX,
+                true
+            ),
             "# idle"
         );
         assert_eq!(
@@ -2349,7 +2374,10 @@ mod tests {
             },
             "running",
         );
-        assert_eq!(lines[0], "signal: approval=yes status=running tools=no error=no");
+        assert_eq!(
+            lines[0],
+            "signal: approval=yes status=running tools=no error=no"
+        );
         assert_eq!(lines[1], "reads: NIB approval from approval pending");
     }
 
@@ -2371,14 +2399,22 @@ mod tests {
             "signal: approval=no status=running event=tool.started kind=user tools=yes error=yes"
         );
         // The drawn state disagrees with the derived one, so the card says so.
-        assert_eq!(lines[1], "reads: NIB done shown, signals read tool from event=tool.started");
+        assert_eq!(
+            lines[1],
+            "reads: NIB done shown, signals read tool from event=tool.started"
+        );
     }
 
     #[test]
     fn card_evidence_tracks_state_transitions() {
         let default = crate::render::PetSignal::default();
         let cases: [(crate::render::PetSignal, &str, PetState, &str); 4] = [
-            (default, "running", PetState::Thinking, "status=running before any output"),
+            (
+                default,
+                "running",
+                PetState::Thinking,
+                "status=running before any output",
+            ),
             (
                 crate::render::PetSignal {
                     last_event_type: Some("message.delta"),
@@ -2430,16 +2466,31 @@ mod tests {
         assert_eq!(wide.kind, PetLayoutKind::Perch);
         assert_eq!(wide.width, 12);
         // One row or one column short of the perch gates drops to the mini.
-        assert_eq!(pet_layout(64, 21, 0, PetState::Done, true).kind, PetLayoutKind::Mini);
-        assert_eq!(pet_layout(63, 22, 0, PetState::Done, true).kind, PetLayoutKind::Mini);
+        assert_eq!(
+            pet_layout(64, 21, 0, PetState::Done, true).kind,
+            PetLayoutKind::Mini
+        );
+        assert_eq!(
+            pet_layout(63, 22, 0, PetState::Done, true).kind,
+            PetLayoutKind::Mini
+        );
         let mini = pet_layout(63, 22, 0, PetState::Done, true);
         assert_eq!(mini.width, PET_MINI_WIDTH);
         // A wide header eats the room either form needs.
-        assert_eq!(pet_layout(64, 22, 60, PetState::Done, true), PetLayout::HIDDEN);
+        assert_eq!(
+            pet_layout(64, 22, 60, PetState::Done, true),
+            PetLayout::HIDDEN
+        );
         // The 40x12 terminal keeps every row for the product.
-        assert_eq!(pet_layout(40, 12, 30, PetState::Done, true), PetLayout::HIDDEN);
+        assert_eq!(
+            pet_layout(40, 12, 30, PetState::Done, true),
+            PetLayout::HIDDEN
+        );
         // Disabled is always hidden, however wide.
-        assert_eq!(pet_layout(132, 40, 0, PetState::Done, false), PetLayout::HIDDEN);
+        assert_eq!(
+            pet_layout(132, 40, 0, PetState::Done, false),
+            PetLayout::HIDDEN
+        );
     }
 
     #[test]
@@ -2462,5 +2513,4 @@ mod tests {
             }
         }
     }
-
 }

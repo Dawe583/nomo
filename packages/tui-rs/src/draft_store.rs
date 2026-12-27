@@ -109,7 +109,10 @@ fn lock_drafts(dir: &Path) -> io::Result<fs::File> {
             Ok(()) => return Ok(file),
             Err(fs4::TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
-                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "busy; edit again"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "busy; edit again",
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -189,7 +192,9 @@ impl DraftStore {
     /// Note an empty string is a real value here: it is what submission
     /// leaves behind, and callers restore it verbatim like the TS runner.
     pub fn get(&self, session_id: Option<&str>) -> Option<&str> {
-        self.drafts.get(Self::key_for(session_id)).map(String::as_str)
+        self.drafts
+            .get(Self::key_for(session_id))
+            .map(String::as_str)
     }
 
     /// The stored draft or the empty string, matching the TS restore
@@ -369,11 +374,7 @@ mod tests {
     fn wrong_shape_json_tolerated_as_empty() {
         let tmp = TempDir::new("wrong-shape");
         // Valid JSON, wrong schema - drafts values must be strings.
-        fs::write(
-            tmp.0.join(DRAFTS_FILE_NAME),
-            br#"{"drafts": {"new": 42}}"#,
-        )
-        .unwrap();
+        fs::write(tmp.0.join(DRAFTS_FILE_NAME), br#"{"drafts": {"new": 42}}"#).unwrap();
         assert_eq!(DraftStore::load(&tmp.0).get(None), None);
     }
 
@@ -542,7 +543,11 @@ mod tests {
         let home = Path::new("/nonexistent-home");
         // NOMO_DATA_DIR wins outright.
         assert_eq!(
-            DraftStore::resolve_dir_with(Some(OsStr::new("/data")), Some(OsStr::new("/ledger")), home),
+            DraftStore::resolve_dir_with(
+                Some(OsStr::new("/data")),
+                Some(OsStr::new("/ledger")),
+                home
+            ),
             PathBuf::from("/data/tui")
         );
         // NOMO_LEDGER_DIR gets "workbench" appended.

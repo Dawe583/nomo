@@ -9,6 +9,7 @@ loopback provider, rust frontend, nomo-tui binary, real terminal emulation.
 
 Checks: no frame overflow; client booted and painted; the confirmation reopens; q exits the client; exit code 0; q rc 0, restore sequence.
 """
+
 import fcntl
 import os
 import pty
@@ -33,6 +34,7 @@ ROOT = module.ROOT
 FIXTURE_PATH = module.FIXTURE_PATH
 
 failures = []
+
 
 def check(label, condition, detail=""):
     if condition:
@@ -66,8 +68,15 @@ class ForkTui:
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
         env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
-        argv = ["node", "--import", str(module.FIXTURE_PATH),
-                "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
+        argv = [
+            "node",
+            "--import",
+            str(module.FIXTURE_PATH),
+            "packages/cli/bin/nomo.mjs",
+            "tui",
+            "--frontend",
+            "rust",
+        ]
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(str(ROOT))
@@ -241,21 +250,27 @@ try:
     tui.send("\r")
     tui.pump(2.0)
     text = tui.text()
-    check(
-        "archive applies without confirmation friction",
-        "session archived" in text,
-        text[-400:],
-    )
-    # The picker can cover the transcript on a compact layout, so prove the
-    # view switch through the browser summary and the archived session row,
-    # not through transcript text that a full-width overlay hides.
+    # The picker opens at acceptance and covers the transcript notice on a
+    # compact layout, so prove the archived state through the picker section
+    # and the transcript notice once the picker closes.
     check(
         "the session picker opens at archive acceptance (TS view-switch parity)",
         "SESSIONS \u00b7" in text and "operator's chosen label" in text,
         text[-400:],
     )
+    check(
+        "the archived session files under the archived section",
+        "archived (1)" in text,
+        text[-400:],
+    )
     tui.send("\x1b")
     tui.pump(0.5)
+    text = tui.text()
+    check(
+        "archive applies without confirmation friction",
+        "session archived" in text,
+        text[-400:],
+    )
 
     # --- r24: compact ------------------------------------------------------
     # First a second session so compact targets something live: the archived
@@ -341,7 +356,11 @@ try:
             exit_rc = polled
             break
         tui.pump(0.2)
-    check("q exits the client", exit_rc is not None, "still running" if exit_rc is None else "")
+    check(
+        "q exits the client",
+        exit_rc is not None,
+        "still running" if exit_rc is None else "",
+    )
     if exit_rc is not None:
         check("exit code 0", exit_rc == 0, "rc=%s" % exit_rc)
         check(
@@ -355,5 +374,8 @@ finally:
 if failures:
     print("FAILED: %d checks: %s" % (len(failures), ", ".join(failures)), flush=True)
     sys.exit(1)
-print("PASS: r23cd session metadata and compact over the wire, production chain PTY", flush=True)
+print(
+    "PASS: r23cd session metadata and compact over the wire, production chain PTY",
+    flush=True,
+)
 sys.exit(0)

@@ -24,7 +24,6 @@
 //! sparklines and the activity strip.
 #![allow(dead_code)] // wired into render.rs/main.rs by the integrator
 
-
 use ratatui::style::Modifier;
 use ratatui::text::Span;
 
@@ -63,7 +62,11 @@ pub struct Motion {
 
 impl Motion {
     pub fn new(frame: u64, enabled: bool, reduced: bool) -> Self {
-        Self { frame, enabled, reduced }
+        Self {
+            frame,
+            enabled,
+            reduced,
+        }
     }
 
     /// True while the effect may animate: motion enabled and not reduced.
@@ -201,7 +204,11 @@ pub fn type_cursor(editing: bool, motion: Motion, symbols: &Symbols) -> String {
     if !editing {
         return " ".to_string();
     }
-    let cycle = if motion.live() { (motion.frame / 4) % 2 } else { 1 };
+    let cycle = if motion.live() {
+        (motion.frame / 4) % 2
+    } else {
+        1
+    };
     if symbols.ascii {
         return if cycle == 0 { "|" } else { "_" }.to_string();
     }
@@ -261,7 +268,9 @@ pub fn animated_bar_text(
         ('\u{2588}', '\u{2593}', '\u{2591}') // █ ▓ ░
     };
     let safe_max = max.max(1.0);
-    let cells = ((value / safe_max) * width as f64).round().clamp(0.0, width as f64) as usize;
+    let cells = ((value / safe_max) * width as f64)
+        .round()
+        .clamp(0.0, width as f64) as usize;
     let mut out = String::with_capacity(width);
     for column in 0..width {
         if column >= cells {
@@ -295,8 +304,8 @@ pub fn completion_ring(value: f64, max: f64, symbols: &Symbols) -> String {
         return "O".to_string();
     }
     const FRAMES: [char; 5] = ['\u{25ef}', '\u{25d4}', '\u{25d1}', '\u{25d5}', '\u{25cf}'];
-    let index = (((filled / 8.0) * (FRAMES.len() - 1) as f64).ceil() as usize)
-        .min(FRAMES.len() - 1);
+    let index =
+        (((filled / 8.0) * (FRAMES.len() - 1) as f64).ceil() as usize).min(FRAMES.len() - 1);
     FRAMES[index].to_string()
 }
 
@@ -404,7 +413,11 @@ pub fn phase_wave(
         } else {
             light
         };
-        let tone = if level > 0.75 { Tone::Accent } else { Tone::Muted };
+        let tone = if level > 0.75 {
+            Tone::Accent
+        } else {
+            Tone::Muted
+        };
         spans.push(paint(glyph.to_string(), tone, false, theme));
     }
     // The tail math is cell-exact, but a wide character in the label could
@@ -421,7 +434,11 @@ pub fn phase_wave(
 /// `tabUnderline`. The active tab keeps a filled bar and the inactive ones a
 /// thin one, so the selected panel is visible without colour.
 pub fn tab_underline(active: bool, width: usize, motion: Motion, symbols: &Symbols) -> String {
-    let (thin, thick) = if symbols.ascii { ('-', '=') } else { ('\u{254c}', '\u{2501}') };
+    let (thin, thick) = if symbols.ascii {
+        ('-', '=')
+    } else {
+        ('\u{254c}', '\u{2501}')
+    };
     if !active {
         return thin.to_string().repeat(width);
     }
@@ -590,14 +607,26 @@ mod tests {
 
     #[test]
     fn running_indicator_is_deterministic() {
-        assert_eq!(running_indicator(live(7), &UNICODE_SYMBOLS), running_indicator(live(7), &UNICODE_SYMBOLS));
-        assert_ne!(running_indicator(live(0), &UNICODE_SYMBOLS), running_indicator(live(1), &UNICODE_SYMBOLS));
+        assert_eq!(
+            running_indicator(live(7), &UNICODE_SYMBOLS),
+            running_indicator(live(7), &UNICODE_SYMBOLS)
+        );
+        assert_ne!(
+            running_indicator(live(0), &UNICODE_SYMBOLS),
+            running_indicator(live(1), &UNICODE_SYMBOLS)
+        );
     }
 
     #[test]
     fn running_indicator_frozen_holds_first_frame() {
-        assert_eq!(running_indicator(frozen(9), &UNICODE_SYMBOLS), running_indicator(live(0), &UNICODE_SYMBOLS));
-        assert_eq!(running_indicator(reduced(9), &UNICODE_SYMBOLS), running_indicator(live(0), &UNICODE_SYMBOLS));
+        assert_eq!(
+            running_indicator(frozen(9), &UNICODE_SYMBOLS),
+            running_indicator(live(0), &UNICODE_SYMBOLS)
+        );
+        assert_eq!(
+            running_indicator(reduced(9), &UNICODE_SYMBOLS),
+            running_indicator(live(0), &UNICODE_SYMBOLS)
+        );
     }
 
     #[test]
@@ -621,9 +650,18 @@ mod tests {
     #[test]
     fn caution_spinner_half_speed() {
         // Half cadence: frames 0 and 1 share a glyph, frame 2 advances.
-        assert_eq!(caution_spinner(live(0), &UNICODE_SYMBOLS), caution_spinner(live(1), &UNICODE_SYMBOLS));
-        assert_ne!(caution_spinner(live(1), &UNICODE_SYMBOLS), caution_spinner(live(2), &UNICODE_SYMBOLS));
-        assert_eq!(caution_spinner(frozen(8), &UNICODE_SYMBOLS), caution_spinner(live(0), &UNICODE_SYMBOLS));
+        assert_eq!(
+            caution_spinner(live(0), &UNICODE_SYMBOLS),
+            caution_spinner(live(1), &UNICODE_SYMBOLS)
+        );
+        assert_ne!(
+            caution_spinner(live(1), &UNICODE_SYMBOLS),
+            caution_spinner(live(2), &UNICODE_SYMBOLS)
+        );
+        assert_eq!(
+            caution_spinner(frozen(8), &UNICODE_SYMBOLS),
+            caution_spinner(live(0), &UNICODE_SYMBOLS)
+        );
         assert_eq!(caution_spinner(live(3), &ASCII_SYMBOLS), "!");
     }
 
@@ -658,7 +696,15 @@ mod tests {
     fn animated_bar_never_exceeds_width() {
         for frame in [0u64, 1, 7, 1_000_000] {
             for width in [0usize, 1, 5, 40] {
-                let spans = animated_bar(3.0, 10.0, width, live(frame), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
+                let spans = animated_bar(
+                    3.0,
+                    10.0,
+                    width,
+                    live(frame),
+                    Tone::Accent,
+                    &theme(),
+                    &UNICODE_SYMBOLS,
+                );
                 assert_eq!(spans.len(), width);
                 assert_eq!(visible_len(&spans_text(&spans)), width);
             }
@@ -667,31 +713,87 @@ mod tests {
 
     #[test]
     fn animated_bar_is_deterministic_and_animated() {
-        let a = animated_bar(5.0, 10.0, 20, live(3), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
-        let b = animated_bar(5.0, 10.0, 20, live(3), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
+        let a = animated_bar(
+            5.0,
+            10.0,
+            20,
+            live(3),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS,
+        );
+        let b = animated_bar(
+            5.0,
+            10.0,
+            20,
+            live(3),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(spans_text(&a), spans_text(&b));
         // The wave travels: the filled portion changes shape across frames.
-        let c = animated_bar(5.0, 10.0, 20, live(4), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
+        let c = animated_bar(
+            5.0,
+            10.0,
+            20,
+            live(4),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS,
+        );
         assert_ne!(spans_text(&a), spans_text(&c));
     }
 
     #[test]
     fn animated_bar_frozen_uses_alternating_fill() {
-        let spans = animated_bar(10.0, 10.0, 4, frozen(0), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
+        let spans = animated_bar(
+            10.0,
+            10.0,
+            4,
+            frozen(0),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(spans_text(&spans), "\u{2588}\u{2593}\u{2588}\u{2593}");
     }
 
     #[test]
     fn animated_bar_empty_fill_is_all_shade() {
-        let spans = animated_bar(0.0, 10.0, 3, live(0), Tone::Accent, &theme(), &UNICODE_SYMBOLS);
+        let spans = animated_bar(
+            0.0,
+            10.0,
+            3,
+            live(0),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(spans_text(&spans), "\u{2591}\u{2591}\u{2591}");
     }
 
     #[test]
     fn animated_bar_ascii_tier() {
-        let spans = animated_bar(10.0, 10.0, 4, frozen(0), Tone::Accent, &theme(), &ASCII_SYMBOLS);
+        let spans = animated_bar(
+            10.0,
+            10.0,
+            4,
+            frozen(0),
+            Tone::Accent,
+            &theme(),
+            &ASCII_SYMBOLS,
+        );
         assert_eq!(spans_text(&spans), "#=#=");
-        let empty = animated_bar(0.0, 10.0, 2, live(0), Tone::Accent, &theme(), &ASCII_SYMBOLS);
+        let empty = animated_bar(
+            0.0,
+            10.0,
+            2,
+            live(0),
+            Tone::Accent,
+            &theme(),
+            &ASCII_SYMBOLS,
+        );
         assert_eq!(spans_text(&empty), "..");
     }
 
@@ -708,15 +810,24 @@ mod tests {
     #[test]
     fn indeterminate_bar_loops_and_caps_width() {
         for width in [0usize, 1, 8] {
-            assert_eq!(visible_len(&indeterminate_bar(width, live(5), &UNICODE_SYMBOLS)), width);
+            assert_eq!(
+                visible_len(&indeterminate_bar(width, live(5), &UNICODE_SYMBOLS)),
+                width
+            );
         }
-        assert_ne!(indeterminate_bar(10, live(0), &UNICODE_SYMBOLS), indeterminate_bar(10, live(1), &UNICODE_SYMBOLS));
+        assert_ne!(
+            indeterminate_bar(10, live(0), &UNICODE_SYMBOLS),
+            indeterminate_bar(10, live(1), &UNICODE_SYMBOLS)
+        );
     }
 
     #[test]
     fn indeterminate_bar_frozen_says_unknown() {
         // Not a fraction: the frozen shape cannot be mistaken for progress.
-        assert_eq!(indeterminate_bar(6, frozen(3), &UNICODE_SYMBOLS), "?\u{b7}\u{b7}\u{b7}\u{b7}\u{b7}");
+        assert_eq!(
+            indeterminate_bar(6, frozen(3), &UNICODE_SYMBOLS),
+            "?\u{b7}\u{b7}\u{b7}\u{b7}\u{b7}"
+        );
         assert_eq!(indeterminate_bar(1, frozen(3), &UNICODE_SYMBOLS), "?");
         assert_eq!(indeterminate_bar(0, frozen(3), &UNICODE_SYMBOLS), "?");
         assert_eq!(indeterminate_bar(4, frozen(0), &ASCII_SYMBOLS), "?...");
@@ -746,8 +857,17 @@ mod tests {
     fn phase_wave_never_exceeds_width() {
         for frame in [0u64, 3, 999_999] {
             for width in [0usize, 1, 6, 30] {
-                let spans = phase_wave("Writing response", width, live(frame), &theme(), &UNICODE_SYMBOLS);
-                assert!(visible_len(&spans_text(&spans)) <= width, "frame {frame} width {width}");
+                let spans = phase_wave(
+                    "Writing response",
+                    width,
+                    live(frame),
+                    &theme(),
+                    &UNICODE_SYMBOLS,
+                );
+                assert!(
+                    visible_len(&spans_text(&spans)) <= width,
+                    "frame {frame} width {width}"
+                );
             }
         }
     }
@@ -769,8 +889,14 @@ mod tests {
 
     #[test]
     fn tab_underline_widths() {
-        assert_eq!(tab_underline(false, 4, live(0), &UNICODE_SYMBOLS), "\u{254c}\u{254c}\u{254c}\u{254c}");
-        assert_eq!(tab_underline(true, 4, live(0), &UNICODE_SYMBOLS), "\u{2501}\u{2501}\u{2501}\u{2501}");
+        assert_eq!(
+            tab_underline(false, 4, live(0), &UNICODE_SYMBOLS),
+            "\u{254c}\u{254c}\u{254c}\u{254c}"
+        );
+        assert_eq!(
+            tab_underline(true, 4, live(0), &UNICODE_SYMBOLS),
+            "\u{2501}\u{2501}\u{2501}\u{2501}"
+        );
         assert_eq!(tab_underline(true, 3, live(9), &ASCII_SYMBOLS), "===");
         assert_eq!(tab_underline(false, 0, live(0), &UNICODE_SYMBOLS), "");
     }
@@ -803,14 +929,20 @@ mod tests {
 
     #[test]
     fn separator_inactive_is_flat() {
-        assert_eq!(separator(3, live(5), false, &UNICODE_SYMBOLS), "\u{2500}\u{2500}\u{2500}");
+        assert_eq!(
+            separator(3, live(5), false, &UNICODE_SYMBOLS),
+            "\u{2500}\u{2500}\u{2500}"
+        );
         assert_eq!(separator(0, live(5), true, &UNICODE_SYMBOLS), "");
     }
 
     #[test]
     fn separator_active_freezes_on_mid() {
         // Frozen index 1 exactly like the TypeScript.
-        assert_eq!(separator(2, frozen(5), true, &UNICODE_SYMBOLS), "\u{2500}\u{2500}");
+        assert_eq!(
+            separator(2, frozen(5), true, &UNICODE_SYMBOLS),
+            "\u{2500}\u{2500}"
+        );
         assert_eq!(separator(2, live(2), true, &ASCII_SYMBOLS), "==");
     }
 
@@ -858,7 +990,10 @@ mod tests {
     fn marquee_frozen_holds_start() {
         assert_eq!(marquee("abcdefgh", 4, frozen(5), &UNICODE_SYMBOLS), "abcd");
         for frame in 0..16u64 {
-            assert_eq!(visible_len(&marquee("abcdefgh", 4, live(frame), &UNICODE_SYMBOLS)), 4);
+            assert_eq!(
+                visible_len(&marquee("abcdefgh", 4, live(frame), &UNICODE_SYMBOLS)),
+                4
+            );
         }
     }
 
@@ -882,11 +1017,37 @@ mod tests {
 
     #[test]
     fn width_zero_and_one_are_safe() {
-        assert!(animated_bar(1.0, 1.0, 0, live(0), Tone::Accent, &theme(), &UNICODE_SYMBOLS).is_empty());
-        assert_eq!(visible_len(&indeterminate_bar(1, live(0), &UNICODE_SYMBOLS)), 1);
-        assert_eq!(visible_len(&separator(1, live(0), true, &UNICODE_SYMBOLS)), 1);
-        assert_eq!(visible_len(&tab_underline(true, 1, live(0), &UNICODE_SYMBOLS)), 1);
-        assert!(phase_wave("label", 0, live(0), &theme(), &UNICODE_SYMBOLS).is_empty()
-            || visible_len(&spans_text(&phase_wave("label", 0, live(0), &theme(), &UNICODE_SYMBOLS))) == 0);
+        assert!(animated_bar(
+            1.0,
+            1.0,
+            0,
+            live(0),
+            Tone::Accent,
+            &theme(),
+            &UNICODE_SYMBOLS
+        )
+        .is_empty());
+        assert_eq!(
+            visible_len(&indeterminate_bar(1, live(0), &UNICODE_SYMBOLS)),
+            1
+        );
+        assert_eq!(
+            visible_len(&separator(1, live(0), true, &UNICODE_SYMBOLS)),
+            1
+        );
+        assert_eq!(
+            visible_len(&tab_underline(true, 1, live(0), &UNICODE_SYMBOLS)),
+            1
+        );
+        assert!(
+            phase_wave("label", 0, live(0), &theme(), &UNICODE_SYMBOLS).is_empty()
+                || visible_len(&spans_text(&phase_wave(
+                    "label",
+                    0,
+                    live(0),
+                    &theme(),
+                    &UNICODE_SYMBOLS
+                ))) == 0
+        );
     }
 }

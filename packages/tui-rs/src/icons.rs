@@ -18,6 +18,38 @@
 
 use crate::render::Symbols;
 
+/// Preset icon: one glyph per thinking level. The ascii tier encodes the
+/// rank digit because the levels are an ordered scale, and order is the
+/// meaning a glyph has to carry when there is no color or shape to spare.
+pub fn preset_icon(level: &str, symbols: &Symbols) -> &'static str {
+    if symbols.ascii {
+        return preset_icon_ascii(level);
+    }
+    match level {
+        "low" => "·",
+        "medium" => ".",
+        "high" => ":",
+        "xhigh" => ";",
+        // Two dot leader: the dot count keeps escalating past the colon.
+        "max" => "\u{204a}",
+        // Full block: the ceiling of the scale, distinct from every dot.
+        "absolute" => "█",
+        _ => "□",
+    }
+}
+
+fn preset_icon_ascii(level: &str) -> &'static str {
+    match level {
+        "low" => "1",
+        "medium" => "2",
+        "high" => "3",
+        "xhigh" => "4",
+        "max" => "5",
+        "absolute" => "6",
+        _ => "-",
+    }
+}
+
 /// The slash command catalog icon. Keys are the command verbs exactly as the
 /// wire palette names them (see RUST_PALETTE in rust-frontend.ts). Every
 /// command owns its glyph; related commands get related but distinct shapes.
@@ -88,7 +120,33 @@ pub fn command_icon(verb: &str, symbols: &Symbols) -> &'static str {
         "discover" => "✦",
         "plan" => "▦",
         "revoke-agent" => "⦻",
+        "preset" => "✪",
+        "presets" => "✫",
         _ => "·",
+    }
+}
+
+/// Section icon: one glyph per panel section, with unicode and ascii tiers.
+pub fn section_icon(section: &str, symbols: &Symbols) -> &'static str {
+    if symbols.ascii {
+        return section_icon_ascii(section);
+    }
+    match section {
+        "presets" => "◉",
+        "run limits" => "⏳",
+        "selections" => "❑",
+        _ => "□",
+    }
+}
+
+fn section_icon_ascii(section: &str) -> &'static str {
+    // Initials, not borrowed symbols: a section name is its identity, and a
+    // glyph borrowed from a command would read as that command instead.
+    match section {
+        "presets" => "p",
+        "run limits" => "r",
+        "selections" => "s",
+        _ => "-",
     }
 }
 
@@ -152,6 +210,8 @@ fn command_icon_ascii(verb: &str) -> &'static str {
         "discover" => ".",
         "plan" => "l",
         "revoke-agent" => "0",
+        "preset" => "8",
+        "presets" => "9",
         _ => "-",
     }
 }
@@ -338,4 +398,3 @@ pub fn file_icon(path: &str, symbols: &Symbols) -> &'static str {
         _ => "□",
     }
 }
-

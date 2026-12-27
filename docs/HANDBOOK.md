@@ -398,12 +398,12 @@ number, NOMO prints `unknown`, never `$0.00`.
 
 ## 7. Choose a surface
 
-| Surface        | Start it                                 | Use it when                                                                                                   |
-| -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Terminal (TUI) | `pnpm tui`                               | You live in a terminal, want the ledger adjacent, and want keyboard control. Full approval and recovery keys. |
-| Web app        | `pnpm gui`                               | You want a browser, a phone-sized layout, or the document and recovery review views.                          |
-| CLI            | `nomo <command>`                         | You are scripting, auditing, or checking state from another tool.                                             |
-| MCP host       | `nomo recovery serve --config <file>`    | Another agent is the caller and you want interception in front of its tools.                                  |
+| Surface        | Start it                              | Use it when                                                                                                   |
+| -------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Terminal (TUI) | `pnpm tui`                            | You live in a terminal, want the ledger adjacent, and want keyboard control. Full approval and recovery keys. |
+| Web app        | `pnpm gui`                            | You want a browser, a phone-sized layout, or the document and recovery review views.                          |
+| CLI            | `nomo <command>`                      | You are scripting, auditing, or checking state from another tool.                                             |
+| MCP host       | `nomo recovery serve --config <file>` | Another agent is the caller and you want interception in front of its tools.                                  |
 
 The TUI and the GUI are the same engine against the same workspace. Approvals
 resolved in one are visible in the other. The TUI has keys the GUI does not, and
@@ -467,9 +467,10 @@ Navigation and session: `/new [prompt]`, `/clear`, `/quit`, `/exit`,
 `/branch [seq]`, `/retry [seq]`.
 
 Context and state: `/status`, `/context`, `/cost`, `/usage`, `/stats`, `/diff`,
-`/diff-next`, `/todos`, `/memory`, `/history`, `/config`, `/settings`, `/sources`,
-`/queue [resume]`, `/compact`, `/expand`, `/edit`, `/bottom`, `/theme
-<color|mono|motion|still|reset>`, `/keybindings`, `/command-palette`, `/pet`.
+`/diff-next`, `/todos`, `/memory`, `/history`, `/config`, `/settings`,
+`/preset <level>`, `/sources`, `/queue [resume]`, `/compact`, `/expand`, `/edit`,
+`/bottom`, `/theme <color|mono|motion|still|reset>`, `/keybindings`,
+`/command-palette`, `/pet`.
 
 Workspace configuration: `/policy`, `/tools`, `/models`, `/permissions` (also
 `/mcp`), `/policy-file <connector-ID> <path-to-YAML>`, `/connector-file
@@ -495,6 +496,12 @@ behind `/harness` are documented in `docs/AGENT-BINARIES.md`.
 `/usage` is measured model usage, `/diff-next` steps to the next outstanding
 operation in the same filtered diff list, `/settings` opens the interactive
 settings surface, and `/pet` controls only the terminal companion display.
+`/preset <level>` applies one of six harness levels (`low`, `medium`, `high`,
+`xhigh`, `max`, `absolute`) to every numeric harness limit through the same
+validated patch path the settings panel edits; bare `/preset` reports the level
+the current values match, or `custom`. A preset is a whole profile, so it is
+refused when combined with individual limits. The HTTP route and the web
+Settings page offer the same levels.
 `/health` opens the measured subsystem status and `/discover` groups commands by
 operator task. `/revoke-agent <ID>` opens the local revocation review: it stops
 that agent's local sessions, drops local grants and writes signed evidence on
@@ -814,32 +821,32 @@ harness reads the state the rollback restored.
 Twenty-five commands. `nomo --help` prints the list; `nomo <command>` with no
 arguments prints that command's usage.
 
-| Command          | What it does                                                              |
-| ---------------- | ------------------------------------------------------------------------- |
-| `nomo tui`       | The terminal workspace.                                                   |
-| `nomo watch`     | A full-screen live ledger view.                                           |
-| `nomo run`       | The MCP proxy: `nomo-proxy` in front of an agent's tools.                 |
-| `nomo classify`  | Classify the tool calls in a transcript, or one named call.               |
-| `nomo feed`      | Print ledger entries, optionally following.                               |
-| `nomo verify`    | Verify a ledger's chain and signatures.                                   |
-| `nomo ledger`    | The ledger group. `nomo ledger verify <dir>` verifies a ledger directory. |
-| `nomo attest`    | Write a signed attestation over a workspace's entries.                    |
-| `nomo export`    | Write a recovery evidence bundle.                                         |
-| `nomo replay`    | Replay or dry-run a recorded inverse.                                     |
-| `nomo taint`     | Show the dependency neighbourhood of a ledger entry.                      |
-| `nomo metrics`   | Machine-readable counters over the ledger and journal.                    |
-| `nomo policy`    | List, show and validate policy packs and files.                           |
-| `nomo approvals` | List pending holds.                                                       |
-| `nomo approve`   | Record a decision against a hold.                                         |
-| `nomo recovery`  | The managed executor: inspect, plan, apply, reconcile, serve.             |
-| `nomo agent`     | Run one agent turn non-interactively.                                     |
-| `nomo doctor`    | Report the environment.                                                   |
-| `nomo config`    | Print resolved configuration. Never prints secret values.                 |
-| `nomo init`      | Create the workspace layout.                                              |
-| `nomo update`    | Move the installed tree to the tracked branch, fast-forward only.         |
-| `nomo state`     | Summarise or migrate persisted workspace state.                           |
-| `nomo harness`   | List and decide the harness proposals of a session, and name the model its reviews run on. |
-| `nomo goal`      | Start, inspect or cancel a goal: one objective, a token budget and optional completion gates. |
+| Command          | What it does                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `nomo tui`       | The terminal workspace.                                                                        |
+| `nomo watch`     | A full-screen live ledger view.                                                                |
+| `nomo run`       | The MCP proxy: `nomo-proxy` in front of an agent's tools.                                      |
+| `nomo classify`  | Classify the tool calls in a transcript, or one named call.                                    |
+| `nomo feed`      | Print ledger entries, optionally following.                                                    |
+| `nomo verify`    | Verify a ledger's chain and signatures.                                                        |
+| `nomo ledger`    | The ledger group. `nomo ledger verify <dir>` verifies a ledger directory.                      |
+| `nomo attest`    | Write a signed attestation over a workspace's entries.                                         |
+| `nomo export`    | Write a recovery evidence bundle.                                                              |
+| `nomo replay`    | Replay or dry-run a recorded inverse.                                                          |
+| `nomo taint`     | Show the dependency neighbourhood of a ledger entry.                                           |
+| `nomo metrics`   | Machine-readable counters over the ledger and journal.                                         |
+| `nomo policy`    | List, show and validate policy packs and files.                                                |
+| `nomo approvals` | List pending holds.                                                                            |
+| `nomo approve`   | Record a decision against a hold.                                                              |
+| `nomo recovery`  | The managed executor: inspect, plan, apply, reconcile, serve.                                  |
+| `nomo agent`     | Run one agent turn non-interactively.                                                          |
+| `nomo doctor`    | Report the environment.                                                                        |
+| `nomo config`    | Print resolved configuration. Never prints secret values.                                      |
+| `nomo init`      | Create the workspace layout.                                                                   |
+| `nomo update`    | Move the installed tree to the tracked branch, fast-forward only.                              |
+| `nomo state`     | Summarise or migrate persisted workspace state.                                                |
+| `nomo harness`   | List and decide the harness proposals of a session, and name the model its reviews run on.     |
+| `nomo goal`      | Start, inspect or cancel a goal: one objective, a token budget and optional completion gates.  |
 | `nomo schedule`  | The operator schedule table: list, add, pause, resume, remove, and ask for one due evaluation. |
 
 The ones that take arguments, exactly:
@@ -1323,7 +1330,7 @@ A checklist, in the order that catches the most.
 | The decisions behind the design                         | [context](CONTEXT.md), [decision log](DECISIONS.md)                                                                                 |
 | The standards this repository holds itself to           | [the standards](STANDARDS.md)                                                                                                       |
 | The release evidence matrix                             | [the release evidence matrix](RELEASE-1.0.1-MATRIX.md)                                                                              |
-| Current NOMO MVP plan and roadmap                      | [active NOMO implementation plan](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md)                           |
+| Current NOMO MVP plan and roadmap                       | [active NOMO implementation plan](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md)                        |
 | Windows desktop specifics                               | [Windows desktop specifics](WINDOWS-DESKTOP.md)                                                                                     |
 | Beta boundaries                                         | [beta boundaries](BETA.md)                                                                                                          |
 | Harness settings and audited run limits                 | [harness settings and audited run limits](HARNESS-SETTINGS.md)                                                                      |

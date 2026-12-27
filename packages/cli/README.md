@@ -24,6 +24,11 @@ New GitHub Packages start private. After the first publish, change the package
 visibility to public in its GitHub package settings if public distribution is
 intended.
 
+This package stages the bundled TypeScript CLI only, with no Rust `nomo-tui`
+payload. The terminal workspace is therefore JS-only here: run
+`nomo tui --frontend ts`. Plain `nomo tui` requires a distribution that ships
+the native executable.
+
 ## Run from a checkout
 
 Until the package is published, run the development command directly:
@@ -39,7 +44,7 @@ node packages/cli/bin/nomo.mjs --help
 - `run`: launch the MCP proxy through the same arguments as `nomo-proxy`.
 - `classify`: classify a captured transcript from declared facts, or one
   named call with `nomo classify --tool <id> [--facts <file>] [--fact k=v]
-  [--args <json>]`. The single call form prints the tone that tool would get,
+[--args <json>]`. The single call form prints the tone that tool would get,
   and says whether it came from declared facts or from the entry's
   fail-closed fallback.
 - `feed` and `watch`: verify and inspect ledger activity.

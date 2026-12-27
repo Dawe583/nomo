@@ -7,6 +7,7 @@ All notable user-facing changes since the first repository commit.
 Source-level release-readiness update. Local verification only; not a production, hosted-deployment, or sales-readiness claim. Includes commits `eeac657d` through `8b63d710` and the follow-up release-readiness changes described below.
 
 ### Changed
+
 - Active onboarding, package metadata, installer, handbook setup, container build, security policy, public demo, and site links now use `Dawe583/nomo` instead of stale `Dawe583/void` references. The README and beta guide describe the public repository clone flow. (eeac657d, 46365363)
 - Active demo and GUI paths no longer default to GLM. The public demo uses NVIDIA NIM Llama 3.3 70B, GUI fixtures use gpt-oss-120b, and the free-model retry table keeps only the verified `text.pollinations.ai` entry for `gpt-oss-20b`. The retired-id deny-list is unchanged. (7375f633)
 - Workbench gained the PR #151 Rust/Wasm retrieval prefilter with an inline module and TypeScript fallback, plus supplementary unreversed-document counts kept outside scoring criteria and guardrails. Added cancellation-order coverage, the r62 PTY restart-persistence driver, and updated r23cd verification. (48d3824e)
@@ -15,13 +16,17 @@ Source-level release-readiness update. Local verification only; not a production
 - Workbench uses one fail-closed retired/GLM model predicate in both session validation and provider-catalog construction. Retired and GLM-family rows in the pinned manifest cannot appear as configurable descriptors, defaults, or import state, while the pinned manifest bytes stay unchanged. (follow-up retired-model-filter work)
 
 ### Removed
+
 - Removed the retired GLM master prompt, GLM agent roster files, and their changelog entry. (f5ceeca7)
 
 ### Internal
+
 - Recorded release-readiness audit follow-up nodes in the task graph. No runtime behavior change. (8b63d710)
 - Added the 1.0.1 changelog entry and `docs/RELEASE-NOTES-1.0.1.md`; local verification does not replace production, hosted, legal, or clean-machine checks.
 
 ## Unreleased
+
+- The Rust TUI no longer renders a right-edge chat rail: the transcript uses the full body width at every terminal size and mouse selection spans the same width. Harness settings gained six preset levels (`low`, `medium`, `high`, `xhigh`, `max`, `absolute`) across the workbench, the `/api/harness-settings` route (`PATCH {"preset": name}`, exclusive and refused by name when mixed or unknown, with GET and PATCH responses naming the active level or `custom`), the web Settings panel, and a `/preset` TUI command that applies a level through the existing validated settings patch. The TUI also gained `omp` and `prime` color palettes alongside the existing themes.
 - The native Rust TUI can now remember the current color palette as the launch default with `/theme save`, remove it with `/theme forget`, and keep plain switching and `/theme reset` session-only while `NOMO_TUI_THEME` still wins; invalid or unwritable saved state falls back safely without reverting the current palette. Settings shows the Retry base delay value with an `ms` suffix in wide and compact layouts while editors, defaults, bounds and change indicators keep the raw integer, and compact Help below 24 columns or 8 rows paints a fitting Help/Esc indicator that freezes hidden scrolling and restores the same position when the terminal grows.
 - The local MCP OAuth authorization server slice now advertises and implements RFC 7009 token revocation at `POST /revoke`; a revoked access token is refused by the local MCP HTTP endpoint immediately, while unknown or already revoked tokens still return 200.
 - OAuth callback and public site links now use the canonical `https://nomo-vercel-services.vercel.app/` origin, and the control plane settings iOS steps name that live address instead of the retired `void-tui.vercel.app` deployment.

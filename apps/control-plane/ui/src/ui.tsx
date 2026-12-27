@@ -135,6 +135,7 @@ export function ErrorBox({ error }: { error: unknown }) {
     </div>
   ) : null;
 }
+export { HarnessPresets } from "./harness-presets.tsx";
 export function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="empty">

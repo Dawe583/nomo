@@ -409,9 +409,7 @@ pub fn life_filled_cells(entry: &ToastEntry, now_ms: u64) -> usize {
         return TOAST_STACK_BAR_CELLS;
     }
     let ttl = entry.ttl_ms;
-    let elapsed = now_ms
-        .saturating_sub(entry.created_ms)
-        .min(ttl);
+    let elapsed = now_ms.saturating_sub(entry.created_ms).min(ttl);
     let remaining = ttl - elapsed;
     let bar = TOAST_STACK_BAR_CELLS as u64;
     ((remaining * bar + ttl - 1) / ttl) as usize
@@ -539,7 +537,12 @@ mod tests {
     fn queue_caps_at_max_queued() {
         let mut stack = stack();
         for index in 0..6 {
-            raise(&mut stack, &format!("t{index}"), ToastKind::Info, index * 1_000);
+            raise(
+                &mut stack,
+                &format!("t{index}"),
+                ToastKind::Info,
+                index * 1_000,
+            );
         }
         assert_eq!(stack.len(), DEFAULT_MAX_QUEUED);
         assert_eq!(stack.newest().unwrap().id, "t5");
@@ -587,7 +590,12 @@ mod tests {
     fn all_safety_queue_still_caps() {
         let mut stack = stack();
         for index in 0..5 {
-            raise(&mut stack, &format!("d{index}"), ToastKind::Pending, index * 1_000);
+            raise(
+                &mut stack,
+                &format!("d{index}"),
+                ToastKind::Pending,
+                index * 1_000,
+            );
         }
         assert_eq!(stack.len(), DEFAULT_MAX_QUEUED);
         assert!(stack.entries().iter().all(|e| e.id != "d0"));
@@ -722,11 +730,20 @@ mod tests {
     fn visible_rows_cap_at_toast_stack_max() {
         let mut stack = stack();
         for index in 0..4 {
-            raise(&mut stack, &format!("t{index}"), ToastKind::Info, 1_000 + index);
+            raise(
+                &mut stack,
+                &format!("t{index}"),
+                ToastKind::Info,
+                1_000 + index,
+            );
         }
         assert_eq!(stack.len(), 4, "the queue itself holds four");
         let rows = rows_for(&stack, 116, 1_000, &UNICODE_SYMBOLS);
-        assert_eq!(rows.len(), TOAST_STACK_MAX, "the stack renders at most three");
+        assert_eq!(
+            rows.len(),
+            TOAST_STACK_MAX,
+            "the stack renders at most three"
+        );
         // Newest first: t3 is the front row.
         assert_eq!(rows[0].id, "t3");
     }
@@ -751,13 +768,7 @@ mod tests {
     #[test]
     fn message_clips_to_width_and_never_overflows() {
         let mut stack = stack();
-        stack.push(
-            "long",
-            ToastKind::Warning,
-            "x".repeat(200),
-            1_000,
-            4_000,
-        );
+        stack.push("long", ToastKind::Warning, "x".repeat(200), 1_000, 4_000);
         for frame_width in [26, 40, 116] {
             let rows = rows_for(&stack, frame_width, 1_000, &UNICODE_SYMBOLS);
             assert_eq!(rows.len(), 1);
@@ -861,7 +872,7 @@ mod tests {
         assert_eq!(ToastKind::Warning.tone(), Tone::Warning);
         assert_eq!(ToastKind::Danger.tone(), Tone::Error);
         // Pending shares the warning colour; the text marker stays
-            // authoritative in every mode.
+        // authoritative in every mode.
         assert_eq!(ToastKind::Pending.tone(), Tone::Warning);
     }
 }

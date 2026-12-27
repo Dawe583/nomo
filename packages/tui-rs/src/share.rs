@@ -118,10 +118,7 @@ pub struct ShareEvent {
 /// Boundary note: this uses Unicode scalar values where the TS surface
 /// uses UTF-16 code units; an astral character straddling column 80 can
 /// diverge, and the digest refusal then honestly reports the drift.
-pub fn derive_share_title(
-    wire_title: Option<&str>,
-    events: &[ShareSourceEvent],
-) -> String {
+pub fn derive_share_title(wire_title: Option<&str>, events: &[ShareSourceEvent]) -> String {
     if let Some(title) = wire_title {
         return title.to_string();
     }
@@ -143,10 +140,7 @@ pub struct ShareDocument {
 /// Event filtering exactly as prepareShare: usage-kind events and
 /// message.delta types never ride the share; the type field is sanitized,
 /// the text redacted, the title redacted.
-pub fn build_share_document(
-    title: Option<&str>,
-    events: &[ShareSourceEvent],
-) -> ShareDocument {
+pub fn build_share_document(title: Option<&str>, events: &[ShareSourceEvent]) -> ShareDocument {
     ShareDocument {
         title: share_redact(title.unwrap_or("Conversation")),
         events: events
@@ -216,10 +210,7 @@ pub fn serialize_share_document(document: &ShareDocument) -> String {
             out.push_str(&format!("      \"at\": {},\n", json_escape(&event.at)));
             out.push_str(&format!("      \"kind\": {},\n", json_escape(&event.kind)));
             if let Some(event_type) = event.event_type.as_ref() {
-                out.push_str(&format!(
-                    "      \"type\": {},\n",
-                    json_escape(event_type)
-                ));
+                out.push_str(&format!("      \"type\": {},\n", json_escape(event_type)));
             }
             out.push_str(&format!("      \"text\": {}\n", json_escape(&event.text)));
             if index + 1 == document.events.len() {

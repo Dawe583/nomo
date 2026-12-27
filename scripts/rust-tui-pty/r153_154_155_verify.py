@@ -12,6 +12,7 @@ while the native editor keeps the raw integer and applies it.
 keyboard and wheel scrolling, restores the exact Help position on growth,
 keeps an unsent draft intact, and clips safely in tiny viewports.
 """
+
 import fcntl
 import importlib.util
 import json
@@ -70,8 +71,13 @@ class ForkTui:
                 env[key] = value
         env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
         argv = [
-            "node", "--import", str(module.FIXTURE_PATH),
-            "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust",
+            "node",
+            "--import",
+            str(module.FIXTURE_PATH),
+            "packages/cli/bin/nomo.mjs",
+            "tui",
+            "--frontend",
+            "rust",
         ]
         pid, fd = pty.fork()
         if pid == 0:
@@ -119,10 +125,21 @@ class ForkTui:
             return
         self.columns = columns
         self.rows = rows
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+        fcntl.ioctl(
+            self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
+        )
         self.screen = Screen(columns, rows)
         os.kill(self.pid, signal.SIGWINCH)
         self.pump(0.8)
+
+    def wait_for(self, predicate, timeout=5.0, interval=0.05):
+        deadline = time.monotonic() + timeout
+        while True:
+            self.pump(interval)
+            if predicate():
+                return True
+            if time.monotonic() >= deadline:
+                return False
 
     def boot(self, timeout=25):
         deadline = time.monotonic() + timeout
@@ -151,7 +168,9 @@ class ForkTui:
         return -1
 
     def dump(self):
-        return "\n".join("%2d|%s" % (i, line) for i, line in enumerate(self.screen.lines()))
+        return "\n".join(
+            "%2d|%s" % (i, line) for i, line in enumerate(self.screen.lines())
+        )
 
     def quit(self, timeout=10):
         self.send("\x1b")
@@ -211,10 +230,21 @@ def test_153(directory):
     try:
         check("153 fresh client boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.6)
-        check("153 starts from default", "THEME: color default" in theme_detail(tui), tui.dump()[-1000:])
-        check("153 no saved record initially", not (directory / "tui" / "state" / "theme.json").exists())
+        check(
+            "153 starts from default",
+            "THEME: color default" in theme_detail(tui),
+            tui.dump()[-1000:],
+        )
+        check(
+            "153 no saved record initially",
+            not (directory / "tui" / "state" / "theme.json").exists(),
+        )
         tui.slash("/theme solarized-dark")
-        check("153 switch is session notice", "color solarized-dark for this session" in tui.text(), tui.dump()[-800:])
+        check(
+            "153 switch is session notice",
+            "color solarized-dark for this session" in tui.text(),
+            tui.dump()[-800:],
+        )
         check("153 switch does not write a record", theme_record(directory) is None)
         tui.slash("/theme save")
         check(
@@ -222,23 +252,44 @@ def test_153(directory):
             theme_record(directory) == {"version": 1, "theme": "solarized-dark"},
             theme_record(directory),
         )
-        check("153 save notice visible", "saved as the launch default" in tui.text(), tui.dump()[-900:])
+        check(
+            "153 save notice visible",
+            "saved as the launch default" in tui.text(),
+            tui.dump()[-900:],
+        )
         tui.slash("/theme paper")
-        check("153 plain switch leaves record", theme_record(directory) == {"version": 1, "theme": "solarized-dark"})
+        check(
+            "153 plain switch leaves record",
+            theme_record(directory) == {"version": 1, "theme": "solarized-dark"},
+        )
         tui.slash("/theme reset")
-        check("153 reset leaves record", theme_record(directory) == {"version": 1, "theme": "solarized-dark"})
-        check("153 reset returns to launch default", "THEME: color solarized-dark" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 reset leaves record",
+            theme_record(directory) == {"version": 1, "theme": "solarized-dark"},
+        )
+        check(
+            "153 reset returns to launch default",
+            "THEME: color solarized-dark" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 first client exits clean", rc == 0, "rc=%r" % rc)
     finally:
         tui.close()
 
     # Restart: the saved palette is the launch default, monochrome stays spanless.
-    tui = ForkTui(directory, env_overrides={"NO_COLOR": None, "FORCE_COLOR": "1", "NOMO_TUI_COLOR": "0"})
+    tui = ForkTui(
+        directory,
+        env_overrides={"NO_COLOR": None, "FORCE_COLOR": "1", "NOMO_TUI_COLOR": "0"},
+    )
     try:
         check("153 monochrome restart boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.6)
-        check("153 saved palette restored on restart", "THEME: color solarized-dark" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 saved palette restored on restart",
+            "THEME: color solarized-dark" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         raw = bytes(tui.output)
         check(
             "153 monochrome with saved palette emits no color escapes",
@@ -255,7 +306,11 @@ def test_153(directory):
     try:
         check("153 env override boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.5)
-        check("153 env override wins over saved", "THEME: color paper" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 env override wins over saved",
+            "THEME: color paper" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 env override exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -268,9 +323,17 @@ def test_153(directory):
         tui.pump(0.5)
         tui.slash("/theme dark")
         tui.slash("/theme forget")
-        check("153 forget notice visible", "saved color theme removed" in tui.text(), tui.dump()[-900:])
+        check(
+            "153 forget notice visible",
+            "saved color theme removed" in tui.text(),
+            tui.dump()[-900:],
+        )
         check("153 forget removes record", theme_record(directory) is None)
-        check("153 forget keeps session palette", "THEME: color dark" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 forget keeps session palette",
+            "THEME: color dark" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 forget client exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -281,7 +344,11 @@ def test_153(directory):
     try:
         check("153 post-forget clamp boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.5)
-        check("153 forgot default stays gone", "THEME: color default" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 forgot default stays gone",
+            "THEME: color default" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 post-forget exit clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -294,7 +361,11 @@ def test_153(directory):
     try:
         check("153 invalid record client boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.5)
-        check("153 unsupported palette falls back", "THEME: color default" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 unsupported palette falls back",
+            "THEME: color default" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 invalid record exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -304,7 +375,11 @@ def test_153(directory):
     try:
         check("153 malformed record client boots", tui.boot(), tui.dump()[-600:])
         tui.pump(0.5)
-        check("153 malformed record falls back", "THEME: color default" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 malformed record falls back",
+            "THEME: color default" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 malformed record exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -319,11 +394,27 @@ def test_153(directory):
         tui.pump(0.5)
         tui.slash("/theme solarized-dark")
         tui.slash("/theme save")
-        check("153 unwritable save reports failure", "could not save color theme" in tui.text(), tui.dump()[-900:])
-        check("153 failed save keeps palette", "THEME: color solarized-dark" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 unwritable save reports failure",
+            "could not save color theme" in tui.text(),
+            tui.dump()[-900:],
+        )
+        check(
+            "153 failed save keeps palette",
+            "THEME: color solarized-dark" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         tui.slash("/theme forget")
-        check("153 unwritable forget reports failure", "could not remove saved color theme" in tui.text(), tui.dump()[-900:])
-        check("153 failed forget keeps palette", "THEME: color solarized-dark" in theme_detail(tui), tui.dump()[-900:])
+        check(
+            "153 unwritable forget reports failure",
+            "could not remove saved color theme" in tui.text(),
+            tui.dump()[-900:],
+        )
+        check(
+            "153 failed forget keeps palette",
+            "THEME: color solarized-dark" in theme_detail(tui),
+            tui.dump()[-900:],
+        )
         rc = tui.quit()
         check("153 unwritable client exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -331,16 +422,21 @@ def test_153(directory):
 
 
 def open_settings_filtered(tui, query="retryBaseDelayMs"):
-    tui.slash("/settings", 0.9)
+    tui.type("i")
+    tui.pump(0.2)
+    tui.type("/settings")
+    tui.pump(0.1)
+    tui.send("\r")
+    tui.wait_for(lambda: "HARNESS SETTINGS" in tui.text())
     tui.type(query)
-    tui.pump(0.7)
+    tui.wait_for(lambda: "Retry base" in tui.text())
 
 
 def close_settings(tui):
     tui.send("\x15")
-    tui.pump(0.3)
+    tui.pump(0.2)
     tui.send("\x1b")
-    tui.pump(0.5)
+    tui.wait_for(lambda: "HARNESS SETTINGS" not in tui.text())
 
 
 def test_154(directory):
@@ -354,22 +450,38 @@ def test_154(directory):
         # Editor round-trip through the native Settings screen: 1000 -> 100 -> 60000 -> 1000.
         open_settings_filtered(tui)
         text = tui.text()
-        check("154 wide panel shows 1000ms", "1000ms" in text and "Retry base" in text, tui.dump()[-1000:])
+        check(
+            "154 wide panel shows 1000ms",
+            "1000ms" in text and "Retry base" in text,
+            tui.dump()[-1000:],
+        )
         tui.send("\r")
         tui.pump(0.7)
         editor = tui.text()
-        check("154 editor pre-fills raw 1000", "1000" in editor and "1000ms" not in editor, tui.dump()[-1100:])
+        check(
+            "154 editor pre-fills raw 1000",
+            "1000" in editor and "1000ms" not in editor,
+            tui.dump()[-1100:],
+        )
         tui.send("\x15")
         tui.pump(0.3)
         tui.type("100")
         tui.pump(0.3)
         tui.send("\r")
         tui.pump(1.2)
-        check("154 editor applies 100 (display 100ms)", "100ms" in tui.text(), tui.dump()[-1100:])
+        check(
+            "154 editor applies 100 (display 100ms)",
+            "100ms" in tui.text(),
+            tui.dump()[-1100:],
+        )
         tui.send("\r")
         tui.pump(0.7)
         editor = tui.text()
-        check("154 editor pre-fills raw 100", "100" in editor and "100ms" not in editor, tui.dump()[-1100:])
+        check(
+            "154 editor pre-fills raw 100",
+            "100" in editor and "100ms" not in editor,
+            tui.dump()[-1100:],
+        )
         tui.send("\x1b")
         tui.pump(0.5)
         close_settings(tui)
@@ -405,7 +517,12 @@ def test_154(directory):
                     tui.resize(columns, rows)
                     open_settings_filtered(tui)
                     text = tui.text()
-                    label = "154 value %d at %dx%d (%s)" % (value, columns, rows, preset)
+                    label = "154 value %d at %dx%d (%s)" % (
+                        value,
+                        columns,
+                        rows,
+                        preset,
+                    )
                     check(
                         label + " shows %dms and Retry base" % value,
                         ("%dms" % value) in text and "Retry base" in text,
@@ -432,32 +549,56 @@ def test_155(directory):
         tui.pump(0.4)
         tui.send("\x1b")
         tui.pump(0.5)
-        check("155 unsent draft is preserved before Help", "Resume draft" in tui.text(), tui.dump()[-800:])
+        check(
+            "155 unsent draft is preserved before Help",
+            "Resume draft" in tui.text(),
+            tui.dump()[-800:],
+        )
         tui.send("?")
         tui.pump(0.8)
         normal = tui.text()
-        check("155 Help opens at 80x24", "? help" in normal and "Esc close" in normal, tui.dump()[-900:])
+        check(
+            "155 Help opens at 80x24",
+            "? help" in normal and "Esc close" in normal,
+            tui.dump()[-900:],
+        )
         tui.send("\x1b[6~")  # PgDn
         tui.pump(0.7)
         scrolled = tui.text()
-        check("155 PgDn moved Help to a nonzero position", scrolled != normal, tui.dump()[-900:])
+        check(
+            "155 PgDn moved Help to a nonzero position",
+            scrolled != normal,
+            tui.dump()[-900:],
+        )
         before_compact = scrolled
 
         # Width-only compact 23x8.
         tui.resize(23, 8)
         compact = tui.text()
-        check("155 23x8 paints compact indicator", "? help" in compact and "Esc" in compact, tui.dump())
+        check(
+            "155 23x8 paints compact indicator",
+            "? help" in compact and "Esc" in compact,
+            tui.dump(),
+        )
         tui.send("\x1b[6~")  # PgDn while compact
         tui.pump(0.4)
-        tui.send("\x1b[B")   # Down while compact
+        tui.send("\x1b[B")  # Down while compact
         tui.pump(0.4)
         tui.send("\x1b[<65;10;3M")  # wheel up while compact
         tui.pump(0.4)
-        check("155 compact view keeps the fitting indicator", "? help" in tui.text() and "Esc" in tui.text(), tui.dump())
+        check(
+            "155 compact view keeps the fitting indicator",
+            "? help" in tui.text() and "Esc" in tui.text(),
+            tui.dump(),
+        )
         # Height-only 24x7, then normal boundary 24x8.
         tui.resize(24, 7)
         compact_h = tui.text()
-        check("155 24x7 paints compact indicator", "? help" in compact_h and "Esc" in compact_h, tui.dump())
+        check(
+            "155 24x7 paints compact indicator",
+            "? help" in compact_h and "Esc" in compact_h,
+            tui.dump(),
+        )
         tui.resize(24, 8)
         boundary = tui.text()
         check(
@@ -471,26 +612,52 @@ def test_155(directory):
         for columns, rows in [(20, 4), (10, 2), (8, 2), (5, 1), (1, 1)]:
             tui.resize(columns, rows)
             text = tui.text()
-            check("155 %dx%d stays painted" % (columns, rows), text.strip() != "", tui.dump())
-            check("155 %dx%d no renderer overflow" % (columns, rows), tui.screen.overflow == 0, "overflow=%d" % tui.screen.overflow)
+            check(
+                "155 %dx%d stays painted" % (columns, rows),
+                text.strip() != "",
+                tui.dump(),
+            )
+            check(
+                "155 %dx%d no renderer overflow" % (columns, rows),
+                tui.screen.overflow == 0,
+                "overflow=%d" % tui.screen.overflow,
+            )
             if columns >= 8:
-                check("155 %dx%d keeps Esc" % (columns, rows), "Esc" in text, tui.dump())
+                check(
+                    "155 %dx%d keeps Esc" % (columns, rows), "Esc" in text, tui.dump()
+                )
         # Grow back: the same Help position as before the shrink returns.
         tui.resize(80, 24)
         grown = tui.text()
-        check("155 grown Help restores the exact position", grown == before_compact, "before=%r\ngrown=%r" % (before_compact, grown))
+        check(
+            "155 grown Help restores the exact position",
+            grown == before_compact,
+            "before=%r\ngrown=%r" % (before_compact, grown),
+        )
         # Escape returns to the intact unsent draft without sending it; the
         # composer keeps the draft collapsed until Tab resumes it.
         tui.send("\x1b")
         tui.pump(0.7)
         restored = tui.text()
-        check("155 Escape returns to the preserved draft", "Resume draft" in restored, tui.dump()[-900:])
+        check(
+            "155 Escape returns to the preserved draft",
+            "Resume draft" in restored,
+            tui.dump()[-900:],
+        )
         tui.send("\t")
         tui.pump(0.5)
         resumed = tui.text()
-        check("155 resumed draft is intact", "unsent draft text" in resumed, tui.dump()[-900:])
+        check(
+            "155 resumed draft is intact",
+            "unsent draft text" in resumed,
+            tui.dump()[-900:],
+        )
         state = tui.state()
-        check("155 draft was never sent", not state.get("prompts") and not state.get("requests"), "state=%r" % state)
+        check(
+            "155 draft was never sent",
+            not state.get("prompts") and not state.get("requests"),
+            "state=%r" % state,
+        )
         rc = tui.quit()
         check("155 client exits clean", rc == 0, "rc=%r" % rc)
     finally:
@@ -511,7 +678,11 @@ def test_155(directory):
         tui.send("?")
         tui.pump(0.7)
         compact = tui.text()
-        check("155 compact Help opens with indicator", "help" in compact and "Esc" in compact, tui.dump())
+        check(
+            "155 compact Help opens with indicator",
+            "help" in compact and "Esc" in compact,
+            tui.dump(),
+        )
         tui.send("\x1b[6~")
         tui.pump(0.4)
         tui.send("\x1b[<65;10;3M")
@@ -519,13 +690,25 @@ def test_155(directory):
         tui.send("\x1b")
         tui.pump(0.7)
         restored = tui.text()
-        check("155 compact Escape restores the preserved draft", "Resume draft" in restored, tui.dump())
+        check(
+            "155 compact Escape restores the preserved draft",
+            "Resume draft" in restored,
+            tui.dump(),
+        )
         tui.send("\t")
         tui.pump(0.5)
         resumed = tui.text()
-        check("155 compact resumed draft is intact", "compact unsent draft" in resumed, tui.dump())
+        check(
+            "155 compact resumed draft is intact",
+            "compact unsent draft" in resumed,
+            tui.dump(),
+        )
         state = tui.state()
-        check("155 compact draft was never sent", not state.get("prompts") and not state.get("requests"), "state=%r" % state)
+        check(
+            "155 compact draft was never sent",
+            not state.get("prompts") and not state.get("requests"),
+            "state=%r" % state,
+        )
         rc = tui.quit()
         check("155 compact client exits clean", rc == 0, "rc=%r" % rc)
     finally:

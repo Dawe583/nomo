@@ -11,6 +11,7 @@ import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
   HARNESS_SETTINGS,
   HARNESS_TEXT_SETTINGS,
+  harnessPresetName,
   harnessSettingsView,
   harnessTextSettingsView,
   harnessTextSettingRejection,
@@ -19,7 +20,11 @@ import {
 } from "./harness-settings.ts";
 import type { SessionView } from "./index.ts";
 import { learnedRule, learnedRuleGroups } from "./learned-rules.ts";
-import { measureBoard, scoreCases, unmeasuredMetrics } from "./harness-scores.ts";
+import {
+  measureBoard,
+  scoreCases,
+  unmeasuredMetrics,
+} from "./harness-scores.ts";
 import { mineRefinementEffects } from "./refinement-outcomes.ts";
 import {
   parseTuiClientMessage,
@@ -48,7 +53,6 @@ import {
   type TuiSnapshot,
   TUI_RUN_STATES,
 } from "./tui-protocol.ts";
-
 
 /** Threat-model note (F5, security review 2026-12-01): concurrent intent
  * execution is unbounded and each publish re-projects the full snapshot ,
@@ -137,7 +141,10 @@ export type TuiTransportWorkbench = {
       lockedHash: string;
       drifted: boolean;
     }[],
-  ): Promise<{ readonly rootDigest: string; readonly restoredSessions: number }>;
+  ): Promise<{
+    readonly rootDigest: string;
+    readonly restoredSessions: number;
+  }>;
   /** Optional cached provider projection. Declared on the structural type so
    * the status derivation narrows with `typeof` rather than an unchecked cast;
    * absent on a workbench that cannot report provider state. */
@@ -243,7 +250,10 @@ export type TuiTransportWorkbench = {
    *  and limit internals never cross. Absent on a workbench that cannot
    *  report agents. */
   agents?(): {
-    readonly agents: readonly { readonly id: string; readonly description: string }[];
+    readonly agents: readonly {
+      readonly id: string;
+      readonly description: string;
+    }[];
     readonly profiles: readonly {
       readonly id: string;
       readonly maxContextTokens?: number;
@@ -443,8 +453,6 @@ export type TuiTransportServer = {
   close(): void;
 };
 
-
-
 /** Read the cached provider projection without probing the network. A
  * workbench that does not expose the projection is reported as unavailable:
  * publishing a guessed ready state would be a lie on the wire. */
@@ -558,7 +566,8 @@ export function createTuiTransportServer(
     try {
       const line = serializeTuiProtocolMessage({
         type: "diagnostic",
-        message: "wire queue overflow, client not keeping up, connection closed",
+        message:
+          "wire queue overflow, client not keeping up, connection closed",
       });
       parseTuiProtocolMessage(line);
       output.write(`${line}
@@ -581,11 +590,7 @@ export function createTuiTransportServer(
     if (!closed && streamDebt > TUI_WIRE_QUEUE_MAX_BYTES) closeForOverflow();
   };
 
-  const reject = (
-    error: unknown,
-    code: string,
-    idempotencyKey?: string,
-  ) => {
+  const reject = (error: unknown, code: string, idempotencyKey?: string) => {
     emit({
       type: "intent.rejected",
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
@@ -861,8 +866,12 @@ export function createTuiTransportServer(
           readonly verified: number;
           readonly zeroState: string;
         }[] = [];
-        const scoreChains: { workspace: string | undefined; entries: readonly { readonly body: unknown; readonly seq?: number }[] }[] = [];
-        const flatEntries: { readonly body: unknown; readonly seq?: number }[] = [];
+        const scoreChains: {
+          workspace: string | undefined;
+          entries: readonly { readonly body: unknown; readonly seq?: number }[];
+        }[] = [];
+        const flatEntries: { readonly body: unknown; readonly seq?: number }[] =
+          [];
         let verifiedTotal = 0;
         let miningPossible = true;
         for (const view of sessions) {
@@ -985,7 +994,8 @@ export function createTuiTransportServer(
           // practice because workspace names derive from session ids, but
           // the fallback exists so the dedupe key is never a guess.
           const seenWorkspaces = new Set<string>();
-          const deduped: { readonly body: unknown; readonly seq?: number }[] = [];
+          const deduped: { readonly body: unknown; readonly seq?: number }[] =
+            [];
           for (const chain of scoreChains) {
             if (chain.workspace !== undefined) {
               if (seenWorkspaces.has(chain.workspace)) continue;
@@ -999,8 +1009,9 @@ export function createTuiTransportServer(
           // TypeScript ledger tab reads (not deduplicated there either).
           // No activation means no sentence, never a fabricated one.
           let rollbackCandidate: string | undefined;
-          const newest = mineRefinementEffects(flatEntries)
-            .sort((a, b) => b.activationSeq - a.activationSeq)[0];
+          const newest = mineRefinementEffects(flatEntries).sort(
+            (a, b) => b.activationSeq - a.activationSeq,
+          )[0];
           if (newest !== undefined && newest.status === "activated") {
             const short = newest.digest ? newest.digest.slice(0, 8) : null;
             const breaches = newest.effect.guardrailBreaches;
@@ -1019,10 +1030,12 @@ export function createTuiTransportServer(
           const LEARNED_WIRE_RULE_LIMIT = 50;
           const LEARNED_WIRE_SEQ_LIMIT = 50;
           learnedCache = {
-            rules: learnedRules.slice(0, LEARNED_WIRE_RULE_LIMIT).map((rule) => ({
-              ...rule,
-              seqs: rule.seqs.slice(0, LEARNED_WIRE_SEQ_LIMIT),
-            })),
+            rules: learnedRules
+              .slice(0, LEARNED_WIRE_RULE_LIMIT)
+              .map((rule) => ({
+                ...rule,
+                seqs: rule.seqs.slice(0, LEARNED_WIRE_SEQ_LIMIT),
+              })),
             totalRules: learnedRules.length,
             workspaces: learnedWorkspaces,
             verifiedCount: verifiedTotal,
@@ -1078,10 +1091,13 @@ export function createTuiTransportServer(
   const DOCUMENTS_DIFF_MAX_LINES = 200;
   const DOCUMENTS_DIFF_MAX_BYTES = 16_384;
 
-  let documentsDiffCache = new Map<string, {
-    readonly diff: readonly string[];
-    readonly truncated: boolean;
-  }>();
+  let documentsDiffCache = new Map<
+    string,
+    {
+      readonly diff: readonly string[];
+      readonly truncated: boolean;
+    }
+  >();
   let documentsDiffKey = "";
   let documentsRefreshTail: Promise<void> = Promise.resolve();
   let documentsRefreshRunning = false;
@@ -1146,8 +1162,15 @@ export function createTuiTransportServer(
         const keepHead = index === 0 ? 0 : 2;
         const keepTail = runEnd === ops.length ? 0 : 2;
         const head = ops.slice(index, index + keepHead);
-        const tail = ops.slice(Math.max(index + keepHead, runEnd - keepTail), runEnd);
-        if (index + keepHead < runEnd - keepTail && runEnd !== ops.length && index !== 0)
+        const tail = ops.slice(
+          Math.max(index + keepHead, runEnd - keepTail),
+          runEnd,
+        );
+        if (
+          index + keepHead < runEnd - keepTail &&
+          runEnd !== ops.length &&
+          index !== 0
+        )
           out.push("@@");
         out.push(...head, ...tail);
         index = runEnd;
@@ -1173,13 +1196,20 @@ export function createTuiTransportServer(
       sized.push(line);
     }
     if (truncated)
-      sized.push("... diff preview truncated at the wire bound, full content stays in the workspace, never on the wire");
+      sized.push(
+        "... diff preview truncated at the wire bound, full content stays in the workspace, never on the wire",
+      );
     return { diff: sized, truncated };
   };
 
-  type WorkspaceRead = NonNullable<ReturnType<NonNullable<typeof app.workspace>>>;
+  type WorkspaceRead = NonNullable<
+    ReturnType<NonNullable<typeof app.workspace>>
+  >;
 
-  const documentsSessionKey = (sessionId: string, workspace: WorkspaceRead): string =>
+  const documentsSessionKey = (
+    sessionId: string,
+    workspace: WorkspaceRead,
+  ): string =>
     `${sessionId}:${workspace.operations.length}:${workspace.operations.at(-1)?.id ?? "empty"}`;
 
   const refreshDocuments = (sessionId: string, workspace: WorkspaceRead) => {
@@ -1193,13 +1223,19 @@ export function createTuiTransportServer(
     const previewTargets = operations.slice(-DOCUMENTS_DIFF_PREVIEW_COUNT);
     documentsRefreshTail = documentsRefreshTail
       .then(async () => {
-        const diffs = new Map<string, {
-          readonly diff: readonly string[];
-          readonly truncated: boolean;
-        }>();
+        const diffs = new Map<
+          string,
+          {
+            readonly diff: readonly string[];
+            readonly truncated: boolean;
+          }
+        >();
         for (const operation of previewTargets) {
           try {
-            diffs.set(operation.id, previewDiff(operation.before, operation.after));
+            diffs.set(
+              operation.id,
+              previewDiff(operation.before, operation.after),
+            );
           } catch {
             // A preview that cannot be computed rides metadata-only rather
             // than failing the panel: absence of diff is the honest state.
@@ -1248,7 +1284,8 @@ export function createTuiTransportServer(
     );
     return {
       sessionId,
-      workspace: app.allViews().find((view) => view.id === sessionId)?.workspace ?? "",
+      workspace:
+        app.allViews().find((view) => view.id === sessionId)?.workspace ?? "",
       files: Object.entries(workspace.files).map(([path, content]) => ({
         path,
         bytes: Buffer.byteLength(content, "utf8"),
@@ -1266,7 +1303,9 @@ export function createTuiTransportServer(
           path: operation.path,
           at: operation.at,
           digestShort: operation.digest.slice(0, 12),
-          ...(operation.undoes === undefined ? {} : { undoes: operation.undoes }),
+          ...(operation.undoes === undefined
+            ? {}
+            : { undoes: operation.undoes }),
           recoverable: settled
             ? operation.kind === "undo"
               ? ("already-undone" as const)
@@ -1308,7 +1347,14 @@ export function createTuiTransportServer(
           HARNESS_TEXT_SETTINGS[row.key as keyof typeof HARNESS_TEXT_SETTINGS]
             ?.maxLength ?? 0,
       }));
-      return { numeric, text };
+      // The active level is derived server-side from the same registry the
+      // patch validates against, so the client never mirrors preset values:
+      // it prints this name (a level or "custom") and sends levels back.
+      return {
+        numeric,
+        text,
+        preset: harnessPresetName(app.harnessSettings() as never),
+      };
     } catch {
       return undefined;
     }
@@ -1336,8 +1382,10 @@ export function createTuiTransportServer(
       // honest absence, never fabricated rows.
       return undefined;
     }
-    const stamp = (row: { readonly updatedAt: string | undefined; readonly createdAt: string }) =>
-      Date.parse(row.updatedAt ?? row.createdAt) || 0;
+    const stamp = (row: {
+      readonly updatedAt: string | undefined;
+      readonly createdAt: string;
+    }) => Date.parse(row.updatedAt ?? row.createdAt) || 0;
     const sorted = [...rows].sort((a, b) => stamp(b) - stamp(a));
     const shown = sorted.slice(0, RUNS_WIRE_ROW_LIMIT).map((row) => ({
       runId: row.runId,
@@ -1357,13 +1405,16 @@ export function createTuiTransportServer(
       // transcript channel. For a nonterminal run the final update time and
       // duration are honestly unmeasured, so they are absent/null here;
       // terminal rows carry the workbench truth exactly.
-      ...(row.updatedAt === undefined || ["running", "awaiting-approval", "stopping", "paused"].includes(row.state)
+      ...(row.updatedAt === undefined ||
+      ["running", "awaiting-approval", "stopping", "paused"].includes(row.state)
         ? {}
         : { updatedAt: row.updatedAt }),
       durationMs:
         typeof row.durationMs === "number" &&
         Number.isFinite(row.durationMs) &&
-        !["running", "awaiting-approval", "stopping", "paused"].includes(row.state)
+        !["running", "awaiting-approval", "stopping", "paused"].includes(
+          row.state,
+        )
           ? row.durationMs
           : null,
       steps: row.steps,
@@ -1388,12 +1439,18 @@ export function createTuiTransportServer(
   // is bad.
   const healthSeverity = (state: TuiHealthState): number => {
     switch (state) {
-      case "fail": return 0;
-      case "unknown": return 1;
-      case "unmeasured": return 2;
-      case "warn": return 3;
-      case "skipped": return 4;
-      case "ok": return 5;
+      case "fail":
+        return 0;
+      case "unknown":
+        return 1;
+      case "unmeasured":
+        return 2;
+      case "warn":
+        return 3;
+      case "skipped":
+        return 4;
+      case "ok":
+        return 5;
     }
   };
 
@@ -1408,8 +1465,16 @@ export function createTuiTransportServer(
       .sort(
         (a, b) =>
           healthSeverity(a.check.state) - healthSeverity(b.check.state) ||
-          (a.check.area < b.check.area ? -1 : a.check.area > b.check.area ? 1 : 0) ||
-          (a.check.name < b.check.name ? -1 : a.check.name > b.check.name ? 1 : 0) ||
+          (a.check.area < b.check.area
+            ? -1
+            : a.check.area > b.check.area
+              ? 1
+              : 0) ||
+          (a.check.name < b.check.name
+            ? -1
+            : a.check.name > b.check.name
+              ? 1
+              : 0) ||
           a.index - b.index,
       )
       .map((entry) => entry.check);
@@ -1422,13 +1487,14 @@ export function createTuiTransportServer(
       state: TuiHealthState,
       detail: string,
       remedy?: string,
-    ) => checks.push({
-      name,
-      area,
-      state,
-      detail,
-      ...(remedy === undefined ? {} : { remedy }),
-    });
+    ) =>
+      checks.push({
+        name,
+        area,
+        state,
+        detail,
+        ...(remedy === undefined ? {} : { remedy }),
+      });
 
     // Provider, mirroring the TS healthChecks branch structure against the
     // same projection the wire provider status already derives. The TS
@@ -1464,9 +1530,7 @@ export function createTuiTransportServer(
         "provider",
         "runtime",
         connected ? "ok" : "fail",
-        connected
-          ? `Connected to ${active!.id}.`
-          : "No provider is connected.",
+        connected ? `Connected to ${active!.id}.` : "No provider is connected.",
         connected ? undefined : "Run /connect to attach one.",
       );
       const models = active?.models?.length ?? 0;
@@ -1530,8 +1594,14 @@ export function createTuiTransportServer(
             "Run /verify, then /rewind to inspect what the chain lost.",
           );
         }
-      } else if (chains.length > 0 && chains.every((chain) => chain.entries > 0)) {
-        const unverified = chains.reduce((total, chain) => total + chain.unverified, 0);
+      } else if (
+        chains.length > 0 &&
+        chains.every((chain) => chain.entries > 0)
+      ) {
+        const unverified = chains.reduce(
+          (total, chain) => total + chain.unverified,
+          0,
+        );
         add(
           "ledger verification",
           "records",
@@ -1663,7 +1733,9 @@ export function createTuiTransportServer(
           connectors.length
             ? `${connectors.length} connector(s), ${unconfirmed.length} not confirmed.`
             : "No connector configured.",
-          unconfirmed.length ? "Confirm the ones you intend to use." : undefined,
+          unconfirmed.length
+            ? "Confirm the ones you intend to use."
+            : undefined,
         );
       }
     } else {
@@ -1794,7 +1866,9 @@ export function createTuiTransportServer(
   // honest.
   const TOOLS_SCHEMA_CAP = 4096;
 
-  const toolsWire = (sessionId: string | undefined): TuiToolsPanel | undefined => {
+  const toolsWire = (
+    sessionId: string | undefined,
+  ): TuiToolsPanel | undefined => {
     if (typeof app.availableTools !== "function") return undefined;
     let catalog;
     try {
@@ -1811,7 +1885,10 @@ export function createTuiTransportServer(
         return undefined;
       }
     }
-    if (!catalog || (catalog.scope !== "session" && catalog.scope !== "configured"))
+    if (
+      !catalog ||
+      (catalog.scope !== "session" && catalog.scope !== "configured")
+    )
       return undefined;
     const rows = catalog.tools.map((tool) => {
       const schema =
@@ -1820,7 +1897,8 @@ export function createTuiTransportServer(
         !Array.isArray(tool.inputSchema)
           ? (tool.inputSchema as Record<string, unknown>)
           : undefined;
-      const serialized = schema === undefined ? 0 : JSON.stringify(schema).length;
+      const serialized =
+        schema === undefined ? 0 : JSON.stringify(schema).length;
       const truncated = serialized > TOOLS_SCHEMA_CAP;
       return {
         id: tool.id,
@@ -1853,9 +1931,7 @@ export function createTuiTransportServer(
         ? {}
         : { transcriptLimit: options.transcriptLimit }),
       ...(offerWire() === undefined ? {} : { projectOffer: offerWire() }),
-      ...(catalogWire() === undefined
-        ? {}
-        : { modelCatalog: catalogWire() }),
+      ...(catalogWire() === undefined ? {} : { modelCatalog: catalogWire() }),
       ...(usageWire() === undefined ? {} : { usagePanel: usageWire() }),
       ...(ledgerWire() === undefined ? {} : { ledger: ledgerWire() }),
       ...(learnedWire() === undefined ? {} : { learned: learnedWire() }),
@@ -1915,7 +1991,9 @@ export function createTuiTransportServer(
   // no panel, no agents() means no limit and no profile list, a workspace
   // read that throws means no files section at all.
   const CONTEXT_FILES_CAP = 50;
-  const contextWire = (sessionId: string | undefined): TuiContextPanel | undefined => {
+  const contextWire = (
+    sessionId: string | undefined,
+  ): TuiContextPanel | undefined => {
     if (sessionId === undefined) return undefined;
     const view = app.allViews().find((candidate) => candidate.id === sessionId);
     if (view === undefined) return undefined;
@@ -1984,12 +2062,12 @@ export function createTuiTransportServer(
         ? { contextMessages: view.contextMessages }
         : {}),
       ...(known ? { cumulativeTokens: tokens } : {}),
-      ...(filesKnown
-        ? { documentsCount: filesTotal, files, filesTotal }
-        : {}),
+      ...(filesKnown ? { documentsCount: filesTotal, files, filesTotal } : {}),
       agentProfiles: profiles,
       ...(limitTokens === undefined ? {} : { contextLimitTokens: limitTokens }),
-      ...(limitProfile === undefined ? {} : { contextLimitProfile: limitProfile }),
+      ...(limitProfile === undefined
+        ? {}
+        : { contextLimitProfile: limitProfile }),
     };
   };
 
@@ -2060,7 +2138,8 @@ export function createTuiTransportServer(
   // agents read drops only agents, a blind projects read drops only
   // projects, and the whole surface is absent only when both are blind.
   const createInputWire = (): TuiSessionCreateInput | undefined => {
-    let agents: { readonly id: string; readonly description: string }[] | undefined;
+    let agents:
+      { readonly id: string; readonly description: string }[] | undefined;
     if (typeof app.agents === "function") {
       try {
         agents = app
@@ -2170,7 +2249,8 @@ export function createTuiTransportServer(
       const current = documentsWorkspace();
       if (
         current !== undefined &&
-        documentsDiffKey !== documentsSessionKey(current.sessionId, current.workspace)
+        documentsDiffKey !==
+          documentsSessionKey(current.sessionId, current.workspace)
       )
         refreshDocuments(current.sessionId, current.workspace);
     }
@@ -2307,7 +2387,9 @@ export function createTuiTransportServer(
         return;
       }
 
-      const createInputJson = JSON.stringify(snapshot.sessionCreateInput ?? null);
+      const createInputJson = JSON.stringify(
+        snapshot.sessionCreateInput ?? null,
+      );
       if (createInputJson !== lastCreateInputJson) {
         // The create input catalogs change when an agent profile lands or
         // a project is upserted and there is no granular event for either:
@@ -2458,20 +2540,26 @@ export function createTuiTransportServer(
   // Recovery apply completion cache: payload identity bound, NO eviction ,
   // recovery applies are rare, operator-paced events and the apply is NOT
   // convergent underneath (the runtime tracks job execution state).
-  const recoveryCompleted = new Map<string, {
-    readonly sessionId: string;
-    readonly jobId: string;
-    readonly confirmedPlanDigest: string;
-  }>();
+  const recoveryCompleted = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly confirmedPlanDigest: string;
+    }
+  >();
   // Document edit completion cache: payload identity bound, NO eviction -
   // edits are operator-paced and a duplicate write would be a real mutation
   // artifact. Retried keys re-accept with the stored outcome.
-  const editCompleted = new Map<string, {
-    readonly sessionId: string;
-    readonly path: string;
-    readonly content: string;
-    readonly expectedRevision: string | null;
-  }>();
+  const editCompleted = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly path: string;
+      readonly content: string;
+      readonly expectedRevision: string | null;
+    }
+  >();
   // session.export completion cache: payload identity bound (F2 discipline)
   // and NO eviction within the connection lifetime, a retried key must
   // never write a second file (wx means a duplicate artifact is real), and
@@ -2500,18 +2588,24 @@ export function createTuiTransportServer(
   // concurrent same-key same-payload arrivals join it and receive its
   // outcome; a mismatched payload under a live key rejects with the same
   // key-reuse wording the completed path uses.
-  const exportInflight = new Map<string, Promise<{
-    readonly kind: string;
-    readonly path: string;
-    readonly bytes: number;
-    readonly entriesCount?: number;
-  }>>();
-  const exportInflightPayloads = new Map<string, {
-    readonly kind: string;
-    readonly sessionId: string;
-    readonly documentPath?: string;
-    readonly confirmedShareDigest?: string;
-  }>();
+  const exportInflight = new Map<
+    string,
+    Promise<{
+      readonly kind: string;
+      readonly path: string;
+      readonly bytes: number;
+      readonly entriesCount?: number;
+    }>
+  >();
+  const exportInflightPayloads = new Map<
+    string,
+    {
+      readonly kind: string;
+      readonly sessionId: string;
+      readonly documentPath?: string;
+      readonly confirmedShareDigest?: string;
+    }
+  >();
   // The recovery outcome shape one execution resolves to: the wire payload
   // verbatim, success or unconfirmed-error alike, a joiner must receive
   // exactly what the executor received, never a fabricated replay.
@@ -2525,20 +2619,26 @@ export function createTuiTransportServer(
     readonly message?: string;
   };
   const recoveryInflight = new Map<string, Promise<RecoveryApplyOutcome>>();
-  const recoveryInflightPayloads = new Map<string, {
-    readonly sessionId: string;
-    readonly jobId: string;
-    readonly confirmedPlanDigest: string;
-  }>();
+  const recoveryInflightPayloads = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly confirmedPlanDigest: string;
+    }
+  >();
   // Edit in-flight payloads carry the sha256 of the content, never the
   // content itself: the map is payload identity, not a document mirror.
   const editInflight = new Map<string, Promise<void>>();
-  const editInflightPayloads = new Map<string, {
-    readonly sessionId: string;
-    readonly path: string;
-    readonly contentDigest: string;
-    readonly expectedRevision: string | null;
-  }>();
+  const editInflightPayloads = new Map<
+    string,
+    {
+      readonly sessionId: string;
+      readonly path: string;
+      readonly contentDigest: string;
+      readonly expectedRevision: string | null;
+    }
+  >();
 
   /** Execute one undo intent exactly once under its idempotency key.
    *
@@ -2577,7 +2677,10 @@ export function createTuiTransportServer(
     idempotencyKey: string,
   ): Promise<void> => {
     const execution = (async () => {
-      if (typeof app.undo !== "function" || typeof app.undoPreview !== "function")
+      if (
+        typeof app.undo !== "function" ||
+        typeof app.undoPreview !== "function"
+      )
         throw new Error(
           "this workbench cannot run workspace undo, no mutation path exists to execute honestly",
         );
@@ -2675,7 +2778,9 @@ export function createTuiTransportServer(
           throw new Error(
             "this workbench cannot read ledger evidence, no export path exists to answer honestly",
           );
-        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        const view = app
+          .allViews()
+          .find((candidate) => candidate.id === sessionId)!;
         let entries: readonly unknown[] = [];
         try {
           const chain = await app.ledger(view.workspace);
@@ -2687,13 +2792,16 @@ export function createTuiTransportServer(
         // workbench's syncStdio commits them verified into the same chain,
         // so this jsonl is the complete deduplicated evidence picture, not
         // a partial one. No proxy section exists or is needed.
-        content = entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+        content =
+          entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
         entriesCount = entries.length;
         suffix = ".jsonl";
       } else if (kind === "chat") {
         // The session view serialized exactly as the TS surface does:
         // JSON.stringify of the view object, events included.
-        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        const view = app
+          .allViews()
+          .find((candidate) => candidate.id === sessionId)!;
         content = JSON.stringify(view, null, 2);
         suffix = ".json";
       } else if (kind === "share") {
@@ -2703,7 +2811,9 @@ export function createTuiTransportServer(
         // confirmed. A drifted digest is an honest refusal mirroring the
         // undo drift discipline: the preview changed, refresh and confirm
         // again, nothing is written.
-        const view = app.allViews().find((candidate) => candidate.id === sessionId)!;
+        const view = app
+          .allViews()
+          .find((candidate) => candidate.id === sessionId)!;
         const document = buildShareDocument(
           view.title,
           view.events.map((event) => ({
@@ -2931,15 +3041,20 @@ export function createTuiTransportServer(
           creations.set(intent.idempotencyKey, creation);
           // The workbench remembers the key once the session exists; retries
           // after that replay there, so only the in-flight window needs the map.
-          creation.finally(() => {
-            if (creations.get(intent.idempotencyKey) === creation)
-              creations.delete(intent.idempotencyKey);
-          }).catch(() => {});
+          creation
+            .finally(() => {
+              if (creations.get(intent.idempotencyKey) === creation)
+                creations.delete(intent.idempotencyKey);
+            })
+            .catch(() => {});
         }
         const view = await creation;
         activeSessionId = view.id;
         publish();
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
       if (intent.type === "prompt.submit") {
@@ -2947,7 +3062,10 @@ export function createTuiTransportServer(
           throw new Error(`unknown session ${intent.sessionId}`);
         app.send(intent.sessionId, intent.prompt, intent.idempotencyKey);
         publish();
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
       if (intent.type === "session.select") {
@@ -3079,8 +3197,10 @@ export function createTuiTransportServer(
         const inflightPayload = undoInflightPayloads.get(intent.idempotencyKey);
         const completedPayload = undoCompleted.get(intent.idempotencyKey);
         if (
-          (inflightPayload !== undefined && !undoPayloadMatches(inflightPayload)) ||
-          (completedPayload !== undefined && !undoPayloadMatches(completedPayload))
+          (inflightPayload !== undefined &&
+            !undoPayloadMatches(inflightPayload)) ||
+          (completedPayload !== undefined &&
+            !undoPayloadMatches(completedPayload))
         )
           throw new Error(
             `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different undo, a key names one mutation, never two`,
@@ -3089,7 +3209,10 @@ export function createTuiTransportServer(
         if (execution === undefined && completedPayload !== undefined) {
           // The completed join: a retried key returns the same accepted
           // outcome without re-executing anything.
-          emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
           return;
         }
         if (execution === undefined)
@@ -3101,405 +3224,463 @@ export function createTuiTransportServer(
           );
         await execution;
         publish();
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
       if (intent.type === "session.export") {
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      // Payload-identity binding (F2): a reused key for a different export
-      // rejects; the same export retries with the recorded outcome, never
-      // a second file, because wx makes duplicates real artifacts. The
-      // in-flight join closes the concurrent-drain hole the completed
-      // cache cannot see: two same-key intents inside one drain used to
-      // pass the cache check before the first awaited and write two files.
-      const inflightPayload = exportInflightPayloads.get(intent.idempotencyKey);
-      const completed = exportCompleted.get(intent.idempotencyKey);
-      if (
-        (inflightPayload !== undefined &&
-          (inflightPayload.kind !== intent.kind ||
-            inflightPayload.sessionId !== intent.sessionId ||
-            inflightPayload.documentPath !== intent.documentPath ||
-            inflightPayload.confirmedShareDigest !== intent.confirmedShareDigest)) ||
-        (completed !== undefined &&
-          (completed.kind !== intent.kind ||
-            completed.sessionId !== intent.sessionId ||
-            completed.documentPath !== intent.documentPath ||
-            completed.confirmedShareDigest !== intent.confirmedShareDigest))
-      )
-        throw new Error(
-          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export, a key names one mutation, never two`,
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        // Payload-identity binding (F2): a reused key for a different export
+        // rejects; the same export retries with the recorded outcome, never
+        // a second file, because wx makes duplicates real artifacts. The
+        // in-flight join closes the concurrent-drain hole the completed
+        // cache cannot see: two same-key intents inside one drain used to
+        // pass the cache check before the first awaited and write two files.
+        const inflightPayload = exportInflightPayloads.get(
+          intent.idempotencyKey,
         );
-      let execution = exportInflight.get(intent.idempotencyKey);
-      if (execution === undefined && completed !== undefined) {
-        // The completed replay: a retried key reports the SAME recorded
-        // outcome, the recorded file, never a duplicate artifact.
+        const completed = exportCompleted.get(intent.idempotencyKey);
+        if (
+          (inflightPayload !== undefined &&
+            (inflightPayload.kind !== intent.kind ||
+              inflightPayload.sessionId !== intent.sessionId ||
+              inflightPayload.documentPath !== intent.documentPath ||
+              inflightPayload.confirmedShareDigest !==
+                intent.confirmedShareDigest)) ||
+          (completed !== undefined &&
+            (completed.kind !== intent.kind ||
+              completed.sessionId !== intent.sessionId ||
+              completed.documentPath !== intent.documentPath ||
+              completed.confirmedShareDigest !== intent.confirmedShareDigest))
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different export, a key names one mutation, never two`,
+          );
+        let execution = exportInflight.get(intent.idempotencyKey);
+        if (execution === undefined && completed !== undefined) {
+          // The completed replay: a retried key reports the SAME recorded
+          // outcome, the recorded file, never a duplicate artifact.
+          emit({
+            type: "session.export-result",
+            result: {
+              kind: completed.kind as "ledger" | "chat" | "document" | "share",
+              path: completed.path,
+              bytes: completed.bytes,
+              ...(completed.entriesCount === undefined
+                ? {}
+                : { entriesCount: completed.entriesCount }),
+            },
+          });
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
+          return;
+        }
+        if (execution === undefined)
+          execution = executeExport(
+            intent.kind,
+            intent.sessionId,
+            intent.documentPath,
+            intent.confirmedShareDigest,
+            intent.idempotencyKey,
+          );
+        // The in-flight join: executor and joiner alike emit the outcome the
+        // single execution produced, the joiner never invents one, and a
+        // rejected execution rejects both intents with the same truth.
+        const outcome = await execution;
         emit({
           type: "session.export-result",
           result: {
-            kind: completed.kind as "ledger" | "chat" | "document" | "share",
-            path: completed.path,
-            bytes: completed.bytes,
-            ...(completed.entriesCount === undefined
+            kind: outcome.kind as "ledger" | "chat" | "document" | "share",
+            path: outcome.path,
+            bytes: outcome.bytes,
+            ...(outcome.entriesCount === undefined
               ? {}
-              : { entriesCount: completed.entriesCount }),
+              : { entriesCount: outcome.entriesCount }),
           },
         });
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
-      if (execution === undefined)
-        execution = executeExport(
-          intent.kind,
-          intent.sessionId,
-          intent.documentPath,
-          intent.confirmedShareDigest,
+      if (intent.type === "workspace.recovery-plan") {
+        if (
+          typeof app.planRecoveryJob !== "function" ||
+          typeof app.recoveryJobStatus !== "function" ||
+          typeof app.applyRecoveryJob !== "function"
+        )
+          throw new Error("this workbench cannot run recovery mutations");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        // Replanning with the same jobId converges: the job record keyed
+        // `${sessionId}:${jobId}` is overwritten with the identical
+        // request, and the runtime recomputes the same signed plan. The
+        // key discipline is still payload-bound below via the apply cache ,
+        // for plans the jobId itself is the identity.
+        const plan = await app.planRecoveryJob(intent.sessionId, {
+          jobId: intent.jobId,
+          selection:
+            intent.selection.kind === "operations"
+              ? {
+                  kind: "operations",
+                  operationIds: [...intent.selection.operationIds],
+                }
+              : { kind: "run", runId: intent.selection.runId },
+        });
+        const shaped = plan as {
+          jobId: string;
+          planDigest: string;
+          selection: { kind: string };
+          boundary: { sequence: number; digest: string };
+          steps: readonly {
+            operationId: string;
+            sequence: number;
+            scope: string;
+            resources: readonly string[];
+          }[];
+          residuals: readonly unknown[];
+        };
+        // The digest is the FULL canonical plan's identity, bounding the
+        // display never weakens what the operator confirms.
+        const stepsTruncated = shaped.steps.length > RECOVERY_STEPS_WIRE_CAP;
+        const steps = shaped.steps
+          .slice(0, RECOVERY_STEPS_WIRE_CAP)
+          .map((step) => ({
+            operationId: step.operationId,
+            sequence: step.sequence,
+            scope: step.scope,
+            resources: step.resources,
+          }));
+        const residualsTruncated =
+          shaped.residuals.length > RECOVERY_RESIDUALS_WIRE_CAP;
+        const residuals = shaped.residuals.slice(
+          0,
+          RECOVERY_RESIDUALS_WIRE_CAP,
+        );
+        emit({
+          type: "workspace.recovery-plan-result",
+          result: {
+            jobId: shaped.jobId,
+            planDigest: shaped.planDigest,
+            selectionKind: shaped.selection.kind as "operations" | "run",
+            boundarySequence: shaped.boundary.sequence,
+            boundaryDigest: shaped.boundary.digest,
+            steps,
+            stepCount: shaped.steps.length,
+            stepsTruncated,
+            residuals,
+            residualCount: shaped.residuals.length,
+            residualsTruncated,
+          },
+        });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
+        return;
+      }
+      if (intent.type === "workspace.recovery-apply") {
+        if (
+          typeof app.applyRecoveryJob !== "function" ||
+          typeof app.recoveryJobStatus !== "function"
+        )
+          throw new Error("this workbench cannot run recovery mutations");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        // Payload identity binding (r26 F2 discipline): a reused key with
+        // a different job or digest is idempotency-key-reuse rejection, in
+        // flight or completed alike, because the mutation one key names is
+        // fixed from its first arrival, not only after completion.
+        const inflightPayload = recoveryInflightPayloads.get(
           intent.idempotencyKey,
         );
-      // The in-flight join: executor and joiner alike emit the outcome the
-      // single execution produced, the joiner never invents one, and a
-      // rejected execution rejects both intents with the same truth.
-      const outcome = await execution;
-      emit({
-        type: "session.export-result",
-        result: {
-          kind: outcome.kind as "ledger" | "chat" | "document" | "share",
-          path: outcome.path,
-          bytes: outcome.bytes,
-          ...(outcome.entriesCount === undefined
-            ? {}
-            : { entriesCount: outcome.entriesCount }),
-        },
-      });
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "workspace.recovery-plan") {
-      if (
-        typeof app.planRecoveryJob !== "function" ||
-        typeof app.recoveryJobStatus !== "function" ||
-        typeof app.applyRecoveryJob !== "function"
-      )
-        throw new Error("this workbench cannot run recovery mutations");
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      // Replanning with the same jobId converges: the job record keyed
-      // `${sessionId}:${jobId}` is overwritten with the identical
-      // request, and the runtime recomputes the same signed plan. The
-      // key discipline is still payload-bound below via the apply cache ,
-      // for plans the jobId itself is the identity.
-      const plan = await app.planRecoveryJob(intent.sessionId, {
-        jobId: intent.jobId,
-        selection: intent.selection.kind === "operations"
-          ? { kind: "operations", operationIds: [...intent.selection.operationIds] }
-          : { kind: "run", runId: intent.selection.runId },
-      });
-      const shaped = plan as {
-        jobId: string;
-        planDigest: string;
-        selection: { kind: string };
-        boundary: { sequence: number; digest: string };
-        steps: readonly {
-          operationId: string;
-          sequence: number;
-          scope: string;
-          resources: readonly string[];
-        }[];
-        residuals: readonly unknown[];
-      };
-      // The digest is the FULL canonical plan's identity, bounding the
-      // display never weakens what the operator confirms.
-      const stepsTruncated = shaped.steps.length > RECOVERY_STEPS_WIRE_CAP;
-      const steps = shaped.steps
-        .slice(0, RECOVERY_STEPS_WIRE_CAP)
-        .map((step) => ({
-          operationId: step.operationId,
-          sequence: step.sequence,
-          scope: step.scope,
-          resources: step.resources,
-        }));
-      const residualsTruncated = shaped.residuals.length > RECOVERY_RESIDUALS_WIRE_CAP;
-      const residuals = shaped.residuals.slice(0, RECOVERY_RESIDUALS_WIRE_CAP);
-      emit({
-        type: "workspace.recovery-plan-result",
-        result: {
-          jobId: shaped.jobId,
-          planDigest: shaped.planDigest,
-          selectionKind: shaped.selection.kind as "operations" | "run",
-          boundarySequence: shaped.boundary.sequence,
-          boundaryDigest: shaped.boundary.digest,
-          steps,
-          stepCount: shaped.steps.length,
-          stepsTruncated,
-          residuals,
-          residualCount: shaped.residuals.length,
-          residualsTruncated,
-        },
-      });
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "workspace.recovery-apply") {
-      if (
-        typeof app.applyRecoveryJob !== "function" ||
-        typeof app.recoveryJobStatus !== "function"
-      )
-        throw new Error("this workbench cannot run recovery mutations");
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      // Payload identity binding (r26 F2 discipline): a reused key with
-      // a different job or digest is idempotency-key-reuse rejection, in
-      // flight or completed alike, because the mutation one key names is
-      // fixed from its first arrival, not only after completion.
-      const inflightPayload = recoveryInflightPayloads.get(intent.idempotencyKey);
-      const stored = recoveryCompleted.get(intent.idempotencyKey);
-      if (
-        (inflightPayload !== undefined &&
-          (inflightPayload.sessionId !== intent.sessionId ||
-            inflightPayload.jobId !== intent.jobId ||
-            inflightPayload.confirmedPlanDigest !== intent.confirmedPlanDigest)) ||
-        (stored !== undefined &&
-          (stored.sessionId !== intent.sessionId ||
-            stored.jobId !== intent.jobId ||
-            stored.confirmedPlanDigest !== intent.confirmedPlanDigest))
-      )
-        throw new Error(
-          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different recovery apply - a key names one mutation, never two`,
-        );
-      if (inflightPayload === undefined && stored !== undefined) {
-        // The retry of an already-applied mutation accepts honestly:
-        // the stored completion IS the proof the workbench saw it once.
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        const stored = recoveryCompleted.get(intent.idempotencyKey);
+        if (
+          (inflightPayload !== undefined &&
+            (inflightPayload.sessionId !== intent.sessionId ||
+              inflightPayload.jobId !== intent.jobId ||
+              inflightPayload.confirmedPlanDigest !==
+                intent.confirmedPlanDigest)) ||
+          (stored !== undefined &&
+            (stored.sessionId !== intent.sessionId ||
+              stored.jobId !== intent.jobId ||
+              stored.confirmedPlanDigest !== intent.confirmedPlanDigest))
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different recovery apply - a key names one mutation, never two`,
+          );
+        if (inflightPayload === undefined && stored !== undefined) {
+          // The retry of an already-applied mutation accepts honestly:
+          // the stored completion IS the proof the workbench saw it once.
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
+          return;
+        }
+        // The in-flight join: executor and joiner alike emit the outcome the
+        // single execution produced, verbatim, including the unconfirmed
+        // shape when the apply threw, because a joiner handed a fabricated
+        // replay would misreport an unresolved mutation as settled truth.
+        const execution =
+          recoveryInflight.get(intent.idempotencyKey) ??
+          executeRecoveryApply(
+            intent.sessionId,
+            intent.jobId,
+            intent.confirmedPlanDigest,
+            intent.idempotencyKey,
+          );
+        const outcome = await execution;
+        publish(); // the session status changes with the outcome
+        emit({
+          type: "workspace.recovery-outcome",
+          result: {
+            jobId: outcome.jobId,
+            status: outcome.status,
+            ...(outcome.outcomes === undefined
+              ? {}
+              : { outcomes: outcome.outcomes }),
+            ...(outcome.residuals === undefined
+              ? {}
+              : { residuals: outcome.residuals }),
+            ...(outcome.pause === undefined ? {} : { pause: outcome.pause }),
+            ...(outcome.unconfirmed === undefined
+              ? {}
+              : { unconfirmed: outcome.unconfirmed }),
+            ...(outcome.message === undefined
+              ? {}
+              : { message: outcome.message }),
+          },
+        });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
-      // The in-flight join: executor and joiner alike emit the outcome the
-      // single execution produced, verbatim, including the unconfirmed
-      // shape when the apply threw, because a joiner handed a fabricated
-      // replay would misreport an unresolved mutation as settled truth.
-      const execution =
-        recoveryInflight.get(intent.idempotencyKey) ??
-        executeRecoveryApply(
+      if (intent.type === "workspace.recovery-status") {
+        if (typeof app.recoveryJobStatus !== "function")
+          throw new Error("this workbench cannot run recovery mutations");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        const status = await app.recoveryJobStatus(
           intent.sessionId,
           intent.jobId,
-          intent.confirmedPlanDigest,
-          intent.idempotencyKey,
         );
-      const outcome = await execution;
-      publish(); // the session status changes with the outcome
-      emit({
-        type: "workspace.recovery-outcome",
-        result: {
-          jobId: outcome.jobId,
-          status: outcome.status,
-          ...(outcome.outcomes === undefined ? {} : { outcomes: outcome.outcomes }),
-          ...(outcome.residuals === undefined ? {} : { residuals: outcome.residuals }),
-          ...(outcome.pause === undefined ? {} : { pause: outcome.pause }),
-          ...(outcome.unconfirmed === undefined ? {} : { unconfirmed: outcome.unconfirmed }),
-          ...(outcome.message === undefined ? {} : { message: outcome.message }),
-        },
-      });
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "workspace.recovery-status") {
-      if (typeof app.recoveryJobStatus !== "function")
-        throw new Error("this workbench cannot run recovery mutations");
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      const status = await app.recoveryJobStatus(intent.sessionId, intent.jobId);
-      const shaped = status as Record<string, unknown>;
-      const isPlan = "planDigest" in shaped || "digest" in shaped;
-      const detailJson = JSON.stringify(shaped);
-      if (detailJson.length > RECOVERY_DETAIL_MAX_BYTES)
-        throw new Error(
-          "the recovery detail exceeds the wire bound, read it in the TS surface",
-        );
-      emit({
-        type: "workspace.recovery-status-result",
-        result: {
-          jobId: intent.jobId,
-          shape: isPlan ? "plan" : "result",
-          ...(typeof shaped.status === "string"
-            ? { status: shaped.status }
-            : {}),
-          ...(typeof shaped.planDigest === "string"
-            ? { planDigest: shaped.planDigest }
-            : {}),
-          ...(Array.isArray(shaped.steps)
-            ? { steps: shaped.steps as readonly unknown[] }
-            : {}),
-          ...(Array.isArray(shaped.outcomes)
-            ? { outcomes: shaped.outcomes as readonly unknown[] }
-            : {}),
-          ...(Array.isArray(shaped.residuals)
-            ? { residuals: shaped.residuals as readonly unknown[] }
-            : {}),
-          detailJson,
-        },
-      });
-      return;
-    }
-    if (intent.type === "workspace.document-read") {
-      if (typeof app.document !== "function")
-        throw new Error("this workbench cannot read documents");
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      const doc = await app.document(intent.sessionId, intent.path);
-      const shaped = doc as { content: string | null; revision: string | null };
-      if (shaped.content === null || shaped.revision === null)
-        throw new Error(`unknown document ${intent.path}`);
-      emit({
-        type: "workspace.document-content",
-        result: {
-          path: intent.path,
-          content: shaped.content,
-          revision: shaped.revision,
-        },
-      });
-      return;
-    }
-    if (intent.type === "documents.diff") {
-      // The one lazy pair r20's no-lazy decision sanctions (R39): a
-      // read-only point query against the caller's projected session
-      // workspace. No republish machinery: the answer is point-queried,
-      // the operation list itself rides the existing r20 projection.
-      if (typeof app.workspace !== "function")
-        throw new Error("this workbench cannot report workspace operations");
-      const sessionId = projectedSessionId();
-      if (sessionId === undefined)
-        throw new Error("no session is projected for this client");
-      let workspace: WorkspaceRead;
-      try {
-        workspace = app.workspace(sessionId);
-      } catch {
-        throw new Error(`unknown session workspace ${sessionId}`);
-      }
-      const operation = workspace.operations.find(
-        (candidate) => candidate.id === intent.operationId,
-      );
-      if (!operation)
-        throw new Error(
-          `unknown operation ${intent.operationId} in the projected session workspace - the operation list rides the documents projection, nothing is fabricated`,
-        );
-      const before = operation.before ?? "[does not exist]";
-      const after = operation.after ?? "[does not exist]";
-      // Content truncation of a review surface is a lie: before/after are
-      // bounded by the wire caps, and a single operation whose combined
-      // content would exceed the review cap refuses honestly with the size
-      // named rather than truncating silently. 256000 is the workspace's
-      // own per-file bound, the same scale document-content validates.
-      const DIFF_REVIEW_MAX_BYTES = 256_000;
-      const combinedBytes =
-        Buffer.byteLength(before, "utf8") + Buffer.byteLength(after, "utf8");
-      if (combinedBytes > DIFF_REVIEW_MAX_BYTES)
-        throw new Error(
-          `operation ${intent.operationId} carries ${combinedBytes} bytes of before/after content, over the ${DIFF_REVIEW_MAX_BYTES} byte diff-review cap - review it in the workspace directly, the viewer refuses to truncate a review surface`,
-        );
-      emit({
-        type: "documents.diff-result",
-        result: {
-          operationId: operation.id,
-          path: operation.path,
-          kind: operation.kind,
-          before,
-          after,
-        },
-      });
-      return;
-    }
-    if (intent.type === "workspace.document-edit") {
-      if (typeof app.editDocument !== "function")
-        throw new Error("this workbench cannot edit documents");
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      // Payload identity binding (r26 F2): a reused key with a different
-      // edit is idempotency-key-reuse rejection, in flight or completed
-      // alike. The in-flight identity carries the sha256 of the content,
-      // never the content itself; the completed record is the full payload
-      // because it IS the exact mutation the key names.
-      const payload = {
-        sessionId: intent.sessionId,
-        path: intent.path,
-        content: intent.content,
-        expectedRevision: intent.expectedRevision,
-      };
-      const contentDigest = createHash("sha256").update(payload.content).digest("hex");
-      const inflightPayload = editInflightPayloads.get(intent.idempotencyKey);
-      const stored = editCompleted.get(intent.idempotencyKey);
-      if (
-        (inflightPayload !== undefined &&
-          (inflightPayload.sessionId !== payload.sessionId ||
-            inflightPayload.path !== payload.path ||
-            inflightPayload.contentDigest !== contentDigest ||
-            inflightPayload.expectedRevision !== payload.expectedRevision)) ||
-        (stored !== undefined &&
-          (stored.sessionId !== payload.sessionId ||
-            stored.path !== payload.path ||
-            stored.content !== payload.content ||
-            stored.expectedRevision !== payload.expectedRevision))
-      )
-        throw new Error(
-          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different edit - a key names one mutation, never two`,
-        );
-      if (inflightPayload === undefined && stored !== undefined) {
-        // The honest retry answer: already applied. A fresh revision guard
-        // would conflict because the first application already moved the
-        // revision forward - the cache exists precisely for this.
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        const shaped = status as Record<string, unknown>;
+        const isPlan = "planDigest" in shaped || "digest" in shaped;
+        const detailJson = JSON.stringify(shaped);
+        if (detailJson.length > RECOVERY_DETAIL_MAX_BYTES)
+          throw new Error(
+            "the recovery detail exceeds the wire bound, read it in the TS surface",
+          );
+        emit({
+          type: "workspace.recovery-status-result",
+          result: {
+            jobId: intent.jobId,
+            shape: isPlan ? "plan" : "result",
+            ...(typeof shaped.status === "string"
+              ? { status: shaped.status }
+              : {}),
+            ...(typeof shaped.planDigest === "string"
+              ? { planDigest: shaped.planDigest }
+              : {}),
+            ...(Array.isArray(shaped.steps)
+              ? { steps: shaped.steps as readonly unknown[] }
+              : {}),
+            ...(Array.isArray(shaped.outcomes)
+              ? { outcomes: shaped.outcomes as readonly unknown[] }
+              : {}),
+            ...(Array.isArray(shaped.residuals)
+              ? { residuals: shaped.residuals as readonly unknown[] }
+              : {}),
+            detailJson,
+          },
+        });
         return;
       }
-      // The in-flight join: executor and joiner alike await the single
-      // application. A rejected execution rejects both intents with the
-      // same verdict; neither claims acceptance for a mutation that never
-      // happened.
-      const execution =
-        editInflight.get(intent.idempotencyKey) ??
-        executeEdit(payload, intent.idempotencyKey);
-      await execution;
-      // The edit rides the existing operation-log republish: the documents
-      // panel refresh is invalidation-driven already, and the acceptance
-      // follows the effect on the wire (R30 ordering).
-      publish();
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "session.branch") {
-      if (typeof app.branch !== "function")
-        throw new Error("this workbench cannot run branch mutations");
-      const parent = app.allViews().find((view) => view.id === intent.sessionId);
-      if (!parent) throw new Error(`unknown session ${intent.sessionId}`);
-      // Default seq mirrors TS exactly: the newest user event when the
-      // intent carries none. An absent transcript means there is nothing
-      // to branch from, the honest refusal, not a guess.
-      let seq = intent.seq;
-      if (seq === undefined) {
-        const newest = [...parent.events]
-          .reverse()
-          .find((event) => event.kind === "user");
-        if (!newest)
-          throw new Error("no user message to branch from");
-        seq = newest.seq;
+      if (intent.type === "workspace.document-read") {
+        if (typeof app.document !== "function")
+          throw new Error("this workbench cannot read documents");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        const doc = await app.document(intent.sessionId, intent.path);
+        const shaped = doc as {
+          content: string | null;
+          revision: string | null;
+        };
+        if (shaped.content === null || shaped.revision === null)
+          throw new Error(`unknown document ${intent.path}`);
+        emit({
+          type: "workspace.document-content",
+          result: {
+            path: intent.path,
+            content: shaped.content,
+            revision: shaped.revision,
+          },
+        });
+        return;
       }
-      // Idempotency is the workbench's own: branch keys by
-      // (idempotencyKey, payload) through this.request, a retried key with
-      // the same payload returns the SAME child without duplicating, a
-      // reused key with a different payload throws inside the domain. The
-      // transport adds nothing because adding anything would be looser or
-      // stricter than the truth.
-      const child = (await app.branch(intent.sessionId, {
-        seq,
-        snapshotDocuments: true,
-        idempotencyKey: intent.idempotencyKey,
-      })) as { id: string };
-      publish(); // the child joins the sessions list, R30 ordering
-      emit({
-        type: "session.branched",
-        result: { parentId: intent.sessionId, childId: child.id, seq },
-      });
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "settings.patch") {
+      if (intent.type === "documents.diff") {
+        // The one lazy pair r20's no-lazy decision sanctions (R39): a
+        // read-only point query against the caller's projected session
+        // workspace. No republish machinery: the answer is point-queried,
+        // the operation list itself rides the existing r20 projection.
+        if (typeof app.workspace !== "function")
+          throw new Error("this workbench cannot report workspace operations");
+        const sessionId = projectedSessionId();
+        if (sessionId === undefined)
+          throw new Error("no session is projected for this client");
+        let workspace: WorkspaceRead;
+        try {
+          workspace = app.workspace(sessionId);
+        } catch {
+          throw new Error(`unknown session workspace ${sessionId}`);
+        }
+        const operation = workspace.operations.find(
+          (candidate) => candidate.id === intent.operationId,
+        );
+        if (!operation)
+          throw new Error(
+            `unknown operation ${intent.operationId} in the projected session workspace - the operation list rides the documents projection, nothing is fabricated`,
+          );
+        const before = operation.before ?? "[does not exist]";
+        const after = operation.after ?? "[does not exist]";
+        // Content truncation of a review surface is a lie: before/after are
+        // bounded by the wire caps, and a single operation whose combined
+        // content would exceed the review cap refuses honestly with the size
+        // named rather than truncating silently. 256000 is the workspace's
+        // own per-file bound, the same scale document-content validates.
+        const DIFF_REVIEW_MAX_BYTES = 256_000;
+        const combinedBytes =
+          Buffer.byteLength(before, "utf8") + Buffer.byteLength(after, "utf8");
+        if (combinedBytes > DIFF_REVIEW_MAX_BYTES)
+          throw new Error(
+            `operation ${intent.operationId} carries ${combinedBytes} bytes of before/after content, over the ${DIFF_REVIEW_MAX_BYTES} byte diff-review cap - review it in the workspace directly, the viewer refuses to truncate a review surface`,
+          );
+        emit({
+          type: "documents.diff-result",
+          result: {
+            operationId: operation.id,
+            path: operation.path,
+            kind: operation.kind,
+            before,
+            after,
+          },
+        });
+        return;
+      }
+      if (intent.type === "workspace.document-edit") {
+        if (typeof app.editDocument !== "function")
+          throw new Error("this workbench cannot edit documents");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        // Payload identity binding (r26 F2): a reused key with a different
+        // edit is idempotency-key-reuse rejection, in flight or completed
+        // alike. The in-flight identity carries the sha256 of the content,
+        // never the content itself; the completed record is the full payload
+        // because it IS the exact mutation the key names.
+        const payload = {
+          sessionId: intent.sessionId,
+          path: intent.path,
+          content: intent.content,
+          expectedRevision: intent.expectedRevision,
+        };
+        const contentDigest = createHash("sha256")
+          .update(payload.content)
+          .digest("hex");
+        const inflightPayload = editInflightPayloads.get(intent.idempotencyKey);
+        const stored = editCompleted.get(intent.idempotencyKey);
+        if (
+          (inflightPayload !== undefined &&
+            (inflightPayload.sessionId !== payload.sessionId ||
+              inflightPayload.path !== payload.path ||
+              inflightPayload.contentDigest !== contentDigest ||
+              inflightPayload.expectedRevision !== payload.expectedRevision)) ||
+          (stored !== undefined &&
+            (stored.sessionId !== payload.sessionId ||
+              stored.path !== payload.path ||
+              stored.content !== payload.content ||
+              stored.expectedRevision !== payload.expectedRevision))
+        )
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different edit - a key names one mutation, never two`,
+          );
+        if (inflightPayload === undefined && stored !== undefined) {
+          // The honest retry answer: already applied. A fresh revision guard
+          // would conflict because the first application already moved the
+          // revision forward - the cache exists precisely for this.
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
+          return;
+        }
+        // The in-flight join: executor and joiner alike await the single
+        // application. A rejected execution rejects both intents with the
+        // same verdict; neither claims acceptance for a mutation that never
+        // happened.
+        const execution =
+          editInflight.get(intent.idempotencyKey) ??
+          executeEdit(payload, intent.idempotencyKey);
+        await execution;
+        // The edit rides the existing operation-log republish: the documents
+        // panel refresh is invalidation-driven already, and the acceptance
+        // follows the effect on the wire (R30 ordering).
+        publish();
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
+        return;
+      }
+      if (intent.type === "session.branch") {
+        if (typeof app.branch !== "function")
+          throw new Error("this workbench cannot run branch mutations");
+        const parent = app
+          .allViews()
+          .find((view) => view.id === intent.sessionId);
+        if (!parent) throw new Error(`unknown session ${intent.sessionId}`);
+        // Default seq mirrors TS exactly: the newest user event when the
+        // intent carries none. An absent transcript means there is nothing
+        // to branch from, the honest refusal, not a guess.
+        let seq = intent.seq;
+        if (seq === undefined) {
+          const newest = [...parent.events]
+            .reverse()
+            .find((event) => event.kind === "user");
+          if (!newest) throw new Error("no user message to branch from");
+          seq = newest.seq;
+        }
+        // Idempotency is the workbench's own: branch keys by
+        // (idempotencyKey, payload) through this.request, a retried key with
+        // the same payload returns the SAME child without duplicating, a
+        // reused key with a different payload throws inside the domain. The
+        // transport adds nothing because adding anything would be looser or
+        // stricter than the truth.
+        const child = (await app.branch(intent.sessionId, {
+          seq,
+          snapshotDocuments: true,
+          idempotencyKey: intent.idempotencyKey,
+        })) as { id: string };
+        publish(); // the child joins the sessions list, R30 ordering
+        emit({
+          type: "session.branched",
+          result: { parentId: intent.sessionId, childId: child.id, seq },
+        });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
+        return;
+      }
+      if (intent.type === "settings.patch") {
         if (
           typeof app.patchHarnessSettings !== "function" ||
           typeof app.patchHarnessTextSettings !== "function"
@@ -3572,177 +3753,214 @@ export function createTuiTransportServer(
         // republish discipline makes the duplicate a no-op when nothing
         // further changed.
         publish();
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
       if (intent.type === "session.patch") {
-      if (typeof app.patchSession !== "function")
-        throw new Error(
-          "this workbench cannot mutate session metadata, no mutation path exists to answer honestly",
+        if (typeof app.patchSession !== "function")
+          throw new Error(
+            "this workbench cannot mutate session metadata, no mutation path exists to answer honestly",
+          );
+        // The wire never carries `project`: rebinding a session's project is
+        // an authority-relevant action (the binding gates filesystem access
+        // through projectAccess confirmation flows) and deserves its own
+        // boundary analysis, same discipline as permissionMode in settings.
+        // sessionPatch itself would accept it; the wire is not a path around
+        // that decision.
+        const keys = Object.keys(intent.patch);
+        if (keys.includes("project"))
+          throw new Error(
+            "project rebinding is an authority decision, not wire metadata, the wire carries title, pinned, archived and tags only",
+          );
+        const unknown = keys.filter(
+          (key) => !["title", "pinned", "archived", "tags"].includes(key),
         );
-      // The wire never carries `project`: rebinding a session's project is
-      // an authority-relevant action (the binding gates filesystem access
-      // through projectAccess confirmation flows) and deserves its own
-      // boundary analysis, same discipline as permissionMode in settings.
-      // sessionPatch itself would accept it; the wire is not a path around
-      // that decision.
-      const keys = Object.keys(intent.patch);
-      if (keys.includes("project"))
-        throw new Error(
-          "project rebinding is an authority decision, not wire metadata, the wire carries title, pinned, archived and tags only",
-        );
-      const unknown = keys.filter(
-        (key) => !["title", "pinned", "archived", "tags"].includes(key),
-      );
-      if (unknown.length > 0)
-        throw new Error(
-          `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived and tags.`,
-        );
-      // A thrown patchSession (unknown session, invalid value shapes) is
-      // rejection, not a crash, the validation verdict is the answer.
-      app.patchSession(intent.sessionId, intent.patch);
-      // R30 ordering: publish before acceptance so the snapshot carrying
-      // the renamed/archived session precedes intent.accepted on the wire.
-      publish();
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "session.model.select") {
-      if (typeof app.selectSessionModel !== "function")
-        throw new Error(
-          "this workbench cannot select session models, no mutation path exists to answer honestly",
-        );
-      // selectSessionModel is the mutation's full authority: settle-state
-      // refusals (running/queued/recovery), the saved-provider-identity
-      // chain and the catalog membership check all live there with their
-      // TS-verbatim messages, and any throw is rejection through the shared
-      // catch, never a server-side pre-validation that could disagree.
-      // Naturally idempotent: setting the same model twice converges, so
-      // the intent key needs no execution cache, exactly like settings.patch.
-      await app.selectSessionModel(intent.sessionId, intent.modelId);
-      // R30 ordering: publish before acceptance so the snapshot carrying
-      // the session's new model field precedes intent.accepted on the wire.
-      publish();
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "agent.revoke") {
-      if (typeof app.revokeAgent !== "function")
-        throw new Error(
-          "this workbench cannot revoke agents, no mutation path exists to answer honestly",
-        );
-      // Exactly-once through the completion cache: revocation is NOT
-      // convergent (the second execution refuses already-revoked), so the
-      // join must be evaluated BEFORE the revocation-state checks, or a
-      // legitimate retry would die on the refusal it itself caused.
-      // Payload identity is the agent id itself: the same key naming a
-      // different agent is key reuse across different mutations.
-      const completedAgent = revokeCompleted.get(intent.idempotencyKey);
-      if (completedAgent !== undefined && completedAgent !== intent.agentId)
-        throw new Error(
-          `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different revocation, a key names one mutation, never two`,
-        );
-      if (completedAgent === intent.agentId) {
+        if (unknown.length > 0)
+          throw new Error(
+            `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived and tags.`,
+          );
+        // A thrown patchSession (unknown session, invalid value shapes) is
+        // rejection, not a crash, the validation verdict is the answer.
+        app.patchSession(intent.sessionId, intent.patch);
+        // R30 ordering: publish before acceptance so the snapshot carrying
+        // the renamed/archived session precedes intent.accepted on the wire.
         publish();
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
-      // The TS-verbatim pre-checks live server-side now (the client holds
-      // no revocation list): the session-usage check first, then the
-      // already-revoked check, same order as the TS slash handler.
-      if (!app.allViews().some((view) => view.agent === intent.agentId))
-        throw new Error("No local Workbench session uses that agent identity.");
-      if (typeof app.isAgentRevoked === "function" && app.isAgentRevoked(intent.agentId))
-        throw new Error(`Agent ${intent.agentId} is already revoked locally.`);
-      let execution = revokeInflight.get(intent.idempotencyKey);
-      if (execution === undefined) {
-        execution = (async () => {
-          const result = await app.revokeAgent!(intent.agentId, "tui-operator");
-          revokeCompleted.set(intent.idempotencyKey, intent.agentId);
-          while (revokeCompleted.size > UNDO_CACHE_LIMIT) {
-            const oldest = revokeCompleted.keys().next().value;
-            if (oldest === undefined) break;
-            revokeCompleted.delete(oldest);
-          }
-          return result;
-        })();
-        revokeInflight.set(intent.idempotencyKey, execution);
-        try {
-          await execution;
-        } finally {
-          revokeInflight.delete(intent.idempotencyKey);
-        }
-      } else {
-        await execution;
+      if (intent.type === "session.model.select") {
+        if (typeof app.selectSessionModel !== "function")
+          throw new Error(
+            "this workbench cannot select session models, no mutation path exists to answer honestly",
+          );
+        // selectSessionModel is the mutation's full authority: settle-state
+        // refusals (running/queued/recovery), the saved-provider-identity
+        // chain and the catalog membership check all live there with their
+        // TS-verbatim messages, and any throw is rejection through the shared
+        // catch, never a server-side pre-validation that could disagree.
+        // Naturally idempotent: setting the same model twice converges, so
+        // the intent key needs no execution cache, exactly like settings.patch.
+        await app.selectSessionModel(intent.sessionId, intent.modelId);
+        // R30 ordering: publish before acceptance so the snapshot carrying
+        // the session's new model field precedes intent.accepted on the wire.
+        publish();
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
+        return;
       }
-      // R30 ordering: publish before acceptance so the health and session
-      // surfaces carrying the revocation precede intent.accepted.
-      publish();
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "session.compact") {
-      if (typeof app.compact !== "function")
-        throw new Error(
-          "this workbench cannot compact sessions, no mutation path exists to answer honestly",
-        );
-      if (!app.allViews().some((view) => view.id === intent.sessionId))
-        throw new Error(`unknown session ${intent.sessionId}`);
-      const completedPayload = compactCompleted.get(intent.idempotencyKey);
-      if (completedPayload !== undefined) {
+      if (intent.type === "agent.revoke") {
+        if (typeof app.revokeAgent !== "function")
+          throw new Error(
+            "this workbench cannot revoke agents, no mutation path exists to answer honestly",
+          );
+        // Exactly-once through the completion cache: revocation is NOT
+        // convergent (the second execution refuses already-revoked), so the
+        // join must be evaluated BEFORE the revocation-state checks, or a
+        // legitimate retry would die on the refusal it itself caused.
+        // Payload identity is the agent id itself: the same key naming a
+        // different agent is key reuse across different mutations.
+        const completedAgent = revokeCompleted.get(intent.idempotencyKey);
+        if (completedAgent !== undefined && completedAgent !== intent.agentId)
+          throw new Error(
+            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different revocation, a key names one mutation, never two`,
+          );
+        if (completedAgent === intent.agentId) {
+          publish();
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
+          return;
+        }
+        // The TS-verbatim pre-checks live server-side now (the client holds
+        // no revocation list): the session-usage check first, then the
+        // already-revoked check, same order as the TS slash handler.
+        if (!app.allViews().some((view) => view.agent === intent.agentId))
+          throw new Error(
+            "No local Workbench session uses that agent identity.",
+          );
         if (
-          completedPayload.sessionId !== intent.sessionId ||
-          completedPayload.confirmedTailSeq !== intent.confirmedTailSeq
+          typeof app.isAgentRevoked === "function" &&
+          app.isAgentRevoked(intent.agentId)
         )
           throw new Error(
-            `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different compaction, a key names one mutation, never two`,
+            `Agent ${intent.agentId} is already revoked locally.`,
           );
-        // A retried key with the same payload returns the recorded outcome:
-        // compaction is not idempotent, so executing again would silently
-        // compact twice. Acceptance either way, the first execution did it.
-        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        let execution = revokeInflight.get(intent.idempotencyKey);
+        if (execution === undefined) {
+          execution = (async () => {
+            const result = await app.revokeAgent!(
+              intent.agentId,
+              "tui-operator",
+            );
+            revokeCompleted.set(intent.idempotencyKey, intent.agentId);
+            while (revokeCompleted.size > UNDO_CACHE_LIMIT) {
+              const oldest = revokeCompleted.keys().next().value;
+              if (oldest === undefined) break;
+              revokeCompleted.delete(oldest);
+            }
+            return result;
+          })();
+          revokeInflight.set(intent.idempotencyKey, execution);
+          try {
+            await execution;
+          } finally {
+            revokeInflight.delete(intent.idempotencyKey);
+          }
+        } else {
+          await execution;
+        }
+        // R30 ordering: publish before acceptance so the health and session
+        // surfaces carrying the revocation precede intent.accepted.
+        publish();
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
         return;
       }
-      // The drift gate mirrors the TS apply path: the operator confirmed
-      // compaction of the conversation as they last saw it; events that
-      // arrived since are truth they never reviewed.
-      const view = app.allViews().find((candidate) => candidate.id === intent.sessionId)!;
-      const liveTailSeq = view.events.at(-1)?.seq ?? 0;
-      if (liveTailSeq !== intent.confirmedTailSeq)
-        throw new Error("The conversation changed. Request /compact again.");
-      const result = app.compact(intent.sessionId);
-      compactCompleted.set(intent.idempotencyKey, {
-        sessionId: intent.sessionId,
-        confirmedTailSeq: intent.confirmedTailSeq,
-      });
-      // The bounded result event: counts and bounded identity lists mirror
-      // the TS detail panel; the summary caps at 2000 characters with an
-      // honest truncation flag.
-      const RETAINED_WIRE_LIMIT = 50;
-      const SUMMARY_WIRE_LIMIT = 2000;
-      const retainedTruncated = result.retainedMessageIds.length > RETAINED_WIRE_LIMIT;
-      const summaryTruncated = result.summary.length > SUMMARY_WIRE_LIMIT;
-      // R30 ordering: the snapshot carrying the compaction (context counts,
-      // the context.compacted transcript row) precedes the result event and
-      // the acceptance.
-      publish();
-      emit({
-        type: "session.compact-result",
-        result: {
+      if (intent.type === "session.compact") {
+        if (typeof app.compact !== "function")
+          throw new Error(
+            "this workbench cannot compact sessions, no mutation path exists to answer honestly",
+          );
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        const completedPayload = compactCompleted.get(intent.idempotencyKey);
+        if (completedPayload !== undefined) {
+          if (
+            completedPayload.sessionId !== intent.sessionId ||
+            completedPayload.confirmedTailSeq !== intent.confirmedTailSeq
+          )
+            throw new Error(
+              `idempotency key reuse: ${JSON.stringify(intent.idempotencyKey)} already belongs to a different compaction, a key names one mutation, never two`,
+            );
+          // A retried key with the same payload returns the recorded outcome:
+          // compaction is not idempotent, so executing again would silently
+          // compact twice. Acceptance either way, the first execution did it.
+          emit({
+            type: "intent.accepted",
+            idempotencyKey: intent.idempotencyKey,
+          });
+          return;
+        }
+        // The drift gate mirrors the TS apply path: the operator confirmed
+        // compaction of the conversation as they last saw it; events that
+        // arrived since are truth they never reviewed.
+        const view = app
+          .allViews()
+          .find((candidate) => candidate.id === intent.sessionId)!;
+        const liveTailSeq = view.events.at(-1)?.seq ?? 0;
+        if (liveTailSeq !== intent.confirmedTailSeq)
+          throw new Error("The conversation changed. Request /compact again.");
+        const result = app.compact(intent.sessionId);
+        compactCompleted.set(intent.idempotencyKey, {
           sessionId: intent.sessionId,
-          omittedMessageCount: result.omittedMessageCount,
-          createdAt: result.createdAt,
-          retainedMessageIds: result.retainedMessageIds.slice(0, RETAINED_WIRE_LIMIT),
-          retainedCount: result.retainedMessageIds.length,
-          retainedTruncated,
-          summary: result.summary.slice(0, SUMMARY_WIRE_LIMIT),
-          summaryTruncated,
-        },
-      });
-      emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
-      return;
-    }
-    if (intent.type === "palette.execute")
+          confirmedTailSeq: intent.confirmedTailSeq,
+        });
+        // The bounded result event: counts and bounded identity lists mirror
+        // the TS detail panel; the summary caps at 2000 characters with an
+        // honest truncation flag.
+        const RETAINED_WIRE_LIMIT = 50;
+        const SUMMARY_WIRE_LIMIT = 2000;
+        const retainedTruncated =
+          result.retainedMessageIds.length > RETAINED_WIRE_LIMIT;
+        const summaryTruncated = result.summary.length > SUMMARY_WIRE_LIMIT;
+        // R30 ordering: the snapshot carrying the compaction (context counts,
+        // the context.compacted transcript row) precedes the result event and
+        // the acceptance.
+        publish();
+        emit({
+          type: "session.compact-result",
+          result: {
+            sessionId: intent.sessionId,
+            omittedMessageCount: result.omittedMessageCount,
+            createdAt: result.createdAt,
+            retainedMessageIds: result.retainedMessageIds.slice(
+              0,
+              RETAINED_WIRE_LIMIT,
+            ),
+            retainedCount: result.retainedMessageIds.length,
+            retainedTruncated,
+            summary: result.summary.slice(0, SUMMARY_WIRE_LIMIT),
+            summaryTruncated,
+          },
+        });
+        emit({
+          type: "intent.accepted",
+          idempotencyKey: intent.idempotencyKey,
+        });
+        return;
+      }
+      if (intent.type === "palette.execute")
         throw new Error(
           "palette execution is UI-owned render context; the transport server does not execute palette commands",
         );
@@ -3788,8 +4006,7 @@ export function createTuiTransportServer(
   let incoming = "";
   input.on("data", (chunk: Buffer | string) => {
     if (closed) return;
-    incoming +=
-      typeof chunk === "string" ? chunk : decoder.write(chunk);
+    incoming += typeof chunk === "string" ? chunk : decoder.write(chunk);
     // F1: the pending-input cap mirrors closeForOverflow's discipline
     // exactly, one best-effort diagnostic, then close. The check runs
     // BEFORE newline consumption so a giant single line is caught at the

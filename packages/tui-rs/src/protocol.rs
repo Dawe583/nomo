@@ -390,6 +390,11 @@ pub struct WireSettingsTextRow {
 pub struct WireSettingsPanel {
     pub numeric: Vec<WireSettingsNumericRow>,
     pub text: Vec<WireSettingsTextRow>,
+    /// The active preset level or "custom", derived server-side from the
+    /// registry. Optional and additive: an older server omits it, which the
+    /// client reports as unknown rather than guessing a level.
+    #[serde(default)]
+    pub preset: Option<String>,
 }
 
 /// The protocol run states exactly as the wire type enumerates them. A

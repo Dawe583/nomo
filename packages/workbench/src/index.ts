@@ -149,6 +149,7 @@ import {
 import {
   defaultHarnessSettings,
   defaultHarnessTextSettings,
+  expandHarnessPresetPatch,
   harnessSettingsPatch,
   harnessTextSettingsPatch,
   resolveHarnessSettings,
@@ -273,7 +274,11 @@ import {
   type RefinementEdit,
   type RefinementProposal,
 } from "./refine-pass.ts";
-import { resolveLensCount, reviewRanNote, serviceHarnessBoundary } from "./harness-runtime.ts";
+import {
+  resolveLensCount,
+  reviewRanNote,
+  serviceHarnessBoundary,
+} from "./harness-runtime.ts";
 import {
   formatEffectsForReview,
   formatOutcomesForReview,
@@ -311,10 +316,7 @@ import {
   type Goal,
   type GoalGateFailure,
 } from "./goals.ts";
-import {
-  resolveRefineGates,
-  type GateSurface,
-} from "./refine-gate.ts";
+import { resolveRefineGates, type GateSurface } from "./refine-gate.ts";
 import {
   arm,
   initialTriggerState,
@@ -699,7 +701,10 @@ type ProjectAccess = {
   readonly rootDigest: string;
   readonly workspace: ProjectWorkspace;
   readonly skills: readonly ProjectSkillSnapshot[];
-  readonly skillDigests: readonly { readonly id: string; readonly digest: string }[];
+  readonly skillDigests: readonly {
+    readonly id: string;
+    readonly digest: string;
+  }[];
   /** AGENTS.md and CLAUDE.md read from the protected baseline, so the agent
    * follows the project's own instructions without reading the live tree. */
   readonly contextFiles?: readonly ProjectContextFile[];
@@ -710,14 +715,16 @@ function projectSystemContext(access: ProjectAccess | undefined): string {
   const context = [
     "The operator explicitly approved access to one filtered project copy. The only project interfaces are read-only nomo_project_changes and nomo_project_exec, which runs in an isolated, network-disabled container and mounts only the copy at /workspace. The original project is never mounted or directly writable by the agent.",
     JSON.stringify(
-      access.skills.map(({ id, path, lockedHash, actualHash, drifted, content }) => ({
-        id,
-        path,
-        lockedHash,
-        actualHash,
-        drifted,
-        content,
-      })),
+      access.skills.map(
+        ({ id, path, lockedHash, actualHash, drifted, content }) => ({
+          id,
+          path,
+          lockedHash,
+          actualHash,
+          drifted,
+          content,
+        }),
+      ),
     ),
   ];
   // The project's own instruction files come first: they are what the
@@ -756,7 +763,9 @@ function providerConfigKey(config: WorkbenchProviderConfig): string {
       : JSON.stringify([config.providerId, config.transport, config.baseUrl])
     : config.baseUrl;
 }
-function imageRequestFingerprint(images: readonly ModelImageInput[] | undefined) {
+function imageRequestFingerprint(
+  images: readonly ModelImageInput[] | undefined,
+) {
   return (images ?? []).map(({ mimeType, data }) => ({
     mimeType,
     digest: createHash("sha256").update(data).digest("hex"),
@@ -807,7 +816,7 @@ function providerTransportForConfig(
   if (persistedTransport) return persistedTransport;
   return config.kind === "anthropic"
     ? "anthropic-messages"
-    : config.api ?? "openai-completions";
+    : (config.api ?? "openai-completions");
 }
 
 function providerSecretValues(
@@ -856,7 +865,10 @@ type Session = {
   connections?: Record<string, McpConfig & { sessionId?: string }>;
   projectAccessRequired?: boolean;
   projectRootDigest?: string;
-  projectSkillDigests?: readonly { readonly id: string; readonly digest: string }[];
+  projectSkillDigests?: readonly {
+    readonly id: string;
+    readonly digest: string;
+  }[];
   projectBinding?: ProjectAccess;
   config?: ProviderSessionIdentity;
   controller: AbortController;
@@ -993,7 +1005,10 @@ const REFINEMENT_SECRET_PATTERNS = [
  * ordinary text, and a value the model paraphrases is not detectable. The
  * operator is expected not to place credentials in the managed workspace in
  * the first place. */
-function secretLikeText(text: string, knownSecrets: readonly string[]): boolean {
+function secretLikeText(
+  text: string,
+  knownSecrets: readonly string[],
+): boolean {
   return (
     REFINEMENT_SECRET_PATTERNS.some((pattern) => pattern.test(text)) ||
     knownSecrets.some((secret) => secret.length >= 4 && text.includes(secret))
@@ -1060,14 +1075,19 @@ function knownSecretValues(
     ...Object.entries(env)
       .filter(
         ([name, value]) =>
-          /secret|token|password|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization/i.test(name) && value,
+          /secret|token|password|credential|api[_-]?key|access[_-]?key|private[_-]?key|authorization/i.test(
+            name,
+          ) && value,
       )
       .map(([, value]) => value!),
     ...providerSecretValues(config),
     workspaceKeySecret,
     ...Object.values(profiles).flatMap(providerSecretValues),
     ...connectors.map((connector) => connector.token),
-  ].filter((secret): secret is string => typeof secret === "string" && secret.length >= 4);
+  ].filter(
+    (secret): secret is string =>
+      typeof secret === "string" && secret.length >= 4,
+  );
 }
 
 /**
@@ -1091,13 +1111,17 @@ type PendingApproval = {
  */
 function gatedWorkspaceToolEnabled(
   name: string,
-  harness: { readonly webToolsEnabled: number; readonly sessionSearchEnabled: number },
+  harness: {
+    readonly webToolsEnabled: number;
+    readonly sessionSearchEnabled: number;
+  },
 ): boolean {
   if (name === WEB_FETCH_TOOL.name || name === WEB_SEARCH_TOOL.name)
     return harness.webToolsEnabled === 1;
   // Reading another conversation is a different risk from reaching the
   // network, so it has its own switch rather than riding the web one.
-  if (name === SESSION_SEARCH_TOOL.name) return harness.sessionSearchEnabled === 1;
+  if (name === SESSION_SEARCH_TOOL.name)
+    return harness.sessionSearchEnabled === 1;
   return true;
 }
 
@@ -1142,7 +1166,10 @@ function restoreAgentMailboxes(value: unknown): Record<string, AgentMessage[]> {
         text: message.text,
       });
     }
-    if (messages.length) restored[recipient] = messages.sort((left, right) => left.seq - right.seq);
+    if (messages.length)
+      restored[recipient] = messages.sort(
+        (left, right) => left.seq - right.seq,
+      );
   }
   return restored;
 }
@@ -1179,7 +1206,9 @@ function validateStoredSchedule(
       name: record.name,
       prompt: record.prompt,
       cadence: record.cadence,
-      ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+      ...(record.sessionId === undefined
+        ? {}
+        : { sessionId: record.sessionId }),
       ...(record.model === undefined ? {} : { model: record.model }),
       ...(record.agent === undefined ? {} : { agent: record.agent }),
       maxRuns: record.maxRuns,
@@ -1282,15 +1311,23 @@ function promotionEntry(value: unknown): HarnessEntry {
   const record = value as Record<string, unknown>;
   const text = (key: string) => {
     const item = record[key];
-    if (typeof item !== "string") throw new TypeError(`operator harness promotion entry has no ${key}`);
+    if (typeof item !== "string")
+      throw new TypeError(`operator harness promotion entry has no ${key}`);
     return item;
   };
   const seqs = Array.isArray(record.derivedFromSeq)
-    ? record.derivedFromSeq.filter((item): item is number => typeof item === "number" && Number.isInteger(item) && item >= 0)
+    ? record.derivedFromSeq.filter(
+        (item): item is number =>
+          typeof item === "number" && Number.isInteger(item) && item >= 0,
+      )
     : null;
   if (seqs === null || seqs.length === 0)
     throw new TypeError("operator harness promotion entry has no provenance");
-  if (typeof record.repeats !== "number" || !Number.isFinite(record.repeats) || record.repeats < 0)
+  if (
+    typeof record.repeats !== "number" ||
+    !Number.isFinite(record.repeats) ||
+    record.repeats < 0
+  )
     throw new TypeError("operator harness promotion entry has invalid repeats");
   if (record.kind !== "lesson")
     throw new TypeError("operator harness promotion entry is not a lesson");
@@ -1306,16 +1343,25 @@ function promotionEntry(value: unknown): HarnessEntry {
     repeats: record.repeats,
     createdAt: text("createdAt"),
     decidedByOperator: true,
-    ...(typeof record.supersededBy === "string" ? { supersededBy: record.supersededBy } : {}),
+    ...(typeof record.supersededBy === "string"
+      ? { supersededBy: record.supersededBy }
+      : {}),
   };
 }
 
-function replayOperatorPromotions(entries: readonly JsonlEntry[]): Map<string, OperatorPromotion> {
+function replayOperatorPromotions(
+  entries: readonly JsonlEntry[],
+): Map<string, OperatorPromotion> {
   const active = new Map<string, OperatorPromotion>();
   for (const entry of entries) {
     const body = entry.body as Record<string, unknown>;
     const promotion = body.harnessPromotion;
-    if (promotion === null || typeof promotion !== "object" || Array.isArray(promotion)) continue;
+    if (
+      promotion === null ||
+      typeof promotion !== "object" ||
+      Array.isArray(promotion)
+    )
+      continue;
     const record = promotion as Record<string, unknown>;
     const digest = record.digest;
     if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
@@ -1636,7 +1682,8 @@ export class Workbench {
     // silently starting a second encrypted-local store.
     this.workspaceKeySecret = envValue(resolved, "NOMO_WORKSPACE_KEY");
     this.permissionMode = serverPermissionMode(
-      envValue(resolved, "NOMO_PERMISSION_MODE") ?? DEFAULT_LOCAL_PERMISSION_MODE,
+      envValue(resolved, "NOMO_PERMISSION_MODE") ??
+        DEFAULT_LOCAL_PERMISSION_MODE,
     );
     this.keyStorage = envValue(resolved, "NOMO_WORKSPACE_KEY")
       ? "os-keychain"
@@ -1707,7 +1754,10 @@ export class Workbench {
         tools?: McpTool[];
         projectAccessRequired?: boolean;
         projectRootDigest?: string;
-        projectSkillDigests?: readonly { readonly id: string; readonly digest: string }[];
+        projectSkillDigests?: readonly {
+          readonly id: string;
+          readonly digest: string;
+        }[];
         evalAttribution?: EvalCaseAttribution;
       }>;
       projects?: Array<{
@@ -1738,7 +1788,12 @@ export class Workbench {
         }
         try {
           if ("auth" in config) assertProviderDescriptorInManifest(config);
-          createProviderClient(config, fetcher, () => this.harness, this.providerDependencies);
+          createProviderClient(
+            config,
+            fetcher,
+            () => this.harness,
+            this.providerDependencies,
+          );
           return config;
         } catch {
           migrated = true;
@@ -1824,7 +1879,9 @@ export class Workbench {
       });
       this.documents = saved.documents;
       this.evidence = saved.evidence;
-      for (const agentId of Array.isArray(saved.revokedAgents) ? saved.revokedAgents : []) {
+      for (const agentId of Array.isArray(saved.revokedAgents)
+        ? saved.revokedAgents
+        : []) {
         if (typeof agentId !== "string") {
           migrated = true;
           continue;
@@ -1871,7 +1928,9 @@ export class Workbench {
       // rule that admitted it would fire on a bound nobody chose.
       this.schedules = (saved.schedules ?? []).flatMap((schedule) => {
         try {
-          return [validateStoredSchedule(schedule, this.harness.maxPromptCharacters)];
+          return [
+            validateStoredSchedule(schedule, this.harness.maxPromptCharacters),
+          ];
         } catch {
           return [];
         }
@@ -1955,8 +2014,7 @@ export class Workbench {
         const profileKey = sessionIdentity?.profileKey ?? sessionBaseUrl;
         const savedProvider = profileKey
           ? (this.profiles[profileKey] ??
-            (this.config &&
-            providerConfigKey(this.config) === profileKey
+            (this.config && providerConfigKey(this.config) === profileKey
               ? this.config
               : undefined))
           : undefined;
@@ -2006,7 +2064,12 @@ export class Workbench {
             runTokenCount: item.view.runTokenCount ?? 0,
           },
           provider: provider
-            ? createProviderClient(provider, fetcher, () => this.harness, this.providerDependencies)
+            ? createProviderClient(
+                provider,
+                fetcher,
+                () => this.harness,
+                this.providerDependencies,
+              )
             : undefined,
           controller: new AbortController(),
         });
@@ -2022,7 +2085,8 @@ export class Workbench {
         Date.now(),
         new Set(this.sessions.keys()),
       );
-      for (const [id, state] of triggers.states) this.harnessTriggers.set(id, state);
+      for (const [id, state] of triggers.states)
+        this.harnessTriggers.set(id, state);
       if (triggers.changed) migrated = true;
       if (migrated) this.persist();
     }
@@ -2198,9 +2262,17 @@ export class Workbench {
         throw new Error(
           "Provider returned no available models. Previous configuration was kept.",
         );
-      if (preferredModel && !models.some((model) => model.id === preferredModel))
-        throw new Error("The selected model is not available from this provider.");
-      if ("auth" in config && !models.some((model) => model.id === config.model))
+      if (
+        preferredModel &&
+        !models.some((model) => model.id === preferredModel)
+      )
+        throw new Error(
+          "The selected model is not available from this provider.",
+        );
+      if (
+        "auth" in config &&
+        !models.some((model) => model.id === config.model)
+      )
         throw new Error(
           "Selected manifest model is unavailable. Previous configuration was kept.",
         );
@@ -2256,7 +2328,10 @@ export class Workbench {
     const activeId = this.config ? providerConfigKey(this.config) : null;
     const activeAttached = Boolean(this.provider && this.config);
     const configured = [...profiles];
-    if (this.config && !configured.some((profile) => providerConfigKey(profile) === activeId))
+    if (
+      this.config &&
+      !configured.some((profile) => providerConfigKey(profile) === activeId)
+    )
       configured.push(this.config);
     for (const presetId of ["nvidia", "openrouter"] as const) {
       const preset = PROVIDER_PRESETS.find((entry) => entry.id === presetId);
@@ -2267,7 +2342,9 @@ export class Workbench {
       if (
         preset &&
         key &&
-        !configured.some((profile) => providerConfigKey(profile) === preset.baseUrl)
+        !configured.some(
+          (profile) => providerConfigKey(profile) === preset.baseUrl,
+        )
       ) {
         configured.push({
           baseUrl: preset.baseUrl,
@@ -2281,7 +2358,9 @@ export class Workbench {
       providers: configured.map((config) => {
         const id = providerConfigKey(config);
         const attached = activeAttached && id === activeId;
-        const preset = PROVIDER_PRESETS.find((entry) => entry.baseUrl === config.baseUrl);
+        const preset = PROVIDER_PRESETS.find(
+          (entry) => entry.baseUrl === config.baseUrl,
+        );
         return {
           id,
           name:
@@ -2291,23 +2370,33 @@ export class Workbench {
           attached,
           catalogStatus: attached
             ? this.catalog.length
-              ? "ready" as const
-              : "unavailable" as const
-            : "idle" as const,
+              ? ("ready" as const)
+              : ("unavailable" as const)
+            : ("idle" as const),
           models: attached
             ? this.catalog
-              .filter((model, index, models) => models.findIndex((candidate) => candidate.id === model.id) === index)
-              .map((model) => ({ ...model }))
+                .filter(
+                  (model, index, models) =>
+                    models.findIndex(
+                      (candidate) => candidate.id === model.id,
+                    ) === index,
+                )
+                .map((model) => ({ ...model }))
             : [],
         };
       }),
     };
   }
-  private configuredProvider(providerId: string): WorkbenchProviderConfig | undefined {
+  private configuredProvider(
+    providerId: string,
+  ): WorkbenchProviderConfig | undefined {
     const saved = this.profiles[providerId];
     if (saved) return saved;
-    if (this.config && providerConfigKey(this.config) === providerId) return this.config;
-    const preset = PROVIDER_PRESETS.find((entry) => entry.baseUrl === providerId);
+    if (this.config && providerConfigKey(this.config) === providerId)
+      return this.config;
+    const preset = PROVIDER_PRESETS.find(
+      (entry) => entry.baseUrl === providerId,
+    );
     const apiKey =
       preset?.id === "nvidia"
         ? this.env.NVIDIA_API_KEY
@@ -2472,7 +2561,12 @@ export class Workbench {
         }
       }
     }
-    if (probeEnvironment && !this.provider && !this.ignoreEnvironment && this.env.OPENAI_API_KEY) {
+    if (
+      probeEnvironment &&
+      !this.provider &&
+      !this.ignoreEnvironment &&
+      this.env.OPENAI_API_KEY
+    ) {
       const openaiDescriptors = CONFIGURABLE_PROVIDER_DESCRIPTORS.filter(
         (descriptor) =>
           descriptor.providerId === "openai" &&
@@ -2512,12 +2606,12 @@ export class Workbench {
     }
     const hasCredential = Boolean(
       (this.config && providerHasCredential(this.config)) ||
-        (probeEnvironment &&
-          !this.ignoreEnvironment &&
-          (this.env.NVIDIA_API_KEY ||
-            this.env.OPENROUTER_API_KEY ||
-            this.env.DASHSCOPE_API_KEY ||
-            this.env.OPENAI_API_KEY)),
+      (probeEnvironment &&
+        !this.ignoreEnvironment &&
+        (this.env.NVIDIA_API_KEY ||
+          this.env.OPENROUTER_API_KEY ||
+          this.env.DASHSCOPE_API_KEY ||
+          this.env.OPENAI_API_KEY)),
     );
     const derived = providerStateFromFailure(
       this.provider !== undefined,
@@ -2545,14 +2639,16 @@ export class Workbench {
       keyStorage: this.keyStorage,
       baseUrl: this.config?.baseUrl,
       kind:
-        this.config && !("auth" in this.config)
-          ? this.config.kind
-          : undefined,
+        this.config && !("auth" in this.config) ? this.config.kind : undefined,
       transport: typedConfig?.transport,
       authKind: typedConfig?.auth.kind,
       vertexOptions: typedConfig?.vertexOptions,
       gatewayOptions: typedConfig?.gatewayOptions,
-      profiles: [...new Set(Object.values(this.profiles).map((config) => config.baseUrl))],
+      profiles: [
+        ...new Set(
+          Object.values(this.profiles).map((config) => config.baseUrl),
+        ),
+      ],
       availableProviderDescriptors: CONFIGURABLE_PROVIDER_DESCRIPTORS,
       unavailableProviders: UNAVAILABLE_PROVIDER_APIS,
       unavailableProviderModels: UNAVAILABLE_PROVIDER_MODELS,
@@ -2561,10 +2657,12 @@ export class Workbench {
       // A workspace with nothing configured has no provider, and says so
       // instead of naming one vendor.
       providerId: this.config
-        ? ("auth" in this.config
-            ? this.config.providerId
-            : PROVIDER_PRESETS.find((p) => p.baseUrl === this.config?.baseUrl)
-                ?.id ?? this.config.providerId ?? "custom")
+        ? "auth" in this.config
+          ? this.config.providerId
+          : (PROVIDER_PRESETS.find((p) => p.baseUrl === this.config?.baseUrl)
+              ?.id ??
+            this.config.providerId ??
+            "custom")
         : null,
       defaultModel: this.preferences.defaultModel ?? null,
       upstreamConfigured: true,
@@ -2623,7 +2721,9 @@ export class Workbench {
         PROJECT_CHANGES_TOOL,
       ].map((tool) => tool.name),
     );
-    const unavailable = profile.allowedTools.filter((name) => !available.has(name));
+    const unavailable = profile.allowedTools.filter(
+      (name) => !available.has(name),
+    );
     if (unavailable.length)
       throw new Error(
         `Agent allowlist contains tools that no connector offers: ${unavailable.join(", ")}; available tools are ${[...available].sort().join(", ")}.`,
@@ -2856,7 +2956,10 @@ export class Workbench {
   async confirmProjectAccess(
     projectRoot: string,
     skills: readonly ProjectSkillSnapshot[],
-  ): Promise<{ readonly rootDigest: string; readonly restoredSessions: number }> {
+  ): Promise<{
+    readonly rootDigest: string;
+    readonly restoredSessions: number;
+  }> {
     // Reading a project root copies it into the workspace copy and writes
     // durable state, so it is a mutation, not a read.
     this.assertNormalMutation("project workspace access");
@@ -2906,7 +3009,8 @@ export class Workbench {
   }
   async projectWorkspaceStatus() {
     const binding = this.projectAccess;
-    if (!binding) throw new Error("No project workspace is currently confirmed.");
+    if (!binding)
+      throw new Error("No project workspace is currently confirmed.");
     return this.runProjectOperationSerial(async () => {
       if (this.projectAccess !== binding)
         throw new Error("Project access was revoked before status completed.");
@@ -2918,7 +3022,9 @@ export class Workbench {
     if (!binding) return null;
     return this.runProjectOperationSerial(async () => {
       if (this.projectAccess !== binding)
-        throw new Error("Project access was revoked before the review snapshot completed.");
+        throw new Error(
+          "Project access was revoked before the review snapshot completed.",
+        );
       return {
         project: {
           rootDigest: binding.rootDigest,
@@ -2954,10 +3060,13 @@ export class Workbench {
   }
   async projectWorkspaceDiff(path: string) {
     const binding = this.projectAccess;
-    if (!binding) throw new Error("No project workspace is currently confirmed.");
+    if (!binding)
+      throw new Error("No project workspace is currently confirmed.");
     return this.runProjectOperationSerial(async () => {
       if (this.projectAccess !== binding)
-        throw new Error("Project access was revoked before the diff completed.");
+        throw new Error(
+          "Project access was revoked before the diff completed.",
+        );
       return projectWorkspaceDiff(
         binding.workspace,
         path,
@@ -2968,22 +3077,37 @@ export class Workbench {
   async applyProjectWorkspaceChange(path: string, digest: string) {
     this.assertNormalMutation("project workspace apply");
     const binding = this.projectAccess;
-    if (!binding) throw new Error("No project workspace is currently confirmed.");
+    if (!binding)
+      throw new Error("No project workspace is currently confirmed.");
     return this.runProjectOperationSerial(async () => {
       if (this.projectAccess !== binding)
         throw new Error("Project access was revoked before apply completed.");
       let result: Awaited<ReturnType<typeof applyWorkspaceProjectChange>>;
       try {
-        result = await applyWorkspaceProjectChange(binding.workspace, path, digest);
+        result = await applyWorkspaceProjectChange(
+          binding.workspace,
+          path,
+          digest,
+        );
       } catch (error) {
         // A conflict is a decided outcome with no source write, so it is
         // recorded as such. Every other failure has no reliable outcome and is
         // left to the caller rather than labelled.
         if (error instanceof ProjectWorkspaceConflictError) {
           try {
-            await this.commitProjectApplyEvidence(binding, path, digest, "conflict");
+            await this.commitProjectApplyEvidence(
+              binding,
+              path,
+              digest,
+              "conflict",
+            );
           } catch {
-            throw new ProjectWorkspaceEvidenceError(path, digest, "conflict", false);
+            throw new ProjectWorkspaceEvidenceError(
+              path,
+              digest,
+              "conflict",
+              false,
+            );
           }
         }
         throw error;
@@ -3086,7 +3210,13 @@ export class Workbench {
       );
     const tools = (
       session
-        ? (session.tools ?? [...workspaceTools, ...HARNESS_TOOLS, ...TODO_TOOLS, PLAN_TOOL, SESSION_SEARCH_TOOL])
+        ? (session.tools ?? [
+            ...workspaceTools,
+            ...HARNESS_TOOLS,
+            ...TODO_TOOLS,
+            PLAN_TOOL,
+            SESSION_SEARCH_TOOL,
+          ])
         : [
             ...workspaceTools,
             ...this.connectors
@@ -3123,17 +3253,24 @@ export class Workbench {
     if (
       !input.task.trim() ||
       input.task.length > this.harness.maxPromptCharacters
-    ) throw new Error("Agent-run task is empty or exceeds the prompt limit.");
+    )
+      throw new Error("Agent-run task is empty or exceeds the prompt limit.");
     const project = this.projectAccess;
-    if (!project) throw new Error("Confirm project access before starting an agent runner.");
-    const profile = this.agentProfiles.find((item) => item.id === input.profileId);
+    if (!project)
+      throw new Error(
+        "Confirm project access before starting an agent runner.",
+      );
+    const profile = this.agentProfiles.find(
+      (item) => item.id === input.profileId,
+    );
     if (!profile) throw new Error("Unknown agent profile.");
     const validatedProfile = validateAgentProfile(profile);
     const policy = resolvePolicyProfile(
       validatedProfile.policyProfile,
       this.env.NOMO_POLICY_PATH,
     );
-    if (!policy.ok) throw new Error(`Unknown agent policy profile: ${policy.reason}.`);
+    if (!policy.ok)
+      throw new Error(`Unknown agent policy profile: ${policy.reason}.`);
     const runner = this.agentRunners.get(input.runnerId);
     if (!runner) throw new Error("Unknown agent runner.");
     const description = runner.describe();
@@ -3159,7 +3296,8 @@ export class Workbench {
     ];
     const tools = candidates.filter(
       (tool, index) =>
-        candidates.findIndex((candidate) => candidate.name === tool.name) === index &&
+        candidates.findIndex((candidate) => candidate.name === tool.name) ===
+          index &&
         validatedProfile.allowedTools.includes(tool.name) &&
         this.toolAllowedInMode(tool),
     );
@@ -3183,11 +3321,13 @@ export class Workbench {
         ),
         skills: project.skillDigests,
       },
-      tools: tools.map(({ name, description: toolDescription, inputSchema }) => ({
-        name,
-        description: toolDescription ?? "",
-        inputSchema: inputSchema ?? {},
-      })),
+      tools: tools.map(
+        ({ name, description: toolDescription, inputSchema }) => ({
+          name,
+          description: toolDescription ?? "",
+          inputSchema: inputSchema ?? {},
+        }),
+      ),
     };
     const consentDigest = `sha256:${await sha256Hex(canonicalJson(consent))}`;
     return {
@@ -3230,7 +3370,9 @@ export class Workbench {
       existing &&
       canonicalJson(existing.describe()) !== canonicalJson(description)
     )
-      throw new Error("A different host runner is already registered for this host.");
+      throw new Error(
+        "A different host runner is already registered for this host.",
+      );
     this.hostRunners.set(description.id, runner);
     return structuredClone(description);
   }
@@ -3264,7 +3406,8 @@ export class Workbench {
     if (
       !input.task.trim() ||
       input.task.length > this.harness.maxPromptCharacters
-    ) throw new Error("Host-run task is empty or exceeds the prompt limit.");
+    )
+      throw new Error("Host-run task is empty or exceeds the prompt limit.");
     if (!HOST_ID_PATTERN.test(input.host))
       throw new Error("Host-run host id is invalid.");
     if (!input.sourceId || input.sourceId.length > 256)
@@ -3362,7 +3505,8 @@ export class Workbench {
       !prepared ||
       prepared.expiresAt <= Date.now() ||
       prepared.consentDigest !== input.consentDigest
-    ) throw new Error("Host-run consent is missing, expired, or changed.");
+    )
+      throw new Error("Host-run consent is missing, expired, or changed.");
     this.preparedHostRuns.delete(input.consentId);
     const current = await this.hostRunConsent({
       sourceId: prepared.sourceId,
@@ -3373,8 +3517,14 @@ export class Workbench {
     if (
       current.consentDigest !== prepared.consentDigest ||
       canonicalJson(current.description) !== canonicalJson(prepared.description)
-    ) throw new Error("Host-run consent no longer matches the current host runner.");
-    if (this.closing || this.runCapacityInUse() >= this.harness.maxConcurrentRuns)
+    )
+      throw new Error(
+        "Host-run consent no longer matches the current host runner.",
+      );
+    if (
+      this.closing ||
+      this.runCapacityInUse() >= this.harness.maxConcurrentRuns
+    )
       throw new Error("Workbench cannot start another agent run right now.");
 
     const id = randomUUID();
@@ -3443,23 +3593,31 @@ export class Workbench {
       this.persist();
       throw error;
     }
-    this.event(session, "tool", "Host run started", {
-      status: "running",
-      host: prepared.host,
-      sourceId: prepared.sourceId,
-      hostOnly: true,
-    }, "run.status");
+    this.event(
+      session,
+      "tool",
+      "Host run started",
+      {
+        status: "running",
+        host: prepared.host,
+        sourceId: prepared.sourceId,
+        hostOnly: true,
+      },
+      "run.status",
+    );
     const job = this.runHostRun(this.activeHostRuns.get(id)!);
     this.jobs.set(id, job);
-    void job.catch(() => {
-      if (session.view.status === "running")
-        session.view = { ...session.view, status: "unknown" };
-    }).finally(() => {
-      this.jobs.delete(id);
-      this.activeHostRuns.delete(id);
-      this.persist();
-      this.drainQueued();
-    });
+    void job
+      .catch(() => {
+        if (session.view.status === "running")
+          session.view = { ...session.view, status: "unknown" };
+      })
+      .finally(() => {
+        this.jobs.delete(id);
+        this.activeHostRuns.delete(id);
+        this.persist();
+        this.drainQueued();
+      });
     return this.view(session);
   }
   /**
@@ -3549,7 +3707,8 @@ export class Workbench {
       !prepared ||
       prepared.expiresAt <= Date.now() ||
       prepared.consentDigest !== input.consentDigest
-    ) throw new Error("Agent-run consent is missing, expired, or changed.");
+    )
+      throw new Error("Agent-run consent is missing, expired, or changed.");
     this.preparedAgentRuns.delete(input.consentId);
     const current = await this.agentRunSnapshot({
       runnerId: prepared.description.id,
@@ -3561,8 +3720,14 @@ export class Workbench {
       current.consentDigest !== prepared.consentDigest ||
       current.project !== prepared.project ||
       current.runner !== prepared.runner
-    ) throw new Error("Agent-run consent no longer matches the current project, profile, or runner.");
-    if (this.closing || this.runCapacityInUse() >= this.harness.maxConcurrentRuns)
+    )
+      throw new Error(
+        "Agent-run consent no longer matches the current project, profile, or runner.",
+      );
+    if (
+      this.closing ||
+      this.runCapacityInUse() >= this.harness.maxConcurrentRuns
+    )
       throw new Error("Workbench cannot start another agent run right now.");
 
     const id = randomUUID();
@@ -3626,33 +3791,43 @@ export class Workbench {
       this.persist();
       throw error;
     }
-    this.event(session, "tool", "Agent runner started", {
-      status: "running",
-      consentDigest: prepared.consentDigest,
-    }, "run.status");
+    this.event(
+      session,
+      "tool",
+      "Agent runner started",
+      {
+        status: "running",
+        consentDigest: prepared.consentDigest,
+      },
+      "run.status",
+    );
     const job = this.runAgentRunner(this.activeAgentRuns.get(id)!);
     this.jobs.set(id, job);
-    void job.catch(() => {
-      if (session.view.status === "running")
-        session.view = { ...session.view, status: "unknown" };
-    }).finally(() => {
-      this.jobs.delete(id);
-      this.activeAgentRuns.delete(id);
-      this.persist();
-      this.drainQueued();
-    });
+    void job
+      .catch(() => {
+        if (session.view.status === "running")
+          session.view = { ...session.view, status: "unknown" };
+      })
+      .finally(() => {
+        this.jobs.delete(id);
+        this.activeAgentRuns.delete(id);
+        this.persist();
+        this.drainQueued();
+      });
     return this.view(session);
   }
   async cancelAgentRun(sessionId: string): Promise<AgentCancelResult> {
-    const active = this.activeHostRuns.get(sessionId) ?? this.activeAgentRuns.get(sessionId);
+    const active =
+      this.activeHostRuns.get(sessionId) ?? this.activeAgentRuns.get(sessionId);
     if (!active) throw new Error("Agent run is not active.");
     // Share the signed receipt, not just the adapter call. Install it before
     // abort listeners can finish the stream or ask to stop the same run again.
     if (active.stopRecord) return active.stopRecord;
     if (active.session.view.status !== "running") return "unknown";
-    active.stopRecord = "grantId" in active
-      ? this.cancelMediatedRun(active)
-      : this.cancelHostRun(active);
+    active.stopRecord =
+      "grantId" in active
+        ? this.cancelMediatedRun(active)
+        : this.cancelHostRun(active);
     active.session.controller.abort();
     return active.stopRecord;
   }
@@ -3667,7 +3842,10 @@ export class Workbench {
       return await Promise.race([
         Promise.resolve().then(() => runner.cancel(runId)),
         new Promise<AgentCancelResult>((resolve) => {
-          timer = setTimeout(() => resolve("unknown"), HOST_CLI_LIMITS.cancelGraceMs);
+          timer = setTimeout(
+            () => resolve("unknown"),
+            HOST_CLI_LIMITS.cancelGraceMs,
+          );
         }),
       ]);
     } catch {
@@ -3693,7 +3871,10 @@ export class Workbench {
       this.persist();
       return "unknown";
     }
-    active.cancelPromise ??= this.requestRunnerStop(active.runner, active.handle.id);
+    active.cancelPromise ??= this.requestRunnerStop(
+      active.runner,
+      active.handle.id,
+    );
     const result = await active.cancelPromise;
     active.cancelResult = result;
     active.session.view = {
@@ -3746,7 +3927,10 @@ export class Workbench {
       return result;
     };
     if (!active.handle) return record("unknown");
-    active.cancelPromise ??= this.requestRunnerStop(active.runner, active.handle.id);
+    active.cancelPromise ??= this.requestRunnerStop(
+      active.runner,
+      active.handle.id,
+    );
     return record(await active.cancelPromise);
   }
   // Drain the stream first: the adapter may need it to finish cancellation.
@@ -3821,7 +4005,9 @@ export class Workbench {
         // adapter broke its contract rather than a request to dispatch.
         if (event.type === "tool-request" || event.type === "tool-result") {
           active.ambiguous = true;
-          throw new Error("Host runner reported a tool event it cannot mediate.");
+          throw new Error(
+            "Host runner reported a tool event it cannot mediate.",
+          );
         }
         this.event(
           session,
@@ -3853,7 +4039,10 @@ export class Workbench {
       // that arrived before the spawn makes it a cancellation.
       const started = active.handle !== undefined;
       if (active.handle && !active.cancelPromise)
-        active.cancelPromise = this.requestRunnerStop(active.runner, active.handle.id);
+        active.cancelPromise = this.requestRunnerStop(
+          active.runner,
+          active.handle.id,
+        );
       if (active.cancelPromise)
         active.cancelResult = await active.cancelPromise;
       if (active.stopRecord) await this.joinRunnerStop(active);
@@ -3883,7 +4072,8 @@ export class Workbench {
     // The terminal message is runner-authored, but it can quote a host event
     // name, so it goes through the same secret scan before it is written.
     const reportedMessage =
-      terminal?.message ?? (finalStatus === "failed" ? failureMessage : undefined);
+      terminal?.message ??
+      (finalStatus === "failed" ? failureMessage : undefined);
     const terminalMessage =
       reportedMessage && !secretLikeText(reportedMessage, knownSecrets)
         ? (session.provider?.redact(reportedMessage) ?? reportedMessage)
@@ -4036,7 +4226,10 @@ export class Workbench {
         tools: prepared.tools.map((tool): AgentToolDefinition => ({
           name: tool.name,
           description: tool.description ?? "",
-          inputSchema: (tool.inputSchema ?? Object.create(null)) as Record<string, unknown>,
+          inputSchema: (tool.inputSchema ?? Object.create(null)) as Record<
+            string,
+            unknown
+          >,
         })),
         signal: session.controller.signal,
       };
@@ -4070,25 +4263,41 @@ export class Workbench {
             return;
           }
           if (event.type === "status")
-            this.event(session, "tool", "Agent runner status updated", {
-              status: event.status,
-              runnerId: prepared.description.id,
-            }, "run.status");
+            this.event(
+              session,
+              "tool",
+              "Agent runner status updated",
+              {
+                status: event.status,
+                runnerId: prepared.description.id,
+              },
+              "run.status",
+            );
         },
       );
-      if (!terminal) throw new Error("Agent runner ended without a terminal event.");
+      if (!terminal)
+        throw new Error("Agent runner ended without a terminal event.");
       if (active.stopRecord) await this.joinRunnerStop(active);
       if (terminal.message) appendOutput(terminal.message);
       if (active.ambiguous) finalStatus = "unknown";
-      else if (active.cancelResult === "confirmed" || terminal.status === "cancelled")
+      else if (
+        active.cancelResult === "confirmed" ||
+        terminal.status === "cancelled"
+      )
         finalStatus = "cancelled";
-      else if (active.cancelResult === "unknown" || terminal.status === "unknown")
+      else if (
+        active.cancelResult === "unknown" ||
+        terminal.status === "unknown"
+      )
         finalStatus = "unknown";
       else if (terminal.status === "failed") finalStatus = "failed";
       else finalStatus = "idle";
     } catch {
       if (active.handle && !active.cancelPromise)
-        active.cancelPromise = this.requestRunnerStop(active.runner, active.handle.id);
+        active.cancelPromise = this.requestRunnerStop(
+          active.runner,
+          active.handle.id,
+        );
       if (active.cancelPromise)
         active.cancelResult = await active.cancelPromise;
       if (active.stopRecord) await this.joinRunnerStop(active);
@@ -4100,11 +4309,17 @@ export class Workbench {
     }
 
     session.view = { ...session.view, status: finalStatus };
-    this.event(session, "tool", "Agent runner reached a terminal state", {
-      status: finalStatus,
-      runnerId: prepared.description.id,
-      consentDigest: prepared.consentDigest,
-    }, "run.status");
+    this.event(
+      session,
+      "tool",
+      "Agent runner reached a terminal state",
+      {
+        status: finalStatus,
+        runnerId: prepared.description.id,
+        consentDigest: prepared.consentDigest,
+      },
+      "run.status",
+    );
     await this.commitWorkspace(
       session,
       this.workspace(session.view.id),
@@ -4205,7 +4420,8 @@ export class Workbench {
       session.projectBinding !== prepared.project ||
       session.agentRunnerGrantId !== active.grantId ||
       session.agentRunConsentDigest !== prepared.consentDigest
-    ) return deny("grant-inactive");
+    )
+      return deny("grant-inactive");
     const currentProfile = this.agentProfiles.find(
       (item) => item.id === prepared.profile.id,
     );
@@ -4213,12 +4429,14 @@ export class Workbench {
       !currentProfile ||
       canonicalJson(validateAgentProfile(currentProfile)) !==
         canonicalJson(prepared.profile)
-    ) return deny("profile-changed");
+    )
+      return deny("profile-changed");
     try {
       if (
         canonicalJson(active.runner.describe()) !==
         canonicalJson(prepared.description)
-      ) return deny("runner-capabilities-changed");
+      )
+        return deny("runner-capabilities-changed");
     } catch {
       return deny("runner-description-unavailable");
     }
@@ -4261,7 +4479,11 @@ export class Workbench {
         this.workspace(session.view.id),
         "agent_runner.result",
         { requestId: request.requestId, tool: tool.name, resultDigest },
-        tooLarge ? "execute:unknown" : refused ? "execute:refused" : "execute:completed",
+        tooLarge
+          ? "execute:unknown"
+          : refused
+            ? "execute:refused"
+            : "execute:completed",
         undefined,
         undefined,
         { runnerId: prepared.description.id },
@@ -4292,7 +4514,11 @@ export class Workbench {
       );
       if (tooLarge) {
         active.ambiguous = true;
-        return { kind: "error" as const, message: "Tool result exceeded the safe response limit; do not retry." };
+        return {
+          kind: "error" as const,
+          message:
+            "Tool result exceeded the safe response limit; do not retry.",
+        };
       }
       return { kind: "result" as const, resultJson };
     } catch (error) {
@@ -4303,7 +4529,9 @@ export class Workbench {
           this.workspace(session.view.id),
           "agent_runner.result",
           { requestId: request.requestId, tool: tool.name, requestDigest },
-          error instanceof UnknownToolOutcome ? "execute:unknown" : "execute:failed",
+          error instanceof UnknownToolOutcome
+            ? "execute:unknown"
+            : "execute:failed",
           undefined,
           undefined,
           { runnerId: prepared.description.id },
@@ -4332,9 +4560,10 @@ export class Workbench {
       );
       return {
         kind: "error" as const,
-        message: error instanceof UnknownToolOutcome
-          ? "Tool outcome is unknown. Inspect the ledger; Workbench will not retry it."
-          : "Tool execution failed. Inspect the ledger before any further action.",
+        message:
+          error instanceof UnknownToolOutcome
+            ? "Tool outcome is unknown. Inspect the ledger; Workbench will not retry it."
+            : "Tool execution failed. Inspect the ledger before any further action.",
       };
     }
   }
@@ -4344,8 +4573,7 @@ export class Workbench {
   }
   /** Wait for this session's current run without polling mutable views. */
   async waitForRun(id: string): Promise<SessionView> {
-    if (!this.sessions.has(id))
-      throw new Error("Session not found.");
+    if (!this.sessions.has(id)) throw new Error("Session not found.");
     const job = this.jobs.get(id);
     if (job) await job.catch(() => {});
     const view = this.get(id);
@@ -4378,11 +4606,14 @@ export class Workbench {
   ): Promise<SessionView> {
     return this.locked(async () => {
       const selected = model ?? this.preferences.defaultModel;
-      const selectedReasoning = reasoningControlOrDefault(parseReasoningControl(reasoning));
+      const selectedReasoning = reasoningControlOrDefault(
+        parseReasoningControl(reasoning),
+      );
       const imageFingerprint = imageRequestFingerprint(images);
-      const validatedEvalAttribution = evalAttribution === undefined
-        ? undefined
-        : evalCaseAttribution(evalAttribution);
+      const validatedEvalAttribution =
+        evalAttribution === undefined
+          ? undefined
+          : evalCaseAttribution(evalAttribution);
       // The reasoning field was added after existing idempotency records were
       // written. Provider-default is semantically identical to the pre-reasoning
       // request, so it must keep the legacy digest shape rather than making every
@@ -4396,7 +4627,9 @@ export class Workbench {
         background,
         imageFingerprint,
         validatedEvalAttribution,
-        ...(selectedReasoning.mode === "provider-default" ? [] : [selectedReasoning.mode]),
+        ...(selectedReasoning.mode === "provider-default"
+          ? []
+          : [selectedReasoning.mode]),
       ];
       const prior = selected
         ? this.request(key, startRequestValue(selected))
@@ -4421,11 +4654,7 @@ export class Workbench {
         validatedEvalAttribution,
         selectedReasoning,
       );
-      this.remember(
-        key,
-        startRequestValue(selectedModel),
-        result.id,
-      );
+      this.remember(key, startRequestValue(selectedModel), result.id);
       if (replayState) replayState.replayed = false;
       return validatedEvalAttribution
         ? { ...result, harnessEval: { ...validatedEvalAttribution } }
@@ -4634,9 +4863,10 @@ export class Workbench {
       background &&
       (this.queued.size > 0 || runningNow >= this.harness.maxConcurrentRuns);
     this.assertAgentNotRevoked(selectedProfile?.id ?? selectedAgent?.id);
-    const evalAttribution = evalAttributionInput === undefined
-      ? undefined
-      : evalCaseAttribution(evalAttributionInput);
+    const evalAttribution =
+      evalAttributionInput === undefined
+        ? undefined
+        : evalCaseAttribution(evalAttributionInput);
     const session: Session = {
       view: {
         id,
@@ -4687,7 +4917,12 @@ export class Workbench {
         "user",
         prompt,
         imageParts.length
-          ? { attachments: imageParts.map(({ id, mimeType }) => ({ id, mimeType })) }
+          ? {
+              attachments: imageParts.map(({ id, mimeType }) => ({
+                id,
+                mimeType,
+              })),
+            }
           : {},
       );
       this.event(session, "tool", "Queued", { status: "queued" }, "run.status");
@@ -4796,7 +5031,10 @@ export class Workbench {
       throw new Error(
         "Previous tool batch is incomplete. Create a branch before continuing; historical tools will not be replayed.",
       );
-    if (session.messages.length >= 199 && this.harness.autoCompactMessages === 0)
+    if (
+      session.messages.length >= 199 &&
+      this.harness.autoCompactMessages === 0
+    )
       throw new Error("Session context limit reached. Start a new session.");
     if (!session.provider) {
       const config = this.config;
@@ -4840,7 +5078,9 @@ export class Workbench {
         "user",
         prompt,
         images.length
-          ? { attachments: images.map(({ id, mimeType }) => ({ id, mimeType })) }
+          ? {
+              attachments: images.map(({ id, mimeType }) => ({ id, mimeType })),
+            }
           : {},
       );
     session.view = { ...session.view, status: "running" };
@@ -4859,7 +5099,10 @@ export class Workbench {
         this.drainQueued();
       });
   }
-  compact(id: string, options: { readonly summary?: string } = {}): CompactionResult {
+  compact(
+    id: string,
+    options: { readonly summary?: string } = {},
+  ): CompactionResult {
     const session = this.sessions.get(id);
     if (!session)
       throw new Error(
@@ -4925,7 +5168,10 @@ export class Workbench {
   private async compactionSummary(
     id: string,
     signal?: AbortSignal,
-  ): Promise<{ readonly summary?: string; readonly usage?: ModelReply["usage"] } | undefined> {
+  ): Promise<
+    | { readonly summary?: string; readonly usage?: ModelReply["usage"] }
+    | undefined
+  > {
     const session = this.sessions.get(id);
     if (!session) return undefined;
     const provider = session.provider;
@@ -4957,7 +5203,9 @@ export class Workbench {
       );
       const text = (reply.message.content ?? "").trim();
       return {
-        ...(text ? { summary: text.slice(0, COMPACTION_SUMMARY_CHARACTERS) } : {}),
+        ...(text
+          ? { summary: text.slice(0, COMPACTION_SUMMARY_CHARACTERS) }
+          : {}),
         ...(reply.usage ? { usage: reply.usage } : {}),
       };
     } catch (error) {
@@ -4999,7 +5247,9 @@ export class Workbench {
         this.event(
           session,
           "error",
-          error instanceof Error ? error.message : "Queued run could not start.",
+          error instanceof Error
+            ? error.message
+            : "Queued run could not start.",
         );
         this.persist();
         return;
@@ -5266,7 +5516,9 @@ export class Workbench {
       (record.caseId !== session.evalAttribution.caseId ||
         record.variantId !== session.evalAttribution.variantId)
     )
-      throw new Error("Reward case identity does not match the session harnessEval identity.");
+      throw new Error(
+        "Reward case identity does not match the session harnessEval identity.",
+      );
     await this.commitWorkspace(
       session,
       this.workspace(sessionId),
@@ -5301,7 +5553,9 @@ export class Workbench {
         record.variantId !== session.evalAttribution.variantId ||
         record.run !== session.evalAttribution.run)
     )
-      throw new Error("Eval tool case identity does not match the session harnessEval identity.");
+      throw new Error(
+        "Eval tool case identity does not match the session harnessEval identity.",
+      );
     await this.commitWorkspace(
       session,
       this.workspace(sessionId),
@@ -5326,7 +5580,9 @@ export class Workbench {
   validateHarnessEvalGate(command: string): string {
     const exact = typeof command === "string" ? command.trim() : "";
     if (!exact || !this.hookAllowlist.includes(exact))
-      throw new Error("The eval verifier is not on the operator hook allowlist.");
+      throw new Error(
+        "The eval verifier is not on the operator hook allowlist.",
+      );
     return exact;
   }
 
@@ -5343,9 +5599,13 @@ export class Workbench {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error("Session not found.");
     if (!session.evalAttribution)
-      throw new Error("Eval gates require a session started with harnessEval identity.");
+      throw new Error(
+        "Eval gates require a session started with harnessEval identity.",
+      );
     if (session.view.status !== "idle")
-      throw new Error("Wait for the eval run to settle before running its verifier.");
+      throw new Error(
+        "Wait for the eval run to settle before running its verifier.",
+      );
     const exact = this.validateHarnessEvalGate(command);
     const result = await runHook(
       {
@@ -5395,12 +5655,14 @@ export class Workbench {
   }
 
   patchHarnessSettings(body: Record<string, unknown>): HarnessSettings {
-    // Validated before anything is stored: harnessSettingsPatch refuses an
-    // unknown key by name and a non-numeric value rather than reporting a
-    // change it did not make, and clamps what it accepts.
+    // Validated before anything is stored: a preset is expanded to its whole
+    // profile first (and refuses a mixed or unknown one by name), then
+    // harnessSettingsPatch refuses an unknown key by name and a non-numeric
+    // value rather than reporting a change it did not make, and clamps what
+    // it accepts.
     this.harness = resolveHarnessSettings({
       ...this.harness,
-      ...harnessSettingsPatch(body),
+      ...harnessSettingsPatch(expandHarnessPresetPatch(body)),
     });
     this.hasState = true;
     this.persist();
@@ -5840,10 +6102,12 @@ export class Workbench {
       throw new Error("Session is not a verified child of this parent.");
     const spawn = proof.entries.some((entry) => {
       const body = entry.body as Record<string, unknown>;
-      return body.tool === "void_subagent_spawn" &&
+      return (
+        body.tool === "void_subagent_spawn" &&
         body.decision === "spawn:completed" &&
         body.childId === childId &&
-        body.parentId === parentId;
+        body.parentId === parentId
+      );
     });
     if (!spawn)
       throw new Error("Session is not a verified child of this parent.");
@@ -5856,12 +6120,19 @@ export class Workbench {
     const child = await this.verifiedSubagent(parentId, childId);
     const runId = child.view.runId;
     if (!runId || child.view.status !== "idle") return undefined;
-    const runEvents = child.view.events.filter((event) => event.runId === runId);
-    const terminal = runEvents.filter((event) => event.type === "run.status").at(-1);
+    const runEvents = child.view.events.filter(
+      (event) => event.runId === runId,
+    );
+    const terminal = runEvents
+      .filter((event) => event.type === "run.status")
+      .at(-1);
     if (terminal?.payload?.status !== "idle") return undefined;
-    const completed = runEvents.filter(
-      (event) => event.kind === "assistant" && event.type === "message.completed",
-    ).at(-1);
+    const completed = runEvents
+      .filter(
+        (event) =>
+          event.kind === "assistant" && event.type === "message.completed",
+      )
+      .at(-1);
     const metadata = completed?.payload;
     if (
       !completed ||
@@ -5880,16 +6151,26 @@ export class Workbench {
   async cancelSubagent(parentId: string, childId: string): Promise<void> {
     const child = await this.verifiedSubagent(parentId, childId);
     if (child.view.status === "unknown" || child.recoveryBlock)
-      throw new Error("Subagent outcome is unresolved; cancellation is unavailable.");
+      throw new Error(
+        "Subagent outcome is unresolved; cancellation is unavailable.",
+      );
     if (child.view.status === "cancelled") return;
     if (child.view.status === "queued" || child.view.status === "paused") {
       if (!child.queuedPrompt)
-        throw new Error("Paused subagent has no retained queued prompt to cancel.");
+        throw new Error(
+          "Paused subagent has no retained queued prompt to cancel.",
+        );
       this.queued.delete(childId);
       delete child.queuedPrompt;
       delete child.queuedImages;
       child.view = { ...child.view, status: "cancelled" };
-      this.event(child, "tool", "Queued run stopped before dispatch.", { status: "cancelled" }, "run.status");
+      this.event(
+        child,
+        "tool",
+        "Queued run stopped before dispatch.",
+        { status: "cancelled" },
+        "run.status",
+      );
       this.persist();
       return;
     }
@@ -5908,7 +6189,9 @@ export class Workbench {
     if (!result || result.runId !== runId)
       throw new Error("Subagent result is no longer deliverable.");
     if (result.truncated)
-      throw new Error("Subagent result may be truncated and cannot be delivered.");
+      throw new Error(
+        "Subagent result may be truncated and cannot be delivered.",
+      );
     const prompt = `[Untrusted subagent result; review before acting]\nChild: ${childId}\nRun: ${runId}\n\n${result.text}`;
     if (prompt.length > this.harness.maxPromptCharacters)
       throw new Error("Attributed subagent result exceeds the prompt limit.");
@@ -5968,14 +6251,9 @@ export class Workbench {
         );
 
       // ---- idempotency (foreign parent / different prompt both throw on digest mismatch) ----
-      const idempotencyKey = validateIdempotencyKey(
-        options?.idempotencyKey,
-      );
+      const idempotencyKey = validateIdempotencyKey(options?.idempotencyKey);
       if (idempotencyKey) {
-        const prior = this.request(idempotencyKey, [
-          parentId,
-          prompt,
-        ]);
+        const prior = this.request(idempotencyKey, [parentId, prompt]);
         if (prior) {
           const child = this.sessions.get(prior);
           if (!child)
@@ -5992,18 +6270,19 @@ export class Workbench {
       let selectedAgent: (typeof AGENT_PRESETS)[number] | undefined;
       let selectedProfile: AgentProfile | undefined;
       if (requestedAgent) {
-        const workspaceProfiles = await this.promotedAgentProfiles(parent.view.workspace);
+        const workspaceProfiles = await this.promotedAgentProfiles(
+          parent.view.workspace,
+        );
         const workspaceProfile = workspaceProfiles.find(
           (profile) => profile.id === requestedAgent,
         );
-        selectedAgent = AGENT_PRESETS.find((item) => item.id === requestedAgent);
+        selectedAgent = AGENT_PRESETS.find(
+          (item) => item.id === requestedAgent,
+        );
         const globalProfile = this.agentProfiles.find(
           (profile) => profile.id === requestedAgent,
         );
-        if (
-          workspaceProfile &&
-          (selectedAgent || globalProfile)
-        )
+        if (workspaceProfile && (selectedAgent || globalProfile))
           throw new Error("Workspace profile id collides with another agent.");
         selectedProfile = workspaceProfile ?? globalProfile;
         if (!selectedAgent && !selectedProfile)
@@ -6043,36 +6322,30 @@ export class Workbench {
         command !== null &&
         (!Array.isArray(command) ||
           !command.length ||
-          !command.every(
-            (item) => typeof item === "string" && item.length > 0,
-          ))
+          !command.every((item) => typeof item === "string" && item.length > 0))
       ) {
         throw new Error(
           "Configure NOMO_UPSTREAM_COMMAND on the runtime with the MCP server command as a JSON array.",
         );
       }
       if (command && !this.env.NOMO_POLICY_PATH)
-        throw new Error(
-          "Configure NOMO_POLICY_PATH before starting an agent.",
-        );
+        throw new Error("Configure NOMO_POLICY_PATH before starting an agent.");
 
       // ---- tool listing (mirror of startSession, without starting) ----
       const childId = randomUUID();
       const workspace = spawnWorkspaceName(childId);
-      const client =
-        Array.isArray(command)
-          ? createNomoClient({
-              workspace,
-              ledgerDir:
-                this.env.NOMO_LEDGER_DIR ??
-                join(dataDir(homedir()), "ledger"),
-              connect: { upstreamCommand: command },
-              policyPath: this.env.NOMO_POLICY_PATH!,
-              factsPath: this.env.NOMO_FACTS_PATH,
-              posture: "fail-closed",
-              requestTimeoutMs: 180000,
-            })
-          : undefined;
+      const client = Array.isArray(command)
+        ? createNomoClient({
+            workspace,
+            ledgerDir:
+              this.env.NOMO_LEDGER_DIR ?? join(dataDir(homedir()), "ledger"),
+            connect: { upstreamCommand: command },
+            policyPath: this.env.NOMO_POLICY_PATH!,
+            factsPath: this.env.NOMO_FACTS_PATH,
+            posture: "fail-closed",
+            requestTimeoutMs: 180000,
+          })
+        : undefined;
       const projectBinding = parent.projectBinding;
       const projectToolEnabled =
         !!projectBinding &&
@@ -6143,11 +6416,12 @@ export class Workbench {
       const systemInstruction = `You are operating through NOMO. Tool calls are classified, governed by policy, and recorded. Respect denied calls; do not retry them with reworded arguments. Wait for operator approval of held calls. Only claim completed actions when they are proven by tool results. You have a managed document workspace with list, read, write and delete tools. Changes in that workspace are captured and can be undone by the operator. These tools do not access the host filesystem. Use them when asked to create or edit documents. You also have a todo_write tool: call it with the complete checklist and each row's real state whenever your plan changes, so the operator's TODO rail reflects the work instead of a guess.${selectedAgent?.instruction ? `\n\nActive agent preset (${selectedAgent.id}): ${selectedAgent.instruction}` : ""}${selectedProfile ? `\n\nActive agent profile (${selectedProfile.id}): ${selectedProfile.systemPrompt}` : ""}${projectSystemContext(projectBinding)}`;
 
       // ---- effective tool list (mirrors startSession) then narrowed to parent ----
-      const baseTools = (selectedProfile
-        ? tools.filter((tool) =>
-            selectedProfile.allowedTools.includes(tool.name),
-          )
-        : tools
+      const baseTools = (
+        selectedProfile
+          ? tools.filter((tool) =>
+              selectedProfile.allowedTools.includes(tool.name),
+            )
+          : tools
       ).filter((tool) => this.toolAllowedInMode(tool));
       // Model delegation is depth one. A child still cannot recover a tool its
       // parent lacked, and it never inherits the tools that spawn or read a
@@ -6157,7 +6431,6 @@ export class Workbench {
           tool.name !== DELEGATE_TOOL.name &&
           tool.name !== SUBAGENT_RESULT_TOOL.name,
       );
-
 
       this.assertAgentNotRevoked(selectedProfile?.id ?? selectedAgent?.id);
       const session: Session = {
@@ -6222,7 +6495,7 @@ export class Workbench {
             childWorkspace: workspace,
             promptSha256: promptDigest,
             model: selectedModel,
-            ...(selectedProfile?.id ?? selectedAgent?.id
+            ...((selectedProfile?.id ?? selectedAgent?.id)
               ? { agent: selectedProfile?.id ?? selectedAgent?.id }
               : {}),
           },
@@ -6234,9 +6507,7 @@ export class Workbench {
         delete this.documents[workspace];
         this.queued.delete(childId);
         throw error instanceof Error
-          ? new Error(
-              `Failed to record the spawn entry: ${error.message}`,
-            )
+          ? new Error(`Failed to record the spawn entry: ${error.message}`)
           : new Error("Failed to record the spawn entry.");
       }
 
@@ -6360,7 +6631,8 @@ export class Workbench {
       // and approving a different one by proxy is not a smaller mistake than
       // skipping the review entirely.
       const armed = this.harnessTriggers.get(id);
-      if (armed !== undefined) this.harnessTriggers.set(id, onBranchMove(armed));
+      if (armed !== undefined)
+        this.harnessTriggers.set(id, onBranchMove(armed));
 
       const childId = randomUUID(),
         workspace = `agent-${childId}`;
@@ -6563,7 +6835,9 @@ export class Workbench {
       const failed: Connector = { ...previous, lastProbeOutcome: "error" };
       await this.locked(async () => {
         const before = this.connectors;
-        this.connectors = before.map((item) => (item.id === id ? failed : item));
+        this.connectors = before.map((item) =>
+          item.id === id ? failed : item,
+        );
         try {
           this.persist();
         } catch (persistError) {
@@ -7122,7 +7396,8 @@ export class Workbench {
     // to read. The fast path matters: an extra await before the first
     // provider call widens the window in which a Stop can arrive before the
     // run registers.
-    if (firstTurn && shared.length === 0 && operatorEntries.length === 0) return [];
+    if (firstTurn && shared.length === 0 && operatorEntries.length === 0)
+      return [];
     const entries = await this.harnessEntries(workspace);
     const byId = new Map(operatorEntries.map((entry) => [entry.id, entry]));
     for (const name of shared)
@@ -7137,7 +7412,8 @@ export class Workbench {
   async harnessEntries(workspace: string): Promise<HarnessEntry[]> {
     const proof = await this.ledger(workspace);
     const entries = proof?.entries ?? [];
-    const latestBody = entries.at(-1)?.body as Record<string, unknown> | undefined;
+    const latestBody = entries.at(-1)?.body as
+      Record<string, unknown> | undefined;
     const generatedAt =
       typeof latestBody?.at === "string"
         ? latestBody.at
@@ -7151,9 +7427,14 @@ export class Workbench {
       const refinement = body.harnessRefinement;
       if (refinement === null || typeof refinement !== "object") continue;
       const record = refinement as Record<string, unknown>;
-      if (Array.isArray(record.overrides)) overrides = record.overrides as HarnessEntry[];
+      if (Array.isArray(record.overrides))
+        overrides = record.overrides as HarnessEntry[];
       if (Array.isArray(record.suppressedIds))
-        suppressedIds = new Set(record.suppressedIds.filter((id): id is string => typeof id === "string"));
+        suppressedIds = new Set(
+          record.suppressedIds.filter(
+            (id): id is string => typeof id === "string",
+          ),
+        );
       approvedByOperator = record.approvedBy === "operator";
       break;
     }
@@ -7166,7 +7447,10 @@ export class Workbench {
     // signed record rather than inferred from that: a future write that was
     // not an approval must not label mined text as an operator instruction.
     for (const entry of overrides)
-      byId.set(entry.id, approvedByOperator ? { ...entry, decidedByOperator: true } : entry);
+      byId.set(
+        entry.id,
+        approvedByOperator ? { ...entry, decidedByOperator: true } : entry,
+      );
     return [...byId.values()];
   }
 
@@ -7174,7 +7458,9 @@ export class Workbench {
   async operatorHarnessEntries(): Promise<HarnessEntry[]> {
     const proof = await this.ledger(OPERATOR_HARNESS_WORKSPACE);
     if (!proof) return [];
-    return [...replayOperatorPromotions(proof.entries).values()].flatMap((promotion) => [...promotion.entries]);
+    return [...replayOperatorPromotions(proof.entries).values()].flatMap(
+      (promotion) => [...promotion.entries],
+    );
   }
 
   private async commitOperatorHarness(
@@ -7182,7 +7468,8 @@ export class Workbench {
     decision: "promotion:activated" | "promotion:demoted",
     harnessPromotion: Record<string, unknown>,
   ) {
-    const state = this.documents[OPERATOR_HARNESS_WORKSPACE] ?? createWorkspace();
+    const state =
+      this.documents[OPERATOR_HARNESS_WORKSPACE] ?? createWorkspace();
     this.documents[OPERATOR_HARNESS_WORKSPACE] ??= state;
     await this.commitWorkspaceEntry(
       OPERATOR_HARNESS_WORKSPACE,
@@ -7197,16 +7484,24 @@ export class Workbench {
   }
 
   /** Promote the entries of one activated operator-approved refinement into every conversation. */
-  async promoteHarnessProposal(sessionId: string, digest: string): Promise<{ entries: number }> {
+  async promoteHarnessProposal(
+    sessionId: string,
+    digest: string,
+  ): Promise<{ entries: number }> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.view.id !== sessionId) throw new Error("Session not found.");
+    if (!session || session.view.id !== sessionId)
+      throw new Error("Session not found.");
     this.assertNormalMutation("harness promotion");
-    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("Harness promotion needs the full activation digest.");
+    if (!/^[0-9a-f]{64}$/.test(digest))
+      throw new Error("Harness promotion needs the full activation digest.");
     return this.locked(async () => {
       const workspace = session.view.workspace;
       const proof = await this.ledger(workspace);
-      if (!proof) throw new Error("No activated refinement matches that digest.");
-      let activation: { readonly seq: number; readonly body: Record<string, unknown> } | undefined;
+      if (!proof)
+        throw new Error("No activated refinement matches that digest.");
+      let activation:
+        | { readonly seq: number; readonly body: Record<string, unknown> }
+        | undefined;
       for (const entry of proof.entries) {
         const body = entry.body as Record<string, unknown>;
         const refinement = body.harnessRefinement;
@@ -7225,33 +7520,47 @@ export class Workbench {
           !Array.isArray(refinement) &&
           (refinement as Record<string, unknown>).rolledBackDigest === digest
         )
-          throw new Error("That refinement was rolled back, so its entries are not still operator approved.");
+          throw new Error(
+            "That refinement was rolled back, so its entries are not still operator approved.",
+          );
       }
-      if (!activation) throw new Error("No activated refinement matches that digest.");
-      const refinement = activation.body.harnessRefinement as Record<string, unknown>;
+      if (!activation)
+        throw new Error("No activated refinement matches that digest.");
+      const refinement = activation.body.harnessRefinement as Record<
+        string,
+        unknown
+      >;
       if (refinement.approvedBy !== "operator")
-        throw new Error("Only an operator-approved activation can be promoted.");
-      if (!Array.isArray(refinement.overrides) || refinement.overrides.length === 0)
-        throw new Error("That activation created or updated no promotable harness entry.");
+        throw new Error(
+          "Only an operator-approved activation can be promoted.",
+        );
+      if (
+        !Array.isArray(refinement.overrides) ||
+        refinement.overrides.length === 0
+      )
+        throw new Error(
+          "That activation created or updated no promotable harness entry.",
+        );
       const entries = refinement.overrides.map((item) => promotionEntry(item));
       if (entries.some((entry) => entry.kind !== "lesson"))
-        throw new Error("Only harness lessons can be promoted; mined observations and rules stay in their conversation chain.");
+        throw new Error(
+          "Only harness lessons can be promoted; mined observations and rules stay in their conversation chain.",
+        );
       if (secretLikeText(JSON.stringify(entries), this.knownSecretValues()))
-        throw new Error("Harness promotion contains secret-like content and was not recorded.");
+        throw new Error(
+          "Harness promotion contains secret-like content and was not recorded.",
+        );
       const operatorProof = await this.ledger(OPERATOR_HARNESS_WORKSPACE);
       const active = replayOperatorPromotions(operatorProof?.entries ?? []);
-      if (active.has(digest)) throw new Error("That refinement is already promoted.");
-      await this.commitOperatorHarness(
-        { digest },
-        "promotion:activated",
-        {
-          digest,
-          sourceWorkspace: workspace,
-          sourceDigest: digest,
-          activationSeq: activation.seq,
-          entries,
-        },
-      );
+      if (active.has(digest))
+        throw new Error("That refinement is already promoted.");
+      await this.commitOperatorHarness({ digest }, "promotion:activated", {
+        digest,
+        sourceWorkspace: workspace,
+        sourceDigest: digest,
+        activationSeq: activation.seq,
+        entries,
+      });
       return { entries: entries.length };
     });
   }
@@ -7259,12 +7568,16 @@ export class Workbench {
   /** End one active operator-scope promotion. */
   async demoteHarnessPromotion(digest: string): Promise<void> {
     this.assertNormalMutation("harness demotion");
-    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("Harness demotion needs the full activation digest.");
+    if (!/^[0-9a-f]{64}$/.test(digest))
+      throw new Error("Harness demotion needs the full activation digest.");
     return this.locked(async () => {
       const proof = await this.ledger(OPERATOR_HARNESS_WORKSPACE);
       const active = replayOperatorPromotions(proof?.entries ?? []);
-      if (!active.has(digest)) throw new Error("No active harness promotion matches that digest.");
-      await this.commitOperatorHarness({ digest }, "promotion:demoted", { digest });
+      if (!active.has(digest))
+        throw new Error("No active harness promotion matches that digest.");
+      await this.commitOperatorHarness({ digest }, "promotion:demoted", {
+        digest,
+      });
     });
   }
 
@@ -7286,7 +7599,9 @@ export class Workbench {
         !/^[a-f0-9]{64}$/.test(event.digest) ||
         event.digest !== expectedDigest
       )
-        throw new Error("The signed profile digest does not match its refinement.");
+        throw new Error(
+          "The signed profile digest does not match its refinement.",
+        );
       if (!Array.isArray(event.changes))
         throw new Error("The signed profile activation is malformed.");
       for (const raw of event.changes) {
@@ -7297,14 +7612,21 @@ export class Workbench {
           throw new Error("The signed profile change has no id.");
         const before = profiles.get(change.id) ?? null;
         if (JSON.stringify(before) !== JSON.stringify(change.before))
-          throw new Error("The signed profile history does not replay consistently.");
+          throw new Error(
+            "The signed profile history does not replay consistently.",
+          );
         if (change.after === null) {
           profiles.delete(change.id);
           continue;
         }
-        const after = validateAgentProfile(change.after, "signed workspace profile");
+        const after = validateAgentProfile(
+          change.after,
+          "signed workspace profile",
+        );
         if (after.id !== change.id)
-          throw new Error("The signed profile change id does not match its snapshot.");
+          throw new Error(
+            "The signed profile change id does not match its snapshot.",
+          );
         profiles.set(change.id, after);
       }
     }
@@ -7330,10 +7652,14 @@ export class Workbench {
     readonly agentProfile?: AgentProfile;
   }): ParentBound {
     return {
-      allowedTools: [...new Set((session.tools ?? []).map((tool) => tool.name))].sort(),
-      policyProfile: session.agentProfile?.policyProfile ?? DEFAULT_POLICY_PROFILE,
+      allowedTools: [
+        ...new Set((session.tools ?? []).map((tool) => tool.name)),
+      ].sort(),
+      policyProfile:
+        session.agentProfile?.policyProfile ?? DEFAULT_POLICY_PROFILE,
       maxTurns: session.agentProfile?.maxTurns ?? this.harness.maxTurns,
-      maxContextTokens: session.agentProfile?.maxContextTokens ?? AGENT_LIMITS.maxContextTokens,
+      maxContextTokens:
+        session.agentProfile?.maxContextTokens ?? AGENT_LIMITS.maxContextTokens,
     };
   }
 
@@ -7352,7 +7678,8 @@ export class Workbench {
     proposalDigest?: string;
   }> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.view.id !== sessionId) throw new Error("Session not found.");
+    if (!session || session.view.id !== sessionId)
+      throw new Error("Session not found.");
     this.assertNormalMutation("harness refinement");
     if (this.closing || session.recoveryBlock)
       throw new Error(
@@ -7360,10 +7687,14 @@ export class Workbench {
       );
     const validated = validateProposal(input);
     if (!validated.ok)
-      throw new Error(`Invalid refinement proposal: ${validated.rejections.map((item) => item.reason).join("; ")}`);
+      throw new Error(
+        `Invalid refinement proposal: ${validated.rejections.map((item) => item.reason).join("; ")}`,
+      );
     const proposal = validated.proposal;
     if (refinementTextIsSensitive(proposal, this.knownSecretValues()))
-      throw new Error("Refinement contains secret-like content and was not recorded.");
+      throw new Error(
+        "Refinement contains secret-like content and was not recorded.",
+      );
     if (proposal.edits.length === 0)
       return { applied: [], awaitingApproval: [] };
 
@@ -7371,23 +7702,31 @@ export class Workbench {
     return this.locked(async () => {
       // branch() uses this same lock. Check after acquiring it, so a branch
       // queued ahead of this proposal makes the stale review fail closed.
-      const currentBranchVersion = this.harnessTriggers.get(sessionId)?.branchVersion ?? 0;
+      const currentBranchVersion =
+        this.harnessTriggers.get(sessionId)?.branchVersion ?? 0;
       if (
         options.expectedBranchVersion !== undefined &&
         currentBranchVersion !== options.expectedBranchVersion
       )
-        throw new Error("The branch moved while the Harness review was in flight.");
+        throw new Error(
+          "The branch moved while the Harness review was in flight.",
+        );
       const proof = await this.ledger(workspace);
       const entries = proof?.entries ?? [];
       // A rejection or rollback may have settled while this review waited.
       // Check decisions and citations against the same verified snapshot.
-      const repeated = repeatsSettledProposal(proposal, mineRefinementOutcomes(entries));
+      const repeated = repeatsSettledProposal(
+        proposal,
+        mineRefinementOutcomes(entries),
+      );
       if (repeated) throw new Error(repeatRefusal(repeated));
       const verifiedSeqs = new Set(entries.map((entry) => entry.seq));
       for (const edit of proposal.edits)
         for (const seq of edit.derivedFromSeq)
           if (!verifiedSeqs.has(seq))
-            throw new Error(`Refinement cites unverified workspace sequence ${seq}.`);
+            throw new Error(
+              `Refinement cites unverified workspace sequence ${seq}.`,
+            );
 
       const digest = await sha256Hex(canonicalJson(proposal));
       const state = this.documents[workspace] ?? createWorkspace();
@@ -7418,7 +7757,11 @@ export class Workbench {
     for (const entry of entries) {
       const body = entry.body as Record<string, unknown>;
       const stored = body.harnessProposal;
-      if (body.decision === "proposal:created" && stored !== null && typeof stored === "object") {
+      if (
+        body.decision === "proposal:created" &&
+        stored !== null &&
+        typeof stored === "object"
+      ) {
         const record = stored as Record<string, unknown>;
         const raw = record.proposal;
         const digest = record.digest;
@@ -7437,7 +7780,9 @@ export class Workbench {
               validated.ok &&
               proposal.edits.length > 0 &&
               actual === digest &&
-              proposal.edits.every((edit) => edit.derivedFromSeq.every((seq) => verifiedSeqs.has(seq)))
+              proposal.edits.every((edit) =>
+                edit.derivedFromSeq.every((seq) => verifiedSeqs.has(seq)),
+              )
             ) {
               pending.set(digest, {
                 proposal,
@@ -7452,20 +7797,25 @@ export class Workbench {
         }
       }
       const lifecycle = body.harnessLifecycle;
-      const lifecycleRecord = lifecycle !== null && typeof lifecycle === "object"
-        ? lifecycle as Record<string, unknown>
-        : undefined;
+      const lifecycleRecord =
+        lifecycle !== null && typeof lifecycle === "object"
+          ? (lifecycle as Record<string, unknown>)
+          : undefined;
       const refinement = body.harnessRefinement;
-      const refinementRecord = refinement !== null && typeof refinement === "object"
-        ? refinement as Record<string, unknown>
-        : undefined;
-      const storedRecord = stored !== null && typeof stored === "object"
-        ? stored as Record<string, unknown>
-        : undefined;
+      const refinementRecord =
+        refinement !== null && typeof refinement === "object"
+          ? (refinement as Record<string, unknown>)
+          : undefined;
+      const storedRecord =
+        stored !== null && typeof stored === "object"
+          ? (stored as Record<string, unknown>)
+          : undefined;
       const terminalDigest =
         (typeof storedRecord?.digest === "string" && storedRecord.digest) ||
-        (typeof lifecycleRecord?.digest === "string" && lifecycleRecord.digest) ||
-        (typeof refinementRecord?.digest === "string" && refinementRecord.digest);
+        (typeof lifecycleRecord?.digest === "string" &&
+          lifecycleRecord.digest) ||
+        (typeof refinementRecord?.digest === "string" &&
+          refinementRecord.digest);
       if (
         terminalDigest &&
         [
@@ -7477,24 +7827,29 @@ export class Workbench {
       )
         pending.delete(terminalDigest);
     }
-    return [...pending.values()].sort((a, b) => a.atSeq - b.atSeq || a.digest.localeCompare(b.digest));
+    return [...pending.values()].sort(
+      (a, b) => a.atSeq - b.atSeq || a.digest.localeCompare(b.digest),
+    );
   }
 
-  async pendingApprovalsFor(sessionId: string): Promise<readonly PendingHarnessProposal[]> {
+  async pendingApprovalsFor(
+    sessionId: string,
+  ): Promise<readonly PendingHarnessProposal[]> {
     const session = this.sessions.get(sessionId);
     if (!session || session.view.id !== sessionId) return [];
     const proof = await this.ledger(session.view.workspace);
     if (!proof) return [];
     const activeProfiles = new Map(
-      (await this.promotedAgentProfiles(session.view.workspace)).map((profile) => [
-        profile.id,
-        profile,
-      ]),
+      (await this.promotedAgentProfiles(session.view.workspace)).map(
+        (profile) => [profile.id, profile],
+      ),
     );
     const parentBound = this.sessionParentBound(session);
     const activeSkills = await this.promotedSkills(session.view.workspace);
     return (await this.pendingForWorkspace(proof.entries)).map((pending) => {
-      const subagentEdits = pending.proposal.edits.filter((edit) => edit.kind === "subagent");
+      const subagentEdits = pending.proposal.edits.filter(
+        (edit) => edit.kind === "subagent",
+      );
       let profileReview: ProfilePromotionReview | undefined;
       let profileReviewText: string | undefined;
       if (subagentEdits.length > 0) {
@@ -7538,7 +7893,9 @@ export class Workbench {
           };
         }
       }
-      const skillEdits = pending.proposal.edits.filter((edit) => edit.kind === "skill");
+      const skillEdits = pending.proposal.edits.filter(
+        (edit) => edit.kind === "skill",
+      );
       let skillReview: SkillPromotionReview | undefined;
       let skillReviewText: string | undefined;
       if (skillEdits.length > 0) {
@@ -7648,7 +8005,8 @@ export class Workbench {
     digest: string,
   ): Promise<{ applied: readonly AppliedEdit[] }> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.view.id !== sessionId) throw new Error("Session not found.");
+    if (!session || session.view.id !== sessionId)
+      throw new Error("Session not found.");
     this.assertNormalMutation("harness refinement");
     if (this.closing || session.recoveryBlock)
       throw new Error(
@@ -7658,23 +8016,26 @@ export class Workbench {
     return this.locked(async () => {
       const proof = await this.ledger(workspace);
       if (!proof) throw new Error("No pending refinement matches that digest.");
-      const pending = (await this.pendingForWorkspace(proof.entries))
-        .find((proposal) => proposal.digest === digest);
-      if (!pending) throw new Error("No pending refinement matches that digest.");
+      const pending = (await this.pendingForWorkspace(proof.entries)).find(
+        (proposal) => proposal.digest === digest,
+      );
+      if (!pending)
+        throw new Error("No pending refinement matches that digest.");
       if (proof.entries.length !== pending.atSeq)
         throw new Error(
           "The chain moved after the proposal was reviewed. Ask for a new proposal.",
         );
       const generatedAt = new Date().toISOString();
       const current = await this.harnessEntries(workspace);
-      const result = applyProposal(
-        current,
-        pending.proposal,
-        generatedAt,
-        { by: "operator", digest, atSeq: pending.atSeq },
-      );
+      const result = applyProposal(current, pending.proposal, generatedAt, {
+        by: "operator",
+        digest,
+        atSeq: pending.atSeq,
+      });
       if (!result.applied.length && !result.profileEdits.length)
-        throw new Error("The approved proposal has no supported edit to activate.");
+        throw new Error(
+          "The approved proposal has no supported edit to activate.",
+        );
       const signedProfiles = result.profileEdits.length
         ? prepareProfilePromotion({
             digest,
@@ -7722,13 +8083,19 @@ export class Workbench {
         undefined,
         { by: "operator" },
         {
-          harnessProposal: { digest, status: "approved", proposal: pending.proposal },
+          harnessProposal: {
+            digest,
+            status: "approved",
+            proposal: pending.proposal,
+          },
           ...(signedProfiles ? { harnessProfile: signedProfiles } : {}),
           ...(signedSkills ? { harnessSkill: signedSkills } : {}),
           harnessLifecycle: {
             digest,
             events: [
-              ...(signedProfiles ? [PROFILE_PROMOTED_EVENT, "profile:activated"] : []),
+              ...(signedProfiles
+                ? [PROFILE_PROMOTED_EVENT, "profile:activated"]
+                : []),
               ...(signedSkills ? [SKILL_PROMOTED_EVENT] : []),
               "proposal:approved",
               "proposal:activated",
@@ -7765,7 +8132,8 @@ export class Workbench {
     reason = "",
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.view.id !== sessionId) throw new Error("Session not found.");
+    if (!session || session.view.id !== sessionId)
+      throw new Error("Session not found.");
     this.assertNormalMutation("harness refinement");
     if (this.closing || session.recoveryBlock)
       throw new Error(
@@ -7775,9 +8143,11 @@ export class Workbench {
     return this.locked(async () => {
       const proof = await this.ledger(workspace);
       if (!proof) throw new Error("No pending refinement matches that digest.");
-      const pending = (await this.pendingForWorkspace(proof.entries))
-        .find((proposal) => proposal.digest === digest);
-      if (!pending) throw new Error("No pending refinement matches that digest.");
+      const pending = (await this.pendingForWorkspace(proof.entries)).find(
+        (proposal) => proposal.digest === digest,
+      );
+      if (!pending)
+        throw new Error("No pending refinement matches that digest.");
       const state = this.documents[workspace] ?? createWorkspace();
       this.documents[workspace] ??= state;
       await this.commitWorkspace(
@@ -7816,7 +8186,8 @@ export class Workbench {
     digest: string,
   ): Promise<{ readonly applied: readonly AppliedEdit[] }> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.view.id !== sessionId) throw new Error("Session not found.");
+    if (!session || session.view.id !== sessionId)
+      throw new Error("Session not found.");
     this.assertNormalMutation("harness refinement");
     if (this.closing || session.recoveryBlock)
       throw new Error(
@@ -7825,7 +8196,8 @@ export class Workbench {
     const workspace = session.view.workspace;
     return this.locked(async () => {
       const proof = await this.ledger(workspace);
-      if (!proof) throw new Error("No activated refinement matches that digest.");
+      if (!proof)
+        throw new Error("No activated refinement matches that digest.");
       const entries = proof.entries;
       // The latest refinement record is the state the view reads, so it is the
       // only rollback target. A rollback record carries no digest of its own,
@@ -7848,7 +8220,8 @@ export class Workbench {
         // back and then displaced by a later refinement is still rolled back,
         // and the refusal has to name that rather than tell the operator to
         // roll back a refinement that is no longer the state.
-        if (record.rolledBackDigest === digest) rolledBackAt = entries[index]!.seq;
+        if (record.rolledBackDigest === digest)
+          rolledBackAt = entries[index]!.seq;
       }
       if (rolledBackAt !== null)
         throw new Error(
@@ -7865,7 +8238,8 @@ export class Workbench {
       // rolling back the second refinement, the harness reads the state of
       // the first again, and that first is what the operator can undo next.
       const latestHoldsRequested =
-        latest.record.digest === digest || latest.record.restoresDigest === digest;
+        latest.record.digest === digest ||
+        latest.record.restoresDigest === digest;
       if (!latestHoldsRequested)
         throw new Error(
           `A later refinement has changed this workspace since ${digest} was activated. Roll the later refinement back first.`,
@@ -7893,30 +8267,43 @@ export class Workbench {
       const applied = Array.isArray(activation.record.applied)
         ? activation.record.applied
         : [];
-      const activationBody = entries[activation.index]!.body as Record<string, unknown>;
+      const activationBody = entries[activation.index]!.body as Record<
+        string,
+        unknown
+      >;
       const profileRecord =
         activationBody.harnessProfile ?? activation.record.profiles;
-      const profileEvent = profileRecord && typeof profileRecord === "object"
-        ? profileRecord as Record<string, unknown>
-        : undefined;
+      const profileEvent =
+        profileRecord && typeof profileRecord === "object"
+          ? (profileRecord as Record<string, unknown>)
+          : undefined;
       const activatedProfileChanges = Array.isArray(profileEvent?.changes)
-        ? profileEvent.changes as Array<Record<string, unknown>>
+        ? (profileEvent.changes as Array<Record<string, unknown>>)
         : [];
       const skillRecord = activationBody.harnessSkill;
-      const skillEvent = skillRecord && typeof skillRecord === "object"
-        ? skillRecord as Record<string, unknown>
-        : undefined;
+      const skillEvent =
+        skillRecord && typeof skillRecord === "object"
+          ? (skillRecord as Record<string, unknown>)
+          : undefined;
       const activatedSkillChanges = Array.isArray(skillEvent?.changes)
-        ? skillEvent.changes as unknown as SkillChange[]
+        ? (skillEvent.changes as unknown as SkillChange[])
         : [];
-      if (!applied.length && !activatedProfileChanges.length && !activatedSkillChanges.length)
-        throw new Error("The activated refinement carries no applied edit to roll back.");
+      if (
+        !applied.length &&
+        !activatedProfileChanges.length &&
+        !activatedSkillChanges.length
+      )
+        throw new Error(
+          "The activated refinement carries no applied edit to roll back.",
+        );
       const secrets = this.knownSecretValues();
       const skillRollback = activatedSkillChanges.length
         ? prepareSkillRollback({
             digest,
             atSeq:
-              typeof skillEvent?.atSeq === "number" ? skillEvent.atSeq : activation.seq,
+              typeof skillEvent?.atSeq === "number"
+                ? skillEvent.atSeq
+                : activation.seq,
             changes: activatedSkillChanges,
             active: await this.promotedSkills(workspace),
           })
@@ -7926,15 +8313,20 @@ export class Workbench {
         ? prepareProfileRollback({
             digest,
             activation: {
-              digest: typeof profileEvent?.digest === "string" ? profileEvent.digest : digest,
+              digest:
+                typeof profileEvent?.digest === "string"
+                  ? profileEvent.digest
+                  : digest,
               atSeq:
                 typeof profileEvent?.atSeq === "number"
                   ? profileEvent.atSeq
                   : activation.seq,
-              ...(profileEvent?.parentBound && typeof profileEvent.parentBound === "object"
+              ...(profileEvent?.parentBound &&
+              typeof profileEvent.parentBound === "object"
                 ? { parentBound: profileEvent.parentBound as ParentBound }
                 : {}),
-              changes: activatedProfileChanges as unknown as HarnessProfileRecord["changes"],
+              changes:
+                activatedProfileChanges as unknown as HarnessProfileRecord["changes"],
             },
             activeProfiles: await this.promotedAgentProfiles(workspace),
             knownSecrets: secrets,
@@ -7955,7 +8347,8 @@ export class Workbench {
         const edit = source as Record<string, unknown>;
         const kind = typeof edit.kind === "string" ? edit.kind : "";
         if (!(REFINEMENT_KINDS as readonly string[]).includes(kind)) continue;
-        const outcome = typeof record.outcome === "string" ? record.outcome : "";
+        const outcome =
+          typeof record.outcome === "string" ? record.outcome : "";
         const title = typeof edit.title === "string" ? edit.title : "";
         const content = typeof edit.content === "string" ? edit.content : "";
         const addendum =
@@ -7974,7 +8367,8 @@ export class Workbench {
             : contentAddressedId(kind, title, addendum);
         const seqs = Array.isArray(edit.derivedFromSeq)
           ? edit.derivedFromSeq.filter(
-              (seq): seq is number => typeof seq === "number" && Number.isInteger(seq),
+              (seq): seq is number =>
+                typeof seq === "number" && Number.isInteger(seq),
             )
           : [];
         const before = record.before;
@@ -7998,12 +8392,14 @@ export class Workbench {
         // records it was mined from. A lesson with an empty tool and class
         // reads as though it applies to nothing, and one that cites the
         // rollback's own records cites evidence it did not come from.
-        const previousTool = typeof previous.tool === "string" ? previous.tool : "";
+        const previousTool =
+          typeof previous.tool === "string" ? previous.tool : "";
         const previousKlass =
           typeof previous.klass === "string" ? previous.klass : "";
         const previousSeqs = Array.isArray(previous.derivedFromSeq)
           ? previous.derivedFromSeq.filter(
-              (seq): seq is number => typeof seq === "number" && Number.isInteger(seq),
+              (seq): seq is number =>
+                typeof seq === "number" && Number.isInteger(seq),
             )
           : seqs;
         if (outcome === "deleted") {
@@ -8061,11 +8457,15 @@ export class Workbench {
         );
       }
       if (!edits.length && !rollbackProfiles.length && !rollbackSkills.length)
-        throw new Error("The activated refinement carries no edit a rollback can restore.");
+        throw new Error(
+          "The activated refinement carries no edit a rollback can restore.",
+        );
       const inverse: RefinementProposal = {
         summary: `Rollback of refinement ${digest}`,
-        rationale: "The operator rolled back an activated refinement by its digest.",
-        expectedOutcome: "The harness reads the state the chain carried before that refinement.",
+        rationale:
+          "The operator rolled back an activated refinement by its digest.",
+        expectedOutcome:
+          "The harness reads the state the chain carried before that refinement.",
         edits,
       };
       const validated = validateProposal(inverse);
@@ -8085,7 +8485,9 @@ export class Workbench {
         secretLikeText(JSON.stringify(rollbackProfiles), secrets) ||
         secretLikeText(JSON.stringify(rollbackSkills), secrets)
       )
-        throw new Error("Refinement contains secret-like content and was not recorded.");
+        throw new Error(
+          "Refinement contains secret-like content and was not recorded.",
+        );
       const generatedAt = new Date().toISOString();
       const current = await this.harnessEntries(workspace);
       const result = applyProposal(current, inverse, generatedAt, {
@@ -8093,8 +8495,14 @@ export class Workbench {
         digest,
         atSeq: activation.seq,
       });
-      if (!result.applied.length && !rollbackProfiles.length && !rollbackSkills.length)
-        throw new Error("The rollback applied no edit, so it would record a change of nothing.");
+      if (
+        !result.applied.length &&
+        !rollbackProfiles.length &&
+        !rollbackSkills.length
+      )
+        throw new Error(
+          "The rollback applied no edit, so it would record a change of nothing.",
+        );
       // The applied count is not the evidence: a delete that hit no entry is
       // still counted as applied, and the view would read exactly as before.
       const beforeIds = new Set(current.map((entry) => entry.id));
@@ -8105,16 +8513,24 @@ export class Workbench {
         beforeIds.size !== afterIds.size ||
         current.some((entry) => {
           const next = result.entries.find((item) => item.id === entry.id);
-          return !next || next.content !== entry.content || next.title !== entry.title;
+          return (
+            !next ||
+            next.content !== entry.content ||
+            next.title !== entry.title
+          );
         });
       if (!changed)
-        throw new Error("The rollback would not change what the harness reads.");
+        throw new Error(
+          "The rollback would not change what the harness reads.",
+        );
       // The restored entries travel into the new record as the overrides, so
       // they are scanned as well: an update rollback writes back the text the
       // entry carried before, and that text was written under the secrets
       // known at the time, not the ones known now.
       if (secretLikeText(JSON.stringify(result.entries), secrets))
-        throw new Error("Refinement contains secret-like content and was not recorded.");
+        throw new Error(
+          "Refinement contains secret-like content and was not recorded.",
+        );
       const { overrides, suppressedIds } = this.refinementDelta(
         workspace,
         result.entries,
@@ -8147,8 +8563,12 @@ export class Workbench {
               ...(tombstones.length ? ["entry:tombstone"] : []),
             ],
             tombstones,
-            ...(profileRollback ? { restoredIds: profileRollback.restoredIds } : {}),
-            ...(skillRollback ? { restoredSkillIds: skillRollback.restoredIds } : {}),
+            ...(profileRollback
+              ? { restoredIds: profileRollback.restoredIds }
+              : {}),
+            ...(skillRollback
+              ? { restoredSkillIds: skillRollback.restoredIds }
+              : {}),
             atSeq: activation.seq,
           },
           harnessRefinement: {
@@ -8265,7 +8685,10 @@ export class Workbench {
   }
 
   private assertAgentNotRevoked(agentId: string | undefined): void {
-    if (agentId !== undefined && this.localIdentityIssuer.isAgentRevoked(agentId))
+    if (
+      agentId !== undefined &&
+      this.localIdentityIssuer.isAgentRevoked(agentId)
+    )
       throw new Error(`Agent ${agentId} is revoked.`);
   }
 
@@ -8304,11 +8727,14 @@ export class Workbench {
     sessionId: string,
     digest: string,
   ): Promise<{ applied: readonly AppliedEdit[] }> {
-    const pending = (await this.pendingApprovalsFor(sessionId))
-      .find((proposal) => proposal.digest === digest);
+    const pending = (await this.pendingApprovalsFor(sessionId)).find(
+      (proposal) => proposal.digest === digest,
+    );
     if (!pending) throw new Error("No pending refinement matches that digest.");
     if (!pending.proposal.edits.every((edit) => edit.kind === "prompt"))
-      throw new Error("Use harness proposal approval for edits beyond prompt addenda.");
+      throw new Error(
+        "Use harness proposal approval for edits beyond prompt addenda.",
+      );
     return this.approveHarnessProposal(sessionId, digest);
   }
 
@@ -8331,8 +8757,9 @@ export class Workbench {
     entries: readonly HarnessEntry[],
     generatedAt: string,
   ): { overrides: HarnessEntry[]; suppressedIds: string[] } {
-    const mined = mineHarnessEntries(this.evidence[workspace] ?? [], { generatedAt })
-      .entries;
+    const mined = mineHarnessEntries(this.evidence[workspace] ?? [], {
+      generatedAt,
+    }).entries;
     const minedById = new Map(mined.map((entry) => [entry.id, entry]));
     const resultIds = new Set(entries.map((entry) => entry.id));
     const comparable = (entry: HarnessEntry) => {
@@ -8342,7 +8769,9 @@ export class Workbench {
     return {
       overrides: entries.filter((entry) => {
         const original = minedById.get(entry.id);
-        return original === undefined || comparable(original) !== comparable(entry);
+        return (
+          original === undefined || comparable(original) !== comparable(entry)
+        );
       }),
       suppressedIds: mined
         .filter((entry) => !resultIds.has(entry.id))
@@ -8417,9 +8846,7 @@ export class Workbench {
     // A bare sequence is accepted too, so a surface that already holds the
     // record's position does not have to rebuild the id string.
     const seq =
-      typeof id === "number"
-        ? id
-        : Number(id.slice(id.lastIndexOf(":") + 1));
+      typeof id === "number" ? id : Number(id.slice(id.lastIndexOf(":") + 1));
     return status.records.find((record) => record.seq === seq);
   }
   /** Changes only after a signed ledger append has been persisted. */
@@ -8498,7 +8925,10 @@ export class Workbench {
     return head === undefined ? [] : [head];
   }
 
-  private async serviceHarnessTurn(session: Session, surface: GateSurface): Promise<void> {
+  private async serviceHarnessTurn(
+    session: Session,
+    surface: GateSurface,
+  ): Promise<void> {
     if (!session.provider) return;
     const id = session.view.id;
     const previous = this.harnessTriggers.get(id) ?? initialTriggerState();
@@ -8549,7 +8979,9 @@ export class Workbench {
     ) {
       this.harnessTriggers.set(
         id,
-        requestManualReview(this.harnessTriggers.get(id) ?? initialTriggerState()),
+        requestManualReview(
+          this.harnessTriggers.get(id) ?? initialTriggerState(),
+        ),
       );
       // No boundary runs on this path, so this is the only write that can make
       // the queued request survive a restart. It is the operator's own intent
@@ -8587,7 +9019,11 @@ export class Workbench {
     if (session.controller.signal.aborted)
       session.controller = new AbortController();
     try {
-      const { result, lenses } = await this.runHarnessBoundary(session, state, "checkpoint");
+      const { result, lenses } = await this.runHarnessBoundary(
+        session,
+        state,
+        "checkpoint",
+      );
       return this.manualResultFrom(result, lenses);
     } catch (error) {
       this.reportHarnessFailure(session, error);
@@ -8598,7 +9034,10 @@ export class Workbench {
     }
   }
   /** The operator-facing sentence for one boundary outcome. */
-  private manualResultFrom(result: ServiceResult, lenses: number): ManualReviewResult {
+  private manualResultFrom(
+    result: ServiceResult,
+    lenses: number,
+  ): ManualReviewResult {
     switch (result.outcome.kind) {
       case "ran":
         // The same sentence the event log carries: both surfaces name the
@@ -8642,7 +9081,8 @@ export class Workbench {
   ): Promise<{ readonly result: ServiceResult; readonly lenses: number }> {
     const id = session.view.id;
     const inFlight = this.harnessBoundariesInFlight.get(id);
-    if (inFlight) return { result: await inFlight.run, lenses: inFlight.lenses };
+    if (inFlight)
+      return { result: await inFlight.run, lenses: inFlight.lenses };
     // Captured before the round awaits: every note about this round must name
     // the count it actually paid for, not whatever the operator patches in
     // while it runs.
@@ -8665,7 +9105,9 @@ export class Workbench {
   ): Promise<ServiceResult> {
     const provider = session.provider;
     if (!provider)
-      throw new Error("Connect the provider before requesting a harness review.");
+      throw new Error(
+        "Connect the provider before requesting a harness review.",
+      );
     const id = session.view.id;
     const result = await serviceHarnessBoundary(state, {
       // The gate decides when the harness spends a model call, so an operator
@@ -8696,7 +9138,8 @@ export class Workbench {
       // reviewer is told how many, not what: the gate already decided the
       // round is worth paying for, and handing over the full rule list would
       // answer a question the chain does not support.
-      rules: () => mineLearnedRules(this.evidence[session.view.workspace] ?? []).length,
+      rules: () =>
+        mineLearnedRules(this.evidence[session.view.workspace] ?? []).length,
       // What happened to this harness's earlier proposals, and what the last
       // activation measured. Without it the reviewer re-proposes an idea the
       // operator already rejected, once per paid round.
@@ -8713,9 +9156,15 @@ export class Workbench {
         const chain = this.evidence[session.view.workspace] ?? [];
         let latestSeq: number | null = null;
         for (const entry of chain)
-          if (typeof entry.seq === "number" && (latestSeq === null || entry.seq > latestSeq))
+          if (
+            typeof entry.seq === "number" &&
+            (latestSeq === null || entry.seq > latestSeq)
+          )
             latestSeq = entry.seq;
-        return { settled: settledRefinements(mineRefinementOutcomes(chain)), latestSeq };
+        return {
+          settled: settledRefinements(mineRefinementOutcomes(chain)),
+          latestSeq,
+        };
       },
       ask: async (request) => {
         // The review may name another model than the conversation runs on:
@@ -8723,7 +9172,8 @@ export class Workbench {
         // it on a cheaper or a stronger model than the one they are chatting
         // with. Nothing is selected by default, so the session's own model
         // pays for the review until an operator says otherwise.
-        const reviewModel = this.harnessText.refinementModel || session.view.model;
+        const reviewModel =
+          this.harnessText.refinementModel || session.view.model;
         let reply;
         try {
           reply = await provider.complete(
@@ -8771,8 +9221,10 @@ export class Workbench {
         this.harnessTriggers.get(id)?.branchVersion ?? state.branchVersion,
     });
     // A branch move may update the map while the review awaits. Do not overwrite its newer version.
-    const currentVersion = this.harnessTriggers.get(id)?.branchVersion ?? state.branchVersion;
-    const expectedVersion = result.startedAtBranchVersion ?? state.branchVersion;
+    const currentVersion =
+      this.harnessTriggers.get(id)?.branchVersion ?? state.branchVersion;
+    const expectedVersion =
+      result.startedAtBranchVersion ?? state.branchVersion;
     if (currentVersion === expectedVersion) {
       const live = this.harnessTriggers.get(id);
       // A caller that replaced the map entry while this round ran (a settled
@@ -8785,10 +9237,14 @@ export class Workbench {
           ? {
               ...result.state,
               manualReviewRequested:
-                result.state.manualReviewRequested || live.manualReviewRequested,
+                result.state.manualReviewRequested ||
+                live.manualReviewRequested,
               settledTurnsSinceReview:
                 result.state.settledTurnsSinceReview +
-                Math.max(0, live.settledTurnsSinceReview - state.settledTurnsSinceReview),
+                Math.max(
+                  0,
+                  live.settledTurnsSinceReview - state.settledTurnsSinceReview,
+                ),
             }
           : result.state;
       this.harnessTriggers.set(id, merged);
@@ -8915,20 +9371,19 @@ export class Workbench {
           harnessEval: { ...session.evalAttribution },
         }
       : metadata;
-    const queued = (
-      this.commitTails.get(workspace) ?? Promise.resolve()
-    ).then(() =>
-      this.commitWorkspaceEntry(
-        workspace,
-        state,
-        tool,
-        args,
-        decision,
-        operation,
-        approval,
-        metadataWithEval,
-        attribution,
-      ),
+    const queued = (this.commitTails.get(workspace) ?? Promise.resolve()).then(
+      () =>
+        this.commitWorkspaceEntry(
+          workspace,
+          state,
+          tool,
+          args,
+          decision,
+          operation,
+          approval,
+          metadataWithEval,
+          attribution,
+        ),
     );
     // The tail always settles, so one failed commit cannot block the next.
     const tail = queued.then(
@@ -8937,7 +9392,8 @@ export class Workbench {
     );
     this.commitTails.set(workspace, tail);
     void tail.then(() => {
-      if (this.commitTails.get(workspace) === tail) this.commitTails.delete(workspace);
+      if (this.commitTails.get(workspace) === tail)
+        this.commitTails.delete(workspace);
     });
     return queued;
   }
@@ -9277,20 +9733,35 @@ export class Workbench {
     | undefined
   > {
     if (session.controller.signal.aborted)
-      return { code: "revoked", text: "The run was stopped before dispatch; retry is refused." };
+      return {
+        code: "revoked",
+        text: "The run was stopped before dispatch; retry is refused.",
+      };
     if (Date.now() >= hold.expiresAt)
-      return { code: "expired", text: "The approved hold expired before dispatch; retry under a fresh hold." };
+      return {
+        code: "expired",
+        text: "The approved hold expired before dispatch; retry under a fresh hold.",
+      };
     const argsDigest = `sha256:${await sha256Hex(canonicalJson(call.arguments))}`;
     if (argsDigest !== hold.argsDigest)
-      return { code: "args-changed", text: "The call arguments changed after approval; retry under the current call." };
+      return {
+        code: "args-changed",
+        text: "The call arguments changed after approval; retry under the current call.",
+      };
     if (!this.agentRunnerGrantIsActive(session))
-      return { code: "grant-revoked", text: "Agent-run grant was revoked before dispatch." };
+      return {
+        code: "grant-revoked",
+        text: "Agent-run grant was revoked before dispatch.",
+      };
     if (currentPolicy !== undefined) {
       let current: ValidPolicy;
       try {
         current = await currentPolicy();
       } catch {
-        return { code: "policy-unavailable", text: "The policy could not be re-read before dispatch; retry after the policy loads." };
+        return {
+          code: "policy-unavailable",
+          text: "The policy could not be re-read before dispatch; retry after the policy loads.",
+        };
       }
       const currentPolicyDigest = policyDigest(current.policy);
       if (
@@ -9400,7 +9871,10 @@ export class Workbench {
         if (
           this.projectAccess !== input.binding ||
           input.session.projectBinding !== input.binding
-        ) throw new Error("Project access was revoked before command execution.");
+        )
+          throw new Error(
+            "Project access was revoked before command execution.",
+          );
         return runProjectCommand({
           projectRoot: workspace.source,
           command: input.command,
@@ -9468,21 +9942,30 @@ export class Workbench {
       !binding ||
       session.projectBinding !== binding
     )
-      return refused("Project review refused: this session has no confirmed project access or explicit profile allowlist.");
+      return refused(
+        "Project review refused: this session has no confirmed project access or explicit profile allowlist.",
+      );
     const keys = Object.keys(args).sort();
     const operation = args.operation;
     if (
-      (operation === "status" && canonicalJson(keys) !== canonicalJson(["operation"])) ||
+      (operation === "status" &&
+        canonicalJson(keys) !== canonicalJson(["operation"])) ||
       (operation === "diff" &&
         (canonicalJson(keys) !== canonicalJson(["operation", "path"]) ||
           typeof args.path !== "string")) ||
       (operation !== "status" && operation !== "diff")
-    ) return refused("Project review request is invalid.");
+    )
+      return refused("Project review request is invalid.");
 
     try {
       const result = await this.runProjectOperationSerial(async () => {
-        if (this.projectAccess !== binding || session.projectBinding !== binding)
-          throw new Error("Project access was revoked before review completed.");
+        if (
+          this.projectAccess !== binding ||
+          session.projectBinding !== binding
+        )
+          throw new Error(
+            "Project access was revoked before review completed.",
+          );
         if (operation === "diff")
           return projectWorkspaceDiff(
             binding.workspace,
@@ -9502,19 +9985,22 @@ export class Workbench {
           changes.length > 0 &&
           Buffer.byteLength(JSON.stringify(response()), "utf8") >
             PROJECT_SANDBOX_LIMITS.outputBytes
-        ) changes.pop();
+        )
+          changes.pop();
         return response();
       });
       const text = JSON.stringify(result);
       if (Buffer.byteLength(text, "utf8") > PROJECT_SANDBOX_LIMITS.outputBytes)
         throw new Error("Project review result exceeds the output limit.");
-      const safeArgs: JsonObject = operation === "diff"
-        ? { operation, path: args.path as string }
-        : { operation };
+      const safeArgs: JsonObject =
+        operation === "diff"
+          ? { operation, path: args.path as string }
+          : { operation };
       const resultDigest = `sha256:${await sha256Hex(text)}`;
-      const paths = "file" in result
-        ? [result.file.path]
-        : result.changes.map((change) => change.path);
+      const paths =
+        "file" in result
+          ? [result.file.path]
+          : result.changes.map((change) => change.path);
       await this.recordProjectChanges(
         session,
         id,
@@ -9526,15 +10012,21 @@ export class Workbench {
     } catch (error) {
       const safeArgs: JsonObject = { operation };
       try {
-        await this.recordProjectChanges(session, id, safeArgs, "execute:failed", {
-          operation,
-          errorCode:
-            error instanceof ProjectWorkspaceConflictError
-              ? error.code
-              : error instanceof ProjectWorkspaceLimitError
+        await this.recordProjectChanges(
+          session,
+          id,
+          safeArgs,
+          "execute:failed",
+          {
+            operation,
+            errorCode:
+              error instanceof ProjectWorkspaceConflictError
                 ? error.code
-                : "PROJECT_REVIEW_FAILED",
-        });
+                : error instanceof ProjectWorkspaceLimitError
+                  ? error.code
+                  : "PROJECT_REVIEW_FAILED",
+          },
+        );
       } catch {
         throw error;
       }
@@ -9561,27 +10053,31 @@ export class Workbench {
       !binding ||
       session.projectBinding !== binding
     )
-      return refused("Project command refused: this session has no confirmed project access or explicit profile allowlist.");
+      return refused(
+        "Project command refused: this session has no confirmed project access or explicit profile allowlist.",
+      );
     let command: string;
     try {
       command = parseProjectCommand(args).command;
     } catch (error) {
-      return refused(error instanceof Error ? error.message : "Invalid project command.");
+      return refused(
+        error instanceof Error ? error.message : "Invalid project command.",
+      );
     }
     let config: ProjectSandboxConfig;
     try {
       config = projectSandboxConfig(this.env);
     } catch (error) {
-      return refused(error instanceof Error ? error.message : "Project sandbox is not configured.");
+      return refused(
+        error instanceof Error
+          ? error.message
+          : "Project sandbox is not configured.",
+      );
     }
     const commandDigest = `sha256:${await sha256Hex(command)}`;
-    await this.recordProjectExecution(
-      session,
-      id,
-      args,
-      "dispatch:started",
-      { commandDigest },
-    );
+    await this.recordProjectExecution(session, id, args, "dispatch:started", {
+      commandDigest,
+    });
     let result: ProjectCommandResult;
     try {
       result = await this.runProjectCommandSerial({
@@ -9607,7 +10103,11 @@ export class Workbench {
         throw error;
       }
       if (mayHaveExecuted) throw new UnknownToolOutcome();
-      return refused(error instanceof Error ? error.message : "Project command failed before execution.");
+      return refused(
+        error instanceof Error
+          ? error.message
+          : "Project command failed before execution.",
+      );
     }
     const outputDigests = {
       stdoutDigest: `sha256:${await sha256Hex(result.stdout)}`,
@@ -9659,16 +10159,19 @@ export class Workbench {
       session.controller.signal.aborted ||
       this.projectAccess !== active.prepared.project ||
       session.projectBinding !== active.prepared.project
-    ) return false;
+    )
+      return false;
     const profile = this.agentProfiles.find(
       (item) => item.id === active.prepared.profile.id,
     );
     try {
-      return !!profile &&
+      return (
+        !!profile &&
         canonicalJson(validateAgentProfile(profile)) ===
           canonicalJson(active.prepared.profile) &&
         canonicalJson(active.runner.describe()) ===
-          canonicalJson(active.prepared.description);
+          canonicalJson(active.prepared.description)
+      );
     } catch {
       return false;
     }
@@ -9697,7 +10200,11 @@ export class Workbench {
 
   private async serviceGoal(session: Session): Promise<void> {
     const current = session.view.goal;
-    if (!current || current.status !== "active" || session.view.status !== "idle")
+    if (
+      !current ||
+      current.status !== "active" ||
+      session.view.status !== "idle"
+    )
       return;
     let gatesPassed = true;
     let failure: GoalGateFailure | undefined;
@@ -9735,13 +10242,20 @@ export class Workbench {
       );
       if (!hookSucceeded(result)) {
         gatesPassed = false;
-        failure = { index: index + 1, outcome: result.outcome, code: result.code };
+        failure = {
+          index: index + 1,
+          outcome: result.outcome,
+          code: result.code,
+        };
         break;
       }
     }
     const decision = evaluateGoal(current, {
       gatesPassed,
-      tokensUsed: Math.max(0, session.view.runTokenCount - current.runTokenBase),
+      tokensUsed: Math.max(
+        0,
+        session.view.runTokenCount - current.runTokenBase,
+      ),
       workspaceDigest: await this.goalWorkspaceDigest(session),
     });
     session.view = { ...session.view, goal: decision.goal };
@@ -9772,7 +10286,11 @@ export class Workbench {
         session.queuedPrompt = prompt;
         delete session.queuedImages;
         this.queued.add(session.view.id);
-        session.view = { ...session.view, status: "queued", runId: randomUUID() };
+        session.view = {
+          ...session.view,
+          status: "queued",
+          runId: randomUUID(),
+        };
         this.event(session, "user", prompt, { goalId: decision.goal.id });
         this.event(
           session,
@@ -9801,10 +10319,7 @@ export class Workbench {
     }
   }
 
-  private async executeSessionSearchTool(
-    session: Session,
-    args: JsonObject,
-  ) {
+  private async executeSessionSearchTool(session: Session, args: JsonObject) {
     return this.locked(async () => {
       await this.ledger(session.view.workspace);
       try {
@@ -9840,7 +10355,8 @@ export class Workbench {
               ...Object.values(target?.connections ?? {}),
               ...this.connectors,
             ])
-              if (config.token) safe = safe.split(config.token).join("[redacted]");
+              if (config.token)
+                safe = safe.split(config.token).join("[redacted]");
             return safe.slice(0, SESSION_SEARCH_LIMITS.excerptCharacters);
           };
           const title = hit.title === undefined ? undefined : redact(hit.title);
@@ -9882,7 +10398,9 @@ export class Workbench {
             {
               type: "text" as const,
               text:
-                error instanceof Error ? error.message : "Session search refused.",
+                error instanceof Error
+                  ? error.message
+                  : "Session search refused.",
             },
           ],
         };
@@ -9908,19 +10426,22 @@ export class Workbench {
       content: [
         {
           type: "text" as const,
-          text: error instanceof Error ? error.message : "Agent message refused.",
+          text:
+            error instanceof Error ? error.message : "Agent message refused.",
         },
       ],
     });
     if (name === AGENT_LIST_TOOL.name) {
       try {
         return {
-          content: [{
-            type: "text" as const,
-            text: JSON.stringify({
-              family: reachableFamily(session.view.id, this.familyMembers()),
-            }),
-          }],
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                family: reachableFamily(session.view.id, this.familyMembers()),
+              }),
+            },
+          ],
         };
       } catch (error) {
         return refuse(error);
@@ -9988,15 +10509,17 @@ export class Workbench {
         ];
         this.persist();
         return {
-          content: [{
-            type: "text" as const,
-            text: JSON.stringify({
-              to: delivery.to,
-              seq,
-              relation: delivery.relation,
-              redacted: delivery.redacted,
-            }),
-          }],
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                to: delivery.to,
+                seq,
+                relation: delivery.relation,
+                redacted: delivery.redacted,
+              }),
+            },
+          ],
         };
       });
     } catch (error) {
@@ -10013,7 +10536,9 @@ export class Workbench {
         : { parentSessionId: candidate.view.parentId }),
       title: candidate.view.title ?? "",
       status: candidate.view.status,
-      ...(candidate.view.agent === undefined ? {} : { agent: candidate.view.agent }),
+      ...(candidate.view.agent === undefined
+        ? {}
+        : { agent: candidate.view.agent }),
     }));
   }
 
@@ -10088,7 +10613,8 @@ export class Workbench {
    * connector path previously carried this check inline.
    */
   private assertDispatchNotStopped(session: Session): void {
-    if (session.controller.signal.aborted) throw new Error("Session cancelled.");
+    if (session.controller.signal.aborted)
+      throw new Error("Session cancelled.");
   }
   private async executeTool(
     session: Session,
@@ -10130,17 +10656,21 @@ export class Workbench {
     if (
       tool.name === PROJECT_CHANGES_TOOL.name &&
       !tool.connectorId &&
-      (!session.agentProfile?.allowedTools.includes(PROJECT_CHANGES_TOOL.name) ||
+      (!session.agentProfile?.allowedTools.includes(
+        PROJECT_CHANGES_TOOL.name,
+      ) ||
         !this.projectAccess ||
         session.projectBinding !== this.projectAccess)
     ) {
       observed.decision = "project-access:denied";
       return {
         isError: true,
-        content: [{
-          type: "text",
-          text: "Project review refused: reconfirm project access and use a custom profile that explicitly allowlists nomo_project_changes.",
-        }],
+        content: [
+          {
+            type: "text",
+            text: "Project review refused: reconfirm project access and use a custom profile that explicitly allowlists nomo_project_changes.",
+          },
+        ],
       };
     }
     if (session.agentProfile) {
@@ -10215,7 +10745,12 @@ export class Workbench {
       observed.decision = "agent-runner:revoked";
       return {
         isError: true,
-        content: [{ type: "text", text: "Agent-run grant was revoked before dispatch." }],
+        content: [
+          {
+            type: "text",
+            text: "Agent-run grant was revoked before dispatch.",
+          },
+        ],
       };
     }
     this.assertDispatchNotStopped(session);
@@ -10322,7 +10857,12 @@ export class Workbench {
         session,
         "tool",
         `Checklist updated: ${complete}/${plan.items.length} complete.`,
-        { items: plan.items.map((item) => ({ text: item.text, status: item.status })) },
+        {
+          items: plan.items.map((item) => ({
+            text: item.text,
+            status: item.status,
+          })),
+        },
         "todo.updated",
       );
       return {
@@ -10351,7 +10891,9 @@ export class Workbench {
               {
                 type: "text" as const,
                 text:
-                  error instanceof Error ? error.message : "Invalid plan update.",
+                  error instanceof Error
+                    ? error.message
+                    : "Invalid plan update.",
               },
             ],
           };
@@ -10366,7 +10908,9 @@ export class Workbench {
         }
         session.view = { ...session.view, plan };
         const result = {
-          content: [{ type: "text" as const, text: JSON.stringify({ items: plan }) }],
+          content: [
+            { type: "text" as const, text: JSON.stringify({ items: plan }) },
+          ],
         };
         await this.commitWorkspace(
           session,
@@ -10385,7 +10929,10 @@ export class Workbench {
         return {
           isError: true,
           content: [
-            { type: "text", text: "Session search is disabled by harness settings." },
+            {
+              type: "text",
+              text: "Session search is disabled by harness settings.",
+            },
           ],
         };
       observed.decision = "session-search";
@@ -10401,16 +10948,19 @@ export class Workbench {
     }
     if (
       !tool.connectorId &&
-      (tool.name === WEB_FETCH_TOOL.name || tool.name === WEB_SEARCH_TOOL.name) &&
+      (tool.name === WEB_FETCH_TOOL.name ||
+        tool.name === WEB_SEARCH_TOOL.name) &&
       this.harness.webToolsEnabled === 0
     ) {
       observed.decision = "web-tools:disabled";
       return {
         isError: true,
-        content: [{
-          type: "text",
-          text: "Web tools are disabled. Enable webToolsEnabled before using them.",
-        }],
+        content: [
+          {
+            type: "text",
+            text: "Web tools are disabled. Enable webToolsEnabled before using them.",
+          },
+        ],
       };
     }
     if (
@@ -10426,7 +10976,8 @@ export class Workbench {
           DEFAULT_POLICY_PROFILE,
           this.env.NOMO_POLICY_PATH,
         );
-        if (!profile.ok) throw new Error(`Default policy is unusable: ${profile.reason}.`);
+        if (!profile.ok)
+          throw new Error(`Default policy is unusable: ${profile.reason}.`);
         const call = {
           tool: tool.name,
           workspace: session.view.workspace,
@@ -10454,12 +11005,14 @@ export class Workbench {
         if (!authorization.allowed)
           return {
             isError: true,
-            content: [{
-              type: "text",
-              text:
-                authorization.refusal?.text ??
-                denialText(tool.name, call.klass, decision),
-            }],
+            content: [
+              {
+                type: "text",
+                text:
+                  authorization.refusal?.text ??
+                  denialText(tool.name, call.klass, decision),
+              },
+            ],
           };
         this.assertDispatchNotStopped(session);
       }
@@ -10469,7 +11022,8 @@ export class Workbench {
     }
     if (
       !tool.connectorId &&
-      (tool.name === AGENT_LIST_TOOL.name || tool.name === AGENT_INBOX_TOOL.name)
+      (tool.name === AGENT_LIST_TOOL.name ||
+        tool.name === AGENT_INBOX_TOOL.name)
     ) {
       observed.decision = "agent-family";
       return this.executeAgentTool(session, tool.name, args);
@@ -10483,7 +11037,8 @@ export class Workbench {
           DEFAULT_POLICY_PROFILE,
           this.env.NOMO_POLICY_PATH,
         );
-        if (!profile.ok) throw new Error(`Default policy is unusable: ${profile.reason}.`);
+        if (!profile.ok)
+          throw new Error(`Default policy is unusable: ${profile.reason}.`);
         const call = {
           tool: tool.name,
           workspace: session.view.workspace,
@@ -10511,12 +11066,14 @@ export class Workbench {
         if (!authorization.allowed)
           return {
             isError: true,
-            content: [{
-              type: "text",
-              text:
-                authorization.refusal?.text ??
-                denialText(tool.name, call.klass, decision),
-            }],
+            content: [
+              {
+                type: "text",
+                text:
+                  authorization.refusal?.text ??
+                  denialText(tool.name, call.klass, decision),
+              },
+            ],
           };
         this.assertDispatchNotStopped(session);
       }
@@ -10531,14 +11088,16 @@ export class Workbench {
           DEFAULT_POLICY_PROFILE,
           this.env.NOMO_POLICY_PATH,
         );
-        if (!profile.ok) throw new Error(`Default policy is unusable: ${profile.reason}.`);
+        if (!profile.ok)
+          throw new Error(`Default policy is unusable: ${profile.reason}.`);
         const call = {
           tool: tool.name,
           workspace: session.view.workspace,
           connector: "workspace",
           klass: "r1" as const,
           blastRadius: 1,
-          reason: "Spawn a child through the governed, tool-narrowed delegation path.",
+          reason:
+            "Spawn a child through the governed, tool-narrowed delegation path.",
           arguments: args,
         };
         const decision = decide(profile.policy, call);
@@ -10559,35 +11118,45 @@ export class Workbench {
         if (!authorization.allowed)
           return {
             isError: true,
-            content: [{
-              type: "text",
-              text:
-                authorization.refusal?.text ??
-                denialText(tool.name, call.klass, decision),
-            }],
+            content: [
+              {
+                type: "text",
+                text:
+                  authorization.refusal?.text ??
+                  denialText(tool.name, call.klass, decision),
+              },
+            ],
           };
         this.assertDispatchNotStopped(session);
       }
       try {
-        const parsed = parseDelegateCall(args, this.harness.maxPromptCharacters);
+        const parsed = parseDelegateCall(
+          args,
+          this.harness.maxPromptCharacters,
+        );
         const child = await this.spawnSubagent(session.view.id, parsed.prompt, {
           agent: parsed.agent,
           model: parsed.model,
           idempotencyKey: id,
         });
         return {
-          content: [{
-            type: "text",
-            text: JSON.stringify({ childId: child.id, status: child.status }),
-          }],
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ childId: child.id, status: child.status }),
+            },
+          ],
         };
       } catch (error) {
         return {
           isError: true,
-          content: [{
-            type: "text",
-            text: error instanceof Error ? error.message : "Delegation refused.",
-          }],
+          content: [
+            {
+              type: "text",
+              text:
+                error instanceof Error ? error.message : "Delegation refused.",
+            },
+          ],
         };
       }
     }
@@ -10628,10 +11197,15 @@ export class Workbench {
           if (session.controller.signal.aborted) throw error;
           const result = {
             isError: true as const,
-            content: [{
-              type: "text" as const,
-              text: error instanceof Error ? error.message : "Subagent result refused.",
-            }],
+            content: [
+              {
+                type: "text" as const,
+                text:
+                  error instanceof Error
+                    ? error.message
+                    : "Subagent result refused.",
+              },
+            ],
           };
           await this.commitWorkspace(
             session,
@@ -10710,7 +11284,12 @@ export class Workbench {
     // `config.policy` is session state loaded at connection time: there is no
     // live source to re-read during a hold, so no `currentPolicy` is passed.
     // The recheck still binds stop, expiry, arguments and the agent-run grant.
-    const authorization = await this.authorizeTool(session, call, decision, policy);
+    const authorization = await this.authorizeTool(
+      session,
+      call,
+      decision,
+      policy,
+    );
     observed.decision =
       authorization.refusal?.decision ??
       (decision.kind === "hold"
@@ -10809,7 +11388,10 @@ export class Workbench {
     outputTokens = 4096,
   ) {
     if (!session.agentProfile) return;
-    if (this.contextBound(session, tools, outputTokens) > session.agentProfile.maxContextTokens)
+    if (
+      this.contextBound(session, tools, outputTokens) >
+      session.agentProfile.maxContextTokens
+    )
       throw new Error(
         "Agent context budget reached. Increase the budget or compact before continuing.",
       );
@@ -10886,8 +11468,8 @@ export class Workbench {
         );
       session.proxyGrantReadyRunId = session.view.runId;
       const listed = {
-        tools: (session.tools ?? [...workspaceTools]).filter(
-          (tool) => gatedWorkspaceToolEnabled(tool.name, this.harness),
+        tools: (session.tools ?? [...workspaceTools]).filter((tool) =>
+          gatedWorkspaceToolEnabled(tool.name, this.harness),
         ),
       };
       const mapping = new Map<string, (typeof listed.tools)[number]>();
@@ -10954,13 +11536,14 @@ export class Workbench {
         const latestUser = [...session.messages]
           .reverse()
           .find((message) => message.role === "user");
-        retrieval = entriesForPrompt.length > 0
-          ? retrievalPrompt(
-            entriesForPrompt,
-            String(latestUser?.content ?? ""),
-            this.harness,
-          )
-          : undefined;
+        retrieval =
+          entriesForPrompt.length > 0
+            ? retrievalPrompt(
+                entriesForPrompt,
+                String(latestUser?.content ?? ""),
+                this.harness,
+              )
+            : undefined;
         const retrieved = retrieval?.text ?? "";
         // A quarter of the operator's ceiling, so guidance can never crowd out
         // the retrieved context that was there first. Both blocks already fit
@@ -11025,37 +11608,49 @@ export class Workbench {
         const autoCompactAt = this.harness.autoCompactMessages;
         const contextBudgetWouldRefuse =
           session.agentProfile !== undefined &&
-          this.contextBound(session, tools) > session.agentProfile.maxContextTokens;
-        if (autoCompactAt > 0 && (session.messages.length >= autoCompactAt || contextBudgetWouldRefuse)) {
+          this.contextBound(session, tools) >
+            session.agentProfile.maxContextTokens;
+        if (
+          autoCompactAt > 0 &&
+          (session.messages.length >= autoCompactAt || contextBudgetWouldRefuse)
+        ) {
           // The retrieval digest is ephemeral prompt context, not conversation
           // history. Take it out before summarising and compacting, then put it
           // back for this run's provider request. Persisting it would make the
           // harness's own retrieval text part of the evidence it reads later.
           const activeMarker =
-            digestMarker !== undefined && session.messages.includes(digestMarker)
+            digestMarker !== undefined &&
+            session.messages.includes(digestMarker)
               ? digestMarker
               : undefined;
           if (activeMarker)
-            session.messages = session.messages.filter((message) => message !== activeMarker);
+            session.messages = session.messages.filter(
+              (message) => message !== activeMarker,
+            );
           const omitted = omittedByCompaction(session.messages);
-          const hasNewHistory = omitted.some((message, index) =>
-            index !== 0 ||
-            typeof message.content !== "string" ||
-            !message.content.startsWith("NOMO context summary."),
+          const hasNewHistory = omitted.some(
+            (message, index) =>
+              index !== 0 ||
+              typeof message.content !== "string" ||
+              !message.content.startsWith("NOMO context summary."),
           );
           const lastUserIndex = session.messages.reduce(
-            (last, message, index) => message.role === "user" ? index : last,
+            (last, message, index) => (message.role === "user" ? index : last),
             -1,
           );
           const activeSignedChain = session.messages
             .slice(lastUserIndex + 1)
-            .some((message) =>
-              message.role === "assistant" &&
-              (message.providerContent?.anthropicMessages ?? []).some((block) => {
-                if (typeof block !== "object" || block === null) return false;
-                const type = (block as { type?: unknown }).type;
-                return type === "thinking" || type === "redacted_thinking";
-              })
+            .some(
+              (message) =>
+                message.role === "assistant" &&
+                (message.providerContent?.anthropicMessages ?? []).some(
+                  (block) => {
+                    if (typeof block !== "object" || block === null)
+                      return false;
+                    const type = (block as { type?: unknown }).type;
+                    return type === "thinking" || type === "redacted_thinking";
+                  },
+                ),
             );
           if (hasNewHistory && activeSignedChain) {
             // A signed thinking block is bound to every message before it.
@@ -11065,7 +11660,9 @@ export class Workbench {
             if (activeMarker) session.messages.push(activeMarker);
             this.checkContextBudget(session, tools);
             if (session.messages.length >= 200)
-              throw new Error("Session context limit reached. Start a new session.");
+              throw new Error(
+                "Session context limit reached. Start a new session.",
+              );
           } else if (!hasNewHistory) {
             // A retained tail can still be longer than the threshold. Without
             // new omitted history, compacting again would only summarize the
@@ -11073,9 +11670,14 @@ export class Workbench {
             if (activeMarker) session.messages.push(activeMarker);
             this.checkContextBudget(session, tools);
             if (session.messages.length >= 200)
-              throw new Error("Session context limit reached. Start a new session.");
+              throw new Error(
+                "Session context limit reached. Start a new session.",
+              );
           } else {
-            const summaryResult = await this.compactionSummary(session.view.id, signal);
+            const summaryResult = await this.compactionSummary(
+              session.view.id,
+              signal,
+            );
             const summary = summaryResult?.summary;
             // The summary call spent provider tokens even when the compaction
             // itself later refuses an incomplete tool group. Record that cost
@@ -11099,7 +11701,8 @@ export class Workbench {
                 session.view = {
                   ...session.view,
                   runTokenCount:
-                    session.view.runTokenCount + summaryResult.usage.total_tokens,
+                    session.view.runTokenCount +
+                    summaryResult.usage.total_tokens,
                 };
             }
             const compacted = compactMessages(
@@ -11139,10 +11742,16 @@ export class Workbench {
             // arm the same trigger rather than silently bypassing learning.
             this.harnessTriggers.set(
               session.view.id,
-              arm(this.harnessTriggers.get(session.view.id) ?? initialTriggerState()),
+              arm(
+                this.harnessTriggers.get(session.view.id) ??
+                  initialTriggerState(),
+              ),
             );
             this.persist();
-            if (maxRunTokens > 0 && session.view.runTokenCount >= maxRunTokens) {
+            if (
+              maxRunTokens > 0 &&
+              session.view.runTokenCount >= maxRunTokens
+            ) {
               session.view = { ...session.view, status: "idle" };
               this.event(
                 session,
@@ -11194,8 +11803,12 @@ export class Workbench {
             ranked: retrieval?.inclusion.ranked ?? 0,
             included,
             dropped,
-            includedCount: digestActive ? retrieval!.inclusion.includedCount : 0,
-            droppedCount: digestActive ? retrieval!.inclusion.droppedCount : (retrieval?.inclusion.ranked ?? 0),
+            includedCount: digestActive
+              ? retrieval!.inclusion.includedCount
+              : 0,
+            droppedCount: digestActive
+              ? retrieval!.inclusion.droppedCount
+              : (retrieval?.inclusion.ranked ?? 0),
           },
           Date.now(),
           { sessionId: session.view.id, requestDigest: session.requestDigest },
@@ -11361,7 +11974,10 @@ export class Workbench {
         // eval distinguish "zero measured cost" from "no producer reported
         // cost". Outside eval, keep the older narrower receipt for a provider
         // reported cost. The only honest cost number remains the provider's own.
-        if (session.evalAttribution || typeof reply.usage?.cost_usd === "number")
+        if (
+          session.evalAttribution ||
+          typeof reply.usage?.cost_usd === "number"
+        )
           await this.commitWorkspace(
             session,
             this.workspace(session.view.id),
@@ -11422,7 +12038,10 @@ export class Workbench {
             throw new Error("Tool arguments must be an object.");
           return { call, tool, args: args as JsonObject };
         });
-        for (const [callIndex, { call, tool, args }] of validatedCalls.entries()) {
+        for (const [
+          callIndex,
+          { call, tool, args },
+        ] of validatedCalls.entries()) {
           if (session.controller.signal.aborted) return;
           const name = tool.name;
           this.event(
@@ -11445,7 +12064,12 @@ export class Workbench {
               // The upstream call is not cancelled: this only stops the run
               // waiting, and the record below says the call went unanswered.
               timer = setTimeout(
-                () => refuse(new Error(`Tool ${name} did not answer within ${callTimeoutMs} ms.`)),
+                () =>
+                  refuse(
+                    new Error(
+                      `Tool ${name} did not answer within ${callTimeoutMs} ms.`,
+                    ),
+                  ),
                 callTimeoutMs,
               );
             }),
@@ -11560,7 +12184,9 @@ export class Workbench {
         // A goal continuation is the operator's own next step, so it is
         // serviced before the harness spends a call on learning.
         await this.serviceGoal(session).catch(() => {});
-        const pass = this.serviceHarnessTurn(session, "checkpoint").catch(() => {});
+        const pass = this.serviceHarnessTurn(session, "checkpoint").catch(
+          () => {},
+        );
         this.harnessJobs.add(pass);
         void pass.finally(() => this.harnessJobs.delete(pass));
       }

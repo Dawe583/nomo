@@ -42,8 +42,7 @@ const waitFor = async (
 ) => {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
-    if (Date.now() > deadline)
-      throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await delay(5);
   }
 };
@@ -73,7 +72,9 @@ const streamingFetcher = (chunks: readonly string[]): typeof fetch =>
         for (const text of chunks) {
           await delay(130);
           controller.enqueue(
-            encoder.encode(sseFrame({ choices: [{ delta: { content: text } }] })),
+            encoder.encode(
+              sseFrame({ choices: [{ delta: { content: text } }] }),
+            ),
           );
         }
         controller.enqueue(
@@ -85,7 +86,11 @@ const streamingFetcher = (chunks: readonly string[]): typeof fetch =>
           encoder.encode(
             sseFrame({
               choices: [],
-              usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+              usage: {
+                prompt_tokens: 3,
+                completion_tokens: 2,
+                total_tokens: 5,
+              },
             }),
           ),
         );
@@ -151,7 +156,8 @@ const connect = (
   const harness = {
     envelopes,
     close: () => server.close(),
-    intent: (intent: TuiIntent) => input.write(`${serializeTuiClientMessage(intent)}\n`),
+    intent: (intent: TuiIntent) =>
+      input.write(`${serializeTuiClientMessage(intent)}\n`),
     raw: (line: string) => input.write(`${line}\n`),
     sendRaw: (bytes: string) => input.write(bytes),
     delivered,
@@ -209,7 +215,11 @@ test("the initial snapshot is one validated versioned envelope with static metad
   assert.equal(snapshot.transcript!.sessionId, session.id);
   assert.ok(snapshot.transcript!.events.length <= 100, "the page is bounded");
   const seqs = snapshot.transcript!.events.map((event) => event.seq);
-  assert.deepEqual([...seqs].sort((a, b) => a - b), seqs, "page is ascending");
+  assert.deepEqual(
+    [...seqs].sort((a, b) => a - b),
+    seqs,
+    "page is ascending",
+  );
   assert.equal(
     snapshot.transcript!.latestSeq,
     seqs.at(-1),
@@ -320,8 +330,7 @@ test("transcript rows stream incrementally as transcript.appended after one snap
     idempotencyKey: "create-stream-0001",
   });
   await waitFor(
-    () =>
-      eventsOf(peer.envelopes, "intent.accepted").length === 1,
+    () => eventsOf(peer.envelopes, "intent.accepted").length === 1,
     "session.create acceptance",
   );
   await waitFor(
@@ -363,7 +372,9 @@ test("transcript rows stream incrementally as transcript.appended after one snap
       "zero incremental rows means the republish discipline absorbed every chunk into snapshots",
     );
   const seqs = appended.map((envelope) =>
-    envelope.event.type === "transcript.appended" ? envelope.event.event.seq : 0,
+    envelope.event.type === "transcript.appended"
+      ? envelope.event.event.seq
+      : 0,
   );
   assert.deepEqual(
     [...seqs].sort((a, b) => a - b),
@@ -382,7 +393,9 @@ test("transcript rows stream incrementally as transcript.appended after one snap
   // fixed by the protocol, only completeness is.
   const snapshotTexts = snapshots.flatMap((envelope) =>
     envelope.event.type === "snapshot"
-      ? (envelope.event.snapshot.transcript?.events ?? []).map((row) => row.text)
+      ? (envelope.event.snapshot.transcript?.events ?? []).map(
+          (row) => row.text,
+        )
       : [],
   );
   for (const chunk of chunks)
@@ -392,12 +405,17 @@ test("transcript rows stream incrementally as transcript.appended after one snap
     );
 });
 test("a usage record arriving after the projection republishes the snapshot with usagePanel", async (t) => {
-  const fixture = await isolatedWorkbench(t, streamingFetcher(["streamed"]), {}, {
-    // A key distinct from the model id: the event payload is redacted
-    // against the provider credential, and the default key literally is the
-    // fixture model name, which would redact the wire model field itself.
-    apiKey: "fixture-credential",
-  });
+  const fixture = await isolatedWorkbench(
+    t,
+    streamingFetcher(["streamed"]),
+    {},
+    {
+      // A key distinct from the model id: the event payload is redacted
+      // against the provider credential, and the default key literally is the
+      // fixture model name, which would redact the wire model field itself.
+      apiKey: "fixture-credential",
+    },
+  );
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
@@ -440,7 +458,6 @@ test("a usage record arriving after the projection republishes the snapshot with
   assert.equal(panel.totalTokens, 5, "panel total aggregates measured records");
   assert.equal(panel.totalCost, undefined, "no cost producers means no total");
 });
-
 
 test("session.create retries with one idempotency key start exactly one session", async (t) => {
   const fixture = await isolatedWorkbench(t, async (url) => {
@@ -553,7 +570,8 @@ test("prompt.submit reaches the transcript and rejects an unknown session", asyn
       .get(sessionId)!
       .events.filter(
         (event) =>
-          event.kind === "user" && event.text === "turn two through the transport",
+          event.kind === "user" &&
+          event.text === "turn two through the transport",
       ).length,
     1,
     "the retried submission is not duplicated",
@@ -658,20 +676,31 @@ for (const kind of ["host", "agent"] as const) {
       test(`run.stop after stream loss: ${kind} ${ending} ${order}`, async (t) => {
         function gate() {
           let open!: () => void;
-          const wait = new Promise<void>((resolve) => { open = resolve; });
+          const wait = new Promise<void>((resolve) => {
+            open = resolve;
+          });
           return { open, wait };
         }
-        const ready = gate(), finish = gate(), cancelling = gate(), reply = gate();
+        const ready = gate(),
+          finish = gate(),
+          cancelling = gate(),
+          reply = gate();
         const host = kind === "host";
         let calls = 0;
         let signal!: AbortSignal;
         const runner: AgentRunner = {
           describe: () => ({
-            id: host ? "host-fixture" : "fixture", displayName: "Fixture", provider: "fixture",
-            endpoint: "https://fixture.invalid/v1", dataTransfer: "remote",
-            dataSent: ["task", "system-prompt"], profiles: ["safe"], execution: "local",
+            id: host ? "host-fixture" : "fixture",
+            displayName: "Fixture",
+            provider: "fixture",
+            endpoint: "https://fixture.invalid/v1",
+            dataTransfer: "remote",
+            dataSent: ["task", "system-prompt"],
+            profiles: ["safe"],
+            execution: "local",
             toolAccess: host ? "unmediated" : "mediated",
-            workspaceMode: host ? "opaque" : "approved-copy", cancellation: "may-be-unknown",
+            workspaceMode: host ? "opaque" : "approved-copy",
+            cancellation: "may-be-unknown",
           }),
           async start(input) {
             signal = input.signal;
@@ -680,7 +709,13 @@ for (const kind of ["host", "agent"] as const) {
               await finish.wait;
               if (ending === "throw") throw new Error("fixture stream closed");
             })();
-            return { id: "interrupted", events, async respondToTool() { assert.fail("unexpected tool"); } };
+            return {
+              id: "interrupted",
+              events,
+              async respondToTool() {
+                assert.fail("unexpected tool");
+              },
+            };
           },
           async cancel() {
             calls++;
@@ -689,35 +724,63 @@ for (const kind of ["host", "agent"] as const) {
             return "confirmed";
           },
         };
-        const fixture = await isolatedWorkbench(t, async () => assert.fail("unexpected provider"), {
-          NOMO_PERMISSION_MODE: "normal",
-        }, {
-          configure: false, agentRunners: host ? [] : [runner],
-          beforeShutdown() { finish.open(); reply.open(); },
-        });
+        const fixture = await isolatedWorkbench(
+          t,
+          async () => assert.fail("unexpected provider"),
+          {
+            NOMO_PERMISSION_MODE: "normal",
+          },
+          {
+            configure: false,
+            agentRunners: host ? [] : [runner],
+            beforeShutdown() {
+              finish.open();
+              reply.open();
+            },
+          },
+        );
         const { app } = fixture;
         const task = "Return one result";
         const session = await (async () => {
           if (host) {
             app.registerHostRunner(runner);
             const preview = await app.prepareHostRun({
-              sourceId: "fixture", host: "fixture", task, cwdDigest: "sha256:" + "0".repeat(64),
+              sourceId: "fixture",
+              host: "fixture",
+              task,
+              cwdDigest: "sha256:" + "0".repeat(64),
             });
-            return app.startHostRun({ consentId: preview.id, consentDigest: preview.consentDigest });
+            return app.startHostRun({
+              consentId: preview.id,
+              consentDigest: preview.consentDigest,
+            });
           }
           app.upsertAgent({
-            id: "reader", name: "Reader", systemPrompt: "Read the confirmed project copy only.",
-            allowedTools: [PROJECT_CHANGES_TOOL.name], policyProfile: "default",
-            maxTurns: 2, maxContextTokens: 8192,
+            id: "reader",
+            name: "Reader",
+            systemPrompt: "Read the confirmed project copy only.",
+            allowedTools: [PROJECT_CHANGES_TOOL.name],
+            policyProfile: "default",
+            maxTurns: 2,
+            maxContextTokens: 8192,
           });
           const dir = mkdtempSync(joinPath(tmpdir(), "nomo-interrupted-"));
           t.after(() => rm(dir, { recursive: true, force: true }));
-          execFileSync("git", ["init", "--quiet"], { cwd: dir, stdio: "ignore" });
+          execFileSync("git", ["init", "--quiet"], {
+            cwd: dir,
+            stdio: "ignore",
+          });
           await app.confirmProjectAccess(dir, []);
           const preview = await app.prepareAgentRun({
-            runnerId: "fixture", task, profileId: "reader", runnerProfileId: "safe",
+            runnerId: "fixture",
+            task,
+            profileId: "reader",
+            runnerProfileId: "safe",
           });
-          return app.startAgentRun({ consentId: preview.id, consentDigest: preview.consentDigest });
+          return app.startAgentRun({
+            consentId: preview.id,
+            consentDigest: preview.consentDigest,
+          });
         })();
         await ready.wait;
         const peer = connect(app);
@@ -749,21 +812,33 @@ for (const kind of ["host", "agent"] as const) {
         assert.equal(calls, 1);
         assert.equal(app.get(session.id)?.status, "unknown");
         const statuses = peer.envelopes.flatMap(({ event }) =>
-          event.type === "snapshot" ? [event.snapshot.session?.status] :
-          event.type === "session.updated" ? [event.session.status] : []);
+          event.type === "snapshot"
+            ? [event.snapshot.session?.status]
+            : event.type === "session.updated"
+              ? [event.session.status]
+              : [],
+        );
         assert.equal(statuses.at(-1), "unknown");
         const ledger = await app.ledger(session.workspace);
         assert.equal(ledger?.result.ok, true);
-        assert.deepEqual(ledger?.entries.map((entry) => {
-          const body = entry.body as Record<string, unknown>;
-          return [body.tool, body.decision];
-        }), [
-          [`${kind}_runner.start`, "allow"],
-          ...(order === "automatic" ? [] : [[`${kind}_runner.cancel`, "unknown"]]),
-          [`${kind}_runner.terminal`, "unknown"],
-        ]);
+        assert.deepEqual(
+          ledger?.entries.map((entry) => {
+            const body = entry.body as Record<string, unknown>;
+            return [body.tool, body.decision];
+          }),
+          [
+            [`${kind}_runner.start`, "allow"],
+            ...(order === "automatic"
+              ? []
+              : [[`${kind}_runner.cancel`, "unknown"]]),
+            [`${kind}_runner.terminal`, "unknown"],
+          ],
+        );
         peer.close();
-        assert.deepEqual((await fixture.restart().ledger(session.workspace))?.entries, ledger?.entries);
+        assert.deepEqual(
+          (await fixture.restart().ledger(session.workspace))?.entries,
+          ledger?.entries,
+        );
       });
     }
   }
@@ -796,7 +871,10 @@ test("approval.decide accepts truthfully and rejects a decided or unknown hold",
                 type: "function",
                 function: {
                   name: body.tools[0].function.name,
-                  arguments: JSON.stringify({ path: "note", content: "requested" }),
+                  arguments: JSON.stringify({
+                    path: "note",
+                    content: "requested",
+                  }),
                 },
               },
             ],
@@ -817,10 +895,7 @@ test("approval.decide accepts truthfully and rejects a decided or unknown hold",
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
-  await waitFor(
-    () => fixture.app.pending().length === 1,
-    "the approval hold",
-  );
+  await waitFor(() => fixture.app.pending().length === 1, "the approval hold");
   const hold = fixture.app.pending()[0]!;
 
   peer.intent({
@@ -876,7 +951,12 @@ test("malformed client lines are rejected and never crash the server", async (t)
 
   peer.raw("this is not json");
   peer.raw("{}");
-  peer.raw(JSON.stringify({ version: 99, intent: { type: "run.stop", sessionId: "x" } }));
+  peer.raw(
+    JSON.stringify({
+      version: 99,
+      intent: { type: "run.stop", sessionId: "x" },
+    }),
+  );
   peer.raw(JSON.stringify({ version: 1, intent: { type: "invented.intent" } }));
   peer.raw(
     JSON.stringify({
@@ -929,8 +1009,11 @@ test("palette.execute and view.select are rejected with honest unsupported reaso
     () => eventsOf(peer.envelopes, "intent.rejected").length === 2,
     "both rejections",
   );
-  const messages = eventsOf(peer.envelopes, "intent.rejected").map((envelope) =>
-    envelope.event.type === "intent.rejected" ? envelope.event.error.message : "",
+  const messages = eventsOf(peer.envelopes, "intent.rejected").map(
+    (envelope) =>
+      envelope.event.type === "intent.rejected"
+        ? envelope.event.error.message
+        : "",
   );
   assert.ok(
     messages.some((message) => /palette execution is UI-owned/.test(message)),
@@ -1007,10 +1090,7 @@ test("a ledger append after the projection republishes the snapshot with verific
   // The client connected before the workspace operation: the ledger append
   // arrives mid-session, so the rows must reach it through a republished
   // snapshot rather than only a fresh connect.
-  await waitFor(
-    () => peer.envelopes.length >= 1,
-    "the initial snapshot",
-  );
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
   await fixture.app.editDocument(session.id, {
     path: "evidence.md",
@@ -1022,9 +1102,7 @@ test("a ledger append after the projection republishes the snapshot with verific
       eventsOf(peer.envelopes, "snapshot").some(
         (envelope) =>
           envelope.event.type === "snapshot" &&
-          (envelope.event.snapshot.ledger?.some(
-            (chain) => chain.entries > 0,
-          ) ??
+          (envelope.event.snapshot.ledger?.some((chain) => chain.entries > 0) ??
             false),
       ),
     "a republished snapshot carrying ledger chains",
@@ -1062,10 +1140,7 @@ test("a ledger append after the projection republishes the snapshot with verific
   assert.equal(chain!.head, truth!.result.head);
   assert.equal(chain!.keyError, undefined, "the fixture key resolves");
   assert.ok(chain!.records.length > 0, "record rows ride the chain");
-  assert.ok(
-    chain!.records.length <= 50,
-    "the record surface stays bounded",
-  );
+  assert.ok(chain!.records.length <= 50, "the record surface stays bounded");
   const record = chain!.records[0]!;
   assert.equal(record.status, "verified");
   assert.match(record.hash, /^[0-9a-f]{16,}$/, "the digest rides, not a body");
@@ -1125,14 +1200,24 @@ test("a workbench without ledger access sends no ledger field rather than fabric
   // it, modelling a workbench that cannot report ledger state at all.
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -1193,7 +1278,6 @@ test("a session without workspace writes reports no chain rather than a fabricat
   );
 });
 
-
 /** Append genuinely signed refusal entries through the same key machinery
  * the workbench itself signs with, exactly the seed pattern
  * workbench.test.ts uses: unsigned fakes would corrupt the chain read and
@@ -1251,23 +1335,44 @@ test("a seeded refusal chain mines into the learned panel, and the wire carries 
     expectedRevision: null,
   });
 
-  const storage = (
-    fixture.app as unknown as { storage: { directory: string } }
-  ).storage.directory;
+  const storage = (fixture.app as unknown as { storage: { directory: string } })
+    .storage.directory;
   // Three refusals of one shape mine one rule (LEARNED_RULE_MIN_REPEATS),
   // one refusal of a second shape stays below the threshold and never
   // mines, and one refusal carrying the learned rule's own rationale is
   // self-caused and never votes for the rule that produced it.
-  const rationale = "Refused 3 times on the signed ledger. Not written by an operator.";
+  const rationale =
+    "Refused 3 times on the signed ledger. Not written by an operator.";
   const policyDigest = "0".repeat(64);
   await seedSignedEntries(
     fixture.app,
     session.workspace,
     [
-      { decision: "deny:policy", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:01Z", refusalContentProbe: "never-ships-across-the-wire" },
-      { decision: "deny:policy", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:02Z" },
-      { decision: "hold:denied", tool: "probe.refusal", klass: "r3", at: "2026-01-01T00:00:03Z" },
-      { decision: "hold:denied", tool: "probe.other", klass: "r1", at: "2026-01-01T00:00:04Z" },
+      {
+        decision: "deny:policy",
+        tool: "probe.refusal",
+        klass: "r3",
+        at: "2026-01-01T00:00:01Z",
+        refusalContentProbe: "never-ships-across-the-wire",
+      },
+      {
+        decision: "deny:policy",
+        tool: "probe.refusal",
+        klass: "r3",
+        at: "2026-01-01T00:00:02Z",
+      },
+      {
+        decision: "hold:denied",
+        tool: "probe.refusal",
+        klass: "r3",
+        at: "2026-01-01T00:00:03Z",
+      },
+      {
+        decision: "hold:denied",
+        tool: "probe.other",
+        klass: "r1",
+        at: "2026-01-01T00:00:04Z",
+      },
       {
         decision: "hold:denied",
         tool: "probe.refusal",
@@ -1309,7 +1414,11 @@ test("a seeded refusal chain mines into the learned panel, and the wire carries 
   assert.equal(rule.tool, "probe.refusal");
   assert.equal(rule.klass, "r3");
   assert.equal(rule.decision, "hold", "a learned rule holds, never denies");
-  assert.equal(rule.repeats, 3, "the self-caused refusal never votes for itself");
+  assert.equal(
+    rule.repeats,
+    3,
+    "the self-caused refusal never votes for itself",
+  );
   assert.equal(
     rule.rationale,
     "Refused 3 times on the signed ledger. Not written by an operator.",
@@ -1367,12 +1476,22 @@ test("a workbench without mineable entries sends chains but no learned panel", a
   ).bind(fixture.app);
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection",
-       "ledgerRevision"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+        "ledgerRevision",
+      ]
         .map((key) => [key, real[key]])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -1409,16 +1528,18 @@ test("a revocation append republishes the learned panel with the revision", asyn
     if (String(url).endsWith("/models")) return modelsReply();
     return jsonReply("revocation seed answer");
   });
-  const session = await fixture.app.start("revocation republication", "fixture");
+  const session = await fixture.app.start(
+    "revocation republication",
+    "fixture",
+  );
   await fixture.app.settled();
   await fixture.app.editDocument(session.id, {
     path: "evidence.md",
     content: "workspace write one",
     expectedRevision: null,
   });
-  const storage = (
-    fixture.app as unknown as { storage: { directory: string } }
-  ).storage.directory;
+  const storage = (fixture.app as unknown as { storage: { directory: string } })
+    .storage.directory;
   await seedSignedEntries(
     fixture.app,
     session.workspace,
@@ -1455,7 +1576,8 @@ test("a revocation append republishes the learned panel with the revision", asyn
   // mines nothing new (an agent revocation, a decision shape no rule reads)
   // still moves the revision and the verified total, and the panel must
   // republish through the same trigger rather than a second comparison.
-  const revocable = session.agent ?? (fixture.app.allViews()[0]?.agent as string);
+  const revocable =
+    session.agent ?? (fixture.app.allViews()[0]?.agent as string);
   assert.ok(revocable, "the session carries an agent identity");
   await fixture.app.revokeAgent(revocable, "test-operator");
   await waitFor(
@@ -1656,16 +1778,22 @@ test("a document edit after the projection republishes the snapshot with the doc
   const operation = panel.operations[0]!;
   assert.equal(operation.kind, "write");
   assert.equal(operation.path, "notes.md");
-  assert.equal(operation.recoverable, "recoverable",
-    "an open operation is recoverable");
+  assert.equal(
+    operation.recoverable,
+    "recoverable",
+    "an open operation is recoverable",
+  );
   assert.match(operation.digestShort, /^[0-9a-f]{12}$/);
   assert.ok(operation.diff, "the newest operation carries a diff preview");
   assert.ok(
     operation.diff!.some((line) => line.startsWith("+version one")),
     "the diff carries the before/after truth as rows",
   );
-  assert.equal(operation.diffTruncated, undefined,
-    "a small diff is not marked truncated");
+  assert.equal(
+    operation.diffTruncated,
+    undefined,
+    "a small diff is not marked truncated",
+  );
 
   // Raw content fields never ride the wire: before/after appear only inside
   // the bounded diff rows, never as fields.
@@ -1721,7 +1849,9 @@ test("a workbench without workspace access sends no documents field", async (t) 
     approvals: fixture.app.approvals.bind(fixture.app),
     subscribe: fixture.app.subscribe.bind(fixture.app),
     confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
-    providerModelsProjection: fixture.app.providerModelsProjection.bind(fixture.app),
+    providerModelsProjection: fixture.app.providerModelsProjection.bind(
+      fixture.app,
+    ),
   };
   const peer = connect(blind);
   t.after(() => peer.close());
@@ -1783,6 +1913,9 @@ test("settings ride the snapshot as view-projection rows and a patch republishes
   assert.equal(refinement!.value, "", "empty default selection");
   assert.equal(refinement!.changed, false);
   assert.ok(refinement!.maxLength > 0, "the length bound rides");
+  // The active level rides as a server-derived name, not a client mirror:
+  // the fixture's defaults are the medium level.
+  assert.equal(panel.preset, "medium", "defaults name their level");
 
   // A patch mid-connection republishes with the changed row honestly marked.
   fixture.app.patchHarnessSettings({ maxOutputTokens: 8192 });
@@ -1813,6 +1946,21 @@ test("settings ride the snapshot as view-projection rows and a patch republishes
   assert.equal(row.value, 8192);
   assert.equal(row.default, 4096, "the compiled default still rides");
   assert.equal(row.changed, true, "the patch is honestly marked changed");
+  // One edited limit no longer matches any level, and the panel says so
+  // instead of naming the nearest one.
+  assert.equal(patched.event.snapshot.settings!.preset, "custom");
+
+  // A full preset through the workbench patch path names its level back.
+  fixture.app.patchHarnessSettings({ preset: "high" });
+  await waitFor(
+    () =>
+      eventsOf(peer.envelopes, "snapshot").some(
+        (envelope) =>
+          envelope.event.type === "snapshot" &&
+          envelope.event.snapshot.settings?.preset === "high",
+      ),
+    "a republished snapshot naming the applied level",
+  );
 
   // Text settings patch republishes too.
   fixture.app.patchHarnessTextSettings({ refinementModel: "fixture" });
@@ -1848,7 +1996,9 @@ test("a workbench without settings access sends no settings field", async (t) =>
     approvals: fixture.app.approvals.bind(fixture.app),
     subscribe: fixture.app.subscribe.bind(fixture.app),
     confirmProjectAccess: fixture.app.confirmProjectAccess.bind(fixture.app),
-    providerModelsProjection: fixture.app.providerModelsProjection.bind(fixture.app),
+    providerModelsProjection: fixture.app.providerModelsProjection.bind(
+      fixture.app,
+    ),
   };
   const peer = connect(blind);
   t.after(() => peer.close());
@@ -1886,9 +2036,8 @@ test("the write queue is bounded: a client that never drains is closed at the by
       listeners.set(event, listener);
     },
   };
-  const { TUI_WIRE_QUEUE_MAX_BYTES } = await import(
-    "./tui-transport-server.ts"
-  );
+  const { TUI_WIRE_QUEUE_MAX_BYTES } =
+    await import("./tui-transport-server.ts");
   const server = createTuiTransportServer(fixture.app, {
     input,
     output: fakeOutput,
@@ -1968,7 +2117,10 @@ test("a stream that drains late loses nothing: order and completeness under back
     })}\n`,
   );
   await delay(50);
-  assert.ok(buffering.length > 0, "lines sit in stream buffering while backpressured");
+  assert.ok(
+    buffering.length > 0,
+    "lines sit in stream buffering while backpressured",
+  );
 
   // The reader catches up: drain delivers everything written, in order,
   // nothing dropped.
@@ -1998,9 +2150,7 @@ test("a stream that drains late loses nothing: order and completeness under back
 // real editDocument mutation path so every undo is verified against signed
 // evidence, exactly like production.
 
-const seedUndoFixture = async (
-  t: Parameters<typeof isolatedWorkbench>[0],
-) => {
+const seedUndoFixture = async (t: Parameters<typeof isolatedWorkbench>[0]) => {
   const fixture = await isolatedWorkbench(t, async (url) => {
     if (String(url).endsWith("/models")) return modelsReply();
     return jsonReply("undo seed answer");
@@ -2097,9 +2247,12 @@ test("undo-preview returns a bounded diff and digest; unknown operations reject 
   });
   await waitFor(
     () =>
-      eventsOf(peer.envelopes, "intent.rejected").some((envelope) =>
-        envelope.event.type === "intent.rejected" &&
-        /inverse does not match signed evidence/i.test(envelope.event.error.message),
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          /inverse does not match signed evidence/i.test(
+            envelope.event.error.message,
+          ),
       ),
     "the unknown-operation rejection",
   );
@@ -2121,9 +2274,10 @@ test("undo-preview returns a bounded diff and digest; unknown operations reject 
   });
   await waitFor(
     () =>
-      eventsOf(peer.envelopes, "intent.rejected").some((envelope) =>
-        envelope.event.type === "intent.rejected" &&
-        envelope.event.error.message.includes("unknown session"),
+      eventsOf(peer.envelopes, "intent.rejected").some(
+        (envelope) =>
+          envelope.event.type === "intent.rejected" &&
+          envelope.event.error.message.includes("unknown session"),
       ),
     "the unknown-session rejection",
   );
@@ -2175,7 +2329,8 @@ test("undo with the confirmed digest is accepted and the operation log grows the
         (envelope) =>
           envelope.event.type === "snapshot" &&
           (envelope.event.snapshot.documents?.operations.some(
-            (operation) => operation.kind === "undo" && operation.undoes === second.id,
+            (operation) =>
+              operation.kind === "undo" && operation.undoes === second.id,
           ) ??
             false),
       ),
@@ -2219,9 +2374,8 @@ test("undo with a stale digest rejects with drift wording and appends nothing", 
     expectedRevision: doc.revision,
   });
   const operationsBefore = fixture.app.workspace(session.id).operations.length;
-  const ledgerBefore = (
-    await fixture.app.ledgerStatus(session.workspace)
-  )!.records.length;
+  const ledgerBefore = (await fixture.app.ledgerStatus(session.workspace))!
+    .records.length;
 
   const key = "undo-wire-drift-001";
   peer.intent({
@@ -2314,7 +2468,9 @@ test("undo of a non-recoverable operation rejects honestly with the preview reas
     .at(-1)!;
   if (rejection.event.type !== "intent.rejected") return;
   assert.ok(
-    rejection.event.error.message.includes("Undo refused to preserve newer changes"),
+    rejection.event.error.message.includes(
+      "Undo refused to preserve newer changes",
+    ),
     `the preview reason is the honest answer: ${rejection.event.error.message}`,
   );
   assert.equal(
@@ -2377,11 +2533,7 @@ test("undo retries with one idempotency key apply exactly once", async (t) => {
   const undoRows = fixture.app
     .workspace(session.id)
     .operations.filter((operation) => operation.kind === "undo");
-  assert.equal(
-    undoRows.length,
-    1,
-    "four retries apply exactly one undo row",
-  );
+  assert.equal(undoRows.length, 1, "four retries apply exactly one undo row");
   assert.equal(
     fixture.app.workspace(session.id).operations.length,
     3,
@@ -2396,9 +2548,7 @@ test("undo retries with one idempotency key apply exactly once", async (t) => {
 // clamps silently, out-of-range input must never become a different value
 // than the operator typed.
 
-const settingsFixture = async (
-  t: Parameters<typeof isolatedWorkbench>[0],
-) => {
+const settingsFixture = async (t: Parameters<typeof isolatedWorkbench>[0]) => {
   const fixture = await isolatedWorkbench(t, async (url) => {
     if (String(url).endsWith("/models")) return modelsReply();
     return jsonReply("settings patch seed");
@@ -2455,7 +2605,9 @@ const settingsSnapshotRows = (peer: Harness) =>
         envelope.event.snapshot.settings !== undefined,
     )
     .map((envelope) =>
-      envelope.event.type === "snapshot" ? envelope.event.snapshot.settings! : undefined,
+      envelope.event.type === "snapshot"
+        ? envelope.event.snapshot.settings!
+        : undefined,
     )
     .at(-1);
 
@@ -2620,7 +2772,10 @@ test("text selection patches apply and empty string clears to the unset default 
     "settings-patch-text001",
   );
   assert.equal(set.accepted, true, `accepted: ${set.message}`);
-  assert.equal(fixture.app.harnessTextSettings().refinementModel, "fixture-model");
+  assert.equal(
+    fixture.app.harnessTextSettings().refinementModel,
+    "fixture-model",
+  );
   await waitFor(
     () =>
       eventsOf(peer.envelopes, "snapshot").some(
@@ -2643,7 +2798,11 @@ test("text selection patches apply and empty string clears to the unset default 
     { refinementModel: "" },
     "settings-patch-clear01",
   );
-  assert.equal(cleared.accepted, true, `clearing is accepted: ${cleared.message}`);
+  assert.equal(
+    cleared.accepted,
+    true,
+    `clearing is accepted: ${cleared.message}`,
+  );
   assert.equal(fixture.app.harnessTextSettings().refinementModel, "");
 
   // Shape violations reject with the validator's own message.
@@ -2675,7 +2834,10 @@ test("text selection patches apply and empty string clears to the unset default 
   );
   assert.equal(both.accepted, true, `mixed patch accepted: ${both.message}`);
   assert.equal(fixture.app.harnessSettings().maxOutputTokens, 1024);
-  assert.equal(fixture.app.harnessTextSettings().refinementModel, "fixture-model");
+  assert.equal(
+    fixture.app.harnessTextSettings().refinementModel,
+    "fixture-model",
+  );
 
   // Natural idempotency: the same patch converges, reapplication is the
   // same resolved state, accepted again.
@@ -2769,7 +2931,9 @@ test("session.model.select applies the catalog model and the snapshot echoes it"
   // otherwise the mutation is invisible to the assertions.
   const fixture = await isolatedWorkbench(t, async (url) => {
     if (String(url).endsWith("/models"))
-      return Response.json({ data: [{ id: "fixture" }, { id: "fixture-alt" }] });
+      return Response.json({
+        data: [{ id: "fixture" }, { id: "fixture-alt" }],
+      });
     return jsonReply("model select seed");
   });
   const session = await fixture.app.start("model select session", "fixture");
@@ -2796,13 +2960,15 @@ test("session.model.select applies the catalog model and the snapshot echoes it"
       envelope.event.type === "intent.accepted" &&
       envelope.event.idempotencyKey === "model-select-001",
   );
-  const precedes = peer.envelopes.slice(0, acceptedIndex).some(
-    (envelope) =>
-      envelope.event.type === "snapshot" &&
-      envelope.event.snapshot.sessions.some(
-        (row) => row.id === session.id && row.model === "fixture-alt",
-      ),
-  );
+  const precedes = peer.envelopes
+    .slice(0, acceptedIndex)
+    .some(
+      (envelope) =>
+        envelope.event.type === "snapshot" &&
+        envelope.event.snapshot.sessions.some(
+          (row) => row.id === session.id && row.model === "fixture-alt",
+        ),
+    );
   assert.equal(
     precedes,
     true,
@@ -2935,11 +3101,7 @@ test("session.model.select rejects unknown sessions with the not-found message",
 // session-usage pre-check, already-revoked pre-check, then the real workbench
 // revocation with exactly-once key join semantics.
 
-const revokeOutcome = async (
-  peer: Harness,
-  agentId: string,
-  key: string,
-) => {
+const revokeOutcome = async (peer: Harness, agentId: string, key: string) => {
   // Retried keys reuse the same idempotency key by design, so the outcome
   // must be counted strictly after the intent is sent: reading the stale
   // acceptance of the first send as the retry's outcome is exactly the
@@ -2974,7 +3136,9 @@ const revokeOutcome = async (
   const latest = outcomes.at(-1)!;
   const accepted = latest.event.type === "intent.accepted";
   const message =
-    latest.event.type === "intent.rejected" ? latest.event.error?.message : undefined;
+    latest.event.type === "intent.rejected"
+      ? latest.event.error?.message
+      : undefined;
   return { accepted, message };
 };
 
@@ -3005,7 +3169,8 @@ test("agent.revoke applies the revocation and the health surface echoes it", asy
         (envelope) =>
           envelope.event.type === "snapshot" &&
           envelope.event.snapshot.health?.checks.some(
-            (check) => check.name === "agent revocation" && check.state === "fail",
+            (check) =>
+              check.name === "agent revocation" && check.state === "fail",
           ) === true,
       ),
     "a republished snapshot carrying the revoked-agent fail verdict",
@@ -3090,7 +3255,11 @@ test("agent.revoke retries join the completed revocation instead of refusing", a
   // reuse check evaluates before every other pre-check, so the probe needs
   // no second real agent at all (every fixture session shares the default
   // identity anyway, and revoked identities cannot start new sessions).
-  const misuse = await revokeOutcome(peer, "a-different-agent-entirely", "revoke-004");
+  const misuse = await revokeOutcome(
+    peer,
+    "a-different-agent-entirely",
+    "revoke-004",
+  );
   assert.equal(misuse.accepted, false);
   assert.match(
     misuse.message ?? "",
@@ -3119,9 +3288,10 @@ test("session.patch rename is accepted and the republished snapshot carries the 
   // The create-time derived title ("rename me please") never crosses: R31
   // elides titles that match the first-prompt derivation.
   const initial = eventsOf(peer.envelopes, "snapshot").at(-1);
-  const initialRow = initial?.event.type === "snapshot"
-    ? initial.event.snapshot.sessions.find((row) => row.id === session.id)
-    : undefined;
+  const initialRow =
+    initial?.event.type === "snapshot"
+      ? initial.event.snapshot.sessions.find((row) => row.id === session.id)
+      : undefined;
   assert.equal(initialRow?.title, undefined, "a derived title stays absent");
 
   peer.intent({
@@ -3156,7 +3326,8 @@ test("session.patch rename is accepted and the republished snapshot carries the 
   const carriesTitle = (envelope: (typeof peer.envelopes)[number]): boolean => {
     if (envelope.event.type === "snapshot")
       return envelope.event.snapshot.sessions.some(
-        (row) => row.id === session.id && row.title === "the operator chose this",
+        (row) =>
+          row.id === session.id && row.title === "the operator chose this",
       );
     if (envelope.event.type === "session.updated")
       return (
@@ -3205,7 +3376,9 @@ test("session.patch rejects project rebinding at the authority boundary", async 
       envelope.event.idempotencyKey === "session-patch-002",
   );
   const message =
-    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "";
+    rejection?.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "";
   assert.match(
     message,
     /authority decision, not wire metadata/,
@@ -3213,7 +3386,14 @@ test("session.patch rejects project rebinding at the authority boundary", async 
   );
   // Even though sessionPatch would have accepted it, the state never moved.
   assert.equal(
-    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).project,
+    (
+      fixture.app
+        .allViews()
+        .find((view) => view.id === session.id) as unknown as Record<
+        string,
+        unknown
+      >
+    ).project,
     undefined,
     "the project never rebound",
   );
@@ -3252,11 +3432,20 @@ test("unknown patch keys reject atomically; unknown sessions reject honestly", a
       envelope.event.idempotencyKey === "session-patch-003",
   );
   assert.match(
-    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection?.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /Unknown session patch keys: nope/,
   );
   assert.equal(
-    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).pinned,
+    (
+      fixture.app
+        .allViews()
+        .find((view) => view.id === session.id) as unknown as Record<
+        string,
+        unknown
+      >
+    ).pinned,
     undefined,
     "the valid half never applied",
   );
@@ -3348,7 +3537,10 @@ test("compact with the correct tail seq is accepted with a bounded result event"
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  const tailSeq = fixture.app
+    .allViews()
+    .find((view) => view.id === session.id)!
+    .events.at(-1)!.seq;
   peer.intent({
     type: "session.compact",
     sessionId: session.id,
@@ -3374,7 +3566,11 @@ test("compact with the correct tail seq is accepted with a bounded result event"
       result.event.result.retainedMessageIds.length <= 50,
       "the identity list stays bounded",
     );
-    assert.equal(result.event.result.retainedTruncated, false, "a small session never truncates");
+    assert.equal(
+      result.event.result.retainedTruncated,
+      false,
+      "a small session never truncates",
+    );
     assert.ok(result.event.result.summary.length <= 2000);
     assert.ok(result.event.result.createdAt.length > 0);
   }
@@ -3387,7 +3583,10 @@ test("compact with the correct tail seq is accepted with a bounded result event"
   const resultIndex = peer.envelopes.findIndex(
     (envelope) => envelope.event.type === "session.compact-result",
   );
-  assert.ok(resultIndex >= 0 && resultIndex < acceptedIndex, "the result precedes the acceptance");
+  assert.ok(
+    resultIndex >= 0 && resultIndex < acceptedIndex,
+    "the result precedes the acceptance",
+  );
 });
 
 test("a drifted tail seq rejects with the TS wording and compacts nothing", async (t) => {
@@ -3396,9 +3595,14 @@ test("a drifted tail seq rejects with the TS wording and compacts nothing", asyn
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  const before = fixture.app.allViews().find((view) => view.id === session.id)!.events.length;
+  const before = fixture.app.allViews().find((view) => view.id === session.id)!
+    .events.length;
   // The client captured this seq one event ago, the conversation moved on.
-  const staleSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq - 1;
+  const staleSeq =
+    fixture.app
+      .allViews()
+      .find((view) => view.id === session.id)!
+      .events.at(-1)!.seq - 1;
   peer.intent({
     type: "session.compact",
     sessionId: session.id,
@@ -3420,11 +3624,14 @@ test("a drifted tail seq rejects with the TS wording and compacts nothing", asyn
       envelope.event.idempotencyKey === "session-compact-2",
   );
   assert.match(
-    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection?.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /The conversation changed\. Request \/compact again\./,
   );
   assert.equal(
-    fixture.app.allViews().find((view) => view.id === session.id)!.events.length,
+    fixture.app.allViews().find((view) => view.id === session.id)!.events
+      .length,
     before,
     "nothing compacted",
   );
@@ -3436,9 +3643,19 @@ test("a retried compaction key never compacts twice", async (t) => {
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  const tailSeq = fixture.app
+    .allViews()
+    .find((view) => view.id === session.id)!
+    .events.at(-1)!.seq;
   const compactionOf = () =>
-    (fixture.app.allViews().find((view) => view.id === session.id) as unknown as Record<string, unknown>).compaction;
+    (
+      fixture.app
+        .allViews()
+        .find((view) => view.id === session.id) as unknown as Record<
+        string,
+        unknown
+      >
+    ).compaction;
 
   peer.intent({
     type: "session.compact",
@@ -3456,7 +3673,9 @@ test("a retried compaction key never compacts twice", async (t) => {
     "the first acceptance",
   );
   const firstCompaction = compactionOf();
-  const firstCreatedAt = (firstCompaction as Record<string, unknown> | undefined)?.createdAt;
+  const firstCreatedAt = (
+    firstCompaction as Record<string, unknown> | undefined
+  )?.createdAt;
 
   // The retry: same key, same outcome, no second compaction. Compaction is
   // NOT naturally idempotent, without the cache this would compact again.
@@ -3475,7 +3694,8 @@ test("a retried compaction key never compacts twice", async (t) => {
       ).length === 2,
     "the retried acceptance",
   );
-  const secondCompaction = compactionOf() as Record<string, unknown> | undefined;
+  const secondCompaction = compactionOf() as
+    Record<string, unknown> | undefined;
   assert.equal(
     secondCompaction?.createdAt,
     firstCreatedAt,
@@ -3602,11 +3822,14 @@ test("F2: a reused undo key for a different operation rejects without executing"
     expectedRevision: null,
   });
   const operations = fixture.app.workspace(session.id).operations;
-  const opAlpha = operations.find((operation) => operation.path === "alpha.md")!;
+  const opAlpha = operations.find(
+    (operation) => operation.path === "alpha.md",
+  )!;
   const opBeta = operations.find((operation) => operation.path === "beta.md")!;
   const previewAlpha = await fixture.app.undoPreview(session.id, opAlpha.id);
   const { createHash: hash } = await import("node:crypto");
-  const { canonicalJson: canon } = await import("../../ledger/src/canonical.ts");
+  const { canonicalJson: canon } =
+    await import("../../ledger/src/canonical.ts");
   const digestAlpha = hash("sha256").update(canon(previewAlpha)).digest("hex");
   const previewBeta = await fixture.app.undoPreview(session.id, opBeta.id);
   const digestBeta = hash("sha256").update(canon(previewBeta)).digest("hex");
@@ -3657,7 +3880,9 @@ test("F2: a reused undo key for a different operation rejects without executing"
       envelope.event.idempotencyKey === "reuse-key-0000001",
   );
   assert.match(
-    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection?.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /idempotency key reuse.*a key names one mutation, never two/,
   );
   // Beta was never undone: the file content stands.
@@ -3680,7 +3905,11 @@ test("F2: a reused undo key for a different operation rejects without executing"
       ).length === 2,
     "the legitimate retry acceptance",
   );
-  assert.equal(workspace.files["alpha.md"], undefined, "alpha was undone exactly once");
+  assert.equal(
+    workspace.files["alpha.md"],
+    undefined,
+    "alpha was undone exactly once",
+  );
 });
 
 test("F2/F3: compact key reuse across different tail seqs rejects; completed retries never drift-reject", async (t) => {
@@ -3689,7 +3918,10 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
-  const tailSeq = fixture.app.allViews().find((view) => view.id === session.id)!.events.at(-1)!.seq;
+  const tailSeq = fixture.app
+    .allViews()
+    .find((view) => view.id === session.id)!
+    .events.at(-1)!.seq;
   peer.intent({
     type: "session.compact",
     sessionId: session.id,
@@ -3749,7 +3981,9 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
       envelope.event.idempotencyKey === "compact-reuse-001",
   );
   assert.match(
-    rejection?.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection?.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /idempotency key reuse/,
   );
 });
@@ -3758,7 +3992,6 @@ test("F2/F3: compact key reuse across different tail seqs rejects; completed ret
 // Server-side export with the TS write discipline exactly: env-resolved dir,
 // generated filename, wx/0600. The verification gate is strict app.ledger ,
 // its throw is the refusal. Payload-bound completion cache, no eviction.
-
 
 const exportFixture = async (
   t: Parameters<typeof isolatedWorkbench>[0],
@@ -3815,7 +4048,10 @@ const exportOutcome = async (
     .at(-1);
   return {
     accepted,
-    result: result?.event.type === "session.export-result" ? result.event.result : undefined,
+    result:
+      result?.event.type === "session.export-result"
+        ? result.event.result
+        : undefined,
     message:
       rejection?.event.type === "intent.rejected"
         ? rejection.event.error.message
@@ -3849,20 +4085,41 @@ test("ledger export writes verified entries with the TS discipline exactly", asy
   assert.equal(outcome.accepted, true, `accepted: ${outcome.message}`);
   assert.ok(outcome.result, "a result event rides");
   assert.equal(outcome.result!.kind, "ledger");
-  assert.ok(outcome.result!.path.startsWith(exportDir), "the file lands in the env-resolved dir");
-  assert.match(outcome.result!.path, /ledger-\d+-[0-9a-f]{8}\.jsonl$/, "the generated naming shape");
+  assert.ok(
+    outcome.result!.path.startsWith(exportDir),
+    "the file lands in the env-resolved dir",
+  );
+  assert.match(
+    outcome.result!.path,
+    /ledger-\d+-[0-9a-f]{8}\.jsonl$/,
+    "the generated naming shape",
+  );
   assert.equal(typeof outcome.result!.entriesCount, "number");
-  assert.ok(outcome.result!.entriesCount! >= 2, "the seeded entries count rides");
+  assert.ok(
+    outcome.result!.entriesCount! >= 2,
+    "the seeded entries count rides",
+  );
 
   // Content truth: verified entries as jsonl, mode 0600.
   const written = await readFile(outcome.result!.path, "utf8");
   const lines = written.trim().split("\n");
-  assert.equal(lines.length, outcome.result!.entriesCount, "every entry rides one line");
+  assert.equal(
+    lines.length,
+    outcome.result!.entriesCount,
+    "every entry rides one line",
+  );
   const first = JSON.parse(lines[0]);
-  assert.ok(first.hash || first.seq !== undefined, "entries are real chain records");
+  assert.ok(
+    first.hash || first.seq !== undefined,
+    "entries are real chain records",
+  );
   const mode = (await stat(outcome.result!.path)).mode & 0o777;
   assert.equal(mode, 0o600, "the 0600 write discipline holds");
-  assert.equal(outcome.result!.bytes, Buffer.byteLength(written), "the byte count is honest");
+  assert.equal(
+    outcome.result!.bytes,
+    Buffer.byteLength(written),
+    "the byte count is honest",
+  );
 });
 
 test("chat export serializes the session view; document export needs an existing document", async (t) => {
@@ -3884,7 +4141,11 @@ test("chat export serializes the session view; document export needs an existing
   );
   assert.equal(chat.accepted, true, `chat accepted: ${chat.message}`);
   const chatContent = JSON.parse(await readFile(chat.result!.path, "utf8"));
-  assert.equal(chatContent.id, session.id, "the serialized view is the session");
+  assert.equal(
+    chatContent.id,
+    session.id,
+    "the serialized view is the session",
+  );
   assert.ok(Array.isArray(chatContent.events), "events ride the export");
 
   const doc = await exportOutcome(
@@ -3916,7 +4177,11 @@ test("chat export serializes the session view; document export needs an existing
     "export-doc-0000002",
   );
   assert.equal(missing.accepted, false, "a missing document rejects");
-  assert.match(missing.message ?? "", /No document "ghost.md" exists/, missing.message ?? "");
+  assert.match(
+    missing.message ?? "",
+    /No document "ghost.md" exists/,
+    missing.message ?? "",
+  );
 });
 
 test("a retried export key never writes a second file; cross-payload reuse rejects", async (t) => {
@@ -3941,7 +4206,11 @@ test("a retried export key never writes a second file; cross-payload reuse rejec
     "export-retry-00001",
   );
   assert.equal(retry.accepted, true, "the retry accepts");
-  assert.equal(retry.result!.path, firstPath, "the retry reports the SAME file, never a duplicate artifact");
+  assert.equal(
+    retry.result!.path,
+    firstPath,
+    "the retry reports the SAME file, never a duplicate artifact",
+  );
 
   // Same key, different kind: F2-style rejection.
   const reuse = await exportOutcome(
@@ -3950,7 +4219,11 @@ test("a retried export key never writes a second file; cross-payload reuse rejec
     "export-retry-00001",
   );
   assert.equal(reuse.accepted, false, "cross-payload reuse rejects");
-  assert.match(reuse.message ?? "", /idempotency key reuse/, reuse.message ?? "");
+  assert.match(
+    reuse.message ?? "",
+    /idempotency key reuse/,
+    reuse.message ?? "",
+  );
 });
 
 test("an unverifiable chain refuses with the TS wording; unknown sessions reject", async (t) => {
@@ -4001,7 +4274,6 @@ test("an unverifiable chain refuses with the TS wording; unknown sessions reject
   assert.match(ghost.message ?? "", /unknown session/);
 });
 
-
 // --- r27 rewind/recovery over the wire --------------------------------------
 // The heaviest mutation surface: planDigest is server-validated (the wire
 // carries it through), apply errors are UNCONFIRMED never refusals, and the
@@ -4026,14 +4298,19 @@ const planRecovery = async (
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "workspace.recovery-plan-result",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) =>
+            envelope.event.type === "workspace.recovery-plan-result",
+        ),
     "the recovery plan result",
   );
   const envelope = peer.envelopes
     .slice(before)
-    .find((candidate) => candidate.event.type === "workspace.recovery-plan-result");
+    .find(
+      (candidate) => candidate.event.type === "workspace.recovery-plan-result",
+    );
   return envelope!.event.type === "workspace.recovery-plan-result"
     ? envelope!.event.result
     : undefined;
@@ -4044,13 +4321,26 @@ test("recovery-plan returns steps and the full-plan digest; bounding flags hones
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id], planKey("000001"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id],
+    planKey("000001"),
+  );
   assert.ok(plan, "the plan result rides the wire");
   assert.equal(plan!.jobId.length > 0, true);
-  assert.match(plan!.planDigest, /^[0-9a-f]{64}$/, "the plan digest is a sha256");
+  assert.match(
+    plan!.planDigest,
+    /^[0-9a-f]{64}$/,
+    "the plan digest is a sha256",
+  );
   assert.equal(plan!.selectionKind, "operations");
   assert.ok(plan!.stepCount >= 1, "at least one recoverable step");
-  assert.equal(plan!.steps.length, plan!.stepCount, "no truncation at this size");
+  assert.equal(
+    plan!.steps.length,
+    plan!.stepCount,
+    "no truncation at this size",
+  );
   assert.equal(plan!.stepsTruncated, false);
   assert.equal(plan!.residualsTruncated, false);
   assert.ok(
@@ -4059,15 +4349,28 @@ test("recovery-plan returns steps and the full-plan digest; bounding flags hones
   );
 
   // A two-operation selection plans both in server-verified order.
-  const wider = await planRecovery(peer, session.id, [first.id, second.id], planKey("000002"));
+  const wider = await planRecovery(
+    peer,
+    session.id,
+    [first.id, second.id],
+    planKey("000002"),
+  );
   assert.ok(wider!.stepCount >= 2, "both operations plan");
   // Unknown operation ids: the DOMAIN plans honestly with zero steps and a
   // "missing" residual, the wire mirrors that truth rather than inventing
   // a rejection the domain does not have (validation never stricter).
-  const unknownPlan = await planRecovery(peer, session.id, ["op-never-existed"], planKey("000003"));
+  const unknownPlan = await planRecovery(
+    peer,
+    session.id,
+    ["op-never-existed"],
+    planKey("000003"),
+  );
   assert.ok(unknownPlan, "the unknown plan rides");
   assert.equal(unknownPlan!.stepCount, 0, "no steps for an unknown operation");
-  const residuals = unknownPlan!.residuals as readonly Record<string, unknown>[];
+  const residuals = unknownPlan!.residuals as readonly Record<
+    string,
+    unknown
+  >[];
   assert.ok(
     residuals.some((item) => item.status === "missing"),
     `the residual names the missing operation: ${JSON.stringify(unknownPlan!.residuals).slice(0, 160)}`,
@@ -4079,10 +4382,21 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000101"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id, second.id],
+    planKey("000101"),
+  );
   assert.ok(plan, "plan rides");
-  const contentBefore = await fixture.app.document(session.id, "undo-target.md");
-  assert.ok(contentBefore.content!.includes("version two"), "precondition: the second write stands");
+  const contentBefore = await fixture.app.document(
+    session.id,
+    "undo-target.md",
+  );
+  assert.ok(
+    contentBefore.content!.includes("version two"),
+    "precondition: the second write stands",
+  );
 
   // Apply with the confirmed digest.
   const before = peer.envelopes.length;
@@ -4095,19 +4409,26 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "workspace.recovery-outcome",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) => envelope.event.type === "workspace.recovery-outcome",
+        ),
     "the recovery outcome",
   );
-  const outcomeEnvelope = peer.envelopes.slice(before).find(
-    (candidate) => candidate.event.type === "workspace.recovery-outcome",
-  );
+  const outcomeEnvelope = peer.envelopes
+    .slice(before)
+    .find((candidate) => candidate.event.type === "workspace.recovery-outcome");
   assert.ok(outcomeEnvelope, "the outcome event rides");
-  const outcome = outcomeEnvelope!.event.type === "workspace.recovery-outcome"
-    ? outcomeEnvelope!.event.result
-    : undefined;
-  assert.notEqual(outcome!.unconfirmed, true, "a clean apply is never unconfirmed");
+  const outcome =
+    outcomeEnvelope!.event.type === "workspace.recovery-outcome"
+      ? outcomeEnvelope!.event.result
+      : undefined;
+  assert.notEqual(
+    outcome!.unconfirmed,
+    true,
+    "a clean apply is never unconfirmed",
+  );
   assert.ok(
     ["restored", "partial", "conflict", "paused"].includes(outcome!.status),
     `the status is a real runtime verdict, got ${outcome!.status}`,
@@ -4115,11 +4436,14 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   // The acceptance follows the outcome on the wire.
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              applyKey("000101"),
+        ),
     "the apply acceptance",
   );
   // The workspace reflects the reversal through the REAL probe.
@@ -4144,17 +4468,22 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(retryBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
-      ),
+      peer.envelopes
+        .slice(retryBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              applyKey("000101"),
+        ),
     "the retry acceptance",
   );
   assert.equal(
-    peer.envelopes.slice(retryBefore).filter(
-      (envelope) => envelope.event.type === "workspace.recovery-outcome",
-    ).length,
+    peer.envelopes
+      .slice(retryBefore)
+      .filter(
+        (envelope) => envelope.event.type === "workspace.recovery-outcome",
+      ).length,
     0,
     "no second outcome, the retry never re-executes",
   );
@@ -4170,18 +4499,24 @@ test("recovery-apply restores the workspace; retry accepts without double-applyi
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(reuseBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.rejected" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
-      ),
+      peer.envelopes
+        .slice(reuseBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.rejected" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              applyKey("000101"),
+        ),
     "the reuse rejection",
   );
-  const reuse = peer.envelopes.slice(reuseBefore).find(
-    (candidate) =>
-      candidate.event.type === "intent.rejected" &&
-      (candidate.event as { idempotencyKey?: string }).idempotencyKey === applyKey("000101"),
-  );
+  const reuse = peer.envelopes
+    .slice(reuseBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "intent.rejected" &&
+        (candidate.event as { idempotencyKey?: string }).idempotencyKey ===
+          applyKey("000101"),
+    );
   assert.match(
     (reuse!.event as { error?: { message?: string } }).error?.message ?? "",
     /idempotency key reuse/,
@@ -4194,7 +4529,12 @@ test("a stale plan digest refuses at apply time with the server drift wording", 
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id], planKey("000201"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id],
+    planKey("000201"),
+  );
   assert.ok(plan, "plan rides");
 
   // A fabricated digest: the server reloads the signed plan and compares ,
@@ -4210,18 +4550,25 @@ test("a stale plan digest refuses at apply time with the server drift wording", 
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "workspace.recovery-outcome",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) => envelope.event.type === "workspace.recovery-outcome",
+        ),
     "the drift outcome",
   );
-  const outcomeEnvelope = peer.envelopes.slice(before).find(
-    (candidate) => candidate.event.type === "workspace.recovery-outcome",
+  const outcomeEnvelope = peer.envelopes
+    .slice(before)
+    .find((candidate) => candidate.event.type === "workspace.recovery-outcome");
+  const outcome =
+    outcomeEnvelope!.event.type === "workspace.recovery-outcome"
+      ? outcomeEnvelope!.event.result
+      : undefined;
+  assert.equal(
+    outcome!.unconfirmed,
+    true,
+    "an apply error is unconfirmed, never a refusal",
   );
-  const outcome = outcomeEnvelope!.event.type === "workspace.recovery-outcome"
-    ? outcomeEnvelope!.event.result
-    : undefined;
-  assert.equal(outcome!.unconfirmed, true, "an apply error is unconfirmed, never a refusal");
   assert.match(
     outcome!.message ?? "",
     /digest changed/i,
@@ -4237,7 +4584,12 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
   const peer = connect(fixture.app);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id], planKey("000301"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id],
+    planKey("000301"),
+  );
   assert.ok(plan, "plan rides");
 
   // Before apply: the status is plan-shaped.
@@ -4249,22 +4601,31 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
   const statusBefore = peer.envelopes.length;
   await waitFor(
     () =>
-      peer.envelopes.slice(statusBefore).some(
-        (envelope) => envelope.event.type === "workspace.recovery-status-result",
-      ),
+      peer.envelopes
+        .slice(statusBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "workspace.recovery-status-result",
+        ),
     "the plan-shaped status",
   );
-  const statusEnv = peer.envelopes.slice(statusBefore).find(
-    (candidate) => candidate.event.type === "workspace.recovery-status-result",
-  );
-  const status = statusEnv!.event.type === "workspace.recovery-status-result"
-    ? statusEnv!.event.result
-    : undefined;
+  const statusEnv = peer.envelopes
+    .slice(statusBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "workspace.recovery-status-result",
+    );
+  const status =
+    statusEnv!.event.type === "workspace.recovery-status-result"
+      ? statusEnv!.event.result
+      : undefined;
   assert.equal(status!.shape, "plan", "an unapplied job reports plan shape");
   assert.equal(status!.planDigest, plan!.planDigest, "the digest round-trips");
   const detail = JSON.parse(status!.detailJson) as Record<string, unknown>;
-  assert.ok("steps" in detail || "digest" in detail || "planDigest" in detail,
-    "the detail JSON is the full server-side shape for the reader");
+  assert.ok(
+    "steps" in detail || "digest" in detail || "planDigest" in detail,
+    "the detail JSON is the full server-side shape for the reader",
+  );
 
   // Apply, then re-read: the shape becomes a result.
   const applyBefore = peer.envelopes.length;
@@ -4277,9 +4638,11 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(applyBefore).some(
-        (envelope) => envelope.event.type === "workspace.recovery-outcome",
-      ),
+      peer.envelopes
+        .slice(applyBefore)
+        .some(
+          (envelope) => envelope.event.type === "workspace.recovery-outcome",
+        ),
     "the outcome for the status flow",
   );
   const readBefore = peer.envelopes.length;
@@ -4290,17 +4653,24 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(readBefore).some(
-        (envelope) => envelope.event.type === "workspace.recovery-status-result",
-      ),
+      peer.envelopes
+        .slice(readBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "workspace.recovery-status-result",
+        ),
     "the result-shaped status",
   );
-  const afterEnv = peer.envelopes.slice(readBefore).find(
-    (candidate) => candidate.event.type === "workspace.recovery-status-result",
-  );
-  const after = afterEnv!.event.type === "workspace.recovery-status-result"
-    ? afterEnv!.event.result
-    : undefined;
+  const afterEnv = peer.envelopes
+    .slice(readBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "workspace.recovery-status-result",
+    );
+  const after =
+    afterEnv!.event.type === "workspace.recovery-status-result"
+      ? afterEnv!.event.result
+      : undefined;
   assert.equal(after!.shape, "result", "an applied job reports result shape");
   assert.ok(after!.status, "the runtime verdict rides");
 
@@ -4313,13 +4683,12 @@ test("recovery-status reads plan then result shapes; unknown jobs reject", async
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(unknownBefore).some(
-        (envelope) => envelope.event.type === "intent.rejected",
-      ),
+      peer.envelopes
+        .slice(unknownBefore)
+        .some((envelope) => envelope.event.type === "intent.rejected"),
     "the unknown-job rejection",
   );
 });
-
 
 // --- r28 conversation surfaces: session.branch over the wire ----------------
 // The workbench dedupes by (idempotencyKey, payload) internally, the
@@ -4336,7 +4705,9 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
   const session = await fixture.app.start("branch parent", "fixture");
   await fixture.app.settled();
   await fixture.app.editDocument(session.id, {
-    path: "branch-doc.md", content: "carried into the branch", expectedRevision: null,
+    path: "branch-doc.md",
+    content: "carried into the branch",
+    expectedRevision: null,
   });
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -4350,29 +4721,36 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "session.branched",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some((envelope) => envelope.event.type === "session.branched"),
     "the branched event",
   );
-  const branchedEnvelope = peer.envelopes.slice(before).find(
-    (candidate) => candidate.event.type === "session.branched",
-  );
-  const branched = branchedEnvelope!.event.type === "session.branched"
-    ? branchedEnvelope!.event.result
-    : undefined;
+  const branchedEnvelope = peer.envelopes
+    .slice(before)
+    .find((candidate) => candidate.event.type === "session.branched");
+  const branched =
+    branchedEnvelope!.event.type === "session.branched"
+      ? branchedEnvelope!.event.result
+      : undefined;
   assert.equal(branched!.parentId, session.id);
   assert.notEqual(branched!.childId, session.id);
-  assert.ok(branched!.seq >= 1, "the default seq resolved to a real user event");
+  assert.ok(
+    branched!.seq >= 1,
+    "the default seq resolved to a real user event",
+  );
 
   // The acceptance follows the branched event on the wire (R30 ordering).
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              branchKey("000001"),
+        ),
     "the branch acceptance",
   );
   const branchedIndex = peer.envelopes.findIndex(
@@ -4381,17 +4759,35 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
   const acceptedIndex = peer.envelopes.findIndex(
     (candidate) =>
       candidate.event.type === "intent.accepted" &&
-      (candidate.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
+      (candidate.event as { idempotencyKey?: string }).idempotencyKey ===
+        branchKey("000001"),
   );
-  assert.ok(branchedIndex !== -1 && acceptedIndex !== -1 && branchedIndex < acceptedIndex,
-    "the effect precedes the acceptance");
+  assert.ok(
+    branchedIndex !== -1 &&
+      acceptedIndex !== -1 &&
+      branchedIndex < acceptedIndex,
+    "the effect precedes the acceptance",
+  );
 
   // The child exists with the parent's documents snapshotted.
-  assert.equal(fixture.app.allViews().length, sessionCountBefore + 1, "exactly one child");
-  const childView = fixture.app.allViews().find((view) => view.id === branched!.childId);
+  assert.equal(
+    fixture.app.allViews().length,
+    sessionCountBefore + 1,
+    "exactly one child",
+  );
+  const childView = fixture.app
+    .allViews()
+    .find((view) => view.id === branched!.childId);
   assert.ok(childView, "the child is live");
-  const childDoc = await fixture.app.document(branched!.childId, "branch-doc.md");
-  assert.equal(childDoc.content, "carried into the branch", "the documents snapshot rides");
+  const childDoc = await fixture.app.document(
+    branched!.childId,
+    "branch-doc.md",
+  );
+  assert.equal(
+    childDoc.content,
+    "carried into the branch",
+    "the documents snapshot rides",
+  );
 
   // Retry the same key + payload: the workbench's own dedupe returns the
   // SAME child, no second child ever.
@@ -4403,18 +4799,24 @@ test("branch creates a snapshotted child; default seq resolves the newest user e
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(retryBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000001"),
-      ),
+      peer.envelopes
+        .slice(retryBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              branchKey("000001"),
+        ),
     "the retry acceptance",
   );
-  assert.equal(fixture.app.allViews().length, sessionCountBefore + 1,
-    "the retry never duplicates the child");
-  const retryBranched = peer.envelopes.slice(retryBefore).find(
-    (candidate) => candidate.event.type === "session.branched",
+  assert.equal(
+    fixture.app.allViews().length,
+    sessionCountBefore + 1,
+    "the retry never duplicates the child",
   );
+  const retryBranched = peer.envelopes
+    .slice(retryBefore)
+    .find((candidate) => candidate.event.type === "session.branched");
   assert.ok(retryBranched, "the retry still reports the outcome honestly");
   assert.equal(
     retryBranched!.event.type === "session.branched"
@@ -4432,7 +4834,9 @@ test("branch with an explicit seq; invalid seq and unknown sessions reject", asy
   });
   const session = await fixture.app.start("seq test", "fixture");
   await fixture.app.settled();
-  const userEvent = [...session.events].reverse().find((event) => event.kind === "user");
+  const userEvent = [...session.events]
+    .reverse()
+    .find((event) => event.kind === "user");
   assert.ok(userEvent, "the fixture transcript carries the user event");
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -4447,9 +4851,9 @@ test("branch with an explicit seq; invalid seq and unknown sessions reject", asy
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "session.branched",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some((envelope) => envelope.event.type === "session.branched"),
     "the explicit-seq branch",
   );
   // A seq that never existed: the domain refuses "Choose an existing message."
@@ -4462,18 +4866,24 @@ test("branch with an explicit seq; invalid seq and unknown sessions reject", asy
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(badBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.rejected" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000102"),
-      ),
+      peer.envelopes
+        .slice(badBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.rejected" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              branchKey("000102"),
+        ),
     "the invalid-seq rejection",
   );
-  const rejection = peer.envelopes.slice(badBefore).find(
-    (candidate) =>
-      candidate.event.type === "intent.rejected" &&
-      (candidate.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000102"),
-  );
+  const rejection = peer.envelopes
+    .slice(badBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "intent.rejected" &&
+        (candidate.event as { idempotencyKey?: string }).idempotencyKey ===
+          branchKey("000102"),
+    );
   assert.match(
     (rejection!.event as { error?: { message?: string } }).error?.message ?? "",
     /existing message/,
@@ -4488,38 +4898,38 @@ test("branch with an explicit seq; invalid seq and unknown sessions reject", asy
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(unknownBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.rejected" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === branchKey("000103"),
-      ),
+      peer.envelopes
+        .slice(unknownBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.rejected" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              branchKey("000103"),
+        ),
     "the unknown-session rejection",
   );
 });
-
 
 // --- r31 document editing over the wire --------------------------------------
 // The revision guard is server-side optimistic concurrency - the wire passes
 // it through untouched; payload-identity cache because a retried key after a
 // successful edit would hit a certain revision conflict otherwise.
 
-const readDocument = async (
-  peer: Harness,
-  sessionId: string,
-  path: string,
-) => {
+const readDocument = async (peer: Harness, sessionId: string, path: string) => {
   const before = peer.envelopes.length;
   peer.intent({ type: "workspace.document-read", sessionId, path } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "workspace.document-content",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) => envelope.event.type === "workspace.document-content",
+        ),
     "the document content",
   );
-  const envelope = peer.envelopes.slice(before).find(
-    (candidate) => candidate.event.type === "workspace.document-content",
-  );
+  const envelope = peer.envelopes
+    .slice(before)
+    .find((candidate) => candidate.event.type === "workspace.document-content");
   return envelope!.event.type === "workspace.document-content"
     ? envelope!.event.result
     : undefined;
@@ -4533,11 +4943,19 @@ test("document-read returns full content and revision; missing documents reject"
   const read = await readDocument(peer, session.id, "undo-target.md");
   assert.ok(read, "the read result rides");
   assert.equal(read!.path, "undo-target.md");
-  assert.equal(read!.content, "version two\nshared line", "the FULL content, never a preview");
+  assert.equal(
+    read!.content,
+    "version two\nshared line",
+    "the FULL content, never a preview",
+  );
   assert.equal(typeof read!.revision, "string");
   // The revision matches the in-process truth exactly.
   const truth = await fixture.app.document(session.id, "undo-target.md");
-  assert.equal(read!.revision, truth.revision, "the revision is the domain's own");
+  assert.equal(
+    read!.revision,
+    truth.revision,
+    "the revision is the domain's own",
+  );
 
   // Missing document: honest rejection, never empty content.
   const before = peer.envelopes.length;
@@ -4548,9 +4966,9 @@ test("document-read returns full content and revision; missing documents reject"
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) => envelope.event.type === "intent.rejected",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some((envelope) => envelope.event.type === "intent.rejected"),
     "the missing-document rejection",
   );
 });
@@ -4576,16 +4994,22 @@ test("document-edit applies with the correct revision; stale revision rejects ve
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              "edit-key-0000000001",
+        ),
     "the edit acceptance",
   );
   const truth = await fixture.app.document(session.id, "undo-target.md");
-  assert.equal(truth.content, "version three\nshared line\nedited over the wire",
-    "the edit applied through the real mutation path");
+  assert.equal(
+    truth.content,
+    "version three\nshared line\nedited over the wire",
+    "the edit applied through the real mutation path",
+  );
   assert.equal(
     fixture.app.workspace(session.id).operations.length,
     operationsBefore + 1,
@@ -4605,11 +5029,14 @@ test("document-edit applies with the correct revision; stale revision rejects ve
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(retryBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.accepted" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
-      ),
+      peer.envelopes
+        .slice(retryBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.accepted" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              "edit-key-0000000001",
+        ),
     "the retry acceptance",
   );
   assert.equal(
@@ -4630,18 +5057,24 @@ test("document-edit applies with the correct revision; stale revision rejects ve
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(staleBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.rejected" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000002",
-      ),
+      peer.envelopes
+        .slice(staleBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.rejected" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              "edit-key-0000000002",
+        ),
     "the stale-revision rejection",
   );
-  const stale = peer.envelopes.slice(staleBefore).find(
-    (candidate) =>
-      candidate.event.type === "intent.rejected" &&
-      (candidate.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000002",
-  );
+  const stale = peer.envelopes
+    .slice(staleBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "intent.rejected" &&
+        (candidate.event as { idempotencyKey?: string }).idempotencyKey ===
+          "edit-key-0000000002",
+    );
   assert.equal(
     (stale!.event as { error?: { message?: string } }).error?.message,
     "Document revision conflict. Refresh before saving.",
@@ -4660,18 +5093,24 @@ test("document-edit applies with the correct revision; stale revision rejects ve
   } as never);
   await waitFor(
     () =>
-      peer.envelopes.slice(reuseBefore).some(
-        (envelope) =>
-          envelope.event.type === "intent.rejected" &&
-          (envelope.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
-      ),
+      peer.envelopes
+        .slice(reuseBefore)
+        .some(
+          (envelope) =>
+            envelope.event.type === "intent.rejected" &&
+            (envelope.event as { idempotencyKey?: string }).idempotencyKey ===
+              "edit-key-0000000001",
+        ),
     "the reuse rejection",
   );
-  const reuse = peer.envelopes.slice(reuseBefore).find(
-    (candidate) =>
-      candidate.event.type === "intent.rejected" &&
-      (candidate.event as { idempotencyKey?: string }).idempotencyKey === "edit-key-0000000001",
-  );
+  const reuse = peer.envelopes
+    .slice(reuseBefore)
+    .find(
+      (candidate) =>
+        candidate.event.type === "intent.rejected" &&
+        (candidate.event as { idempotencyKey?: string }).idempotencyKey ===
+          "edit-key-0000000001",
+    );
   assert.match(
     (reuse!.event as { error?: { message?: string } }).error?.message ?? "",
     /idempotency key reuse/,
@@ -4686,19 +5125,18 @@ test("document-edit applies with the correct revision; stale revision rejects ve
 // refusals cover the unknown id, the outside-workspace id and the oversized
 // operation, never fabricated or truncated content.
 
-const diffResult = async (
-  peer: Harness,
-  operationId: string,
-) => {
+const diffResult = async (peer: Harness, operationId: string) => {
   const before = peer.envelopes.length;
   peer.intent({ type: "documents.diff", operationId });
   await waitFor(
     () =>
-      peer.envelopes.slice(before).some(
-        (envelope) =>
-          envelope.event.type === "documents.diff-result" ||
-          envelope.event.type === "intent.rejected",
-      ),
+      peer.envelopes
+        .slice(before)
+        .some(
+          (envelope) =>
+            envelope.event.type === "documents.diff-result" ||
+            envelope.event.type === "intent.rejected",
+        ),
     "the diff answer",
   );
   const answer = peer.envelopes
@@ -4723,7 +5161,11 @@ test("documents.diff round-trips full before/after for a seeded operation", asyn
       `expected documents.diff-result, got ${answer.event.type}: ${JSON.stringify(answer.event).slice(0, 200)}`,
     );
   const result = answer.event.result;
-  assert.equal(result.operationId, second.id, "the answer correlates the operation id");
+  assert.equal(
+    result.operationId,
+    second.id,
+    "the answer correlates the operation id",
+  );
   assert.equal(result.path, "undo-target.md");
   assert.equal(result.kind, "write");
   // The full content, never a bounded preview: the second operation's
@@ -4740,7 +5182,11 @@ test("documents.diff round-trips full before/after for a seeded operation", asyn
   );
   if (firstAnswer.event.type !== "documents.diff-result")
     throw new Error("expected the first operation's diff-result");
-  assert.equal(firstAnswer.event.result.before, "[does not exist]", "creation carries the TS verbatim fallback");
+  assert.equal(
+    firstAnswer.event.result.before,
+    "[does not exist]",
+    "creation carries the TS verbatim fallback",
+  );
   assert.equal(firstAnswer.event.result.after, "version one\nshared line");
 });
 
@@ -4751,7 +5197,11 @@ test("documents.diff rejects an unknown operation id honestly", async (t) => {
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
   const answer = await diffResult(peer, "operation-that-never-existed");
-  assert.equal(answer.event.type, "intent.rejected", "the unknown id refuses, no fabrication");
+  assert.equal(
+    answer.event.type,
+    "intent.rejected",
+    "the unknown id refuses, no fabrication",
+  );
   if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
   assert.match(answer.event.error.message, /unknown operation/);
   assert.equal(
@@ -4812,7 +5262,11 @@ test("documents.diff refuses an oversized operation honestly with the size named
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
 
   const answer = await diffResult(peer, big.id);
-  assert.equal(answer.event.type, "intent.rejected", "the oversized operation refuses");
+  assert.equal(
+    answer.event.type,
+    "intent.rejected",
+    "the oversized operation refuses",
+  );
   if (answer.event.type !== "intent.rejected") throw new Error("unreachable");
   assert.match(
     answer.event.error.message,
@@ -4872,7 +5326,11 @@ test("concurrent same-key same-payload exports join one execution, exactly one f
   );
   assert.equal(acceptedWithKey(peer, key).length, 2, "both intents accept");
   const files = await readdir(exportDir);
-  assert.equal(files.length, 1, `exactly one export file, got ${files.join(",")}`);
+  assert.equal(
+    files.length,
+    1,
+    `exactly one export file, got ${files.join(",")}`,
+  );
   // Both export results report the SAME file, the single execution's truth.
   const results = eventsOf(peer.envelopes, "session.export-result");
   assert.equal(results.length, 2, "both intents receive the outcome");
@@ -4924,7 +5382,9 @@ test("concurrent same-key mismatched exports: the second rejects without writing
   );
   const rejection = rejectedWithKey(peer, key)[0]!;
   assert.match(
-    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /idempotency key reuse/,
     "the in-flight mismatch rejects with reuse wording",
   );
@@ -4965,7 +5425,11 @@ test("concurrent same-key same-payload document edits join one execution, one op
     "exactly one application, the join never double-applies",
   );
   const truth = await fixture.app.document(session.id, "undo-target.md");
-  assert.equal(truth.content, "concurrent joined edit", "the single edit landed");
+  assert.equal(
+    truth.content,
+    "concurrent joined edit",
+    "the single edit landed",
+  );
 });
 
 test("concurrent same-key mismatched document edits: the second rejects, only the first applies", async (t) => {
@@ -5006,7 +5470,9 @@ test("concurrent same-key mismatched document edits: the second rejects, only th
   );
   const rejection = rejectedWithKey(peer, key)[0]!;
   assert.match(
-    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /idempotency key reuse/,
   );
   assert.equal(
@@ -5057,7 +5523,12 @@ test("concurrent same-key same-payload recovery applies join one execution", asy
   const peer = connect(counting);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000301"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id, second.id],
+    planKey("000301"),
+  );
   assert.ok(plan, "plan rides");
 
   const key = applyKey("000301");
@@ -5096,7 +5567,12 @@ test("concurrent same-key mismatched recovery applies: the second rejects, one e
   const peer = connect(counting);
   t.after(() => peer.close());
 
-  const plan = await planRecovery(peer, session.id, [first.id, second.id], planKey("000401"));
+  const plan = await planRecovery(
+    peer,
+    session.id,
+    [first.id, second.id],
+    planKey("000401"),
+  );
   assert.ok(plan, "plan rides");
 
   const key = applyKey("000401");
@@ -5125,7 +5601,9 @@ test("concurrent same-key mismatched recovery applies: the second rejects, one e
   );
   const rejection = rejectedWithKey(peer, key)[0]!;
   assert.match(
-    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /idempotency key reuse/,
   );
   assert.equal(state.applies, 1, "only the first apply ever executed");
@@ -5159,7 +5637,9 @@ test("a snapshot carries the runs panel rows matching the workbench runs() truth
   const truth = fixture.app.runs();
   assert.ok(truth.length >= 1, "the workbench reports runs");
   assert.equal(panel.total, truth.length, "the total is the workbench truth");
-  const row = panel.rows.find((candidate) => candidate.sessionId === session.id);
+  const row = panel.rows.find(
+    (candidate) => candidate.sessionId === session.id,
+  );
   assert.ok(row, "the session run row rides the wire");
   const truthRow = truth.find((candidate) => candidate.runId === row!.runId);
   assert.ok(truthRow, "the wire row exists in the workbench truth");
@@ -5167,9 +5647,21 @@ test("a snapshot carries the runs panel rows matching the workbench runs() truth
   assert.equal(row!.sessionId, truthRow!.sessionId);
   assert.equal(row!.model, truthRow!.model);
   assert.equal(row!.status, truthRow!.status);
-  assert.equal(row!.state, truthRow!.state, "the RunState union rides verbatim");
-  assert.equal(row!.progress, truthRow!.progress, "unmeasured stays null, never zero");
-  assert.equal(row!.durationMs, truthRow!.durationMs, "unmeasured duration stays null");
+  assert.equal(
+    row!.state,
+    truthRow!.state,
+    "the RunState union rides verbatim",
+  );
+  assert.equal(
+    row!.progress,
+    truthRow!.progress,
+    "unmeasured stays null, never zero",
+  );
+  assert.equal(
+    row!.durationMs,
+    truthRow!.durationMs,
+    "unmeasured duration stays null",
+  );
   assert.equal(row!.steps, truthRow!.steps);
   assert.equal(row!.reconcileRequired, truthRow!.reconcileRequired);
   assert.equal(row!.createdAt, truthRow!.createdAt);
@@ -5206,14 +5698,24 @@ test("a workbench without a runs read sends no runs field rather than fabricated
   // it, modelling a workbench that cannot report run state at all.
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5259,14 +5761,24 @@ test("the runs panel bounds rows at fifty with the honest total carried", async 
   }));
   const app = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5310,9 +5822,13 @@ test("a snapshot carries health checks matching the fixture workbench truth", as
   if (first.event.type !== "snapshot") return;
   const panel = first.event.snapshot.health;
   assert.ok(panel, "the health panel rides the snapshot");
-  assert.ok(panel.checks.length >= 5, "every subsystem check rides, none silently omitted");
+  assert.ok(
+    panel.checks.length >= 5,
+    "every subsystem check rides, none silently omitted",
+  );
 
-  const byName = (name: string) => panel.checks.find((check) => check.name === name);
+  const byName = (name: string) =>
+    panel.checks.find((check) => check.name === name);
 
   // Provider and models: the fixture workbench is genuinely connected with
   // one catalog model, the TS-worded ok rows mirror exactly.
@@ -5320,7 +5836,8 @@ test("a snapshot carries health checks matching the fixture workbench truth", as
   assert.ok(provider, "the provider check rides");
   assert.equal(provider.state, "ok");
   assert.ok(
-    provider.detail.startsWith("Connected to ") && provider.detail.endsWith("."),
+    provider.detail.startsWith("Connected to ") &&
+      provider.detail.endsWith("."),
     `the TS-worded connected detail rides: ${provider.detail}`,
   );
   const models = byName("models");
@@ -5370,7 +5887,8 @@ test("a snapshot carries health checks matching the fixture workbench truth", as
         (envelope) =>
           envelope.event.type === "snapshot" &&
           envelope.event.snapshot.health?.checks.some(
-            (check) => check.name === "agent revocation" && check.state === "fail",
+            (check) =>
+              check.name === "agent revocation" && check.state === "fail",
           ) === true,
       ),
     "a republished snapshot carrying the revoked-agent fail verdict",
@@ -5406,14 +5924,23 @@ test("health ordering is worst-first with the TS orderChecks discipline", async 
   // and isAgentRevoked (both unmeasured).
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5421,21 +5948,23 @@ test("health ordering is worst-first with the TS orderChecks discipline", async 
       activeProviderId: null,
       providers: [],
     }),
-    runs: () => [{
-      id: "run-1",
-      runId: "run-1",
-      sessionId: "sess-1",
-      model: "fixture",
-      status: "unknown",
-      state: "unknown",
-      progress: null,
-      createdAt: new Date(1700000000000).toISOString(),
-      updatedAt: undefined,
-      durationMs: null,
-      steps: 0,
-      legacy: false,
-      reconcileRequired: true,
-    }],
+    runs: () => [
+      {
+        id: "run-1",
+        runId: "run-1",
+        sessionId: "sess-1",
+        model: "fixture",
+        status: "unknown",
+        state: "unknown",
+        progress: null,
+        createdAt: new Date(1700000000000).toISOString(),
+        updatedAt: undefined,
+        durationMs: null,
+        steps: 0,
+        legacy: false,
+        reconcileRequired: true,
+      },
+    ],
   } as never;
   const peer = connect(blind);
   t.after(() => peer.close());
@@ -5449,7 +5978,9 @@ test("health ordering is worst-first with the TS orderChecks discipline", async 
   // exactly the TS severity ladder.
   const states = panel.checks.map((check) => check.state);
   const severity = (state: string) =>
-    ({ fail: 0, unknown: 1, unmeasured: 2, warn: 3, skipped: 4, ok: 5 })[state] ?? 9;
+    ({ fail: 0, unknown: 1, unmeasured: 2, warn: 3, skipped: 4, ok: 5 })[
+      state
+    ] ?? 9;
   for (let index = 1; index < states.length; index += 1) {
     assert.ok(
       severity(states[index - 1]!) <= severity(states[index]!),
@@ -5477,14 +6008,25 @@ test("a workbench blind to connectors and revocation reports unmeasured rows, ne
   // this wrapper drops both, modelling a server that cannot know either.
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+        "runs",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5498,12 +6040,20 @@ test("a workbench blind to connectors and revocation reports unmeasured rows, ne
   assert.ok(panel, "the health panel itself always rides");
 
   const connectors = panel.checks.find((check) => check.name === "connectors");
-  assert.ok(connectors, "the connectors absence is a visible row, never silently omitted");
+  assert.ok(
+    connectors,
+    "the connectors absence is a visible row, never silently omitted",
+  );
   assert.equal(connectors.state, "unmeasured");
   assert.equal(connectors.detail, "This server cannot report connector state.");
 
-  const revocation = panel.checks.find((check) => check.name === "agent revocation");
-  assert.ok(revocation, "the revocation absence is a visible row, never silently omitted");
+  const revocation = panel.checks.find(
+    (check) => check.name === "agent revocation",
+  );
+  assert.ok(
+    revocation,
+    "the revocation absence is a visible row, never silently omitted",
+  );
   assert.equal(revocation.state, "unmeasured");
   assert.equal(
     revocation.detail,
@@ -5513,7 +6063,11 @@ test("a workbench blind to connectors and revocation reports unmeasured rows, ne
   // The measured checks still measure: absence in one subsystem never
   // flattens the others.
   const provider = panel.checks.find((check) => check.name === "provider");
-  assert.equal(provider?.state, "ok", "measured subsystems still report their truth");
+  assert.equal(
+    provider?.state,
+    "ok",
+    "measured subsystems still report their truth",
+  );
 });
 
 // --- r36: tools wire surface ----------------------------------------------
@@ -5538,7 +6092,10 @@ test("a snapshot carries the session-scoped tools catalog with schemas", async (
   // An active session means the session-scoped catalog, never the
   // configured one: the scope field is verbatim workbench truth.
   assert.equal(panel.scope, "session");
-  assert.ok(panel.rows.length > 0, "the catalog carries rows, never an empty array");
+  assert.ok(
+    panel.rows.length > 0,
+    "the catalog carries rows, never an empty array",
+  );
 
   // Compare against the workbench's own read: the wire rows are the
   // redacted catalog verbatim, never rebuilt server-side.
@@ -5546,12 +6103,18 @@ test("a snapshot carries the session-scoped tools catalog with schemas", async (
   assert.equal(panel.rows.length, truth.tools.length);
   const wireNames = panel.rows.map((row) => row.name);
   const truthNames = truth.tools.map((row) => row.name);
-  assert.deepEqual(wireNames, truthNames, "row order and identity match the catalog verbatim");
+  assert.deepEqual(
+    wireNames,
+    truthNames,
+    "row order and identity match the catalog verbatim",
+  );
 
   // Session scope adds harness-side tools the configured catalog lacks.
   const configured = fixture.app.availableTools();
   const configuredNames = new Set(configured.tools.map((row) => row.name));
-  const sessionOnly = truth.tools.filter((row) => !configuredNames.has(row.name));
+  const sessionOnly = truth.tools.filter(
+    (row) => !configuredNames.has(row.name),
+  );
   assert.ok(
     sessionOnly.length > 0,
     "the session catalog honestly differs from the configured one",
@@ -5560,7 +6123,10 @@ test("a snapshot carries the session-scoped tools catalog with schemas", async (
   // Every row carries the shape the wire type declares; under-cap schemas
   // ride as objects, never absent without the truncation flag.
   for (const row of panel.rows) {
-    assert.ok(row.id.includes(":"), `row id carries the source prefix: ${row.id}`);
+    assert.ok(
+      row.id.includes(":"),
+      `row id carries the source prefix: ${row.id}`,
+    );
     assert.ok(row.name.length > 0, "row names are never empty");
     assert.equal(typeof row.description, "string");
     assert.ok(row.source.length > 0, "row sources are never empty");
@@ -5568,7 +6134,11 @@ test("a snapshot carries the session-scoped tools catalog with schemas", async (
     assert.equal(typeof row.capturedUndo, "boolean");
     assert.equal(typeof row.schemaTruncated, "boolean");
     if (row.schemaTruncated) {
-      assert.equal(row.inputSchema, undefined, "truncated schemas carry no schema at all");
+      assert.equal(
+        row.inputSchema,
+        undefined,
+        "truncated schemas carry no schema at all",
+      );
     } else {
       assert.ok(
         row.inputSchema !== undefined && typeof row.inputSchema === "object",
@@ -5584,7 +6154,10 @@ test("a snapshot carries the session-scoped tools catalog with schemas", async (
   // The redaction contract: a connector token must never survive the wire,
   // because the catalog rows were already scrubbed inside toolCatalog.
   const serialized = JSON.stringify(panel);
-  assert.ok(!serialized.includes("local-fixture-credential"), "no credential crosses the wire");
+  assert.ok(
+    !serialized.includes("local-fixture-credential"),
+    "no credential crosses the wire",
+  );
 });
 
 test("an over-cap schema carries schemaTruncated instead of a partial schema", async (t) => {
@@ -5605,17 +6178,31 @@ test("an over-cap schema carries schemaTruncated instead of a partial schema", a
       description: "a long descriptive text padding the schema past the cap",
     };
   }
-  assert.ok(JSON.stringify(huge).length > 4096, "the fixture schema is genuinely over cap");
+  assert.ok(
+    JSON.stringify(huge).length > 4096,
+    "the fixture schema is genuinely over cap",
+  );
   const wrapper = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+        "runs",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5628,7 +6215,8 @@ test("an over-cap schema carries schemaTruncated instead of a partial schema", a
           {
             id: "workspace:999:huge_tool",
             name: "huge_tool",
-            description: "a tool whose schema documentation exceeds the wire cap",
+            description:
+              "a tool whose schema documentation exceeds the wire cap",
             inputSchema: huge,
             source: "workspace",
             klass: "r1",
@@ -5648,7 +6236,11 @@ test("an over-cap schema carries schemaTruncated instead of a partial schema", a
 
   const row = panel.rows.find((candidate) => candidate.name === "huge_tool");
   assert.ok(row, "the over-cap row rides rather than being dropped");
-  assert.equal(row.schemaTruncated, true, "truncation is visible, never silent");
+  assert.equal(
+    row.schemaTruncated,
+    true,
+    "truncation is visible, never silent",
+  );
   assert.equal(
     row.inputSchema,
     undefined,
@@ -5659,7 +6251,10 @@ test("an over-cap schema carries schemaTruncated instead of a partial schema", a
   const normal = panel.rows.find((candidate) => candidate.name !== "huge_tool");
   assert.ok(normal, "ordinary rows still ride");
   assert.equal(normal.schemaTruncated, false);
-  assert.ok(normal.inputSchema !== undefined, "under-cap schemas still ride verbatim");
+  assert.ok(
+    normal.inputSchema !== undefined,
+    "under-cap schemas still ride verbatim",
+  );
 });
 
 test("a workbench blind to availableTools carries no tools panel, never an empty array", async (t) => {
@@ -5674,14 +6269,25 @@ test("a workbench blind to availableTools carries no tools panel, never an empty
   // it, modelling a server that cannot report the catalog at all.
   const blind = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+        "runs",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5711,14 +6317,25 @@ test("the tools catalog republishes when the connector consent changes the surfa
   let extra = false;
   const wrapper = {
     ...Object.fromEntries(
-      ["start", "send", "stopRun", "decide", "allViews", "approvals",
-       "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs"]
+      [
+        "start",
+        "send",
+        "stopRun",
+        "decide",
+        "allViews",
+        "approvals",
+        "subscribe",
+        "confirmProjectAccess",
+        "providerModelsProjection",
+        "runs",
+      ]
         .map((key) => [
           key,
           (fixture.app as unknown as Record<string, unknown>)[key],
         ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(fixture.app)]),
     ),
@@ -5756,7 +6373,9 @@ test("the tools catalog republishes when the connector consent changes the surfa
   extra = true;
   // Kick the genuine invalidation path: send a prompt so the workbench
   // publishes, the tools json comparison must force a full snapshot.
-  const sendable = (wrapper as { send: (id: string, prompt: string, key?: string) => void }).send;
+  const sendable = (
+    wrapper as { send: (id: string, prompt: string, key?: string) => void }
+  ).send;
   const sessionId = first.event.snapshot.session!.id;
   sendable(sessionId, "nudge the publish", `republish-${Date.now()}`);
   await waitFor(
@@ -5764,7 +6383,9 @@ test("the tools catalog republishes when the connector consent changes the surfa
       eventsOf(peer.envelopes, "snapshot").some(
         (envelope) =>
           envelope.event.type === "snapshot" &&
-          envelope.event.snapshot.tools?.rows.some((row) => row.name === "late_tool") === true,
+          envelope.event.snapshot.tools?.rows.some(
+            (row) => row.name === "late_tool",
+          ) === true,
       ),
     "a republished snapshot carrying the new catalog row",
   );
@@ -5773,8 +6394,16 @@ test("the tools catalog republishes when the connector consent changes the surfa
 // --- r37: small read surfaces batch ---------------------------------------
 
 const R37_FORWARDED = [
-  "start", "send", "stopRun", "decide", "allViews", "approvals",
-  "subscribe", "confirmProjectAccess", "providerModelsProjection", "runs",
+  "start",
+  "send",
+  "stopRun",
+  "decide",
+  "allViews",
+  "approvals",
+  "subscribe",
+  "confirmProjectAccess",
+  "providerModelsProjection",
+  "runs",
 ] as const;
 
 const r37Wrapper = (
@@ -5787,8 +6416,9 @@ const r37Wrapper = (
         key,
         (app as unknown as Record<string, unknown>)[key],
       ])
-        .filter((entry): entry is [string, (...args: never[]) => unknown] =>
-          typeof entry[1] === "function",
+        .filter(
+          (entry): entry is [string, (...args: never[]) => unknown] =>
+            typeof entry[1] === "function",
         )
         .map(([key, fn]) => [key, fn.bind(app)]),
     ),
@@ -5867,7 +6497,10 @@ test("a snapshot carries the session-scoped context panel with honest optionalit
   // The fixture provider reports total_tokens, so cumulativeTokens rides;
   // a user plus an assistant row are the transcript messages.
   assert.equal(typeof panel.cumulativeTokens, "number");
-  assert.ok(panel.transcriptMessages >= 2, "user plus assistant messages count");
+  assert.ok(
+    panel.transcriptMessages >= 2,
+    "user plus assistant messages count",
+  );
   // A fresh session workspace has no files: zero is an honest count of a
   // successful read, and the section rides rather than dropping absent.
   assert.equal(panel.documentsCount, 0);
@@ -5903,7 +6536,10 @@ test("the context panel drops with no focused session and drops its files sectio
     }),
   );
   t.after(() => blind.close());
-  await waitFor(() => blind.envelopes.length >= 1, "the blind initial snapshot");
+  await waitFor(
+    () => blind.envelopes.length >= 1,
+    "the blind initial snapshot",
+  );
   const blindFirst = blind.envelopes[0]!;
   if (blindFirst.event.type !== "snapshot") return;
   const panel = blindFirst.event.snapshot.context;
@@ -5972,7 +6608,11 @@ test("a snapshot carries the projects panel bounded with the honest total", asyn
   });
   await fixture.app.start("seed a projects surface", "fixture");
   await fixture.app.settled();
-  fixture.app.upsertProject({ id: "r37-proj", name: "R37 Project", root: "/tmp/r37-proj" });
+  fixture.app.upsertProject({
+    id: "r37-proj",
+    name: "R37 Project",
+    root: "/tmp/r37-proj",
+  });
 
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -5990,7 +6630,10 @@ test("a snapshot carries the projects panel bounded with the honest total", asyn
   assert.equal(typeof row.updatedAt, "string");
   // Newest first exactly as listProjects sorts.
   const stamps = panel.rows.map((candidate) => candidate.updatedAt);
-  assert.deepEqual(stamps, [...stamps].sort((a, b) => b.localeCompare(a)));
+  assert.deepEqual(
+    stamps,
+    [...stamps].sort((a, b) => b.localeCompare(a)),
+  );
 });
 
 test("a workbench blind to listProjects carries no projects panel, never an empty array", async (t) => {
@@ -6019,7 +6662,11 @@ test("the session create input carries agent rows without system prompts and pro
   });
   await fixture.app.start("seed a create input surface", "fixture");
   await fixture.app.settled();
-  fixture.app.upsertProject({ id: "r37-cat", name: "Catalog Project", root: "/tmp/r37-cat" });
+  fixture.app.upsertProject({
+    id: "r37-cat",
+    name: "Catalog Project",
+    root: "/tmp/r37-cat",
+  });
 
   const peer = connect(fixture.app);
   t.after(() => peer.close());
@@ -6041,7 +6688,9 @@ test("the session create input carries agent rows without system prompts and pro
     !serialized.includes("systemPrompt"),
     "no system prompt internals cross the wire",
   );
-  const project = input.projects?.find((candidate) => candidate.id === "r37-cat");
+  const project = input.projects?.find(
+    (candidate) => candidate.id === "r37-cat",
+  );
   assert.ok(project, "project rows ride for selection discovery");
   assert.equal(project.name, "Catalog Project");
 });
@@ -6128,7 +6777,11 @@ test("the projects panel republishes when the catalog changes mid-session", asyn
     "the late project is absent before the mutation",
   );
 
-  fixture.app.upsertProject({ id: "r37-late", name: "Late Project", root: "/tmp/r37-late" });
+  fixture.app.upsertProject({
+    id: "r37-late",
+    name: "Late Project",
+    root: "/tmp/r37-late",
+  });
   // Kick the genuine invalidation path: the workbench does not subscribe-
   // notify on upsertProject itself, so a prompt nudge drives the publish
   // whose projects json comparison must force a full snapshot.
@@ -6138,12 +6791,13 @@ test("the projects panel republishes when the catalog changes mid-session", asyn
       eventsOf(peer.envelopes, "snapshot").some(
         (envelope) =>
           envelope.event.type === "snapshot" &&
-          envelope.event.snapshot.projects?.rows.some((row) => row.id === "r37-late") === true,
+          envelope.event.snapshot.projects?.rows.some(
+            (row) => row.id === "r37-late",
+          ) === true,
       ),
     "a republished snapshot carrying the new project row",
   );
 });
-
 
 // ---------------------------------------------------------------------------
 // r40: /share export variant
@@ -6152,7 +6806,10 @@ test("the projects panel republishes when the catalog changes mid-session", asyn
 test("the shared redaction vectors pin the pipeline exactly, no drift on either side", async () => {
   const vectors = JSON.parse(
     await readFile(
-      joinPath(import.meta.dirname, "../../../scripts/rust-tui-pty/redaction-vectors.json"),
+      joinPath(
+        import.meta.dirname,
+        "../../../scripts/rust-tui-pty/redaction-vectors.json",
+      ),
       "utf8",
     ),
   );
@@ -6176,9 +6833,15 @@ test("the shared redaction vectors pin the pipeline exactly, no drift on either 
       buildShareDocument(vector.title, vector.events),
     );
     assert.equal(bytes, vector.expected, `document vector "${vector.name}"`);
-    assert.ok(!bytes.endsWith("\n"), "no trailing newline, JSON.stringify shape");
+    assert.ok(
+      !bytes.endsWith("\n"),
+      "no trailing newline, JSON.stringify shape",
+    );
   }
-  assert.ok(vectors.documents.length >= 2, "at least two full-document vectors");
+  assert.ok(
+    vectors.documents.length >= 2,
+    "at least two full-document vectors",
+  );
 });
 
 test("share export writes the redacted document when the confirmed digest matches", async (t) => {
@@ -6194,7 +6857,9 @@ test("share export writes the redacted document when the confirmed digest matche
 
   // Build the document exactly as the client would: over view.events,
   // digest over the exact serialization bytes.
-  const view = fixture.app.allViews().find((candidate) => candidate.id === session.id)!;
+  const view = fixture.app
+    .allViews()
+    .find((candidate) => candidate.id === session.id)!;
   const document = buildShareDocument(
     view.title,
     view.events.map((event) => ({
@@ -6227,24 +6892,41 @@ test("share export writes the redacted document when the confirmed digest matche
   );
   assert.ok(outcome.result!.path.startsWith(exportDir));
   const written = await readFile(outcome.result!.path, "utf8");
-  assert.equal(written, bytes, "the written bytes are the confirmed serialization exactly");
+  assert.equal(
+    written,
+    bytes,
+    "the written bytes are the confirmed serialization exactly",
+  );
   const parsed = JSON.parse(written);
   assert.equal(parsed.format, "nomo-session-share");
   assert.equal(parsed.version, 1);
-  assert.deepEqual(Object.keys(parsed), ["format", "version", "title", "events"], "pinned top-level key order");
+  assert.deepEqual(
+    Object.keys(parsed),
+    ["format", "version", "title", "events"],
+    "pinned top-level key order",
+  );
   for (const event of parsed.events) {
     const keys = Object.keys(event);
     assert.deepEqual(
       keys,
-      keys.includes("type") ? ["at", "kind", "type", "text"] : ["at", "kind", "text"],
+      keys.includes("type")
+        ? ["at", "kind", "type", "text"]
+        : ["at", "kind", "text"],
       "pinned event key order",
     );
     assert.ok(event.kind !== "usage", "usage rows never ride the share");
-    assert.ok(event.type !== "message.delta", "delta rows never ride the share");
+    assert.ok(
+      event.type !== "message.delta",
+      "delta rows never ride the share",
+    );
   }
   const mode = (await stat(outcome.result!.path)).mode & 0o777;
   assert.equal(mode, 0o600, "the 0600 write discipline holds");
-  assert.equal(outcome.result!.bytes, Buffer.byteLength(written), "honest byte count");
+  assert.equal(
+    outcome.result!.bytes,
+    Buffer.byteLength(written),
+    "honest byte count",
+  );
 });
 
 test("a drifted share digest refuses honestly and writes nothing", async (t) => {
@@ -6288,7 +6970,9 @@ test("share export retries converge and cross-digest reuse rejects", async (t) =
   const peer = connect(fixture.app);
   t.after(() => peer.close());
   await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
-  const view = fixture.app.allViews().find((candidate) => candidate.id === session.id)!;
+  const view = fixture.app
+    .allViews()
+    .find((candidate) => candidate.id === session.id)!;
   const bytes = serializeShareDocument(
     buildShareDocument(
       view.title,
@@ -6303,26 +6987,49 @@ test("share export retries converge and cross-digest reuse rejects", async (t) =
   const digest = createHash("sha256").update(bytes).digest("hex");
   const first = await exportOutcome(
     peer,
-    { type: "session.export", kind: "share", sessionId: session.id, confirmedShareDigest: digest },
+    {
+      type: "session.export",
+      kind: "share",
+      sessionId: session.id,
+      confirmedShareDigest: digest,
+    },
     "export-share-retry1",
   );
   assert.equal(first.accepted, true, `first accepted: ${first.message}`);
   const retry = await exportOutcome(
     peer,
-    { type: "session.export", kind: "share", sessionId: session.id, confirmedShareDigest: digest },
+    {
+      type: "session.export",
+      kind: "share",
+      sessionId: session.id,
+      confirmedShareDigest: digest,
+    },
     "export-share-retry1",
   );
   assert.equal(retry.accepted, true, "the same-key retry accepts");
-  assert.equal(retry.result!.path, first.result!.path, "the retry reports the SAME file");
+  assert.equal(
+    retry.result!.path,
+    first.result!.path,
+    "the retry reports the SAME file",
+  );
   const files = await readdir(exportDir);
   assert.equal(files.length, 1, "exactly one artifact exists");
   const reuse = await exportOutcome(
     peer,
-    { type: "session.export", kind: "share", sessionId: session.id, confirmedShareDigest: "f".repeat(64) },
+    {
+      type: "session.export",
+      kind: "share",
+      sessionId: session.id,
+      confirmedShareDigest: "f".repeat(64),
+    },
     "export-share-retry1",
   );
   assert.equal(reuse.accepted, false, "cross-digest key reuse rejects");
-  assert.match(reuse.message ?? "", /idempotency key reuse/, reuse.message ?? "");
+  assert.match(
+    reuse.message ?? "",
+    /idempotency key reuse/,
+    reuse.message ?? "",
+  );
 });
 
 test("share exports without the confirmed digest never reach the server", async (t) => {
@@ -6359,8 +7066,14 @@ test("share exports without the confirmed digest never reach the server", async 
     .find((envelope) => envelope.event.type === "intent.rejected");
   assert.ok(rejection, "a rejection rides");
   assert.match(
-    rejection.event.type === "intent.rejected" ? rejection.event.error.message : "",
+    rejection.event.type === "intent.rejected"
+      ? rejection.event.error.message
+      : "",
     /confirmed share digest/i,
   );
-  assert.equal(fixture.app.allViews().length, 1, "nothing was exported or created");
+  assert.equal(
+    fixture.app.allViews().length,
+    1,
+    "nothing was exported or created",
+  );
 });

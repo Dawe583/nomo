@@ -53,37 +53,63 @@ const SPARK_LEVELS_ASCII: [char; 8] = [' ', '.', ':', '-', '=', '+', '*', '#'];
 // on fonts without shade coverage. Mirrored exactly from the TypeScript in
 // both tiers: the tail is already ascii, and the shade head degrades to the
 // same countable characters keyed off the segment index.
-const SEGMENT_FILLS: [char; 8] = ['\u{2588}', '\u{2593}', '\u{2592}', '\u{2591}', '#', '+', '=', '-'];
+const SEGMENT_FILLS: [char; 8] = [
+    '\u{2588}', '\u{2593}', '\u{2592}', '\u{2591}', '#', '+', '=', '-',
+];
 
 // Ascii tier for the four shade heads; the tail is shared verbatim.
 const SEGMENT_FILLS_ASCII: [char; 8] = ['#', '+', '=', '-', '#', '+', '=', '-'];
 
 fn spark_levels(symbols: &Symbols) -> &'static [char; 8] {
-    if symbols.ascii { &SPARK_LEVELS_ASCII } else { &SPARK_LEVELS }
+    if symbols.ascii {
+        &SPARK_LEVELS_ASCII
+    } else {
+        &SPARK_LEVELS
+    }
 }
 
 fn segment_fills(symbols: &Symbols) -> &'static [char; 8] {
-    if symbols.ascii { &SEGMENT_FILLS_ASCII } else { &SEGMENT_FILLS }
+    if symbols.ascii {
+        &SEGMENT_FILLS_ASCII
+    } else {
+        &SEGMENT_FILLS
+    }
 }
 
 // Bar fill, pulse shade and rest glyphs per tier. Unicode uses block shades;
 // the ascii tier uses the countable characters the TypeScript stack tail
 // already uses, so the two tiers agree on what counts as filled.
 fn fill_glyph(symbols: &Symbols) -> char {
-    if symbols.ascii { '#' } else { '\u{2588}' }
+    if symbols.ascii {
+        '#'
+    } else {
+        '\u{2588}'
+    }
 }
 
 fn pulse_glyph(symbols: &Symbols) -> char {
-    if symbols.ascii { '+' } else { '\u{2593}' }
+    if symbols.ascii {
+        '+'
+    } else {
+        '\u{2593}'
+    }
 }
 
 fn rest_glyph(symbols: &Symbols) -> char {
-    if symbols.ascii { '-' } else { '\u{2591}' }
+    if symbols.ascii {
+        '-'
+    } else {
+        '\u{2591}'
+    }
 }
 
 // Base frame used when the caller passes no motion: the static shape, so a
 // snapshot test and a motion-frozen terminal agree byte for byte.
-const BASE_MOTION: Motion = Motion { frame: 0, enabled: false, reduced: true };
+const BASE_MOTION: Motion = Motion {
+    frame: 0,
+    enabled: false,
+    reduced: true,
+};
 
 fn resolve_motion(motion: Option<Motion>) -> Motion {
     motion.unwrap_or(BASE_MOTION)
@@ -148,7 +174,11 @@ fn sanitize_text(value: &str) -> String {
                 || (0x202a..=0x202e).contains(&code)
                 || (0x2060..=0x2069).contains(&code)
                 || code == 0xfeff;
-            if unprintable { '?' } else { ch }
+            if unprintable {
+                '?'
+            } else {
+                ch
+            }
         })
         .collect()
 }
@@ -204,7 +234,11 @@ pub fn sparkline(
         // by one level on alternate frames. The shape of history never moves.
         let live = is_live(motion) && column == cells - 1 && motion.frame % 2 == 1;
         let level = if live {
-            if base < 7 { base + 1 } else { base - 1 }
+            if base < 7 {
+                base + 1
+            } else {
+                base - 1
+            }
         } else {
             base
         };
@@ -229,7 +263,11 @@ pub fn bar_chart(
     // One placeholder row, never zero rows: an empty series is still a state
     // the operator should see named rather than a missing panel.
     if values.is_empty() {
-        return vec![if cells == 0 { String::new() } else { pad("no data", cells, symbols) }];
+        return vec![if cells == 0 {
+            String::new()
+        } else {
+            pad("no data", cells, symbols)
+        }];
     }
     if cells == 0 {
         return values.iter().map(|_| String::new()).collect();
@@ -264,15 +302,31 @@ pub fn bar_chart(
         .collect();
     let value_texts: Vec<String> = values
         .iter()
-        .map(|value| if is_finite(*value) { format_number(*value) } else { "?".to_string() })
+        .map(|value| {
+            if is_finite(*value) {
+                format_number(*value)
+            } else {
+                "?".to_string()
+            }
+        })
         .collect();
-    let full_label_width = clean_labels.iter().map(|label| visible_len(label)).max().unwrap_or(1).max(1);
-    let value_width = value_texts.iter().map(|text| visible_len(text)).max().unwrap_or(1).max(1);
+    let full_label_width = clean_labels
+        .iter()
+        .map(|label| visible_len(label))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let value_width = value_texts
+        .iter()
+        .map(|text| visible_len(text))
+        .max()
+        .unwrap_or(1)
+        .max(1);
     // Preserve the historical layout when it fits. At narrow widths, shorten
     // labels before measurements; the bar is optional and never displaces them.
     let label_width = full_label_width.min(cells.saturating_sub(value_width + 1));
-    let bar_cells = cells
-        .saturating_sub(label_width + value_width + if label_width > 0 { 2 } else { 1 });
+    let bar_cells =
+        cells.saturating_sub(label_width + value_width + if label_width > 0 { 2 } else { 1 });
     let motion = resolve_motion(motion);
     let fill = fill_glyph(symbols);
     let pulse = pulse_glyph(symbols);
@@ -280,7 +334,8 @@ pub fn bar_chart(
     let mut rows = Vec::new();
     for order in (0..values.len()).rev() {
         let value = values[order];
-        let filled = ((clamp01(value / safe_max) * bar_cells as f64).round() as usize).min(bar_cells);
+        let filled =
+            ((clamp01(value / safe_max) * bar_cells as f64).round() as usize).min(bar_cells);
         let mut bar = format!(
             "{}{}",
             fill.to_string().repeat(filled),
@@ -307,7 +362,11 @@ pub fn bar_chart(
             " ".repeat(value_width.saturating_sub(visible_len(&text))),
             text
         );
-        let suffix = if bar_cells > 0 { format!(" {bar}") } else { String::new() };
+        let suffix = if bar_cells > 0 {
+            format!(" {bar}")
+        } else {
+            String::new()
+        };
         rows.push(format!("{label}{text}{suffix}"));
     }
     rows
@@ -337,7 +396,11 @@ pub fn stacked_bar(
         .map(|segment| {
             (
                 sanitize_text(segment.label),
-                if is_finite(segment.value) { segment.value.max(0.0) } else { 0.0 },
+                if is_finite(segment.value) {
+                    segment.value.max(0.0)
+                } else {
+                    0.0
+                },
             )
         })
         .collect();
@@ -345,8 +408,16 @@ pub fn stacked_bar(
     // Zero total means shares are undefined, not zero width; name the state
     // instead of dividing by zero or printing an empty bar.
     if total <= 0.0 {
-        let names = clean.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(" ");
-        return format!("{}\n{}", pad("no data", cells, symbols), fit(&names, cells, symbols));
+        let names = clean
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return format!(
+            "{}\n{}",
+            pad("no data", cells, symbols),
+            fit(&names, cells, symbols)
+        );
     }
     // Largest first. Each kept segment needs one cell plus one divider except
     // the last, so k segments need 2k - 1 cells; solve for k and keep at
@@ -386,12 +457,18 @@ pub fn stacked_bar(
     }
     // Dividers pulse on a live frame so a current breakdown reads as current;
     // segment widths are measurements and never move for motion.
-    let divider = if is_live(motion) && motion.frame % 2 == 1 { ":" } else { "|" };
+    let divider = if is_live(motion) && motion.frame % 2 == 1 {
+        ":"
+    } else {
+        "|"
+    };
     let bar = shown
         .iter()
         .enumerate()
         .map(|(index, _)| {
-            fills[index % fills.len()].to_string().repeat(1 + extra[index] as usize)
+            fills[index % fills.len()]
+                .to_string()
+                .repeat(1 + extra[index] as usize)
         })
         .collect::<Vec<_>>()
         .join(divider);
@@ -399,7 +476,12 @@ pub fn stacked_bar(
         .iter()
         .enumerate()
         .map(|(index, (label, value))| {
-            format!("{} {} {}", fills[index % fills.len()], label, format_number(*value))
+            format!(
+                "{} {} {}",
+                fills[index % fills.len()],
+                label,
+                format_number(*value)
+            )
         })
         .collect();
     format!(
@@ -416,7 +498,11 @@ fn fit_legend(entries: &[String], dropped: usize, cells: usize, symbols: &Symbol
     let mut kept: Vec<&str> = entries.iter().map(String::as_str).collect();
     let mut hidden = dropped;
     while !kept.is_empty() {
-        let suffix = if hidden > 0 { format!("  +{hidden} more") } else { String::new() };
+        let suffix = if hidden > 0 {
+            format!("  +{hidden} more")
+        } else {
+            String::new()
+        };
         let joined = format!("{}{}", kept.join("  "), suffix);
         if visible_len(&joined) <= cells {
             return fit(&joined, cells, symbols);
@@ -424,7 +510,11 @@ fn fit_legend(entries: &[String], dropped: usize, cells: usize, symbols: &Symbol
         kept.pop();
         hidden += 1;
     }
-    let tail = if hidden > 0 { format!("+{hidden} more") } else { String::new() };
+    let tail = if hidden > 0 {
+        format!("+{hidden} more")
+    } else {
+        String::new()
+    };
     fit(&tail, cells, symbols)
 }
 
@@ -448,7 +538,11 @@ pub fn gauge(
         return format!(
             "{}{}/? (max unknown)",
             head,
-            if is_finite(value) { format_number(value) } else { "?".to_string() }
+            if is_finite(value) {
+                format_number(value)
+            } else {
+                "?".to_string()
+            }
         );
     }
     if !is_finite(value) {
@@ -475,7 +569,14 @@ pub fn gauge(
         );
     }
     let percent = format!("{}%", (ratio * 100.0).round() as i64);
-    format!("{}{} {}/{} {}", head, bar, format_number(value), format_number(max), percent)
+    format!(
+        "{}{} {}/{} {}",
+        head,
+        bar,
+        format_number(value),
+        format_number(max),
+        percent
+    )
 }
 
 /// A signed delta with the direction also stated as a word, exactly the
@@ -511,7 +612,10 @@ mod tests {
     use crate::render::{ASCII_SYMBOLS, UNICODE_SYMBOLS};
 
     fn series(values: &[f64]) -> Series<'_> {
-        Series { values, labels: None }
+        Series {
+            values,
+            labels: None,
+        }
     }
 
     fn base() -> Motion {
@@ -540,7 +644,14 @@ mod tests {
     fn sparkline_quantizes_known_series() {
         // Range 0..7 across 8 cells: one column per sample, levels climb 0..7.
         let values = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-        let row = sparkline(&series(&values), 8, None, None, Some(base()), &UNICODE_SYMBOLS);
+        let row = sparkline(
+            &series(&values),
+            8,
+            None,
+            None,
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
         let expected: String = SPARK_LEVELS.iter().collect();
         assert_eq!(row, expected);
     }
@@ -548,16 +659,37 @@ mod tests {
     #[test]
     fn sparkline_flat_series_draws_mid_level() {
         let values = [5.0, 5.0, 5.0, 5.0];
-        let row = sparkline(&series(&values), 6, None, None, Some(base()), &UNICODE_SYMBOLS);
+        let row = sparkline(
+            &series(&values),
+            6,
+            None,
+            None,
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(row, "\u{2584}".repeat(6));
     }
 
     #[test]
     fn sparkline_ascii_tier_uses_ramp() {
         let values = [0.0, 7.0];
-        let row = sparkline(&series(&values), 2, None, None, Some(base()), &ASCII_SYMBOLS);
+        let row = sparkline(
+            &series(&values),
+            2,
+            None,
+            None,
+            Some(base()),
+            &ASCII_SYMBOLS,
+        );
         assert_eq!(row, " #");
-        let flat = sparkline(&series(&[2.0, 2.0]), 3, None, None, Some(base()), &ASCII_SYMBOLS);
+        let flat = sparkline(
+            &series(&[2.0, 2.0]),
+            3,
+            None,
+            None,
+            Some(base()),
+            &ASCII_SYMBOLS,
+        );
         assert_eq!(flat, "---");
     }
 
@@ -565,10 +697,20 @@ mod tests {
     fn sparkline_never_exceeds_width_and_handles_degenerate_input() {
         let values = [1.0, 2.0, 3.0, 4.0, 5.0];
         for width in 0..40 {
-            let row = sparkline(&series(&values), width, None, None, Some(base()), &UNICODE_SYMBOLS);
+            let row = sparkline(
+                &series(&values),
+                width,
+                None,
+                None,
+                Some(base()),
+                &UNICODE_SYMBOLS,
+            );
             assert!(visible_len(&row) <= width, "width {width}: {row:?}");
         }
-        assert_eq!(sparkline(&series(&values), 0, None, None, None, &UNICODE_SYMBOLS), "");
+        assert_eq!(
+            sparkline(&series(&values), 0, None, None, None, &UNICODE_SYMBOLS),
+            ""
+        );
         assert_eq!(
             sparkline(&series(&[]), 7, None, None, None, &UNICODE_SYMBOLS),
             pad("no data", 7, &UNICODE_SYMBOLS)
@@ -578,7 +720,14 @@ mod tests {
     #[test]
     fn sparkline_nan_and_infinite_samples_read_as_low_and_nonfinite_only_is_no_data() {
         let values = [1.0, f64::NAN, f64::INFINITY, 3.0];
-        let row = sparkline(&series(&values), 4, None, None, Some(base()), &UNICODE_SYMBOLS);
+        let row = sparkline(
+            &series(&values),
+            4,
+            None,
+            None,
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(visible_len(&row), 4);
         let all_bad = [f64::NAN, f64::INFINITY];
         assert_eq!(
@@ -590,20 +739,62 @@ mod tests {
     #[test]
     fn sparkline_swapped_min_max_honours_range_not_order() {
         let values = [0.0, 10.0];
-        let swapped = sparkline(&series(&values), 2, Some(10.0), Some(0.0), Some(base()), &UNICODE_SYMBOLS);
-        let normal = sparkline(&series(&values), 2, Some(0.0), Some(10.0), Some(base()), &UNICODE_SYMBOLS);
+        let swapped = sparkline(
+            &series(&values),
+            2,
+            Some(10.0),
+            Some(0.0),
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
+        let normal = sparkline(
+            &series(&values),
+            2,
+            Some(0.0),
+            Some(10.0),
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(swapped, normal);
     }
 
     #[test]
     fn sparkline_motion_frozen_equals_base_byte_for_byte() {
         let values = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0];
-        let frozen = sparkline(&series(&values), 12, None, None, Some(Motion::new(7, false, true)), &UNICODE_SYMBOLS);
-        let base_row = sparkline(&series(&values), 12, None, None, Some(base()), &UNICODE_SYMBOLS);
+        let frozen = sparkline(
+            &series(&values),
+            12,
+            None,
+            None,
+            Some(Motion::new(7, false, true)),
+            &UNICODE_SYMBOLS,
+        );
+        let base_row = sparkline(
+            &series(&values),
+            12,
+            None,
+            None,
+            Some(base()),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(frozen, base_row);
         // A live odd frame pulses only the last column.
-        let live_row = sparkline(&series(&values), 12, None, None, Some(live(1)), &UNICODE_SYMBOLS);
-        let even_row = sparkline(&series(&values), 12, None, None, Some(live(2)), &UNICODE_SYMBOLS);
+        let live_row = sparkline(
+            &series(&values),
+            12,
+            None,
+            None,
+            Some(live(1)),
+            &UNICODE_SYMBOLS,
+        );
+        let even_row = sparkline(
+            &series(&values),
+            12,
+            None,
+            None,
+            Some(live(2)),
+            &UNICODE_SYMBOLS,
+        );
         assert_eq!(even_row, base_row);
         assert_ne!(live_row, base_row);
         assert_eq!(live_row.chars().count(), base_row.chars().count());
@@ -627,14 +818,26 @@ mod tests {
     fn bar_chart_width_caps_swept() {
         let values = [3.0, 1.0, 4.0, 1.0, 5.0];
         for width in 0..40 {
-            let rows = bar_chart(&series(&values), width, None, Some(base()), &UNICODE_SYMBOLS);
+            let rows = bar_chart(
+                &series(&values),
+                width,
+                None,
+                Some(base()),
+                &UNICODE_SYMBOLS,
+            );
             assert_eq!(rows.len(), values.len());
             for row in &rows {
-                assert!(visible_len(row) <= width.max(1) + width, "width {width}: {row:?}");
+                assert!(
+                    visible_len(row) <= width.max(1) + width,
+                    "width {width}: {row:?}"
+                );
             }
         }
         // Degenerate zero width yields one empty string per value.
-        assert_eq!(bar_chart(&series(&values), 0, None, None, &UNICODE_SYMBOLS).len(), 5);
+        assert_eq!(
+            bar_chart(&series(&values), 0, None, None, &UNICODE_SYMBOLS).len(),
+            5
+        );
     }
 
     #[test]
@@ -648,7 +851,10 @@ mod tests {
     fn bar_chart_ascii_tier_and_labels() {
         let labels = ["in", "out"];
         let values = [4.0, 8.0];
-        let series = Series { values: &values, labels: Some(&labels) };
+        let series = Series {
+            values: &values,
+            labels: Some(&labels),
+        };
         let rows = bar_chart(&series, 24, None, Some(base()), &ASCII_SYMBOLS);
         assert!(rows[0].contains("out"), "labels survive: {:?}", rows);
         assert!(rows[0].contains('#'), "ascii fill: {:?}", rows);
@@ -660,9 +866,18 @@ mod tests {
     #[test]
     fn stacked_bar_proportions_round_with_largest_remainder() {
         let segments = [
-            Segment { label: "a", value: 1.0 },
-            Segment { label: "b", value: 1.0 },
-            Segment { label: "c", value: 1.0 },
+            Segment {
+                label: "a",
+                value: 1.0,
+            },
+            Segment {
+                label: "b",
+                value: 1.0,
+            },
+            Segment {
+                label: "c",
+                value: 1.0,
+            },
         ];
         let out = stacked_bar(&segments, 30, Some(base()), &UNICODE_SYMBOLS);
         let bar = out.lines().next().unwrap();
@@ -677,10 +892,22 @@ mod tests {
     #[test]
     fn stacked_bar_width_caps_swept() {
         let segments = [
-            Segment { label: "alpha", value: 5.0 },
-            Segment { label: "beta", value: 3.0 },
-            Segment { label: "gamma", value: 2.0 },
-            Segment { label: "delta", value: 1.0 },
+            Segment {
+                label: "alpha",
+                value: 5.0,
+            },
+            Segment {
+                label: "beta",
+                value: 3.0,
+            },
+            Segment {
+                label: "gamma",
+                value: 2.0,
+            },
+            Segment {
+                label: "delta",
+                value: 1.0,
+            },
         ];
         for width in 1..60 {
             let out = stacked_bar(&segments, width, Some(base()), &UNICODE_SYMBOLS);
@@ -692,7 +919,10 @@ mod tests {
 
     #[test]
     fn stacked_bar_zero_total_and_empty_states_are_named() {
-        let zero = [Segment { label: "x", value: 0.0 }];
+        let zero = [Segment {
+            label: "x",
+            value: 0.0,
+        }];
         let out = stacked_bar(&zero, 12, Some(base()), &UNICODE_SYMBOLS);
         assert!(out.contains("no data"));
         assert!(out.contains('x'), "names still printed: {out:?}");
@@ -706,7 +936,10 @@ mod tests {
     #[test]
     fn stacked_bar_dropped_segments_are_named_in_legend() {
         let segments: Vec<Segment> = (0..6)
-            .map(|i| Segment { label: "seg", value: (6 - i) as f64 })
+            .map(|i| Segment {
+                label: "seg",
+                value: (6 - i) as f64,
+            })
             .collect();
         let out = stacked_bar(&segments, 10, Some(base()), &UNICODE_SYMBOLS);
         assert!(out.contains("more"), "narrow bar folds the tail: {out:?}");
@@ -715,14 +948,28 @@ mod tests {
     #[test]
     fn stacked_bar_motion_frozen_equals_base_and_live_pulses_dividers() {
         let segments = [
-            Segment { label: "a", value: 2.0 },
-            Segment { label: "b", value: 1.0 },
+            Segment {
+                label: "a",
+                value: 2.0,
+            },
+            Segment {
+                label: "b",
+                value: 1.0,
+            },
         ];
-        let frozen = stacked_bar(&segments, 20, Some(Motion::new(5, false, true)), &UNICODE_SYMBOLS);
+        let frozen = stacked_bar(
+            &segments,
+            20,
+            Some(Motion::new(5, false, true)),
+            &UNICODE_SYMBOLS,
+        );
         let base_out = stacked_bar(&segments, 20, Some(base()), &UNICODE_SYMBOLS);
         assert_eq!(frozen, base_out);
         let live_out = stacked_bar(&segments, 20, Some(live(1)), &UNICODE_SYMBOLS);
-        assert!(live_out.contains(':'), "live odd frame pulses dividers: {live_out:?}");
+        assert!(
+            live_out.contains(':'),
+            "live odd frame pulses dividers: {live_out:?}"
+        );
         let even_out = stacked_bar(&segments, 20, Some(live(2)), &UNICODE_SYMBOLS);
         assert_eq!(even_out, base_out);
     }
@@ -732,10 +979,16 @@ mod tests {
     #[test]
     fn gauge_ratios_at_zero_half_full_and_clamped_over_one() {
         let empty = gauge(0.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS);
-        assert!(empty.starts_with("\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}"), "{empty}");
+        assert!(
+            empty.starts_with("\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}"),
+            "{empty}"
+        );
         assert!(empty.contains("0/10 0%"));
         let half = gauge(5.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS);
-        assert!(half.starts_with("\u{2588}\u{2588}\u{2588}\u{2588}"), "{half}");
+        assert!(
+            half.starts_with("\u{2588}\u{2588}\u{2588}\u{2588}"),
+            "{half}"
+        );
         assert!(half.contains("5/10 50%"));
         let full = gauge(10.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS);
         assert!(full.starts_with(&"\u{2588}".repeat(8)), "{full}");
@@ -748,20 +1001,38 @@ mod tests {
 
     #[test]
     fn gauge_unknown_states_and_labels() {
-        assert_eq!(gauge(3.0, 0.0, None, None, &UNICODE_SYMBOLS), "3/? (max unknown)");
-        assert_eq!(gauge(3.0, f64::NAN, None, None, &UNICODE_SYMBOLS), "3/? (max unknown)");
-        assert_eq!(gauge(f64::NAN, 5.0, None, None, &UNICODE_SYMBOLS), "?/5 (value unknown)");
+        assert_eq!(
+            gauge(3.0, 0.0, None, None, &UNICODE_SYMBOLS),
+            "3/? (max unknown)"
+        );
+        assert_eq!(
+            gauge(3.0, f64::NAN, None, None, &UNICODE_SYMBOLS),
+            "3/? (max unknown)"
+        );
+        assert_eq!(
+            gauge(f64::NAN, 5.0, None, None, &UNICODE_SYMBOLS),
+            "?/5 (value unknown)"
+        );
         let labelled = gauge(1.0, 4.0, Some("ctx"), None, &UNICODE_SYMBOLS);
         assert!(labelled.starts_with("ctx "), "{labelled}");
         let blank = gauge(1.0, 4.0, Some(""), None, &UNICODE_SYMBOLS);
-        assert!(!blank.starts_with(' '), "blank label leaves no head: {blank}");
+        assert!(
+            !blank.starts_with(' '),
+            "blank label leaves no head: {blank}"
+        );
     }
 
     #[test]
     fn gauge_ascii_tier_and_motion_frozen() {
         let ascii = gauge(5.0, 10.0, None, Some(base()), &ASCII_SYMBOLS);
         assert!(ascii.starts_with("####----"), "{ascii}");
-        let frozen = gauge(5.0, 10.0, None, Some(Motion::new(3, false, true)), &UNICODE_SYMBOLS);
+        let frozen = gauge(
+            5.0,
+            10.0,
+            None,
+            Some(Motion::new(3, false, true)),
+            &UNICODE_SYMBOLS,
+        );
         let base_out = gauge(5.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS);
         assert_eq!(frozen, base_out);
         // Live odd frame swaps the leading filled cell for the pulse shade,
@@ -769,23 +1040,41 @@ mod tests {
         let live_out = gauge(5.0, 10.0, None, Some(live(1)), &UNICODE_SYMBOLS);
         assert!(live_out.contains('\u{2593}'), "{live_out}");
         let full_live = gauge(10.0, 10.0, None, Some(live(1)), &UNICODE_SYMBOLS);
-        assert_eq!(full_live, gauge(10.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS));
+        assert_eq!(
+            full_live,
+            gauge(10.0, 10.0, None, Some(base()), &UNICODE_SYMBOLS)
+        );
     }
 
     // -- deltaLabel ---------------------------------------------------------
 
     #[test]
     fn delta_label_arrows_signs_and_words() {
-        assert_eq!(delta_label(7.0, 4.0, "", &UNICODE_SYMBOLS), "+3 \u{25b2} rising");
-        assert_eq!(delta_label(4.0, 7.0, "", &UNICODE_SYMBOLS), "-3 \u{25bc} falling");
+        assert_eq!(
+            delta_label(7.0, 4.0, "", &UNICODE_SYMBOLS),
+            "+3 \u{25b2} rising"
+        );
+        assert_eq!(
+            delta_label(4.0, 7.0, "", &UNICODE_SYMBOLS),
+            "-3 \u{25bc} falling"
+        );
         assert_eq!(delta_label(4.0, 4.0, "", &UNICODE_SYMBOLS), "±0 flat");
-        assert_eq!(delta_label(7.5, 4.0, " tok", &UNICODE_SYMBOLS), "+3.5 tok \u{25b2} rising");
+        assert_eq!(
+            delta_label(7.5, 4.0, " tok", &UNICODE_SYMBOLS),
+            "+3.5 tok \u{25b2} rising"
+        );
     }
 
     #[test]
     fn delta_label_unknown_and_ascii_tier() {
-        assert_eq!(delta_label(f64::NAN, 4.0, "", &UNICODE_SYMBOLS), "? unknown");
-        assert_eq!(delta_label(4.0, f64::NAN, "", &UNICODE_SYMBOLS), "4 ? unknown");
+        assert_eq!(
+            delta_label(f64::NAN, 4.0, "", &UNICODE_SYMBOLS),
+            "? unknown"
+        );
+        assert_eq!(
+            delta_label(4.0, f64::NAN, "", &UNICODE_SYMBOLS),
+            "4 ? unknown"
+        );
         assert_eq!(delta_label(7.0, 4.0, "", &ASCII_SYMBOLS), "+3 ^ rising");
         assert_eq!(delta_label(4.0, 7.0, "", &ASCII_SYMBOLS), "-3 v falling");
     }

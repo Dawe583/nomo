@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The six TS color themes, with exactly the TS ids.
+/// The eight color themes (6 original TS + Omp + Prime), with exactly the TS ids.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ColorTheme {
     #[default]
@@ -23,16 +23,20 @@ pub enum ColorTheme {
     HighContrast,
     SolarizedLight,
     SolarizedDark,
+    Omp,
+    Prime,
 }
 
 impl ColorTheme {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Default,
         Self::Paper,
         Self::Dark,
         Self::HighContrast,
         Self::SolarizedLight,
         Self::SolarizedDark,
+        Self::Omp,
+        Self::Prime,
     ];
 
     pub fn id(self) -> &'static str {
@@ -43,6 +47,8 @@ impl ColorTheme {
             Self::HighContrast => "high-contrast",
             Self::SolarizedLight => "solarized-light",
             Self::SolarizedDark => "solarized-dark",
+            Self::Omp => "omp",
+            Self::Prime => "prime",
         }
     }
 
@@ -231,6 +237,43 @@ pub fn palette(theme: ColorTheme) -> ColorPalette {
             r3: (0xe5, 0x65, 0x63),
             ink: (0x83, 0x94, 0x96),
         },
+        ColorTheme::Omp => ColorPalette {
+            bg: (0x0d, 0x0d, 0x10),
+            fg: (0xeb, 0xeb, 0xeb),
+            user: (0xfb, 0xc5, 0x47),
+            accent: (0x00, 0x88, 0xfa),
+            muted: (0x77, 0x7d, 0x88),
+            border: (0x3d, 0x42, 0x4a),
+            rule: (0x5f, 0x66, 0x73),
+            success: (0x89, 0xd2, 0x81),
+            warning: (0xe4, 0xc0, 0x0f),
+            error: (0xfc, 0x3a, 0x4b),
+            info: (0x17, 0x8f, 0xb9),
+            r0: (0x89, 0xd2, 0x81),
+            r1: (0x00, 0x88, 0xfa),
+            r2: (0xfc, 0x3a, 0x4b),
+            r3: (0xe4, 0xc0, 0x0f),
+            ink: (0xff, 0xeb, 0xc1),
+        },
+
+        ColorTheme::Prime => ColorPalette {
+            bg: (0x05, 0x05, 0x06),
+            fg: (0xf4, 0xf4, 0xf5),
+            user: (0xd4, 0xd4, 0xd8),
+            accent: (0x7c, 0x6f, 0xaf),
+            muted: (0xa1, 0xa1, 0xaa),
+            border: (0x52, 0x52, 0x5b),
+            rule: (0x52, 0x52, 0x5b),
+            success: (0x7d, 0xa8, 0x76),
+            warning: (0xf5, 0x9e, 0x0b),
+            error: (0xd0, 0x6f, 0x82),
+            info: (0x38, 0xbd, 0xf8),
+            r0: (0x7d, 0xa8, 0x76),
+            r1: (0x38, 0xbd, 0xf8),
+            r2: (0xf5, 0x9e, 0x0b),
+            r3: (0xd0, 0x6f, 0x82),
+            ink: (0xf4, 0xf4, 0xf5),
+        },
     }
 }
 
@@ -371,7 +414,10 @@ pub fn read_saved_theme(path: &Path) -> Option<ColorTheme> {
 /// can report it without changing the active theme.
 pub fn write_saved_theme(path: &Path, theme: ColorTheme) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "theme path has no parent directory")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "theme path has no parent directory",
+        )
     })?;
     fs::create_dir_all(parent)?;
     #[cfg(unix)]
@@ -442,10 +488,7 @@ pub fn forget_saved_theme(path: &Path) -> io::Result<()> {
 /// Resolve the launch palette: a valid explicit `NOMO_TUI_THEME` wins, then
 /// the saved default palette, then the default palette. An invalid saved
 /// record is represented as `None` by [`read_saved_theme`] and falls through.
-pub fn resolve_from_env(
-    env: &[(String, String)],
-    saved: Option<ColorTheme>,
-) -> ColorTheme {
+pub fn resolve_from_env(env: &[(String, String)], saved: Option<ColorTheme>) -> ColorTheme {
     if let Some(theme) = env
         .iter()
         .find(|(key, _)| key == "NOMO_TUI_THEME")

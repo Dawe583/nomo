@@ -251,21 +251,14 @@ fn composer_whitespace_char(ch: char) -> bool {
     // but not NEL (U+0085), which Rust's char::is_whitespace would include.
     matches!(
         ch,
-        '\t'
-            | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -277,16 +270,12 @@ fn composer_normalize_input(value: &str) -> String {
     // normalizePastedPrompt: stripping an ESC sequence can expose a C1
     // sequence that a single combined scan would never re-examine.
     static ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"\u{1b}(?:\[[0-?]*[ -/]*[@-~]|\][^\u{7}]*(?:\u{7}|\u{1b}\\)|[@-Z\\-_])",
-        )
-        .expect("static ANSI regex")
+        regex::Regex::new(r"\u{1b}(?:\[[0-?]*[ -/]*[@-~]|\][^\u{7}]*(?:\u{7}|\u{1b}\\)|[@-Z\\-_])")
+            .expect("static ANSI regex")
     });
     static C1: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"\u{9b}[0-?]*[ -/]*[@-~]|\u{9d}[^\u{7}\u{9c}]*(?:\u{7}|\u{9c}|$)",
-        )
-        .expect("static C1 regex")
+        regex::Regex::new(r"\u{9b}[0-?]*[ -/]*[@-~]|\u{9d}[^\u{7}\u{9c}]*(?:\u{7}|\u{9c}|$)")
+            .expect("static C1 regex")
     });
     let stripped = ESCAPE.replace_all(value, "");
     let stripped = C1.replace_all(&stripped, "");
@@ -861,11 +850,8 @@ impl Composer {
             .rfind('\n')
             .map_or(0, |index| index + 1);
         let previous_len = self.text[previous_start..previous_end].chars().count();
-        self.cursor = composer_byte_index_at_column(
-            &self.text,
-            previous_start,
-            column.min(previous_len),
-        );
+        self.cursor =
+            composer_byte_index_at_column(&self.text, previous_start, column.min(previous_len));
     }
 
     /// Line-aware Down movement, preserving the character column where the
@@ -888,11 +874,7 @@ impl Composer {
             .find('\n')
             .map_or(self.text.len(), |offset| next_start + offset);
         let next_len = self.text[next_start..next_end].chars().count();
-        self.cursor = composer_byte_index_at_column(
-            &self.text,
-            next_start,
-            column.min(next_len),
-        );
+        self.cursor = composer_byte_index_at_column(&self.text, next_start, column.min(next_len));
     }
 
     pub fn paragraph_up(&mut self) {
@@ -953,10 +935,7 @@ impl Composer {
         match direction {
             CharacterJumpDirection::Forward => {
                 if self.cursor < self.text.len() {
-                    let first = self.text[self.cursor..]
-                        .chars()
-                        .next()
-                        .expect("in bounds");
+                    let first = self.text[self.cursor..].chars().next().expect("in bounds");
                     let search_start = self.cursor + first.len_utf8();
                     if let Some(offset) = self.text[search_start..].find(needle) {
                         self.cursor = search_start + offset;
@@ -994,9 +973,7 @@ impl Composer {
             return false;
         };
         let argument = rest.trim_start();
-        command.len() > 1
-            && !argument.is_empty()
-            && self.cursor >= self.text.len() - argument.len()
+        command.len() > 1 && !argument.is_empty() && self.cursor >= self.text.len() - argument.len()
     }
 
     /// Keep the insertion point visible in the single-row draft preview.
@@ -1350,14 +1327,20 @@ pub fn parse_iso_ms(value: &str) -> Option<i64> {
     }
     // Days since the civil epoch (Howard Hinnant's algorithm).
     let year_adj = if month <= 2 { year - 1 } else { year };
-    let era = if year_adj >= 0 { year_adj } else { year_adj - 399 } / 400;
+    let era = if year_adj >= 0 {
+        year_adj
+    } else {
+        year_adj - 399
+    } / 400;
     let yoe = year_adj - era * 400;
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
     Some(
-        days * 86_400_000 + (hour * 60 + minute - offset_minutes) * 60_000 + second * 1000
+        days * 86_400_000
+            + (hour * 60 + minute - offset_minutes) * 60_000
+            + second * 1000
             + frac_ms,
     )
 }
@@ -1417,7 +1400,15 @@ pub fn activity_strip_row(
         // The marks row stays blank when there is nothing to mark: the
         // summary sentence underneath already names the empty state, and a
         // second `no activity yet` here read as a rendering bug, not copy.
-        return pad("", cells, &if ascii { ASCII_SYMBOLS } else { UNICODE_SYMBOLS });
+        return pad(
+            "",
+            cells,
+            &if ascii {
+                ASCII_SYMBOLS
+            } else {
+                UNICODE_SYMBOLS
+            },
+        );
     }
     // Build the event list: canonical kind, parsed timestamp, gap to the
     // previous stamped event.
@@ -1647,14 +1638,18 @@ fn boxed_draft_paint_cursor(text: &str, cursor: usize) -> usize {
     if !remaining.peek().copied().is_some_and(draft_combining_mark) {
         return cursor;
     }
-    let base = text[..cursor].chars().rev().find(|&ch| !draft_combining_mark(ch));
+    let base = text[..cursor]
+        .chars()
+        .rev()
+        .find(|&ch| !draft_combining_mark(ch));
     if !base.is_some_and(|ch| draft_attachable_base(ch, char_cells(ch))) {
         return cursor;
     }
-    cursor + remaining
-        .take_while(|&ch| draft_combining_mark(ch))
-        .map(char::len_utf8)
-        .sum::<usize>()
+    cursor
+        + remaining
+            .take_while(|&ch| draft_combining_mark(ch))
+            .map(char::len_utf8)
+            .sum::<usize>()
 }
 
 /// Shift one assembled row right by `margin` spaces and pad it back to full
@@ -1770,7 +1765,11 @@ pub struct PaintedOverlays {
 }
 
 impl PaintedOverlays {
-    pub fn from_frame(columns: usize, rows: &[FrameRow], toasts: &[crate::toast::ToastRow]) -> Self {
+    pub fn from_frame(
+        columns: usize,
+        rows: &[FrameRow],
+        toasts: &[crate::toast::ToastRow],
+    ) -> Self {
         let mut result = Self::default();
         let margin = chat_panel_margin_x(columns);
         let right = columns.saturating_sub(margin);
@@ -1834,7 +1833,11 @@ pub fn composer_height_px_from(raw: Option<&str>) -> f64 {
 /// then yields the seven-row composer, which is the documented cell
 /// quantization of the requested target.
 pub fn composer_pixel_limit_rows() -> usize {
-    let px = composer_height_px_from(std::env::var("NOMO_TUI_CHAT_COMPOSER_HEIGHT_PX").ok().as_deref());
+    let px = composer_height_px_from(
+        std::env::var("NOMO_TUI_CHAT_COMPOSER_HEIGHT_PX")
+            .ok()
+            .as_deref(),
+    );
     ((px / 24.0).round() as usize).max(1)
 }
 
@@ -1870,8 +1873,7 @@ pub fn body_budget_with_bands_and_draft(
     band_rows: usize,
     draft_rows: usize,
 ) -> usize {
-    body_budget_with_bands(columns, rows, band_rows)
-        .saturating_sub(draft_rows.saturating_sub(1))
+    body_budget_with_bands(columns, rows, band_rows).saturating_sub(draft_rows.saturating_sub(1))
 }
 
 /// At eight to ten rows a notice replaces the decorative separator,
@@ -1933,7 +1935,10 @@ pub fn motion_dots(frame: u64) -> &'static str {
 
 /// True while the session reports an active run.
 pub fn run_active(state: &ClientState) -> bool {
-    matches!(state.status.as_str(), "running" | "queued" | "awaiting-approval")
+    matches!(
+        state.status.as_str(),
+        "running" | "queued" | "awaiting-approval"
+    )
 }
 
 /// A run waiting on a human decision, exactly the TypeScript derivation:
@@ -1969,22 +1974,25 @@ pub fn pet_signal(state: &ClientState) -> PetSignal {
         !matches!(event.wire_type.as_str(), "run.status" | "usage")
             && !event.wire_type.starts_with("harness.")
     });
-    let last_event_type: Option<&'static str> = last.and_then(|event| {
-        match event.wire_type.as_str() {
+    let last_event_type: Option<&'static str> =
+        last.and_then(|event| match event.wire_type.as_str() {
             "tool.started" => Some("tool.started"),
             "tool.result" => Some("tool.result"),
             "message.delta" => Some("message.delta"),
             "message.completed" => Some("message.completed"),
             "run.error" => Some("run.error"),
             _ => None,
-        }
-    });
+        });
     let tool_calls_present = last.is_some_and(|event| {
         event.wire_type == "message.completed"
             && event
                 .payload
                 .as_ref()
-                .and_then(|payload| payload.get("toolCalls").or_else(|| payload.get("tool_calls")))
+                .and_then(|payload| {
+                    payload
+                        .get("toolCalls")
+                        .or_else(|| payload.get("tool_calls"))
+                })
                 .and_then(|calls| calls.as_array().map(|items| !items.is_empty()))
                 .unwrap_or(false)
     });
@@ -2122,7 +2130,8 @@ pub fn attachment_chip(draft: &str, paths: &[String]) -> Option<String> {
     // The TypeScript matchAll(/@([^\s@][^\s]*)/g) exactly: a mention counts
     // mid-word too, the first character just cannot be whitespace or @.
     static MATCHER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let matcher = MATCHER.get_or_init(|| regex::Regex::new(r"@([^\s@][^\s]*)").expect("static regex"));
+    let matcher =
+        MATCHER.get_or_init(|| regex::Regex::new(r"@([^\s@][^\s]*)").expect("static regex"));
     let mut referenced: Vec<&str> = Vec::new();
     for capture in matcher.captures_iter(draft) {
         let mention = capture.get(1).expect("group").as_str();
@@ -2187,7 +2196,8 @@ pub fn failed_run_rail_row<'a>(
     // decides, never the display kind, because the kind groups several
     // spellings for icons and a group match would raise the rail on rows
     // the TypeScript rail never answers.
-    state.transcript
+    state
+        .transcript
         .last()
         .filter(|row| row.wire_type == "run.error" && dismissed_seq != Some(row.seq))
 }
@@ -2256,7 +2266,11 @@ fn status_strip_layout(
             .map(|secs| format!(" {secs}s"))
             .unwrap_or_default();
         // Global Escape stops a running session, not an awaiting-approval hold.
-        let stop = if state.status == "running" { " / Esc stop" } else { "" };
+        let stop = if state.status == "running" {
+            " / Esc stop"
+        } else {
+            ""
+        };
         let lead = format!(
             "{spinner} \u{25cf} {phase}{dots}{elapsed}{stop}",
             dots = motion_dots(motion_frame),
@@ -2344,7 +2358,13 @@ fn status_strip_layout(
                 // meter reads as a gauge rather than a growing bar.
                 let filled = ((pct.min(100) as usize) + 19) / 20;
                 let meter: String = (0..5)
-                    .map(|cell| if cell < filled { '\u{25b0}' } else { '\u{25b1}' })
+                    .map(|cell| {
+                        if cell < filled {
+                            '\u{25b0}'
+                        } else {
+                            '\u{25b1}'
+                        }
+                    })
                     .collect();
                 context_index = Some(parts.len());
                 parts.push(format!(
@@ -2370,10 +2390,12 @@ fn status_strip_layout(
     // 0%, because there is no honest fraction to print and a frozen zero
     // would read as stalled rather than running.
     if run_active(state) && !waiting_on_approval(state) {
-        let active = state
-            .runs_panel
-            .as_ref()
-            .and_then(|panel| panel.rows.iter().find(|row| row.session_id == state.session_id));
+        let active = state.runs_panel.as_ref().and_then(|panel| {
+            panel
+                .rows
+                .iter()
+                .find(|row| row.session_id == state.session_id)
+        });
         if let Some(run) = active {
             let bar_motion = crate::motion::Motion::new(motion_frame, true, false);
             parts.push(match run.progress {
@@ -2384,7 +2406,7 @@ fn status_strip_layout(
             });
         }
     }
-        if let Some(location) = &state.location {
+    if let Some(location) = &state.location {
         // Last on purpose: the row truncates from the right, so the
         // location is the first segment a narrow terminal drops, exactly
         // the TypeScript tiered footer degradation.
@@ -2403,7 +2425,11 @@ fn status_strip_layout(
             // The model ends the lead part, so its span is the tail slice:
             // exactly the TypeScript model chip click target.
             let model_width = visible_len(&state.model);
-            targets.push((position + width - model_width, position + width, StripChip::Model));
+            targets.push((
+                position + width - model_width,
+                position + width,
+                StripChip::Model,
+            ));
         }
         if attachment_index == Some(index) {
             targets.push((position, position + width, StripChip::Documents));
@@ -2482,8 +2508,7 @@ impl MarkdownCache {
                 // eviction, not per frame
                 self.entries.clear();
             }
-            let rows =
-                assistant_event_rows(Some(seq), kind, text, width, symbols, label_style);
+            let rows = assistant_event_rows(Some(seq), kind, text, width, symbols, label_style);
             self.entries.insert(key, rows);
         }
         self.entries.get(&key).expect("just inserted").clone()
@@ -2566,7 +2591,10 @@ pub(crate) fn assistant_event_rows(
                     continue;
                 }
                 if close {
-                    let cap = format!("{corner_bl}{}", dash.to_string().repeat(inner_width.saturating_sub(1)));
+                    let cap = format!(
+                        "{corner_bl}{}",
+                        dash.to_string().repeat(inner_width.saturating_sub(1))
+                    );
                     let mut row = FrameRow::plain(fit(&cap, inner_width, symbols));
                     row.source = source;
                     paint_whole(&mut row, gutter_style);
@@ -2655,8 +2683,16 @@ pub fn diff_preview_rows(
     // additions; a whole new file records its own line positions so write
     // rows number from added_start_line, a replacement edit stays
     // unnumbered rather than guessing one.
-    let removed_lines: Vec<&str> = if removed.is_empty() { Vec::new() } else { removed.lines().collect() };
-    let added_lines: Vec<&str> = if added.is_empty() { Vec::new() } else { added.lines().collect() };
+    let removed_lines: Vec<&str> = if removed.is_empty() {
+        Vec::new()
+    } else {
+        removed.lines().collect()
+    };
+    let added_lines: Vec<&str> = if added.is_empty() {
+        Vec::new()
+    } else {
+        added.lines().collect()
+    };
     let mut rows = vec![
         format!(
             "{path_label} · +{} -{} lines",
@@ -2674,11 +2710,7 @@ pub fn diff_preview_rows(
         .map(|line| line.len() + 1)
         .sum();
     let mut index = 0usize;
-    for (position, line) in removed_lines
-        .iter()
-        .chain(added_lines.iter())
-        .enumerate()
-    {
+    for (position, line) in removed_lines.iter().chain(added_lines.iter()).enumerate() {
         if index >= max_rows || spent + line.len() + 1 > max_chars {
             break;
         }
@@ -2692,7 +2724,11 @@ pub fn diff_preview_rows(
         // number honestly instead of panicking in debug or wrapping in
         // release, exactly the "omit invalid numbering" contract.
         let gutter = if removal || added_start_line.is_none() {
-            if removal { "- ".to_string() } else { "+ ".to_string() }
+            if removal {
+                "- ".to_string()
+            } else {
+                "+ ".to_string()
+            }
         } else {
             match added_start_line.and_then(|start| start.checked_add(addition_index)) {
                 Some(number) => format!("+{number:02} \u{2502} "),
@@ -2719,7 +2755,10 @@ pub fn diff_preview_rows(
         rows.push(format!("  \u{2026} {hidden} more lines"));
     }
     if total_chars > spent {
-        rows.push(format!("  \u{2026} {} characters omitted", total_chars - spent));
+        rows.push(format!(
+            "  \u{2026} {} characters omitted",
+            total_chars - spent
+        ));
     }
     rows
 }
@@ -2760,7 +2799,9 @@ pub fn tool_block_body(
         if output.is_empty() {
             return vec!["No output returned".to_string()];
         }
-        return code_preview_rows("Output", &output, max_chars, max_lines, None, None, expanded);
+        return code_preview_rows(
+            "Output", &output, max_chars, max_lines, None, None, expanded,
+        );
     }
     let arguments = paired_arguments(row, pairing);
     let kind = tool_card_kind(&tool);
@@ -2781,7 +2822,15 @@ pub fn tool_block_body(
                         .checked_add(lines - 1)
                         .is_some_and(|end| *total >= end)
             });
-            code_preview_rows(&path, &output, max_chars, max_lines, Some(start_line), total, expanded)
+            code_preview_rows(
+                &path,
+                &output,
+                max_chars,
+                max_lines,
+                Some(start_line),
+                total,
+                expanded,
+            )
         }
         ToolCardKind::Write => {
             let content = arguments.and_then(|args| string_field(args, &WRITE_CONTENT_KEYS));
@@ -2790,7 +2839,11 @@ pub fn tool_block_body(
                     let path = arguments
                         .and_then(|args| string_field(args, &PATH_KEYS))
                         .unwrap_or_else(|| "write".to_string());
-                    let (cap_rows, cap_chars) = if expanded { (usize::MAX, 16 * 1024) } else { (8, 900) };
+                    let (cap_rows, cap_chars) = if expanded {
+                        (usize::MAX, 16 * 1024)
+                    } else {
+                        (8, 900)
+                    };
                     diff_preview_rows(&path, "", &content, Some(1), cap_rows, cap_chars)
                 }
                 _ => generic_output_rows(result, &row.text, max_chars, expanded),
@@ -2800,13 +2853,18 @@ pub fn tool_block_body(
             let removed = arguments.and_then(|args| string_field(args, &REMOVED_KEYS));
             let added = arguments.and_then(|args| string_field(args, &ADDED_KEYS));
             match (removed, added) {
-                (removed, added) if !removed.as_deref().unwrap_or("").is_empty()
-                    || !added.as_deref().unwrap_or("").is_empty() =>
+                (removed, added)
+                    if !removed.as_deref().unwrap_or("").is_empty()
+                        || !added.as_deref().unwrap_or("").is_empty() =>
                 {
                     let path = arguments
                         .and_then(|args| string_field(args, &PATH_KEYS))
                         .unwrap_or_else(|| "edit".to_string());
-                    let (cap_rows, cap_chars) = if expanded { (usize::MAX, 16 * 1024) } else { (8, 900) };
+                    let (cap_rows, cap_chars) = if expanded {
+                        (usize::MAX, 16 * 1024)
+                    } else {
+                        (8, 900)
+                    };
                     diff_preview_rows(
                         &path,
                         removed.as_deref().unwrap_or(""),
@@ -2837,7 +2895,13 @@ pub fn tool_block_body(
                 }
             }
             rows.extend(code_preview_rows(
-                "Output", &output, max_chars, max_lines, Some(1), None, expanded,
+                "Output",
+                &output,
+                max_chars,
+                max_lines,
+                Some(1),
+                None,
+                expanded,
             ));
             if let Some(exit) = result
                 .get("exit_code")
@@ -2885,7 +2949,9 @@ pub fn iso_millis(at: &str) -> Option<i64> {
     let digits = |start: usize, len: usize| -> Option<i64> {
         let slice = bytes.get(start..start + len)?;
         if slice.iter().all(|b| b.is_ascii_digit()) {
-            slice.iter().fold(Some(0i64), |acc, b| acc.map(|v| v * 10 + (b - b'0') as i64))
+            slice
+                .iter()
+                .fold(Some(0i64), |acc, b| acc.map(|v| v * 10 + (b - b'0') as i64))
         } else {
             None
         }
@@ -3005,7 +3071,9 @@ pub fn tool_status_word(row: &crate::state::TranscriptRow) -> &'static str {
     if crate::rail::tool_result_failed(payload) {
         return "failed";
     }
-    let result = payload.and_then(|p| p.get("result")).filter(|r| !r.is_null());
+    let result = payload
+        .and_then(|p| p.get("result"))
+        .filter(|r| !r.is_null());
     let mut reported = result.is_some();
     for record in [payload, result].into_iter().flatten() {
         for field in ["exit_code", "exitCode"] {
@@ -3094,7 +3162,11 @@ pub fn code_preview_rows(
     let capped: String = value.chars().take(max_chars).collect();
     let char_capped = value.chars().count() > max_chars;
     let all_lines: Vec<&str> = capped.lines().collect();
-    let budget = if expanded { all_lines.len() } else { max_lines.min(all_lines.len()) };
+    let budget = if expanded {
+        all_lines.len()
+    } else {
+        max_lines.min(all_lines.len())
+    };
     let preview: Vec<&&str> = all_lines.iter().take(budget).collect();
     // Tool-supplied line metadata is untrusted. Every sum is checked, and an
     // invalid range falls back to the unnumbered header instead of panicking
@@ -3109,7 +3181,11 @@ pub fn code_preview_rows(
         (Some(start), Some(total), Some(end)) => {
             format!("{label} · lines {start}-{end} of {total}")
         }
-        _ => format!("{label} · {} lines · {} chars", all_lines.len(), value.len()),
+        _ => format!(
+            "{label} · {} lines · {} chars",
+            all_lines.len(),
+            value.len()
+        ),
     };
     rows.push(header);
     rows.push("  \u{250c} code".to_string());
@@ -3139,7 +3215,10 @@ pub fn code_preview_rows(
         rows.push(format!("\u{2026} {hidden} more lines"));
     }
     if char_capped {
-        rows.push(format!("\u{2026} {} characters omitted", value.len() - capped.len()));
+        rows.push(format!(
+            "\u{2026} {} characters omitted",
+            value.len() - capped.len()
+        ));
     }
     rows
 }
@@ -3175,18 +3254,46 @@ pub fn string_field(record: &serde_json::Value, keys: &[&str]) -> Option<String>
     None
 }
 
-pub const PATH_KEYS: [&str; 6] = ["path", "file_path", "filename", "file", "uri", "target_file"];
+pub const PATH_KEYS: [&str; 6] = [
+    "path",
+    "file_path",
+    "filename",
+    "file",
+    "uri",
+    "target_file",
+];
 pub const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 pub const REMOVED_KEYS: [&str; 8] = [
-    "old_str", "old_string", "oldText", "old_text", "old", "search", "find", "before",
+    "old_str",
+    "old_string",
+    "oldText",
+    "old_text",
+    "old",
+    "search",
+    "find",
+    "before",
 ];
 pub const ADDED_KEYS: [&str; 8] = [
-    "new_str", "new_string", "newText", "new_text", "new", "replace", "replacement", "after",
+    "new_str",
+    "new_string",
+    "newText",
+    "new_text",
+    "new",
+    "replace",
+    "replacement",
+    "after",
 ];
 pub const WRITE_CONTENT_KEYS: [&str; 6] = ["content", "text", "body", "source", "code", "data"];
 pub const START_LINE_KEYS: [&str; 4] = ["start_line", "startLine", "line_start", "lineStart"];
 pub const TOTAL_LINE_KEYS: [&str; 8] = [
-    "total_lines", "totalLines", "line_count", "lineCount", "num_lines", "numLines", "lineCountTotal", "total",
+    "total_lines",
+    "totalLines",
+    "line_count",
+    "lineCount",
+    "num_lines",
+    "numLines",
+    "lineCountTotal",
+    "total",
 ];
 
 fn transcript_rich_lines_impl(
@@ -3284,7 +3391,11 @@ fn transcript_rich_lines_impl(
             // density reference TUIs paint; the activity strip keeps the
             // generic mark because its rows are one cell wide.
             let tool_glyph = crate::icons::tool_icon(&tool_name_of(event), symbols);
-            let heading = format!("{tool_glyph} {} · {}", tool_name_of(event), tool_status_word(event));
+            let heading = format!(
+                "{tool_glyph} {} · {}",
+                tool_name_of(event),
+                tool_status_word(event)
+            );
             let mut block: Vec<(String, Tone)> = vec![(heading, Tone::Warning)];
             for line in tool_block_body(event, &pairing, expanded) {
                 block.push((line, Tone::Fg));
@@ -3305,11 +3416,21 @@ fn transcript_rich_lines_impl(
                         // ladder: diff signs, fence rows and omission notes
                         // read by content, everything else body-colored.
                         let trimmed = piece.trim_start();
-                        if trimmed.starts_with("+ ") || trimmed.starts_with("+") && trimmed[1..].trim_start().chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                        if trimmed.starts_with("+ ")
+                            || trimmed.starts_with("+")
+                                && trimmed[1..]
+                                    .trim_start()
+                                    .chars()
+                                    .next()
+                                    .is_some_and(|c| c.is_ascii_digit())
+                        {
                             theme.style(Tone::Success)
                         } else if trimmed.starts_with("- ") {
                             theme.style(Tone::Error)
-                        } else if trimmed.starts_with('\u{250c}') || trimmed.starts_with('\u{2514}') || trimmed.starts_with('\u{2026}') {
+                        } else if trimmed.starts_with('\u{250c}')
+                            || trimmed.starts_with('\u{2514}')
+                            || trimmed.starts_with('\u{2026}')
+                        {
                             theme.style(Tone::Muted)
                         } else {
                             theme.style(Tone::Fg)
@@ -3332,7 +3453,10 @@ fn transcript_rich_lines_impl(
         // file edit should never wear the same shape. User and error rows
         // keep the shared catalog marks exactly like the strip.
         let head = if event.kind == "tool" {
-            format!("{} ", crate::icons::tool_icon(&tool_name_of(event), symbols))
+            format!(
+                "{} ",
+                crate::icons::tool_icon(&tool_name_of(event), symbols)
+            )
         } else {
             match event.kind.as_str() {
                 kind @ ("user" | "error") => {
@@ -3510,17 +3634,6 @@ pub struct FrameOptions<'a> {
     /// right-aligned directly above the composer separator. Empty below
     /// the 60x18 stack gate and whenever the queue is empty.
     pub toast_rows: &'a [crate::toast::ToastRow],
-    /// The chat rail rows for this frame, pre-composed by the loop
-    /// (`rail.rs chat_rail_lines`) at `rail_width` cells for exactly the
-    /// body budget height. They paint in the fixed right column the
-    /// transcript text width already paid for, row-aligned with the body,
-    /// with no space set aside for navigation. Empty whenever the rail
-    /// is not requested, and then `rail_width` is zero.
-    pub rail: Option<&'a crate::rail::ChatRail>,
-    /// Cells the rail column occupies, subtracted from the transcript text
-    /// width so wrapping, scroll math and paint share one truth. Exactly
-    /// the TypeScript `chatRailWidth`: zero when the rail is absent.
-    pub rail_width: usize,
     /// The NIB signal card is open: an ASCII box naming the drawn state
     /// and the signals that decided it replaces the top body rows exactly
     /// like the TypeScript `ui.petCard` overlay, so the composer, the dock
@@ -3548,12 +3661,12 @@ pub struct FrameOptions<'a> {
     pub dismissed_run_error_seq: Option<u64>,
     /// Color resolution happens at build time so role spans are fixed in the
     /// rows; NO_COLOR therefore costs zero work at paint time.
-    pub theme: UiTheme,    /// Motion tick counter, advanced by the event loop only while a run is
+    pub theme: UiTheme,
+    /// Motion tick counter, advanced by the event loop only while a run is
     /// active. Zero in tests and idle sessions, so frames stay deterministic.
     pub motion_frame: u64,
     /// Seconds since the active run started, when the loop tracks one.
     pub run_elapsed_secs: Option<u64>,
-
 }
 
 /// Push a whole-row tone span when the theme actually paints it. A default
@@ -3650,8 +3763,7 @@ fn composer_box_rows(
             rail_label = candidate;
         }
     }
-    let fill_cells = columns
-        .saturating_sub(head_cells + visible_len(&rail_label) + 1 + 1);
+    let fill_cells = columns.saturating_sub(head_cells + visible_len(&rail_label) + 1 + 1);
     let fill = if fill_cells == 0 {
         String::new()
     } else {
@@ -3665,40 +3777,44 @@ fn composer_box_rows(
     let prefix = format!("{v} ");
     let mut rows_out: Vec<FrameRow> = Vec::new();
     for content in content_rows {
-    let mut body = String::new();
-    let mut body_spans: Vec<(usize, usize, Style)> = Vec::new();
-    for (text, style) in content {
-        let start = body.len();
-        body.push_str(text);
-        if *style != Style::default() && body.len() > start {
-            body_spans.push((start, body.len(), *style));
+        let mut body = String::new();
+        let mut body_spans: Vec<(usize, usize, Style)> = Vec::new();
+        for (text, style) in content {
+            let start = body.len();
+            body.push_str(text);
+            if *style != Style::default() && body.len() > start {
+                body_spans.push((start, body.len(), *style));
+            }
         }
-    }
-    let fitted = fit(&body, interior, symbols);
-    let fitted_len = fitted.len();
-    let missing = interior.saturating_sub(visible_len(&fitted));
-    let mut row_text = prefix.clone();
-    let base = row_text.len();
-    row_text.push_str(&fitted);
-    row_text.push_str(&" ".repeat(missing));
-    let suffix = format!(" {v}");
-    let suffix_start = row_text.len();
-    row_text.push_str(&suffix);
-    let mut row = FrameRow::plain(row_text);
-    if rail_style != Style::default() {
-        row.spans.push((0, v.len_utf8(), rail_style));
-    }
-    for (start, end, style) in body_spans {
-        if start >= fitted_len {
-            break;
+        let fitted = fit(&body, interior, symbols);
+        let fitted_len = fitted.len();
+        let missing = interior.saturating_sub(visible_len(&fitted));
+        let mut row_text = prefix.clone();
+        let base = row_text.len();
+        row_text.push_str(&fitted);
+        row_text.push_str(&" ".repeat(missing));
+        let suffix = format!(" {v}");
+        let suffix_start = row_text.len();
+        row_text.push_str(&suffix);
+        let mut row = FrameRow::plain(row_text);
+        if rail_style != Style::default() {
+            row.spans.push((0, v.len_utf8(), rail_style));
         }
-        row.spans
-            .push((base + start, base + end.min(fitted_len), style));
-    }
-    if rail_style != Style::default() {
-        row.spans.push((suffix_start + 1, suffix_start + 1 + v.len_utf8(), rail_style));
-    }
-    rows_out.push(row);
+        for (start, end, style) in body_spans {
+            if start >= fitted_len {
+                break;
+            }
+            row.spans
+                .push((base + start, base + end.min(fitted_len), style));
+        }
+        if rail_style != Style::default() {
+            row.spans.push((
+                suffix_start + 1,
+                suffix_start + 1 + v.len_utf8(),
+                rail_style,
+            ));
+        }
+        rows_out.push(row);
     }
 
     // Bottom rail: `+-----------+`.
@@ -3720,7 +3836,11 @@ fn composer_box_rows(
         let span = columns.saturating_sub(2);
         if span > 0 {
             let horizontal = h.to_string();
-            let lit = if symbols.ascii { "=".to_string() } else { "\u{2501}".to_string() };
+            let lit = if symbols.ascii {
+                "=".to_string()
+            } else {
+                "\u{2501}".to_string()
+            };
             let step = motion_frame as usize / 8;
             let lit_index = step % span;
             let mut cells: Vec<String> = vec![horizontal.clone(); span];
@@ -3771,7 +3891,14 @@ pub fn frame_lines_cached(
     options: &FrameOptions,
     cache: &mut MarkdownCache,
 ) -> Vec<FrameRow> {
-    frame_lines_impl(columns, rows, state, options, Some(cache), |_, _, offset| offset)
+    frame_lines_impl(
+        columns,
+        rows,
+        state,
+        options,
+        Some(cache),
+        |_, _, offset| offset,
+    )
 }
 
 /// The tall brand tile grid, a direct port of the TS `brandHeader`: a 6x6
@@ -3809,7 +3936,11 @@ fn brand_art_rows(columns: usize, symbols: &Symbols, theme: UiTheme) -> Vec<Fram
             if tile_index > 0 {
                 row.text.push(' ');
             }
-            let glyph = if *tone == "stem" { "█████" } else { "██" };
+            let glyph = if *tone == "stem" {
+                "█████"
+            } else {
+                "██"
+            };
             let start = row.text.len();
             row.text.push_str(glyph);
             let style = match *tone {
@@ -3850,7 +3981,11 @@ fn resting_prompt(
 ) -> Vec<(String, Style)> {
     let accent = theme.style(Tone::Accent);
     let marker = if symbols.ascii { "> " } else { "› " };
-    let label = if resume { "Resume draft" } else { "Message NOMO" };
+    let label = if resume {
+        "Resume draft"
+    } else {
+        "Message NOMO"
+    };
     let action = if width >= 28 { "Tab or click" } else { "[Tab]" };
     let room = width.saturating_sub(visible_len(action));
     if room < visible_len(marker) + 1 {
@@ -3880,15 +4015,10 @@ pub(crate) fn frame_lines_impl(
     // so paint, scroll math and hit-tests cannot drift apart.
     let columns = terminal_columns.saturating_sub(2 * margin_x).max(1);
     let symbols = options.symbols;
-    // Subtract only the optional operational rail, as in the scroll math.
-    // It stays fixed when the transcript beside it scrolls.
-    let body_width = transcript_width(terminal_columns)
-        .saturating_sub(options.rail_width)
-        .max(1);
+    // The right-edge rail is gone: the transcript owns the whole text zone.
+    let body_width = transcript_width(terminal_columns).max(1);
     let composer = options.composer;
-    let released_brand_rows = options.rail.map_or(0, |rail| rail.released_brand_rows);
-    let brand_rows = brand_extra_rows(terminal_columns, rows) - released_brand_rows;
-
+    let brand_rows = brand_extra_rows(terminal_columns, rows);
 
     // Header.
     let (current, total) = state.session_position();
@@ -3931,11 +4061,7 @@ pub(crate) fn frame_lines_impl(
     // The wordmark yields to the tall tile grid: repeating `NOMO` under the
     // lattice would be the same fact twice, so the facts row starts at the
     // mode pill whenever the brand rows are on the frame.
-    let brand = if brand_rows != 0 {
-        ""
-    } else {
-        " NOMO live"
-    };
+    let brand = if brand_rows != 0 { "" } else { " NOMO live" };
     let mode_word = state.mode.word().to_uppercase();
     let mode_tone = match state.mode {
         crate::state::Mode::Normal => Tone::Muted,
@@ -3988,9 +4114,7 @@ pub(crate) fn frame_lines_impl(
     // status fact skips itself rather than doubling the same fact in one
     // row. The comparison keys on the raw status, never the formatted
     // fact: the icon prefix would defeat the equality either way.
-    let status_fact = if state.status.is_empty()
-        || (sessionless && state.status == "no-session")
-    {
+    let status_fact = if state.status.is_empty() || (sessionless && state.status == "no-session") {
         None
     } else {
         Some(format!("{status_glyph} {}", state.status))
@@ -4011,12 +4135,16 @@ pub(crate) fn frame_lines_impl(
         used += addition_width;
     }
     segments.push((tail, options.theme.style(Tone::Muted)));
-    let header = pad_rich(&styled_segments(
-        &segments
-            .iter()
-            .map(|(text, style)| (text.as_str(), *style))
-            .collect::<Vec<_>>(),
-    ), columns, symbols);
+    let header = pad_rich(
+        &styled_segments(
+            &segments
+                .iter()
+                .map(|(text, style)| (text.as_str(), *style))
+                .collect::<Vec<_>>(),
+        ),
+        columns,
+        symbols,
+    );
     out.push(header);
     // The full header participates in pet placement. Only rewrite the
     // hints later if actual body space rules out slash completion.
@@ -4072,11 +4200,23 @@ pub(crate) fn frame_lines_impl(
                 ("Commands", "Tab", "Complete", "Enter", "Run")
             }
             Some(_) => ("Your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
-            None => ("Start a conversation", "Tab", "Write a prompt", "Enter", "Send"),
+            None => (
+                "Start a conversation",
+                "Tab",
+                "Write a prompt",
+                "Enter",
+                "Send",
+            ),
         };
         let actions = [
-            ("  ", text), (first, key), ("  ", text), (action, text),
-            ("    ", text), (next, key), ("  ", text), (second, text),
+            ("  ", text),
+            (first, key),
+            ("  ", text),
+            (action, text),
+            ("    ", text),
+            (next, key),
+            ("  ", text),
+            (second, text),
         ];
         // Below the 40-column tier, drop the secondary action as a unit.
         let steps = if actions.iter().map(|(s, _)| visible_len(s)).sum::<usize>() <= columns {
@@ -4175,24 +4315,22 @@ pub(crate) fn frame_lines_impl(
             None
         }
     });
-    let mut pet_bubble_rows = crate::pet::composer_pet_bubble(
-        crate::pet::ComposerPetBubbleInput {
-            state: pet_state,
-            context: crate::pet::PetContext {
-                tool: pet_tool_name,
-                provider: None,
-            },
-            width: columns,
-            height: rows,
-            enabled: state.pet_enabled
-                && (pet_dock_caption_visible || pet_place.kind == crate::pet::PetLayoutKind::Mini),
-            approval: !state.pending_approvals().is_empty(),
-            // The Rust overlays replace the frame rather than row-sharing
-            // with it, so a review never needs the bubble rows held back
-            // here the way the TypeScript confirmation gate does.
-            confirmation: false,
+    let mut pet_bubble_rows = crate::pet::composer_pet_bubble(crate::pet::ComposerPetBubbleInput {
+        state: pet_state,
+        context: crate::pet::PetContext {
+            tool: pet_tool_name,
+            provider: None,
         },
-    );
+        width: columns,
+        height: rows,
+        enabled: state.pet_enabled
+            && (pet_dock_caption_visible || pet_place.kind == crate::pet::PetLayoutKind::Mini),
+        approval: !state.pending_approvals().is_empty(),
+        // The Rust overlays replace the frame rather than row-sharing
+        // with it, so a review never needs the bubble rows held back
+        // here the way the TypeScript confirmation gate does.
+        confirmation: false,
+    });
 
     // The composer draft content rows beyond the first steal transcript
     // rows, so the budget accounts for them before the viewport is cut.
@@ -4204,12 +4342,8 @@ pub(crate) fn frame_lines_impl(
     // accounting where shownToastRows and the notice band both come out of
     // availableBodyRows.
     let band_rows = usize::from(options.notice.is_some()) + options.toast_rows.len();
-    let base_budget = body_budget_with_bands_and_draft(
-        terminal_columns,
-        rows,
-        band_rows,
-        draft_rows,
-    ) + released_brand_rows;
+    let base_budget =
+        body_budget_with_bands_and_draft(terminal_columns, rows, band_rows, draft_rows);
 
     // Body viewport over the wrapped transcript. Rich lines carry markdown
     // and role spans; scroll math uses the same rows the renderer draws, so
@@ -4233,14 +4367,6 @@ pub(crate) fn frame_lines_impl(
             .is_some_and(|event| event.kind == "tool")
     {
         pet_bubble_rows.clear();
-        base_budget
-    } else if with_bubble < base_budget
-        && pet_bubble_rows.len() == 1
-        && options.rail_width > 0
-        && options.rail.is_some_and(|rail| rail.has_receipt && rail.rows.len() == base_budget)
-    {
-        // The receipt ends on the last row. Let NIB replace the decorative
-        // separator, not the last metric of a complete RUN receipt.
         base_budget
     } else {
         with_bubble
@@ -4267,7 +4393,7 @@ pub(crate) fn frame_lines_impl(
         viewport
     };
 
-    for (body_row_index, line) in body.drain(..).enumerate() {
+    for line in body.drain(..) {
         // Search-hit rows get a visible gutter marker in place of the blank
         // indent, glyph meaning, never color-only.
         let hit = match (line.source, options.search_hits) {
@@ -4281,53 +4407,9 @@ pub(crate) fn frame_lines_impl(
         };
         let mut indented = prefix_rich(&gutter, line);
         indented.overlay_role = OverlayRole::Body;
-        if options.rail_width > 0 {
-            // The rail tiles immediately after the transcript text zone.
-            // This operational column stays fixed when chat scrolls.
-            // Heading labels remain readable even without accent colour.
-            let zone_end = 2 + body_width;
-            let mut tiled = pad_rich(&indented, zone_end, symbols);
-            if let Some(rail_text) = options.rail.and_then(|rail| {
-                rail.painted_row(body_row_index, budget)
-            }) {
-                let fitted = fit(rail_text, options.rail_width, symbols);
-                let mut padding = options.rail_width.saturating_sub(visible_len(&fitted));
-                // Spend existing padding on a gap only when the padding
-                // and clipping measures agree. Joined emoji can measure
-                // narrower as a string than they do in the scalar clipper.
-                // Keep the old paint in that case, rather than losing part
-                // of a label on the final pass.
-                let consistent_width = |text: &str| {
-                    let mut scalar = [0; 4];
-                    text.is_ascii()
-                        || text.chars().map(|ch| visible_len(ch.encode_utf8(&mut scalar)))
-                            .sum::<usize>() == visible_len(text)
-                };
-                if padding > 0 && !fitted.is_empty()
-                    && consistent_width(&tiled.text)
-                    && consistent_width(&fitted)
-                {
-                    tiled.text.push(' ');
-                    padding -= 1;
-                }
-                let heading = fitted.starts_with("TODO")
-                    || fitted.starts_with("SUBAGENTS")
-                    || fitted.starts_with("RUN");
-                let style = if heading {
-                    options.theme.styled(Tone::Accent, Modifier::BOLD)
-                } else {
-                    options.theme.style(Tone::Muted)
-                };
-                let start = tiled.text.len();
-                tiled.text.push_str(&fitted);
-                tiled.text.push_str(&" ".repeat(padding));
-                tiled.spans.push((start, tiled.text.len(), style));
-            }
-            out.push(pad_rich(&tiled, columns, symbols));
-        } else {
-            out.push(pad_rich(&indented, columns, symbols));
-        }
+        out.push(pad_rich(&indented, columns, symbols));
     }
+
     // The NIB signal card overlays the top body rows exactly like the
     // TypeScript ui.petCard surface: an ASCII box titled with the key that
     // closes it, replacing rows rather than inserting them, so the composer,
@@ -4387,7 +4469,9 @@ pub(crate) fn frame_lines_impl(
     let pending = state.pending_approvals();
     let yield_notice_chrome = base_budget == 0
         && budget == 1
-        && options.notice.is_some_and(|notice| !notice.trim().is_empty())
+        && options
+            .notice
+            .is_some_and(|notice| !notice.trim().is_empty())
         && options.toast_rows.is_empty()
         && options.chat_base_visible
         && !options.pet_card_open
@@ -4413,10 +4497,10 @@ pub(crate) fn frame_lines_impl(
         }
     }
 
-    // A one-row transcript floor or a full rail may spend the separator
-    // on NIB. Count only the bubble left after tool protection.
-    let bubble_replaces_separator = !pet_bubble_rows.is_empty()
-        && budget + pet_bubble_rows.len() == base_budget + 1;
+    // A one-row transcript floor may spend the separator on NIB. Count only
+    // the bubble left after tool protection.
+    let bubble_replaces_separator =
+        !pet_bubble_rows.is_empty() && budget + pet_bubble_rows.len() == base_budget + 1;
     if !yield_notice_chrome
         && !band_replaces_separator(rows, band_rows)
         && !bubble_replaces_separator
@@ -4490,94 +4574,102 @@ pub(crate) fn frame_lines_impl(
         && !options.editing
         && pending.is_empty()
         && failed_row.is_none();
-    let (label, hint, rail_tone, content_text, content_tone): (&str, &str, Tone, String, Option<Tone>) =
-        match (composer, options.search) {
-            (_, Some(buffer)) => (
-                "Find",
-                "Enter search \u{b7} Esc close",
-                Tone::Accent,
-                buffer.display(symbols),
-                None,
-            ),
-            (Some(buffer), None) => (
-                "Draft",
-                draft_hint.as_str(),
-                // The rail chrome follows the TypeScript composerRailTone
-                // ordering even while the draft owns the content rows: an
-                // unanswered approval outranks a failed run, a failed run
-                // outranks the focus accent. Words carry the same facts in
-                // the strip chips and the band, so the tone is never the
-                // only signal.
-                if !pending.is_empty() {
-                    Tone::Warning
-                } else if failed_row.is_some() {
-                    Tone::Error
-                } else {
-                    Tone::Accent
-                },
-                buffer.display(symbols),
-                None,
-            ),
-            (None, None) => {
-                if let Some(first) = pending.first() {
-                    let count = pending.len();
-                    let total = state.approvals.len().max(count);
-                    let pulse = crate::motion::approval_pulse(
-                        crate::motion::Motion::new(options.motion_frame, true, false),
+    let (label, hint, rail_tone, content_text, content_tone): (
+        &str,
+        &str,
+        Tone,
+        String,
+        Option<Tone>,
+    ) = match (composer, options.search) {
+        (_, Some(buffer)) => (
+            "Find",
+            "Enter search \u{b7} Esc close",
+            Tone::Accent,
+            buffer.display(symbols),
+            None,
+        ),
+        (Some(buffer), None) => (
+            "Draft",
+            draft_hint.as_str(),
+            // The rail chrome follows the TypeScript composerRailTone
+            // ordering even while the draft owns the content rows: an
+            // unanswered approval outranks a failed run, a failed run
+            // outranks the focus accent. Words carry the same facts in
+            // the strip chips and the band, so the tone is never the
+            // only signal.
+            if !pending.is_empty() {
+                Tone::Warning
+            } else if failed_row.is_some() {
+                Tone::Error
+            } else {
+                Tone::Accent
+            },
+            buffer.display(symbols),
+            None,
+        ),
+        (None, None) => {
+            if let Some(first) = pending.first() {
+                let count = pending.len();
+                let total = state.approvals.len().max(count);
+                let pulse = crate::motion::approval_pulse(
+                    crate::motion::Motion::new(options.motion_frame, true, false),
+                    symbols,
+                );
+                let band = format!(
+                    "{pulse} approval pending: {} ({count}/{total}) · a approve · d deny",
+                    first.tool,
+                );
+                // Lowercase a decides immediately. Spell out Shift for
+                // the review-only route when the decision keys cannot fit.
+                let text = if compact_alerts && visible_len(&band) > columns {
+                    compact_alert_row(
+                        &format!("Approval {count}/{total} {}", first.tool),
+                        "Shift+A review",
+                        columns,
                         symbols,
-                    );
-                    let band = format!(
-                        "{pulse} approval pending: {} ({count}/{total}) · a approve · d deny",
-                        first.tool,
-                    );
-                    // Lowercase a decides immediately. Spell out Shift for
-                    // the review-only route when the decision keys cannot fit.
-                    let text = if compact_alerts && visible_len(&band) > columns {
-                        compact_alert_row(
-                            &format!("Approval {count}/{total} {}", first.tool),
-                            "Shift+A review",
-                            columns,
-                            symbols,
-                        )
-                    } else {
-                        band
-                    };
-                    (
-                        "Approval",
-                        "a approve \u{b7} d deny",
-                        Tone::Warning,
-                        text,
-                        Some(Tone::Warning),
                     )
-                } else if let Some(failed) = failed_row {
-                    let message = crate::rail::sanitize_text(&failed.text)
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let hint = "Esc dismiss";
-                    let text = if compact_alerts {
-                        compact_alert_row(&format!("Error: {message}"), hint, columns, symbols)
-                    } else {
-                        format!("! {message}")
-                    };
-                    ("Error", hint, Tone::Error, text, Some(Tone::Error))
                 } else {
-                    (
-                        "Draft",
-                        "",
-                        Tone::Muted,
-                        // The idle box carries run facts in its rail, not
-                        // inside the input. Omit empty telemetry at startup.
-                        if state.run_tokens == 0 && state.latest_seq == 0 {
-                            String::new()
-                        } else {
-                            format!("{} tokens \u{b7} seq {}", state.run_tokens, state.latest_seq)
-                        },
-                        Some(Tone::Muted),
-                    )
-                }
+                    band
+                };
+                (
+                    "Approval",
+                    "a approve \u{b7} d deny",
+                    Tone::Warning,
+                    text,
+                    Some(Tone::Warning),
+                )
+            } else if let Some(failed) = failed_row {
+                let message = crate::rail::sanitize_text(&failed.text)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let hint = "Esc dismiss";
+                let text = if compact_alerts {
+                    compact_alert_row(&format!("Error: {message}"), hint, columns, symbols)
+                } else {
+                    format!("! {message}")
+                };
+                ("Error", hint, Tone::Error, text, Some(Tone::Error))
+            } else {
+                (
+                    "Draft",
+                    "",
+                    Tone::Muted,
+                    // The idle box carries run facts in its rail, not
+                    // inside the input. Omit empty telemetry at startup.
+                    if state.run_tokens == 0 && state.latest_seq == 0 {
+                        String::new()
+                    } else {
+                        format!(
+                            "{} tokens \u{b7} seq {}",
+                            state.run_tokens, state.latest_seq
+                        )
+                    },
+                    Some(Tone::Muted),
+                )
             }
-        };
+        }
+    };
     // While a run is active the rail names the live phase, exactly the
     // TypeScript `Draft phase...` label; motion dots advance on the tick.
     let label_owned: String = if composer.is_some() && run_active(state) {
@@ -4617,7 +4709,9 @@ pub(crate) fn frame_lines_impl(
             let preceding = marked[..cursor].matches(caret_glyph).count();
             marked.insert(cursor, caret_glyph);
             let lines = wrap_draft_lines(&marked, text_width);
-            let cursor_line = lines.iter().enumerate()
+            let cursor_line = lines
+                .iter()
+                .enumerate()
                 .flat_map(|(index, line)| line.matches(caret_glyph).map(move |_| index))
                 .nth(preceding)
                 .unwrap_or(0);
@@ -4626,18 +4720,28 @@ pub(crate) fn frame_lines_impl(
             let height = draft_rows.max(1);
             let start = cursor_line.saturating_sub(height / 2);
             let (start, top_padding) = if boxed {
-                (start.min(lines.len().saturating_sub(height)), height.saturating_sub(lines.len()) / 2)
+                (
+                    start.min(lines.len().saturating_sub(height)),
+                    height.saturating_sub(lines.len()) / 2,
+                )
             } else {
                 // Very narrow terminals flatten the old caret window into one row.
                 (start, (height / 2).saturating_sub(cursor_line))
             };
             for row_index in 0..height {
-                let line_text = row_index.checked_sub(top_padding)
+                let line_text = row_index
+                    .checked_sub(top_padding)
                     .and_then(|offset| lines.get(start + offset))
                     .map_or("", String::as_str);
                 let line_text: String = line_text
                     .chars()
-                    .map(|ch| if ch == caret_glyph { ch } else { sanitize(ch, symbols) })
+                    .map(|ch| {
+                        if ch == caret_glyph {
+                            ch
+                        } else {
+                            sanitize(ch, symbols)
+                        }
+                    })
                     .collect();
                 content_rows.push(vec![(line_text, content_style)]);
             }
@@ -4647,7 +4751,10 @@ pub(crate) fn frame_lines_impl(
     if resting {
         let width = if boxed { columns - 4 } else { columns };
         content_rows.push(resting_prompt(
-            width, state.has_prompt_draft, symbols, options.theme,
+            width,
+            state.has_prompt_draft,
+            symbols,
+            options.theme,
         ));
     } else if content_rows.is_empty() {
         content_rows.push(vec![(content_text.clone(), content_style)]);
@@ -4714,7 +4821,11 @@ pub(crate) fn frame_lines_impl(
                     && failed_row.is_none()
                     && (!slash_draft || buffer.caret_in_slash_argument()) =>
             {
-                let prefix = if columns > visible_len(prefix) { prefix } else { "" };
+                let prefix = if columns > visible_len(prefix) {
+                    prefix
+                } else {
+                    ""
+                };
                 let room = columns.saturating_sub(visible_len(prefix));
                 (prefix, buffer.compact_view(&content_text, room, symbols))
             }
@@ -4722,7 +4833,8 @@ pub(crate) fn frame_lines_impl(
         };
         let mut row = FrameRow::plain(format!("{prefix}{content_text}"));
         if content_style != Style::default() {
-            row.spans.push((prefix.len(), row.text.len(), content_style));
+            row.spans
+                .push((prefix.len(), row.text.len(), content_style));
         }
         out.push(pad_rich(&row, columns, symbols));
     }
@@ -4745,16 +4857,17 @@ pub(crate) fn frame_lines_impl(
         )
         .0
     } else {
-        status_strip(state, symbols, options.motion_frame, options.run_elapsed_secs)
+        status_strip(
+            state,
+            symbols,
+            options.motion_frame,
+            options.run_elapsed_secs,
+        )
     };
     if clamped_scroll > 0 && !lines.is_empty() {
         strip_text.push_str(&format!(" · History {}-{}/{}", start + 1, end, lines.len()));
     }
-    let mut status_cell = FrameRow::plain(pad(
-        &format!(" {strip_text}"),
-        columns,
-        symbols,
-    ));
+    let mut status_cell = FrameRow::plain(pad(&format!(" {strip_text}"), columns, symbols));
     paint_whole(&mut status_cell, options.theme.style(Tone::Muted));
     out.push(status_cell);
 
@@ -4771,11 +4884,7 @@ pub(crate) fn frame_lines_impl(
     // repaint all match exactly, the stacking and the chrome do not yet.
 
     if let Some(notice) = options.notice {
-        let mut band = FrameRow::plain(pad(
-            &format!(" {}", notice),
-            columns,
-            symbols,
-        ));
+        let mut band = FrameRow::plain(pad(&format!(" {}", notice), columns, symbols));
         paint_whole(&mut band, options.theme.style(Tone::Info));
         out.push(band);
     }
@@ -5115,14 +5224,28 @@ pub fn hint_chips(context: HintContext) -> Vec<(&'static str, &'static str)> {
     if context.composer {
         if context.slash_too_tight {
             return vec![
-                ("Esc", if context.escape_stops { "stop" } else { "close" }),
+                (
+                    "Esc",
+                    if context.escape_stops {
+                        "stop"
+                    } else {
+                        "close"
+                    },
+                ),
                 ("Up/Down", "history"),
                 ("/", "cmds"),
             ];
         }
         return vec![
             ("Enter", "send"),
-            ("Esc", if context.escape_stops { "stop" } else { "close" }),
+            (
+                "Esc",
+                if context.escape_stops {
+                    "stop"
+                } else {
+                    "close"
+                },
+            ),
             ("Tab", "complete"),
             ("Ctrl+P", "cmds"),
             ("Up/Down", "history"),
@@ -5312,7 +5435,6 @@ pub fn approval_risk_tone(reversibility_class: Option<&str>) -> Tone {
     }
 }
 
-
 /// One approvals panel row: glyph, risk badge, tool, short session id,
 /// honest expiry. Composed by the overlay with tones; this text form is
 /// kept for the row-shape tests.
@@ -5374,18 +5496,9 @@ pub fn overlay_approvals_panel(
     if approvals.is_empty() {
         content.push(chrome.plain(" no pending approvals", Tone::Muted));
     } else {
-        for (index, approval) in approvals
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(max_visible)
-        {
+        for (index, approval) in approvals.iter().enumerate().skip(start).take(max_visible) {
             let selected = index == panel.selected;
-            let marker = if selected {
-                symbols.select_marker
-            } else {
-                ' '
-            };
+            let marker = if selected { symbols.select_marker } else { ' ' };
             let glyph = match approval.status.as_str() {
                 "pending" => symbols.pending,
                 _ => symbols.session_other,
@@ -5408,7 +5521,10 @@ pub fn overlay_approvals_panel(
                 (" ", Style::default()),
                 (&format!("{marker} {glyph} "), marker_style),
                 (badge, theme.styled(tone, Modifier::BOLD)),
-                (format!(" {}", approval.tool).as_str(), theme.style(Tone::Fg)),
+                (
+                    format!(" {}", approval.tool).as_str(),
+                    theme.style(Tone::Fg),
+                ),
                 (format!(" {session} ").as_str(), theme.style(Tone::Muted)),
                 (&expires, theme.style(Tone::Muted)),
             ]));
@@ -5441,7 +5557,10 @@ pub fn overlay_approvals_panel(
 /// a multi-byte character.
 fn short_session_id(id: &str) -> String {
     if id.chars().count() > 12 {
-        let cut = id.char_indices().nth(11).map_or(id.len(), |(index, _)| index);
+        let cut = id
+            .char_indices()
+            .nth(11)
+            .map_or(id.len(), |(index, _)| index);
         format!("{}\u{2026}", &id[..cut])
     } else {
         id.to_string()
@@ -5474,12 +5593,18 @@ pub fn help_rows(width: usize, symbols: &Symbols) -> Vec<String> {
         if visible_len(entry.keys) > label_width {
             rows.extend(wrap_words(entry.keys, width, symbols));
             let prose_width = width.saturating_sub(stacked_indent.len());
-            rows.extend(wrap_words(entry.action, prose_width, symbols).into_iter()
-                .map(|line| format!("{stacked_indent}{line}")));
+            rows.extend(
+                wrap_words(entry.action, prose_width, symbols)
+                    .into_iter()
+                    .map(|line| format!("{stacked_indent}{line}")),
+            );
             continue;
         }
         let keys = pad(entry.keys, label_width, symbols);
-        for (index, chunk) in wrap_words(entry.action, action_width, symbols).iter().enumerate() {
+        for (index, chunk) in wrap_words(entry.action, action_width, symbols)
+            .iter()
+            .enumerate()
+        {
             let prefix = if index == 0 { &keys } else { &hanging_indent };
             rows.push(format!("{prefix} {chunk}"));
         }
@@ -5576,9 +5701,7 @@ pub fn overlay_help_panel(
         // Context headings are upper case by construction: paint them as
         // accent labels, every other row stays readable body text.
         let tone = if !line.is_empty()
-            && line
-                .chars()
-                .all(|ch| !ch.is_ascii_lowercase())
+            && line.chars().all(|ch| !ch.is_ascii_lowercase())
             && line.chars().any(|ch| ch.is_ascii_uppercase())
         {
             Tone::Accent
@@ -5590,15 +5713,7 @@ pub fn overlay_help_panel(
         content.push(chrome.plain(&format!(" {line}"), tone));
     }
     content.resize(visible_rows + 1, chrome.blank());
-    render_panel(
-        frame,
-        columns,
-        rows_count,
-        &chrome,
-        "?",
-        "help",
-        content,
-    );
+    render_panel(frame, columns, rows_count, &chrome, "?", "help", content);
     start
 }
 
@@ -5805,13 +5920,9 @@ impl<'a> PanelChrome<'a> {
         row.text.push(g.vertical);
         let border = self.border_style();
         if border != Style::default() {
+            row.spans.insert(0, (0, g.vertical.len_utf8(), border));
             row.spans
-                .insert(0, (0, g.vertical.len_utf8(), border));
-            row.spans.push((
-                tail_start,
-                tail_start + g.vertical.len_utf8(),
-                border,
-            ));
+                .push((tail_start, tail_start + g.vertical.len_utf8(), border));
         }
         row
     }
@@ -5839,11 +5950,7 @@ impl<'a> PanelChrome<'a> {
         left_width: usize,
         right: &[(&str, Style)],
     ) -> FrameRow {
-        self.two_pane_frames(
-            &styled_segments(left),
-            left_width,
-            &styled_segments(right),
-        )
+        self.two_pane_frames(&styled_segments(left), left_width, &styled_segments(right))
     }
 
     /// Two already-styled panes joined by a vertical rule. The left pane is
@@ -5871,7 +5978,8 @@ impl<'a> PanelChrome<'a> {
         let right_base = row.text.len();
         row.text.push_str(&right.text);
         for (start, end, style) in right.spans {
-            row.spans.push((start + right_base, end + right_base, style));
+            row.spans
+                .push((start + right_base, end + right_base, style));
         }
         let tail = row.text.len();
         row.text.push(g.vertical);
@@ -5885,8 +5993,7 @@ impl<'a> PanelChrome<'a> {
             row.spans.push((0, g.vertical.len_utf8(), border));
             row.spans
                 .push((middle, middle + g.vertical.len_utf8(), border));
-            row.spans
-                .push((tail, tail + g.vertical.len_utf8(), border));
+            row.spans.push((tail, tail + g.vertical.len_utf8(), border));
             row.spans.sort_by_key(|(start, _, _)| *start);
         }
         row
@@ -5972,9 +6079,7 @@ pub fn render_wrapped_panel(
             content.push(chrome.blank());
             continue;
         }
-        let heading = row
-            .chars()
-            .any(|ch| ch.is_ascii_uppercase())
+        let heading = row.chars().any(|ch| ch.is_ascii_uppercase())
             && row.chars().all(|ch| !ch.is_ascii_lowercase());
         let footer = row.starts_with("y ")
             || row.contains("Esc cancel")
@@ -6048,10 +6153,15 @@ pub fn splice_panel_styled(
 /// The card can replace the first rows while NIB shortens the tail.
 /// Only the last uninterrupted stretch of transcript may host a menu.
 fn slash_body(frame: &[FrameRow]) -> std::ops::Range<usize> {
-    let end = frame.iter().rposition(|r| r.overlay_role == OverlayRole::Body)
+    let end = frame
+        .iter()
+        .rposition(|r| r.overlay_role == OverlayRole::Body)
         .map_or(0, |i| i + 1);
-    let count = frame[..end].iter().rev()
-        .take_while(|r| r.overlay_role == OverlayRole::Body).count();
+    let count = frame[..end]
+        .iter()
+        .rev()
+        .take_while(|r| r.overlay_role == OverlayRole::Body)
+        .count();
     end - count..end
 }
 
@@ -6064,7 +6174,12 @@ pub const SLASH_MENU_ROWS: usize = 5;
 /// row visible: on a 12-row terminal the body is 4 rows and the menu gets 3.
 /// A notice band already shrank the body, so it is accounted for here, and
 /// the empty body (the honest placeholder row) is preserved the same way.
-pub fn slash_menu_budget(columns: usize, rows: usize, band_rows: usize, draft_rows: usize) -> usize {
+pub fn slash_menu_budget(
+    columns: usize,
+    rows: usize,
+    band_rows: usize,
+    draft_rows: usize,
+) -> usize {
     if columns < 24 || rows < 12 {
         return 0;
     }
@@ -6181,11 +6296,7 @@ pub fn overlay_slash_menu(
     };
     for (offset, (command, description)) in candidates[start..end].iter().enumerate() {
         let selected = start + offset == selection;
-        let marker = if selected {
-            symbols.select_marker
-        } else {
-            ' '
-        };
+        let marker = if selected { symbols.select_marker } else { ' ' };
         let category = crate::slash::command_group(command);
         // Unique thematic glyph per command exactly like reference agent
         // TUIs paint; the category keeps its color tone, so grouping still
@@ -6204,7 +6315,12 @@ pub fn overlay_slash_menu(
         let mark_end = marker.len_utf8();
         paint_range(&mut row, 0, mark_end.min(fitted_len), marker_style);
         let icon_start = marker.len_utf8() + 1;
-        paint_range(&mut row, icon_start, (icon_start + icon.len()).min(fitted_len), theme.style(Tone::Info));
+        paint_range(
+            &mut row,
+            icon_start,
+            (icon_start + icon.len()).min(fitted_len),
+            theme.style(Tone::Info),
+        );
         let command_start = icon_start + icon.len() + 1;
         paint_range(
             &mut row,
@@ -6360,7 +6476,9 @@ fn palette_query_row(
             used += visible_len(dots);
         }
         while used > budget {
-            let Some((_, removed)) = tail.pop_front() else { break };
+            let Some((_, removed)) = tail.pop_front() else {
+                break;
+            };
             used -= removed;
         }
     }
@@ -6386,7 +6504,10 @@ fn palette_query_row(
         (&cursor, theme.style(Tone::Accent)),
         (&" ".repeat(budget - used), Style::default()),
         (&bar, theme.style(Tone::Border)),
-        (&cells_window(background, end, columns - end, symbols), Style::default()),
+        (
+            &cells_window(background, end, columns - end, symbols),
+            Style::default(),
+        ),
     ])
 }
 
@@ -6438,11 +6559,7 @@ pub fn overlay_palette_panel(
         {
             let command = *command;
             let selected = index == panel.selected;
-            let marker = if selected {
-                symbols.select_marker
-            } else {
-                ' '
-            };
+            let marker = if selected { symbols.select_marker } else { ' ' };
             let marker_style = if selected {
                 theme.styled(Tone::Accent, Modifier::BOLD)
             } else {
@@ -6484,9 +6601,9 @@ pub fn overlay_palette_panel(
     // Same center as render_panel. The result cap leaves both controls
     // and both borders in the frame even at the 24 x 8 minimum.
     let query_at = rows_count.saturating_sub(content.len() + 2) / 2 + 1;
-    let query = frame.get(query_at).map(|row| {
-        palette_query_row(&row.text, columns, &panel.filter, &chrome)
-    });
+    let query = frame
+        .get(query_at)
+        .map(|row| palette_query_row(&row.text, columns, &panel.filter, &chrome));
     render_panel(
         frame,
         columns,
@@ -6507,7 +6624,9 @@ pub fn overlay_palette_panel(
 
 /// Use the same cell accounting as the painter, even for sanitized wire text.
 fn status_cells(text: &str, symbols: &Symbols) -> usize {
-    text.chars().map(|ch| char_cells(sanitize(ch, symbols))).sum()
+    text.chars()
+        .map(|ch| char_cells(sanitize(ch, symbols)))
+        .sum()
 }
 
 /// Prefer path and word boundaries. Mark every unfinished line, including
@@ -6529,7 +6648,10 @@ fn wrap_status_value(value: &str, width: usize, symbols: &Symbols) -> Vec<String
         } else {
             piece.split_inclusive('-').collect()
         };
-        for part in parts.into_iter().flat_map(|part| wrap_cells(part, payload, symbols)) {
+        for part in parts
+            .into_iter()
+            .flat_map(|part| wrap_cells(part, payload, symbols))
+        {
             let count = status_cells(&part, symbols);
             if cells + count > payload && !line.is_empty() {
                 line.push_str(marker);
@@ -6553,12 +6675,7 @@ pub(crate) struct StatusDetail {
 }
 
 impl StatusDetail {
-    pub(crate) fn new(
-        columns: usize,
-        rows: usize,
-        content: &[String],
-        symbols: &Symbols,
-    ) -> Self {
+    pub(crate) fn new(columns: usize, rows: usize, content: &[String], symbols: &Symbols) -> Self {
         let inner_width = columns.saturating_sub(6).clamp(22, 56);
         let width = inner_width - 1;
         let page_rows = rows.saturating_sub(4).max(1);
@@ -6633,7 +6750,13 @@ impl StatusDetail {
         rows.push(chrome.plain(&format!(" {footer}"), Tone::Muted));
         clear_picker_page(frame, columns, rows_count);
         render_panel(
-            frame, columns, rows_count, &chrome, icon(symbols, "▸", ">"), "status", rows,
+            frame,
+            columns,
+            rows_count,
+            &chrome,
+            icon(symbols, "▸", ">"),
+            "status",
+            rows,
         );
     }
 }
@@ -6853,7 +6976,14 @@ pub fn settings_edit_lines(
     rows.push(String::new());
     rows.push(buffer.display(symbols));
     rows.push(String::new());
-    rows.push(icon(symbols, "Enter apply · Esc cancel", "Enter apply | Esc cancel").to_string());
+    rows.push(
+        icon(
+            symbols,
+            "Enter apply · Esc cancel",
+            "Enter apply | Esc cancel",
+        )
+        .to_string(),
+    );
     rows
 }
 
@@ -6890,7 +7020,8 @@ pub fn overlay_settings_edit(
         heading[last] = crate::slash::settings_excerpt(&remaining, width, symbols);
         heading.truncate(max_heading_rows);
     }
-    let mut content: Vec<_> = heading.iter()
+    let mut content: Vec<_> = heading
+        .iter()
         .map(|line| chrome.plain(&format!(" {line}"), Tone::Accent))
         .collect();
     let setting = crate::slash::settings_excerpt(&fields[1], width, symbols);
@@ -6917,7 +7048,10 @@ pub fn overlay_settings_edit(
         let mut end = head.len();
         if end < remaining.len() {
             if let Some((prefix, _)) = head.rsplit_once('/') {
-                let next = remaining[prefix.len() + 1..].split('/').next().unwrap_or("");
+                let next = remaining[prefix.len() + 1..]
+                    .split('/')
+                    .next()
+                    .unwrap_or("");
                 if !prefix.is_empty() && visible_len(next) <= width - 2 {
                     end = prefix.len() + 1;
                 }
@@ -6941,9 +7075,14 @@ pub fn overlay_settings_edit(
         content.push(chrome.blank());
     }
     for (index, part) in parts.iter().skip(start).take(capacity).enumerate() {
-        let clipped = (index == 0 && start > 0) || (index + 1 == capacity && start + capacity < parts.len());
+        let clipped =
+            (index == 0 && start > 0) || (index + 1 == capacity && start + capacity < parts.len());
         let prefix = if clipped {
-            if symbols.ascii { '+' } else { '…' }
+            if symbols.ascii {
+                '+'
+            } else {
+                '…'
+            }
         } else if index == 0 {
             symbols.select_marker
         } else {
@@ -7088,13 +7227,20 @@ pub fn overlay_compact_panel(
                 content.push(Some(chrome.plain(&format!(" {piece}"), tone)));
             }
         }
-        let action = icon(symbols, " y compact · Esc cancel", " y compact | Esc cancel");
+        let action = icon(
+            symbols,
+            " y compact · Esc cancel",
+            " y compact | Esc cancel",
+        );
         content.push(Some(chrome.plain(action, Tone::Info)));
         if content.len() + 2 > rows_count {
             content.retain(Option::is_some);
         }
         if content.len() + 2 <= rows_count {
-            let content = content.into_iter().map(|row| row.unwrap_or_else(|| chrome.blank())).collect();
+            let content = content
+                .into_iter()
+                .map(|row| row.unwrap_or_else(|| chrome.blank()))
+                .collect();
             render_panel(frame, columns, rows_count, &chrome, glyph, title, content);
             return true;
         }
@@ -7103,7 +7249,10 @@ pub fn overlay_compact_panel(
     if columns >= 24 && rows_count >= 5 {
         let chrome = PanelChrome::new((columns - 4).min(42), symbols, theme);
         let content = if in_flight {
-            vec![chrome.plain(" Compaction sent", Tone::Info), chrome.plain(" Waiting for result", Tone::Muted)]
+            vec![
+                chrome.plain(" Compaction sent", Tone::Info),
+                chrome.plain(" Waiting for result", Tone::Muted),
+            ]
         } else {
             vec![
                 chrome.plain(" Compaction paused", Tone::Info),
@@ -7116,9 +7265,16 @@ pub fn overlay_compact_panel(
         // Preserve the exit at even one row. Pending never advertises an exit
         // or approval that the in-flight key route will not honor.
         let details: &[&[&str]] = if in_flight {
-            &[&["Compaction sent", "Pending"], &["Waiting for result", "Waiting"]]
+            &[
+                &["Compaction sent", "Pending"],
+                &["Waiting for result", "Waiting"],
+            ]
         } else {
-            &[&["Esc cancel", "Esc"], &["Compaction paused", "Paused"], &["Enlarge to review", "Enlarge"]]
+            &[
+                &["Esc cancel", "Esc"],
+                &["Compaction paused", "Paused"],
+                &["Enlarge to review", "Enlarge"],
+            ]
         };
         for (row, alternatives) in frame.iter_mut().take(rows_count).zip(details) {
             if let Some(text) = alternatives.iter().find(|text| text.len() <= columns) {
@@ -7169,7 +7325,6 @@ pub fn overlay_retry_panel(
         theme,
     ))
 }
-
 
 /// Content rows for the compaction result overlay: the TS detail panel's
 /// shape, counts, bounded retained ids, summary. Pure for testing.
@@ -7405,10 +7560,7 @@ pub fn revoke_overlay_lines(confirmation: &RevokeConfirmation) -> Vec<String> {
         format!("Agent: {agent}"),
         format!("Principal: {LOCAL_AGENT_PRINCIPAL_ID}"),
         format!("Workspace: {}", confirmation.workspace),
-        format!(
-            "Run: {}",
-            confirmation.run_id.as_deref().unwrap_or("none")
-        ),
+        format!("Run: {}", confirmation.run_id.as_deref().unwrap_or("none")),
         format!(
             "Known local sessions: {} in {} workspace(s).",
             confirmation.session_count, confirmation.workspace_count
@@ -7622,7 +7774,10 @@ impl ModelPicker {
                 .any(|model| model.id == current_model)
         }) {
             picker.provider = index;
-        } else if let Some(index) = catalog.iter().position(|provider| !provider.models.is_empty()) {
+        } else if let Some(index) = catalog
+            .iter()
+            .position(|provider| !provider.models.is_empty())
+        {
             picker.provider = index;
         }
         picker.focused = if catalog
@@ -7680,7 +7835,9 @@ impl ModelPicker {
     }
 
     pub fn provider_name<'a>(&self, providers: &'a [ProviderEntry]) -> Option<&'a str> {
-        providers.get(self.provider).map(|entry| entry.name.as_str())
+        providers
+            .get(self.provider)
+            .map(|entry| entry.name.as_str())
     }
 
     /// Case-insensitive substring over the row display text, provider name,
@@ -7860,10 +8017,7 @@ fn model_display(model: &crate::protocol::WireModelEntry) -> String {
 }
 
 /// Rows of exactly one provider: the models pane's source.
-pub fn model_rows_for_provider(
-    catalog: &[WireProviderCatalog],
-    index: usize,
-) -> Vec<ModelRow> {
+pub fn model_rows_for_provider(catalog: &[WireProviderCatalog], index: usize) -> Vec<ModelRow> {
     let Some(provider) = catalog.get(index) else {
         return Vec::new();
     };
@@ -7971,7 +8125,10 @@ pub(crate) fn picker_label(value: &str, width: usize, symbols: &Symbols, is_id: 
         if let Some((head, last)) = value.rsplit_once(' ') {
             let room = width.saturating_sub(visible_len(last) + 1);
             if room >= 8 && !last.is_empty() {
-                return format!("{} {last}", crate::slash::settings_excerpt(head, room, symbols));
+                return format!(
+                    "{} {last}",
+                    crate::slash::settings_excerpt(head, room, symbols)
+                );
             }
         }
         return crate::slash::settings_excerpt(value, width, symbols);
@@ -8013,7 +8170,8 @@ fn model_list_labels<'a>(
         }
         let clean: String = value.chars().map(|ch| sanitize(ch, symbols)).collect();
         let span = Span::raw(clean.as_str());
-        let painted: String = span.styled_graphemes(Style::default())
+        let painted: String = span
+            .styled_graphemes(Style::default())
             .filter(|glyph| glyph.symbol.cell_width() > 0)
             .map(|glyph| glyph.symbol)
             .collect();
@@ -8049,8 +8207,14 @@ fn model_list_labels<'a>(
             if visible_len(id) <= width {
                 continue;
             }
-            let shared = |other: &str| id.chars().rev().zip(other.chars().rev())
-                .take_while(|(a, b)| a == b).map(|(ch, _)| ch.len_utf8()).sum::<usize>();
+            let shared = |other: &str| {
+                id.chars()
+                    .rev()
+                    .zip(other.chars().rev())
+                    .take_while(|(a, b)| a == b)
+                    .map(|(ch, _)| ch.len_utf8())
+                    .sum::<usize>()
+            };
             let left = if index > 0 { shared(ids[index - 1]) } else { 0 };
             let right = ids.get(index + 1).map_or(0, |next| shared(next));
             let pivot = id.len() - left.max(right);
@@ -8060,16 +8224,22 @@ fn model_list_labels<'a>(
                 let cells = visible_len(&text);
                 // The panel refits by scalar. A newly exposed joined glyph
                 // must not push the border off the row on that second pass.
-                (cells <= width && text.chars().map(char_cells).sum::<usize>() == cells
+                (cells <= width
+                    && text.chars().map(char_cells).sum::<usize>() == cells
                     && key(&text) == text.trim_end()
-                    && used.insert(text.trim_end().to_owned())).then_some(text)
+                    && used.insert(text.trim_end().to_owned()))
+                .then_some(text)
             };
 
             // Prefer a complete suffix. If its distinguishing part is too
             // far left, omit the shared tail and mark both cuts explicitly.
             let mut replacement = None;
             for end in std::iter::once(id.len()).chain(inner).filter(|_| pivot > 0) {
-                let trail = if end < id.len() { format!("{sep}{dots}") } else { String::new() };
+                let trail = if end < id.len() {
+                    format!("{sep}{dots}")
+                } else {
+                    String::new()
+                };
                 let head = &id[..end];
                 let room = width.saturating_sub(visible_len(&trail));
                 if visible_len(head) <= room {
@@ -8167,27 +8337,34 @@ fn model_detail_rows(
     let mut facts: Vec<(String, Style)> = Vec::new();
     if let Some(entry) = entry {
         if let Some(window) = entry.context_window {
-            facts.push((format!("{} ctx", humanize_context(window)), theme.style(Tone::Muted)));
+            facts.push((
+                format!("{} ctx", humanize_context(window)),
+                theme.style(Tone::Muted),
+            ));
         }
         if let Some(max) = entry.max_output_tokens {
-            facts.push((format!("{} out", humanize_context(max)), theme.style(Tone::Muted)));
+            facts.push((
+                format!("{} out", humanize_context(max)),
+                theme.style(Tone::Muted),
+            ));
         }
         match (entry.input_price.as_deref(), entry.output_price.as_deref()) {
             (Some(input), Some(output)) => facts.push((
                 format!("{input} in / {output} out"),
                 theme.style(Tone::Info),
             )),
-            (Some(input), None) => {
-                facts.push((format!("{input} in"), theme.style(Tone::Info)))
-            }
-            (None, Some(output)) => {
-                facts.push((format!("{output} out"), theme.style(Tone::Info)))
-            }
+            (Some(input), None) => facts.push((format!("{input} in"), theme.style(Tone::Info))),
+            (None, Some(output)) => facts.push((format!("{output} out"), theme.style(Tone::Info))),
             (None, None) => {}
         }
         if let Some(capabilities) = entry.capabilities.as_ref() {
             if !capabilities.is_empty() {
-                facts.extend(capabilities.iter().cloned().map(|label| (label, theme.style(Tone::Fg))));
+                facts.extend(
+                    capabilities
+                        .iter()
+                        .cloned()
+                        .map(|label| (label, theme.style(Tone::Fg))),
+                );
             }
         }
     }
@@ -8237,7 +8414,11 @@ pub fn overlay_model_panel(
     let wide = columns >= 88;
     let inner_width = 96usize.min(columns - 6);
     let provider_width = if wide { 24 } else { inner_width };
-    let model_width = if wide { inner_width - provider_width - 1 } else { inner_width };
+    let model_width = if wide {
+        inner_width - provider_width - 1
+    } else {
+        inner_width
+    };
     let focus_providers = picker.focused == PickerPane::Providers;
     let providers = provider_entries(catalog.unwrap_or(&[]));
     let catalog_rows = catalog.unwrap_or(&[]);
@@ -8247,14 +8428,14 @@ pub fn overlay_model_panel(
         ModelPickerScope::Default => "model (new sessions)",
         ModelPickerScope::Session => "model (this conversation)",
     };
-    let provider_label = picker
-        .provider_name(&providers)
-        .unwrap_or("no provider");
+    let provider_label = picker.provider_name(&providers).unwrap_or("no provider");
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let compact = rows_count < 16;
     let selected = filtered.get(picker.selected).copied();
     let details = if rows_count >= 12 && !focus_providers {
-        selected.map(|row| model_detail_rows(row, catalog_rows, &chrome, compact)).unwrap_or_default()
+        selected
+            .map(|row| model_detail_rows(row, catalog_rows, &chrome, compact))
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -8262,7 +8443,9 @@ pub fn overlay_model_panel(
     // At eight rows drop the search rule, never the active choice.
     let search_rule = rows_count > 8;
     let fixed = 7 + usize::from(search_rule) + details.len();
-    let body_rows = rows_count.saturating_sub(fixed).clamp(1, if compact { 4 } else { 12 });
+    let body_rows = rows_count
+        .saturating_sub(fixed)
+        .clamp(1, if compact { 4 } else { 12 });
 
     // Pane contents, windowed around each selection. Provider rows are the
     // honest catalog entries; model rows are the filtered slice the caller
@@ -8270,7 +8453,11 @@ pub fn overlay_model_panel(
     let mut provider_body: Vec<FrameRow> = Vec::new();
     if providers.is_empty() {
         provider_body.push(styled_segments(&[(
-            if provider_width < 26 { " No providers" } else { " no providers on the wire" },
+            if provider_width < 26 {
+                " No providers"
+            } else {
+                " no providers on the wire"
+            },
             theme.style(Tone::Muted),
         )]));
     } else {
@@ -8296,7 +8483,12 @@ pub fn overlay_model_panel(
                 Style::default()
             };
             let count = format!(" ({})", provider.model_count);
-            let name = picker_label(&provider.name, provider_width.saturating_sub(6 + visible_len(&count)), symbols, false);
+            let name = picker_label(
+                &provider.name,
+                provider_width.saturating_sub(6 + visible_len(&count)),
+                symbols,
+                false,
+            );
             provider_body.push(styled_segments(&[
                 (" ", Style::default()),
                 (format!("{marker} ").as_str(), marker_style),
@@ -8316,10 +8508,7 @@ pub fn overlay_model_panel(
                         theme.style(Tone::Fg)
                     },
                 ),
-                (
-                    &count,
-                    theme.style(Tone::Muted),
-                ),
+                (&count, theme.style(Tone::Muted)),
             ]));
         }
     }
@@ -8327,14 +8516,26 @@ pub fn overlay_model_panel(
     let mut model_body: Vec<FrameRow> = Vec::new();
     match catalog {
         None | Some([]) => model_body.push(styled_segments(&[(
-            if model_width < 30 { " No catalog" } else { " no model catalog on the wire" },
+            if model_width < 30 {
+                " No catalog"
+            } else {
+                " no model catalog on the wire"
+            },
             theme.style(Tone::Muted),
         )])),
         Some(_) if filtered.is_empty() => {
             let message = if picker.filter.is_empty() {
-                if model_width < 31 { " No models" } else { " no models under this provider" }
+                if model_width < 31 {
+                    " No models"
+                } else {
+                    " no models under this provider"
+                }
             } else {
-                if model_width < 37 { " No models match" } else { " No models match the current filter." }
+                if model_width < 37 {
+                    " No models match"
+                } else {
+                    " No models match the current filter."
+                }
             };
             model_body.push(styled_segments(&[(message, theme.style(Tone::Muted))]));
         }
@@ -8345,12 +8546,7 @@ pub fn overlay_model_panel(
             if start + body_rows > filtered.len() {
                 start = filtered.len().saturating_sub(body_rows);
             }
-            for (index, row) in filtered
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(body_rows)
-            {
+            for (index, row) in filtered.iter().enumerate().skip(start).take(body_rows) {
                 let selected = index == picker.selected;
                 let marker = if selected && !focus_providers {
                     symbols.select_marker
@@ -8375,8 +8571,11 @@ pub fn overlay_model_panel(
                 } else {
                     segments.push(("  ".to_string(), Style::default()));
                 }
-                let label = row.model_id.as_deref()
-                    .and_then(|id| labels.get(id)).cloned()
+                let label = row
+                    .model_id
+                    .as_deref()
+                    .and_then(|id| labels.get(id))
+                    .cloned()
                     .unwrap_or_else(|| picker_label(&row.display, model_width - 6, symbols, true));
                 let mut room = (model_width - 6).saturating_sub(visible_len(&label));
                 segments.push((
@@ -8405,14 +8604,24 @@ pub fn overlay_model_panel(
                         append(format!("  {input}"), Tone::Info);
                     }
                 }
-                model_body.push(styled_segments(&segments.iter().map(|(text, style)| (text.as_str(), *style)).collect::<Vec<_>>()));
+                model_body.push(styled_segments(
+                    &segments
+                        .iter()
+                        .map(|(text, style)| (text.as_str(), *style))
+                        .collect::<Vec<_>>(),
+                ));
             }
         }
     }
 
     // Keep the selected provider and the newest typed characters readable.
-    let attached = providers.iter().filter(|provider| provider.attached).count();
-    let summary = if inner_width >= 52 || inner_width >= 34 && visible_len(provider_label) + 16 <= inner_width {
+    let attached = providers
+        .iter()
+        .filter(|provider| provider.attached)
+        .count();
+    let summary = if inner_width >= 52
+        || inner_width >= 34 && visible_len(provider_label) + 16 <= inner_width
+    {
         format!("  {attached}/{} attached", providers.len())
     } else {
         String::new()
@@ -8421,11 +8630,17 @@ pub fn overlay_model_panel(
     let provider = picker_label(provider_label, label_room, symbols, false);
     let mut content = vec![chrome.row_styled(&[
         (" ", Style::default()),
-        (&pad(&provider, label_room, symbols), theme.style(Tone::Info)),
+        (
+            &pad(&provider, label_room, symbols),
+            theme.style(Tone::Info),
+        ),
         (&summary, theme.style(Tone::Muted)),
     ])];
 
-    let total_models = catalog_rows.get(picker.provider).map_or(0, |p| p.models.len()).max(filtered.len());
+    let total_models = catalog_rows
+        .get(picker.provider)
+        .map_or(0, |p| p.models.len())
+        .max(filtered.len());
     let badge = format!("{}/{}", filtered.len(), total_models);
     let search = icon(symbols, "⌕ ", "/ ");
     let query_room = inner_width.saturating_sub(3 + visible_len(search) + 1 + visible_len(&badge));
@@ -8434,28 +8649,53 @@ pub fn overlay_model_panel(
         // This pane cannot accept typing. Keep an existing filter visible
         // without drawing an insertion caret or inviting an ignored key.
         let query = if !placeholder {
-            format!("filter: {}", tail_fit(&picker.filter, query_room.saturating_sub(5), symbols))
+            format!(
+                "filter: {}",
+                tail_fit(&picker.filter, query_room.saturating_sub(5), symbols)
+            )
         } else if providers.get(picker.provider).is_some_and(|p| !p.attached) {
-            if inner_width < 24 { "Offline" } else { "Not connected" }.to_string()
+            if inner_width < 24 {
+                "Offline"
+            } else {
+                "Not connected"
+            }
+            .to_string()
         } else {
-            if inner_width < 24 { "Models" } else { "Available models" }.to_string()
+            if inner_width < 24 {
+                "Models"
+            } else {
+                "Available models"
+            }
+            .to_string()
         };
         ("", query, String::new())
     } else {
         let query = if placeholder {
-            if query_room >= 14 { "type to filter" } else { "filter" }.to_string()
+            if query_room >= 14 {
+                "type to filter"
+            } else {
+                "filter"
+            }
+            .to_string()
         } else {
             tail_fit(&picker.filter, query_room, symbols)
         };
         (search, query, symbols.cursor.to_string())
     };
-    let used = visible_len(prefix) + visible_len(&query) + visible_len(&cursor) + visible_len(&badge);
+    let used =
+        visible_len(prefix) + visible_len(&query) + visible_len(&cursor) + visible_len(&badge);
     content.push(chrome.row_styled(&[
         (" ", Style::default()),
         (prefix, theme.style(Tone::Accent)),
-        (&query, theme.style(if placeholder { Tone::Muted } else { Tone::Fg })),
+        (
+            &query,
+            theme.style(if placeholder { Tone::Muted } else { Tone::Fg }),
+        ),
         (&cursor, theme.style(Tone::Accent)),
-        (&" ".repeat(inner_width.saturating_sub(used + 2)), Style::default()),
+        (
+            &" ".repeat(inner_width.saturating_sub(used + 2)),
+            Style::default(),
+        ),
         (&badge, theme.style(Tone::Info)),
     ]));
     if search_rule {
@@ -8508,12 +8748,14 @@ pub fn overlay_model_panel(
         let header = if inner_width >= 32 {
             format!("{pane}  Tab: {other}")
         } else {
-            if focus_providers { " providers  Tab" } else { " models  Tab" }.to_string()
+            if focus_providers {
+                " providers  Tab"
+            } else {
+                " models  Tab"
+            }
+            .to_string()
         };
-        content.push(chrome.row_styled(&[(
-            &header,
-            theme.styled(Tone::Accent, Modifier::BOLD),
-        )]));
+        content.push(chrome.row_styled(&[(&header, theme.styled(Tone::Accent, Modifier::BOLD))]));
         let source = if focus_providers {
             &provider_body
         } else {
@@ -8534,27 +8776,46 @@ pub fn overlay_model_panel(
     // Mirror the real key routes. Enter does nothing on a disconnected
     // provider or a miss; Esc only clears a query on the models side.
     let action = if focus_providers {
-        if total_models > 0 { "Enter models  " } else { "" }
+        if total_models > 0 {
+            "Enter models  "
+        } else {
+            ""
+        }
     } else if picker.chosen_model(filtered).is_some() {
         "Enter select  "
     } else {
         ""
     };
-    let escape = if !focus_providers && !placeholder { "Esc clear" } else { "Esc close" };
-    let movement = if focus_providers && !providers.is_empty() || !focus_providers && !filtered.is_empty() {
-        "Up/Down  "
+    let escape = if !focus_providers && !placeholder {
+        "Esc clear"
     } else {
-        ""
+        "Esc close"
     };
-    let page = if movement.is_empty() { "" } else { "PgUp/PgDn  Home/End  " };
+    let movement =
+        if focus_providers && !providers.is_empty() || !focus_providers && !filtered.is_empty() {
+            "Up/Down  "
+        } else {
+            ""
+        };
+    let page = if movement.is_empty() {
+        ""
+    } else {
+        "PgUp/PgDn  Home/End  "
+    };
     let hints = [
         format!("Tab pane  {movement}{page}{action}{escape}"),
         format!("Tab pane  {movement}{action}{escape}"),
         format!("{movement}{action}{escape}"),
         format!("{action}{escape}"),
-        if action.is_empty() { escape.to_string() } else { "Enter  Esc".to_string() },
+        if action.is_empty() {
+            escape.to_string()
+        } else {
+            "Enter  Esc".to_string()
+        },
     ];
-    let hint = hints.iter().find(|line| visible_len(line) + 2 <= inner_width)
+    let hint = hints
+        .iter()
+        .find(|line| visible_len(line) + 2 <= inner_width)
         .map_or(escape, String::as_str);
     content.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
 
@@ -8613,7 +8874,11 @@ pub(crate) fn overlay_settings_pause(
         // On very short splits, keep the escape route before anything else.
         let hints = [(escape, "Esc"), ("Resize to 30x8", "30x8"), (title, glyph)];
         for (row, &(full, short)) in frame.iter_mut().zip(hints[..height.min(3)].iter().rev()) {
-            let text = if visible_len(full) <= columns { full } else { short };
+            let text = if visible_len(full) <= columns {
+                full
+            } else {
+                short
+            };
             if visible_len(text) <= columns {
                 *row = FrameRow::plain(pad(text, columns, symbols));
             }
@@ -8635,7 +8900,12 @@ pub(crate) fn settings_max_scroll(rows: usize, content_len: usize) -> usize {
     content_len.saturating_sub(2 + settings_body_rows(rows))
 }
 
-fn settings_body_start(rows: usize, content_len: usize, scroll: usize, row_lines: &[usize]) -> usize {
+fn settings_body_start(
+    rows: usize,
+    content_len: usize,
+    scroll: usize,
+    row_lines: &[usize],
+) -> usize {
     let start = 1 + scroll.min(settings_max_scroll(rows, content_len));
     // A filter reset starts at the section heading. With only one body
     // line, paint and hit-test the first result rather than the heading.
@@ -8693,7 +8963,9 @@ pub fn settings_row_hit(
         return None;
     }
     let line = settings_body_start(rows_count, content_len, scroll, row_lines) + offset;
-    row_lines.iter().position(|&start| line == start || (offset > 0 && line == start + 1))
+    row_lines
+        .iter()
+        .position(|&start| line == start || (offset > 0 && line == start + 1))
 }
 
 fn clear_picker_page(frame: &mut [FrameRow], columns: usize, rows_count: usize) {
@@ -8718,10 +8990,16 @@ pub fn overlay_settings_panel(
     let visible = settings_body_rows(rows_count);
     let start = settings_body_start(rows_count, content.len(), scroll, row_lines);
     let section = || {
-        content[..start].iter().rev().map(|row| row.text.as_str())
+        content[..start]
+            .iter()
+            .rev()
+            .map(|row| row.text.as_str())
             .find(|row| matches!(*row, "run limits" | "selections"))
     };
-    let mut rows = vec![chrome.plain(&format!(" {}", content[0].text), Tone::Info), chrome.divider()];
+    let mut rows = vec![
+        chrome.plain(&format!(" {}", content[0].text), Tone::Info),
+        chrome.divider(),
+    ];
     let body = &content[start..content.len() - 1];
     for (offset, line) in body.iter().take(visible).enumerate() {
         let line_index = start + offset;
@@ -8729,7 +9007,9 @@ pub fn overlay_settings_panel(
             rows.push(chrome.wrap_inner(prefix_rich(" ", line.clone())));
             continue;
         }
-        let detail = row_lines.binary_search(&line_index.saturating_sub(1)).is_ok();
+        let detail = row_lines
+            .binary_search(&line_index.saturating_sub(1))
+            .is_ok();
         // Never start with a detail whose label has scrolled out of view.
         // Its replaced heading is not a hit target (see settings_row_hit).
         let line = if offset == 0 && detail {
@@ -8761,7 +9041,15 @@ pub fn overlay_settings_panel(
     // Settings owns the page. Don't leave slivers of Chat in the side
     // gutters; retain the live status strip below the panel.
     clear_picker_page(frame, columns, rows_count - 1);
-    render_panel(frame, columns, rows_count, &chrome, icon(symbols, "⚙", "*"), "HARNESS SETTINGS", rows);
+    render_panel(
+        frame,
+        columns,
+        rows_count,
+        &chrome,
+        icon(symbols, "⚙", "*"),
+        "HARNESS SETTINGS",
+        rows,
+    );
 }
 
 /// Keep a real document table scrollable, but don't paginate a missing
@@ -8781,24 +9069,44 @@ pub fn overlay_documents_panel(
     }
     let glyph = icon(symbols, "▤", "D");
     let panel = state.documents_panel.as_ref();
-    let inner = if columns < 30 { columns - 2 } else { 72usize.min(columns - 6) };
+    let inner = if columns < 30 {
+        columns - 2
+    } else {
+        72usize.min(columns - 6)
+    };
     if let Some(panel) = panel.filter(|p| !p.files.is_empty() || !p.operations.is_empty()) {
         if columns >= 30 {
-            let (content, _) = crate::slash::documents_panel_view(state, selected, symbols, inner - 1);
+            let (content, _) =
+                crate::slash::documents_panel_view(state, selected, symbols, inner - 1);
             return overlay_paged_panel(
-                frame, columns, rows_count, "documents", glyph, &content, scroll, symbols, theme,
+                frame,
+                columns,
+                rows_count,
+                "documents",
+                glyph,
+                &content,
+                scroll,
+                symbols,
+                theme,
             );
         }
 
         // Documents already owns the keys here, below the general pager's
         // width floor. Keep the same line indexes and scroll-follow window.
         let chrome = PanelChrome::new(inner, symbols, theme);
-        let (mut content, starts) = crate::slash::documents_panel_view(state, selected, symbols, inner);
+        let (mut content, starts) =
+            crate::slash::documents_panel_view(state, selected, symbols, inner);
         let operation = selected.and_then(|i| panel.operations.get(i));
-        content[0] = format!(" Files {}   Ops {}", panel.files.len(), panel.operations.len());
+        content[0] = format!(
+            " Files {}   Ops {}",
+            panel.files.len(),
+            panel.operations.len()
+        );
         // A visible selection adds an ID line not counted by scrolling.
         // Spend the old footer on it; the compact key hints stay pinned.
-        let marked = starts.into_iter().find(|&i| content[i].starts_with(symbols.select_marker));
+        let marked = starts
+            .into_iter()
+            .find(|&i| content[i].starts_with(symbols.select_marker));
         if let Some((op, row)) = operation.zip(marked) {
             content[row + 1] = format!(" id {}", picker_label(&op.id, inner - 4, symbols, true));
             content.pop();
@@ -8816,7 +9124,10 @@ pub fn overlay_documents_panel(
             let room = inner.saturating_sub(visible_len(&kind));
             format!("{kind}{}", picker_label(&op.path, room, symbols, true))
         } else {
-            format!(" {}", picker_label(&panel.workspace, inner - 1, symbols, true))
+            format!(
+                " {}",
+                picker_label(&panel.workspace, inner - 1, symbols, true)
+            )
         };
         let mut rows = vec![chrome.plain(&target, Tone::Accent), chrome.divider()];
         for line in &content[start..end] {
@@ -8826,10 +9137,22 @@ pub fn overlay_documents_panel(
         let scroll_keys = icon(symbols, "↑↓ scroll", "^v scroll");
         let position = format!(" {end}/{}  {scroll_keys}", content.len());
         rows.push(chrome.plain(&position, Tone::Info));
-        let hint = if operation.is_some() { " j/k select  Esc close" } else { " Esc close" };
+        let hint = if operation.is_some() {
+            " j/k select  Esc close"
+        } else {
+            " Esc close"
+        };
         rows.push(chrome.plain(hint, Tone::Fg));
         clear_picker_page(frame, columns, rows_count - 1);
-        return render_panel(frame, columns, rows_count, &chrome, glyph, "DOCUMENTS", rows);
+        return render_panel(
+            frame,
+            columns,
+            rows_count,
+            &chrome,
+            glyph,
+            "DOCUMENTS",
+            rows,
+        );
     }
 
     let width = inner - 2;
@@ -8863,7 +9186,11 @@ pub fn overlay_documents_panel(
     }
     rows.push(chrome.divider());
     rows.push(chrome.plain(" Esc close", Tone::Fg));
-    let title = if inner >= 27 { "DOCUMENTS & OPERATIONS" } else { "DOCUMENTS" };
+    let title = if inner >= 27 {
+        "DOCUMENTS & OPERATIONS"
+    } else {
+        "DOCUMENTS"
+    };
     // Preserve the last row: it can carry a live status or refusal notice.
     clear_picker_page(frame, columns, rows_count - 1);
     render_panel(frame, columns, rows_count, &chrome, glyph, title, rows);
@@ -9215,10 +9542,7 @@ pub fn overlay_paged_panel(
         String::new()
     };
     if !position.is_empty() {
-        rows.push(chrome.row_styled(&[(
-            &position,
-            theme.style(Tone::Muted),
-        )]));
+        rows.push(chrome.row_styled(&[(&position, theme.style(Tone::Muted))]));
     }
     render_panel(frame, columns, rows_count, &chrome, icon, title, rows);
 }
@@ -9576,10 +9900,16 @@ pub fn myers_ops(a: &[String], b: &[String]) -> Vec<MyersOp> {
         return b.iter().map(|line| MyersOp::Added(line.clone())).collect();
     }
     if m == 0 {
-        return a.iter().map(|line| MyersOp::Removed(line.clone())).collect();
+        return a
+            .iter()
+            .map(|line| MyersOp::Removed(line.clone()))
+            .collect();
     }
     if n.checked_mul(m).is_none_or(|product| product > 4_000_000) {
-        let mut ops: Vec<MyersOp> = a.iter().map(|line| MyersOp::Removed(line.clone())).collect();
+        let mut ops: Vec<MyersOp> = a
+            .iter()
+            .map(|line| MyersOp::Removed(line.clone()))
+            .collect();
         ops.extend(b.iter().map(|line| MyersOp::Added(line.clone())));
         return ops;
     }
@@ -9596,7 +9926,9 @@ pub fn myers_ops(a: &[String], b: &[String]) -> Vec<MyersOp> {
         while k <= di {
             let index = (offset + k) as usize;
             let mut x: isize;
-            if k == -di || (k != di && v[(index as isize - 1) as usize] < v[(index as isize + 1) as usize]) {
+            if k == -di
+                || (k != di && v[(index as isize - 1) as usize] < v[(index as isize + 1) as usize])
+            {
                 x = v[(index as isize + 1) as usize];
             } else {
                 x = v[(index as isize - 1) as usize] + 1;
@@ -9623,7 +9955,8 @@ pub fn myers_ops(a: &[String], b: &[String]) -> Vec<MyersOp> {
     while d > 0 {
         let prev = &trace[(d - 1) as usize];
         let k = x - y;
-        let down = k == -d || (k != d && prev[(offset + k - 1) as usize] < prev[(offset + k + 1) as usize]);
+        let down = k == -d
+            || (k != d && prev[(offset + k - 1) as usize] < prev[(offset + k + 1) as usize]);
         let prev_k = if down { k + 1 } else { k - 1 };
         let prev_x = prev[(offset + prev_k) as usize];
         let prev_y = prev_x - prev_k;
@@ -9889,7 +10222,12 @@ fn parse_hunk_header(header: &str) -> (isize, isize) {
 /// hunkHeaderLine parity: ">>"/two spaces marks the cursor, "[x]"/"[ ]"
 /// marks the staged flag, both plain text because the panel must read
 /// identically in mono.
-fn hunk_header_line(hunk: &DiffHunkState, hunk_index: usize, total: usize, is_cursor: bool) -> String {
+fn hunk_header_line(
+    hunk: &DiffHunkState,
+    hunk_index: usize,
+    total: usize,
+    is_cursor: bool,
+) -> String {
     let cursor_mark = if is_cursor { ">>" } else { "  " };
     let stage_mark = if hunk.staged { "[x]" } else { "[ ]" };
     let header = hunk.rows.first().map(String::as_str).unwrap_or("@@");
@@ -9930,7 +10268,8 @@ fn split_body(state: &DiffViewState, width: usize) -> Vec<String> {
     for (hunk_index, hunk) in state.hunks.iter().enumerate() {
         let is_cursor = hunk_index == state.cursor;
         out.push(hunk_header_line(hunk, hunk_index, total, is_cursor));
-        let (mut a_line, mut b_line) = parse_hunk_header(hunk.rows.first().map(String::as_str).unwrap_or(""));
+        let (mut a_line, mut b_line) =
+            parse_hunk_header(hunk.rows.first().map(String::as_str).unwrap_or(""));
         let mut left: Vec<String> = Vec::new();
         let mut right: Vec<String> = Vec::new();
         for row in hunk.rows.iter().skip(1) {
@@ -10053,7 +10392,14 @@ pub fn diff_detail_lines(
 ) -> Vec<String> {
     let short_id: String = operation_id.chars().take(8).collect();
     let mut rows = vec![
-        format!("DIFF {} of {}: {} ({} {})", index + 1, count, path, kind, short_id),
+        format!(
+            "DIFF {} of {}: {} ({} {})",
+            index + 1,
+            count,
+            path,
+            kind,
+            short_id
+        ),
         String::new(),
     ];
     let panel = render_diff_panel(view, width.max(1), height.max(8));
@@ -10091,7 +10437,6 @@ pub fn is_private_tool_detail_key(key: &str) -> bool {
     PRIVATE.is_match(key)
 }
 
-
 /// The secret-shaped key names that redact wholesale rather than partially,
 /// mirroring the TS key test exactly.
 fn secret_key(key: &str) -> bool {
@@ -10126,8 +10471,19 @@ fn tool_detail_value_lines(
             let lines: Vec<&str> = safe.split('\n').collect();
             let code_or_payload = matches!(
                 key.to_ascii_lowercase().as_str(),
-                "content" | "text" | "body" | "prompt" | "patch" | "diff" | "script"
-                    | "command" | "old_str" | "new_str" | "source" | "replacement" | "code"
+                "content"
+                    | "text"
+                    | "body"
+                    | "prompt"
+                    | "patch"
+                    | "diff"
+                    | "script"
+                    | "command"
+                    | "old_str"
+                    | "new_str"
+                    | "source"
+                    | "replacement"
+                    | "code"
             ) || lines.len() > 1;
             if !code_or_payload && !expanded {
                 let flat: String = safe.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -10184,7 +10540,12 @@ fn tool_detail_value_lines(
                     .collect();
                 let mut out = vec![format!("{key}: {{")];
                 for (child, child_value) in &entries {
-                    out.extend(tool_detail_value_lines(child, child_value, expanded, depth + 1));
+                    out.extend(tool_detail_value_lines(
+                        child,
+                        child_value,
+                        expanded,
+                        depth + 1,
+                    ));
                 }
                 let remaining = visible.len() - entries.len();
                 out.push(format!(
@@ -10199,13 +10560,16 @@ fn tool_detail_value_lines(
             }
             let keys: Vec<&str> = visible.iter().take(8).map(|k| k.as_str()).collect();
             let suffix = if visible.len() > 8 { ", …" } else { "" };
-            vec![format!("{key}: {{ {} }}", keys.join(", "))].into_iter().map(|line| {
-                if suffix.is_empty() {
-                    line
-                } else {
-                    line.replacen(" }", &format!("{suffix} }}"), 1)
-                }
-            }).collect()
+            vec![format!("{key}: {{ {} }}", keys.join(", "))]
+                .into_iter()
+                .map(|line| {
+                    if suffix.is_empty() {
+                        line
+                    } else {
+                        line.replacen(" }", &format!("{suffix} }}"), 1)
+                    }
+                })
+                .collect()
         }
         _ => vec![format!("{key}: unavailable")],
     }
@@ -10214,8 +10578,20 @@ fn tool_detail_value_lines(
 /// Argument keys in the TS priority order exactly.
 fn argument_rank(key: &str) -> usize {
     const PRIORITY: [&str; 14] = [
-        "command", "cmd", "script", "path", "file_path", "filename", "file", "uri", "patch",
-        "diff", "old_str", "new_str", "content", "query",
+        "command",
+        "cmd",
+        "script",
+        "path",
+        "file_path",
+        "filename",
+        "file",
+        "uri",
+        "patch",
+        "diff",
+        "old_str",
+        "new_str",
+        "content",
+        "query",
     ];
     let lower = key.to_ascii_lowercase();
     PRIORITY
@@ -10238,7 +10614,9 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
     };
     if row.wire_type == "tool.started" {
         let Some(args) = payload.get("arguments").and_then(|v| v.as_object()) else {
-            let summary = crate::rail::redact_tool_detail(&row.text).trim().to_string();
+            let summary = crate::rail::redact_tool_detail(&row.text)
+                .trim()
+                .to_string();
             return if summary.is_empty() {
                 vec!["Arguments unavailable".to_string()]
             } else {
@@ -10283,7 +10661,9 @@ pub fn tool_detail_lines(row: &crate::state::TranscriptRow, expanded: bool) -> V
             }
             return out;
         }
-        let summary = crate::rail::redact_tool_detail(&row.text).trim().to_string();
+        let summary = crate::rail::redact_tool_detail(&row.text)
+            .trim()
+            .to_string();
         if !summary.is_empty() {
             return vec![summary];
         }
@@ -10315,8 +10695,16 @@ pub fn compact_tool_text(row: &crate::state::TranscriptRow) -> String {
             .and_then(|payload| payload.get("arguments"))
             .and_then(|value| value.as_object())
         {
-            for key in ["command", "cmd", "script", "path", "file_path", "filename", "file", "uri"]
-            {
+            for key in [
+                "command",
+                "cmd",
+                "script",
+                "path",
+                "file_path",
+                "filename",
+                "file",
+                "uri",
+            ] {
                 if let Some(value) = args.get(key).and_then(|v| v.as_str()) {
                     if value.trim().is_empty() {
                         continue;
@@ -10450,7 +10838,11 @@ pub fn overlay_browser_panel(
             .map(|(_, entries)| entries.len())
             .sum::<usize>();
         let shown: usize = model.iter().map(|(_, entries)| entries.len()).sum();
-        let count = if shown == 1 { "conversation" } else { "conversations" };
+        let count = if shown == 1 {
+            "conversation"
+        } else {
+            "conversations"
+        };
         let short = format!("SESSIONS{sep}{shown} {count}");
         let full = format!("{short}{sep}{running} running{sep}{attention} attention");
         title = if shown > 0 && visible_len(&full) + 5 <= inner {
@@ -10463,7 +10855,11 @@ pub fn overlay_browser_panel(
 
         let filtering = !browser.filter.is_empty();
         let filter = if filtering {
-            format!("filter: {}{}", tail_fit(&browser.filter, width - 9, symbols), symbols.cursor)
+            format!(
+                "filter: {}{}",
+                tail_fit(&browser.filter, width - 9, symbols),
+                symbols.cursor
+            )
         } else {
             "type to filter".to_string()
         };
@@ -10471,13 +10867,19 @@ pub fn overlay_browser_panel(
         rows.push(chrome.divider());
 
         let expanded = |section: &SessionSection| {
-            !browser.collapsed.contains(&format!("section:{}", section.word()))
+            !browser
+                .collapsed
+                .contains(&format!("section:{}", section.word()))
         };
         let available = (rows_count - 6).min(18);
         let start = (cursor + 1).saturating_sub(available);
         for (index, row) in flat.iter().enumerate().skip(start).take(available) {
             let selected = cursor == index;
-            let marker = if selected { icon(symbols, "› ", "> ") } else { "  " };
+            let marker = if selected {
+                icon(symbols, "› ", "> ")
+            } else {
+                "  "
+            };
             let (line, tone) = match row {
                 BrowserRow::Section { id, count } => {
                     let arrow = session_section_chevron(expanded(id), symbols.ascii);
@@ -10493,7 +10895,11 @@ pub fn overlay_browser_panel(
             } else {
                 theme.style(tone)
             };
-            rows.push(chrome.row_styled(&[(" ", Style::default()), (marker, style), (&line, style)]));
+            rows.push(chrome.row_styled(&[
+                (" ", Style::default()),
+                (marker, style),
+                (&line, style),
+            ]));
         }
 
         if let Some(row) = current {
@@ -10505,7 +10911,11 @@ pub fn overlay_browser_panel(
             hint = session_browser_hint(width, symbols.ascii, action, filtering);
         } else if filtering {
             let text = format!("No matches for {}.", browser.filter);
-            let message = if visible_len(&text) <= width { &text } else { "No matches" };
+            let message = if visible_len(&text) <= width {
+                &text
+            } else {
+                "No matches"
+            };
             rows.push(chrome.plain(&format!(" {message}"), Tone::Fg));
             let wide = "Backspace edits the filter. Esc clears it.";
             let short = "Backspace edit  Esc clear";
@@ -10518,7 +10928,11 @@ pub fn overlay_browser_panel(
             }
             .to_string();
         } else {
-            let message = if width >= 33 { "No sessions yet. /new starts one." } else { "No sessions yet." };
+            let message = if width >= 33 {
+                "No sessions yet. /new starts one."
+            } else {
+                "No sessions yet."
+            };
             rows.push(chrome.plain(&format!(" {message}"), Tone::Muted));
             hint = "Esc close".to_string();
         }
@@ -10529,5 +10943,13 @@ pub fn overlay_browser_panel(
     rows.push(chrome.divider());
     rows.push(chrome.plain(&format!(" {hint}"), Tone::Fg));
     clear_picker_page(frame, columns, rows_count);
-    render_panel(frame, columns, rows_count, &chrome, icon(symbols, "▤", "o"), &title, rows);
+    render_panel(
+        frame,
+        columns,
+        rows_count,
+        &chrome,
+        icon(symbols, "▤", "o"),
+        &title,
+        rows,
+    );
 }

@@ -29,6 +29,7 @@ Every fetch outside the intercepted provider host throws, so the fixture
 cannot reach the network. Temp directories and children are removed in
 `finally`.
 """
+
 import fcntl
 import importlib.util
 import json
@@ -184,8 +185,13 @@ class ForkTui:
         }
         if ascii_symbols:
             env["NOMO_TUI_SYMBOLS"] = "ascii"
-        argv = ["node", "--import", str(FIXTURE_PATH),
-                "packages/cli/bin/nomo.mjs", "tui"]
+        argv = [
+            "node",
+            "--import",
+            str(FIXTURE_PATH),
+            "packages/cli/bin/nomo.mjs",
+            "tui",
+        ]
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(str(ROOT))
@@ -285,9 +291,11 @@ def exit_clean(tui, what):
             break
         tui.pump(0.3)
     check("%s q exits cleanly" % what, rc == 0, "rc=%s" % rc)
-    check("%s restored the alternate screen" % what,
-          b"\x1b[?1049h" in tui.output and b"\x1b[?1049l" in tui.output,
-          "output bytes: %d" % len(tui.output))
+    check(
+        "%s restored the alternate screen" % what,
+        b"\x1b[?1049h" in tui.output and b"\x1b[?1049l" in tui.output,
+        "output bytes: %d" % len(tui.output),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -301,15 +309,20 @@ try:
     # real. The catalog is already on the wire once the first frame painted.
     tui.command("/model fixture-model", 0.6)
     chosen = wait_for(
-        tui, lambda: "next sessions will use model fixture-model" in tui.text(),
-        10, "the /model selection notice",
+        tui,
+        lambda: "next sessions will use model fixture-model" in tui.text(),
+        10,
+        "the /model selection notice",
     )
-    check("/model fixture-model records the pending selection", chosen,
-          tui.dump()[-800:])
+    check(
+        "/model fixture-model records the pending selection", chosen, tui.dump()[-800:]
+    )
 
     tui.command("/models", 0.8)
     opened = wait_for(
-        tui, lambda: "model (new sessions)" in tui.text(), 15,
+        tui,
+        lambda: "model (new sessions)" in tui.text(),
+        15,
         "the model picker to open",
     )
     check("/models opens the picker", opened, tui.dump()[-1400:])
@@ -321,59 +334,96 @@ try:
         ("\u2570", "bottom left"),
         ("\u256f", "bottom right"),
     ]:
-        check("the picker paints the %s rounded corner" % label, glyph in text,
-              tui.dump()[-1400:])
-    check("the header carries the picker icon and scope",
-          "\u25c8 model (new sessions)" in text, tui.dump()[-1400:])
-    check("the search bar carries its icon", "\u2315" in text,
-          tui.dump()[-1400:])
-    check("the match badge counts the provider's models", "3/3" in text,
-          tui.dump()[-1400:])
-    check("attached and idle provider glyphs both paint",
-          "\u25cf" in text and "\u25cb" in text, tui.dump()[-1400:])
-    check("reasoning, vision and tool capability badges paint",
-          "\u26a1" in text and "\u25c9" in text and "\u2692" in text,
-          tui.dump()[-1400:])
-    check("128k and 1M context windows format in the list",
-          "128k" in text and "1M" in text, tui.dump()[-1400:])
-    check("the active model carries the check", "\u2713" in text,
-          tui.dump()[-1400:])
-    check("the detail strip carries the output cap",
-          "8k out" in text, tui.dump()[-1400:])
-    check("the detail strip carries both prices",
-          "3.00 in / 15.00 out" in text, tui.dump()[-1400:])
-    check("the detail strip carries the capability words",
-          "reasoning vision tools" in text, tui.dump()[-1400:])
-    check("no SGR background escape is emitted", b"\x1b[48;" not in tui.output,
-          "output bytes: %d" % len(tui.output))
+        check(
+            "the picker paints the %s rounded corner" % label,
+            glyph in text,
+            tui.dump()[-1400:],
+        )
+    check(
+        "the header carries the picker icon and scope",
+        "\u25c8 model (new sessions)" in text,
+        tui.dump()[-1400:],
+    )
+    check("the search bar carries its icon", "\u2315" in text, tui.dump()[-1400:])
+    check(
+        "the match badge counts the provider's models",
+        "3/3" in text,
+        tui.dump()[-1400:],
+    )
+    check(
+        "attached and idle provider glyphs both paint",
+        "\u25cf" in text and "\u25cb" in text,
+        tui.dump()[-1400:],
+    )
+    check(
+        "reasoning, vision and tool capability badges paint",
+        "\u26a1" in text and "\u25c9" in text and "\u2692" in text,
+        tui.dump()[-1400:],
+    )
+    check(
+        "128k and 1M context windows format in the list",
+        "128k" in text and "1M" in text,
+        tui.dump()[-1400:],
+    )
+    check("the active model carries the check", "\u2713" in text, tui.dump()[-1400:])
+    check(
+        "the detail strip carries the output cap", "8k out" in text, tui.dump()[-1400:]
+    )
+    check(
+        "the detail strip carries both prices",
+        "3.00 in / 15.00 out" in text,
+        tui.dump()[-1400:],
+    )
+    check(
+        "the detail strip carries the capability words",
+        "reasoning \u00b7 vision \u00b7 tools" in text,
+        tui.dump()[-1400:],
+    )
+    check(
+        "no SGR background escape is emitted",
+        b"\x1b[48;" not in tui.output,
+        "output bytes: %d" % len(tui.output),
+    )
 
     # --- live filter, badge shrink, Backspace clear ------------------------
     tui.type("fixture-l")
     tui.pump(0.6)
     filtered = tui.text()
-    check("typing filters the model list", "fixture-large" in filtered
-          and "fixture-small" not in filtered, tui.dump()[-1400:])
-    check("the match badge shrinks with the filter", "1/3" in filtered,
-          tui.dump()[-1400:])
+    check(
+        "typing filters the model list",
+        "fixture-large" in filtered and "fixture-small" not in filtered,
+        tui.dump()[-1400:],
+    )
+    check(
+        "the match badge shrinks with the filter", "1/3" in filtered, tui.dump()[-1400:]
+    )
     tui.type("\x7f" * len("fixture-l"))
     tui.pump(0.6)
     cleared = tui.text()
-    check("Backspace clears the filter", "3/3" in cleared,
-          tui.dump()[-1400:])
+    check("Backspace clears the filter", "3/3" in cleared, tui.dump()[-1400:])
 
     # --- End, Home, PgDn navigate the selection ----------------------------
     tui.send("\x1b[F")  # End
     tui.pump(0.5)
-    check("End selects the last model", "fixture-small \u00b7 OpenCode Zen" in tui.text(),
-          tui.dump()[-1400:])
+    check(
+        "End selects the last model",
+        "Fixture Small" in tui.text() and "fixture-small" in tui.text(),
+        tui.dump()[-1400:],
+    )
     tui.send("\x1b[H")  # Home
     tui.pump(0.5)
-    check("Home selects the first model", "fixture-model \u00b7 OpenCode Zen" in tui.text(),
-          tui.dump()[-1400:])
+    check(
+        "Home selects the first model",
+        "Fixture Model" in tui.text() and "fixture-model" in tui.text(),
+        tui.dump()[-1400:],
+    )
     tui.send("\x1b[6~")  # PageDown
     tui.pump(0.5)
-    check("PgDn pages to the last model", "fixture-small \u00b7 OpenCode Zen" in tui.text(),
-          tui.dump()[-1400:])
+    check(
+        "PgDn pages to the last model",
+        "Fixture Small" in tui.text() and "fixture-small" in tui.text(),
+        tui.dump()[-1400:],
+    )
 
     # --- Tab to providers, Down to Anthropic, Enter back to models ---------
     tui.send("\t")
@@ -383,35 +433,50 @@ try:
     tui.send("\r")
     tui.pump(0.6)
     switched = tui.text()
-    check("Tab and Down reach the second attached provider",
-          "fixture-200k" in switched and "200k" in switched,
-          tui.dump()[-1400:])
-    check("the second provider reports its single model",
-          "models (1)" in switched, tui.dump()[-1400:])
+    check(
+        "Tab and Down reach the second attached provider",
+        "fixture-200k" in switched and "200k" in switched,
+        tui.dump()[-1400:],
+    )
+    check(
+        "the second provider reports its single model",
+        "models (1)" in switched,
+        tui.dump()[-1400:],
+    )
 
     # --- Enter selects the model and closes the picker ---------------------
     tui.send("\x1b[F")
     tui.pump(0.4)
     tui.send("\r")
     selected = wait_for(
-        tui, lambda: "next sessions will use model fixture-200k" in tui.text(),
-        10, "the Enter selection notice",
+        tui,
+        lambda: "next sessions will use model fixture-200k" in tui.text(),
+        10,
+        "the Enter selection notice",
     )
     check("Enter selects the model cleanly", selected, tui.dump()[-1400:])
-    check("Enter closes the picker", "model (new sessions)" not in tui.text(),
-          tui.dump()[-1400:])
+    check(
+        "Enter closes the picker",
+        "model (new sessions)" not in tui.text(),
+        tui.dump()[-1400:],
+    )
 
     # --- reopen and Esc closes --------------------------------------------
     tui.command("/models", 0.8)
     reopened = wait_for(
-        tui, lambda: "model (new sessions)" in tui.text(), 10,
+        tui,
+        lambda: "model (new sessions)" in tui.text(),
+        10,
         "the picker to reopen",
     )
     check("the picker reopens for the Esc case", reopened, tui.dump()[-1400:])
     tui.send("\x1b")
     tui.pump(0.6)
-    check("Esc closes the picker", "model (new sessions)" not in tui.text(),
-          tui.dump()[-1400:])
+    check(
+        "Esc closes the picker",
+        "model (new sessions)" not in tui.text(),
+        tui.dump()[-1400:],
+    )
 
     exit_clean(tui, "wide")
 finally:
@@ -425,25 +490,32 @@ try:
     check("client booted at 40x12", narrow.boot(), narrow.dump()[-1000:])
     narrow.command("/models", 0.8)
     opened = wait_for(
-        narrow, lambda: "model (new sessions)" in narrow.text(), 15,
+        narrow,
+        lambda: "model (new sessions)" in narrow.text(),
+        15,
         "the narrow picker to open",
     )
     check("the picker opens at 40x12", opened, narrow.dump()[-1400:])
     narrow.type("fixture-larg")
     narrow.pump(0.6)
     needle = narrow.text()
-    check("the typed needle stays visible at 40 columns",
-          "fixture-larg" in needle, narrow.dump()[-1400:])
-    check("the narrow badge still counts", "1/3" in needle,
-          narrow.dump()[-1400:])
+    check(
+        "the typed needle stays visible at 40 columns",
+        "fixture-larg" in needle,
+        narrow.dump()[-1400:],
+    )
+    check("the narrow badge still counts", "1/3" in needle, narrow.dump()[-1400:])
     # The first Esc clears a models-side filter; the second closes. A single
     # Esc would leave the picker open and capture q as a filter character.
     narrow.send("\x1b")
     narrow.pump(0.4)
     narrow.send("\x1b")
     narrow.pump(0.5)
-    check("two Esc presses close the filtered narrow picker",
-          "model (new sessions)" not in narrow.text(), narrow.dump()[-1400:])
+    check(
+        "two Esc presses close the filtered narrow picker",
+        "model (new sessions)" not in narrow.text(),
+        narrow.dump()[-1400:],
+    )
     exit_clean(narrow, "narrow")
 finally:
     narrow.close()
@@ -453,26 +525,38 @@ finally:
 # --------------------------------------------------------------------------
 ascii_tui = ForkTui(120, 40, ascii_symbols=True)
 try:
-    check("client booted with NOMO_TUI_SYMBOLS=ascii",
-          ascii_tui.boot(), ascii_tui.dump()[-1000:])
+    check(
+        "client booted with NOMO_TUI_SYMBOLS=ascii",
+        ascii_tui.boot(),
+        ascii_tui.dump()[-1000:],
+    )
     ascii_tui.command("/models", 0.8)
     opened = wait_for(
-        ascii_tui, lambda: "model (new sessions)" in ascii_tui.text(), 15,
+        ascii_tui,
+        lambda: "model (new sessions)" in ascii_tui.text(),
+        15,
         "the ascii picker to open",
     )
     check("the ascii picker opens", opened, ascii_tui.dump()[-1400:])
     ascii_text = ascii_tui.text()
-    check("ascii chrome uses +---+ borders", "+-" in ascii_text,
-          ascii_tui.dump()[-1400:])
-    check("ascii capability badges degrade to [R] [V] [T]",
-          "[R]" in ascii_text and "[V]" in ascii_text and "[T]" in ascii_text,
-          ascii_tui.dump()[-1400:])
-    check("ascii paints no rounded corner glyph",
-          all(g not in ascii_text for g in ["\u256d", "\u256e", "\u2570", "\u256f"]),
-          ascii_tui.dump()[-1400:])
-    check("ascii paints no unicode capability glyph",
-          all(g not in ascii_text for g in ["\u26a1", "\u25c9", "\u2692"]),
-          ascii_tui.dump()[-1400:])
+    check(
+        "ascii chrome uses +---+ borders", "+-" in ascii_text, ascii_tui.dump()[-1400:]
+    )
+    check(
+        "ascii capability badges degrade to [R] [V] [T]",
+        "[R]" in ascii_text and "[V]" in ascii_text and "[T]" in ascii_text,
+        ascii_tui.dump()[-1400:],
+    )
+    check(
+        "ascii paints no rounded corner glyph",
+        all(g not in ascii_text for g in ["\u256d", "\u256e", "\u2570", "\u256f"]),
+        ascii_tui.dump()[-1400:],
+    )
+    check(
+        "ascii paints no unicode capability glyph",
+        all(g not in ascii_text for g in ["\u26a1", "\u25c9", "\u2692"]),
+        ascii_tui.dump()[-1400:],
+    )
     ascii_tui.send("\x1b")
     ascii_tui.pump(0.4)
     exit_clean(ascii_tui, "ascii")
@@ -484,8 +568,9 @@ shutil.rmtree(module.SCRATCH, ignore_errors=True)
 
 print()
 if failures:
-    print("FAILED: %d checks: %s" % (len(failures), ", ".join(failures)),
-          flush=True)
+    print("FAILED: %d checks: %s" % (len(failures), ", ".join(failures)), flush=True)
     sys.exit(1)
-print("r50 PASS: model picker chrome, metadata, filter, navigation, ascii, exit",
-      flush=True)
+print(
+    "r50 PASS: model picker chrome, metadata, filter, navigation, ascii, exit",
+    flush=True,
+)

@@ -39,5 +39,13 @@ nomo --help
 The repository `.npmrc` maps only the `@dawe583` scope to GitHub Packages. It
 contains no credential and leaves unscoped packages on the normal npm registry.
 
+## Edition scope
+
+This package stages the bundled TypeScript CLI only. It carries no Rust
+`nomo-tui` payload, so its terminal workspace is JS-only: run
+`nomo tui --frontend ts`. Plain `nomo tui` requires a distribution that ships
+the native executable and reports a refusal that points at the TypeScript
+fallback when it is absent.
+
 See [GitHub's npm registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
 for authentication and package visibility details.

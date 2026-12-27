@@ -4,7 +4,7 @@ import { Integrations } from "./integrations";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, items, json, type Row } from "./api";
-import { Badge, Dialog, ErrorBox, JsonDetail, useApi, useText } from "./ui";
+import { Badge, Dialog, ErrorBox, JsonDetail, HarnessPresets, useApi, useText } from "./ui";
 import {
   NOMO_RELEASES_URL,
   NOMO_TUI_GUIDE_URL,
@@ -30,7 +30,8 @@ export function Settings({
   const provider = useApi("/api/provider"),
     preferences = useApi("/api/preferences"),
     agents = useApi("/api/agents"),
-    capabilities = useApi("/api/capabilities");
+    capabilities = useApi("/api/capabilities"),
+    harness = useApi("/api/harness-settings");
   const agentPreference = capabilities.data?.mode === "cloud" ? "defaultAgent" : "defaultAgentPreset";
   const [baseUrl, setBaseUrl] = useState(""),
     [kind, setKind] = useState("compatible"),
@@ -49,6 +50,7 @@ export function Settings({
   return (
     <div className="settings">
       <DesktopSetup />
+      <HarnessPresets preset={harness.data?.preset} />
       <WorkspaceControls />
       <section aria-labelledby="install-heading">
         <h2 id="install-heading">{t("Aplikace NOMO", "NOMO apps")}</h2>

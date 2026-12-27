@@ -69,6 +69,11 @@ pub enum SlashAction {
     /// panel (TS parity). `raw` is the unconverted value text; numeric
     /// rows parse at send time.
     PatchSettings { key: String, raw: String },
+    /// /preset [LEVEL], apply one harness preset level to every numeric
+    /// limit through the same settings.patch intent the panel edits ride.
+    /// Bare reports the level the wire rows currently match (or custom);
+    /// the handler owns the report text because only it carries symbols.
+    ApplyPreset { level: Option<String> },
     /// /rename TITLE, renames the active session. The title is free text
     /// (everything after the command), matching the TS arg semantics.
     RenameSession { title: String },
@@ -163,9 +168,15 @@ pub enum SlashAction {
     /// /approve [ID] [REASON], approval decision through the same wire
     /// intent the a key uses. Bare targets the first pending hold exactly
     /// like the base-view a/d keys.
-    ApproveHold { hold_id: String, reason: Option<String> },
+    ApproveHold {
+        hold_id: String,
+        reason: Option<String>,
+    },
     /// /deny [ID] [REASON], same shape as ApproveHold.
-    DenyHold { hold_id: String, reason: Option<String> },
+    DenyHold {
+        hold_id: String,
+        reason: Option<String>,
+    },
     /// /history, per-document operations listing over the r20 documents
     /// wire panel, mirroring the TS output shape (JSON rows, sparse keys).
     OpenHistory,
@@ -656,6 +667,26 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 }
             }
         }
+        "preset" => {
+            let argument = text
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if argument.is_empty() {
+                SlashAction::ApplyPreset { level: None }
+            } else if HARNESS_PRESET_LEVELS.contains(&argument.as_str()) {
+                SlashAction::ApplyPreset {
+                    level: Some(argument),
+                }
+            } else {
+                SlashAction::Notice(format!(
+                    "/preset {argument}: unknown level. Known: {}",
+                    HARNESS_PRESET_LEVELS.join(", ")
+                ))
+            }
+        }
         other => SlashAction::Notice(format!("/{other} {UNSUPPORTED_NOTE}")),
     }
 }
@@ -680,7 +711,6 @@ pub fn agent_revoked_in_health(state: &ClientState, agent_id: &str) -> bool {
         })
         .unwrap_or(false)
 }
-
 
 /// Content rows for the status detail overlay: facts already in client
 /// state, honestly absent when the wire does not carry them. `queued`
@@ -893,16 +923,13 @@ pub fn config_entries_from(
             lookup(&legacy).map(|_| legacy)
         }
     };
-    let pick = |key: &str, value: Option<String>, from: Option<String>, fallback: String| {
-        match value {
-            Some(v) if !v.is_empty() => (
-                key.to_string(),
-                v,
-                from.unwrap_or_else(|| key.to_string()),
-            ),
+    let pick =
+        |key: &str, value: Option<String>, from: Option<String>, fallback: String| match value {
+            Some(v) if !v.is_empty() => {
+                (key.to_string(), v, from.unwrap_or_else(|| key.to_string()))
+            }
             _ => (key.to_string(), fallback, "default".to_string()),
-        }
-    };
+        };
     let workspace = env_value("NOMO_WORKSPACE").unwrap_or_else(|| "default".to_string());
     let tui_color = env_value("NOMO_TUI_COLOR");
     let tui_motion = env_value("NOMO_TUI_MOTION");
@@ -937,7 +964,12 @@ pub fn config_entries_from(
         ),
         (
             "tui-color".to_string(),
-            if tui_color.as_deref() == Some("0") { "off" } else { "on" }.to_string(),
+            if tui_color.as_deref() == Some("0") {
+                "off"
+            } else {
+                "on"
+            }
+            .to_string(),
             if tui_color.is_none() {
                 "default".to_string()
             } else {
@@ -946,8 +978,12 @@ pub fn config_entries_from(
         ),
         (
             "tui-motion".to_string(),
-            if tui_motion.as_deref() == Some("0") || term_dumb { "off" } else { "on" }
-                .to_string(),
+            if tui_motion.as_deref() == Some("0") || term_dumb {
+                "off"
+            } else {
+                "on"
+            }
+            .to_string(),
             if tui_motion.is_none() && !term_dumb {
                 "default".to_string()
             } else {
@@ -964,12 +1000,7 @@ pub fn config_entries_from(
                 parts.join("+")
             },
         ),
-        pick(
-            "term",
-            term,
-            Some("TERM".to_string()),
-            "unset".to_string(),
-        ),
+        pick("term", term, Some("TERM".to_string()), "unset".to_string()),
     ]
 }
 
@@ -1149,8 +1180,14 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         rows.push("token mix".to_string());
         let mix = crate::charts::stacked_bar(
             &[
-                crate::charts::Segment { label: "in", value: input_sum },
-                crate::charts::Segment { label: "out", value: output_sum },
+                crate::charts::Segment {
+                    label: "in",
+                    value: input_sum,
+                },
+                crate::charts::Segment {
+                    label: "out",
+                    value: output_sum,
+                },
             ],
             chart_width,
             None,
@@ -1210,7 +1247,10 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     // exact TS `contextNumbers` reduction. The label carries the raw
     // numbers like TS (`12345 / 200000`); the gauge itself appends the
     // compacted value/max after the bar.
-    let known = panel.records.iter().any(|record| record.total_tokens.is_some());
+    let known = panel
+        .records
+        .iter()
+        .any(|record| record.total_tokens.is_some());
     let used: f64 = panel
         .records
         .iter()
@@ -1265,8 +1305,13 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
     // rows assert stays authoritative; the chart then recaps the shares.
     let mut per_model: Vec<(String, f64)> = Vec::new();
     for record in &panel.records {
-        let Some(total) = reported(record.total_tokens) else { continue };
-        let model = record.model.clone().unwrap_or_else(|| "unknown".to_string());
+        let Some(total) = reported(record.total_tokens) else {
+            continue;
+        };
+        let model = record
+            .model
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
         if let Some(entry) = per_model.iter_mut().find(|(name, _)| *name == model) {
             entry.1 += total;
         } else {
@@ -1334,7 +1379,6 @@ pub fn sparkline_text(values: &[f64], cells: usize, ascii: bool) -> String {
     }
     row
 }
-
 
 /// Median exactly like TS workspace.ts:453: sorted middle, even counts round
 /// the mean of the two middle values to an integer.
@@ -1462,8 +1506,7 @@ pub fn learned_lines(state: &ClientState) -> Vec<String> {
     let Some(panel) = state.learned_panel.as_ref() else {
         rows.push("No learned-rules surface on the wire.".to_string());
         rows.push(
-            "Rules appear once the server verifies and mines the workspace chains."
-                .to_string(),
+            "Rules appear once the server verifies and mines the workspace chains.".to_string(),
         );
         return rows;
     };
@@ -1521,9 +1564,7 @@ pub fn learned_lines(state: &ClientState) -> Vec<String> {
     if per_workspace > 0 {
         rows.push(String::new());
     }
-    rows.push(
-        "A learned rule is evidence, not authority: it is appended after the".to_string(),
-    );
+    rows.push("A learned rule is evidence, not authority: it is appended after the".to_string());
     rows.push(
         "operator's own rules, and under the mandatory terminal catch-all it never binds."
             .to_string(),
@@ -1537,8 +1578,7 @@ pub fn harness_scores_detail_lines(state: &ClientState) -> Vec<String> {
     let Some(panel) = state.learned_panel.as_ref() else {
         return vec![
             "No harness scores on the wire.".to_string(),
-            "Scores appear once the server verifies and mines the workspace chains."
-                .to_string(),
+            "Scores appear once the server verifies and mines the workspace chains.".to_string(),
         ];
     };
     let scores = &panel.scores;
@@ -1773,7 +1813,11 @@ pub fn runs_panel_lines_selected(
             format!("unknown ({})", row.state)
         };
         let short_run: String = row.run_id.chars().take(9).collect();
-        let cursor = if selected == Some(index) { "\u{203a}" } else { " " };
+        let cursor = if selected == Some(index) {
+            "\u{203a}"
+        } else {
+            " "
+        };
         rows.push(format!(
             "{}{}  {:<17.17}  {:<9}  {:<12.12}  {}  {}  {}",
             cursor, glyph, state_text, short_run, row.model, progress, duration, flag
@@ -2406,12 +2450,22 @@ fn policy_ids(
     }
     for group in groups.values().filter(|group| group.len() > 1) {
         let first = &rows[group[0]].id;
-        let common = group[1..].iter().map(|&i| {
-            first.chars().zip(rows[i].id.chars()).take_while(|(a, b)| a == b).count()
-        }).min().unwrap_or(0);
+        let common = group[1..]
+            .iter()
+            .map(|&i| {
+                first
+                    .chars()
+                    .zip(rows[i].id.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .min()
+            .unwrap_or(0);
         // Adjacent labels can share an outer component as well as a
         // prefix (east/west × primary/secondary, all ending in -account).
-        let suffix = first.rfind(['-', '/']).map(|pos| &first[pos..])
+        let suffix = first
+            .rfind(['-', '/'])
+            .map(|pos| &first[pos..])
             .filter(|tail| group.iter().all(|&i| rows[i].id.ends_with(tail)));
         let dots = if symbols.ascii { ".." } else { "…" };
         let lead = if common == 0 { "" } else { dots };
@@ -2421,10 +2475,12 @@ fn policy_ids(
             if rest.is_empty() {
                 continue;
             }
-            let middle = suffix.and_then(|tail| rest.strip_suffix(tail))
+            let middle = suffix
+                .and_then(|tail| rest.strip_suffix(tail))
                 .filter(|part| part.contains(['-', '/']) && visible_len(&rest) > room);
             labels[i] = if let Some(part) = middle {
-                let body = picker_label(part, room.saturating_sub(visible_len(dots)), symbols, true);
+                let body =
+                    picker_label(part, room.saturating_sub(visible_len(dots)), symbols, true);
                 format!("{lead}{body}{dots}")
             } else {
                 format!("{lead}{}", settings_excerpt(&rest, room, symbols))
@@ -2452,10 +2508,7 @@ pub fn policy_panel_render(state: &ClientState) -> Vec<String> {
     policy_rows(state, None)
 }
 
-fn policy_rows(
-    state: &ClientState,
-    view: Option<(usize, &crate::render::Symbols)>,
-) -> Vec<String> {
+fn policy_rows(state: &ClientState, view: Option<(usize, &crate::render::Symbols)>) -> Vec<String> {
     let mut rows = vec!["POLICY".to_string(), String::new()];
     let Some(panel) = state.policy_panel.as_ref() else {
         rows.push("No policy surface on the wire.".to_string());
@@ -2473,14 +2526,23 @@ fn policy_rows(
         use crate::render::{pad, picker_label, visible_len};
         let id_start = visible_len("confirmed  ");
         let ids = policy_ids(&panel.rows, width.saturating_sub(id_start), symbols);
-        let short = ids.iter().map(|id| visible_len(id)).filter(|n| *n <= 16).max().unwrap_or(0);
+        let short = ids
+            .iter()
+            .map(|id| visible_len(id))
+            .filter(|n| *n <= 16)
+            .max()
+            .unwrap_or(0);
         for (row, id) in panel.rows.iter().zip(ids) {
             let mut line = format!("{:<9}  {id}", row.consent_state);
             let room = width.saturating_sub(visible_len(&line) + 2);
             let builtin = if row.builtin { " builtin" } else { "" };
             let mut meta = format!("{} tools{builtin}", row.tool_count);
             if visible_len(&meta) > room {
-                meta = if row.builtin && room >= 7 { "builtin".into() } else { String::new() };
+                meta = if row.builtin && room >= 7 {
+                    "builtin".into()
+                } else {
+                    String::new()
+                };
             }
             let name_at = (id_start + short).max(visible_len(&line)) + 2;
             let name_width = width.saturating_sub(name_at + visible_len(&meta) + 2);
@@ -2629,7 +2691,12 @@ pub(crate) fn documents_panel_view(
                 previous_date = date;
             }
             operation_lines.push(rows.len());
-            rows.push(document_operation_row(operation, selected_row, width, symbols));
+            rows.push(document_operation_row(
+                operation,
+                selected_row,
+                width,
+                symbols,
+            ));
             if selected_row {
                 // The full operation id rides the selected row, /rewind ID
                 // needs it verbatim, and a shortened digest can never serve
@@ -2664,7 +2731,11 @@ pub(crate) fn documents_panel_view(
     let footer = if !panel.operations.is_empty() {
         "j/k select operation · u undo preview · x export document · Up/Down scroll"
     } else if !panel.files.is_empty() {
-        if symbols.ascii { "^v scroll  Esc close" } else { "↑↓ scroll  Esc close" }
+        if symbols.ascii {
+            "^v scroll  Esc close"
+        } else {
+            "↑↓ scroll  Esc close"
+        }
     } else {
         "Esc close"
     };
@@ -2750,12 +2821,7 @@ pub fn match_text(value: &str) -> String {
 /// Score one candidate string against the normalised query. The length
 /// penalty uses the item id length for every candidate, so an alias match
 /// scores as if the id itself matched.
-fn score_candidate(
-    candidate: &str,
-    id_length: usize,
-    query: &str,
-    id_bonus: i64,
-) -> Option<i64> {
+fn score_candidate(candidate: &str, id_length: usize, query: &str, id_bonus: i64) -> Option<i64> {
     if candidate == query {
         return Some(5000 + id_bonus - id_length as i64);
     }
@@ -2772,9 +2838,7 @@ fn score_candidate(
     let mut first: Option<usize> = None;
     let mut last = 0usize;
     for point in query.chars() {
-        let found = candidate[cursor..]
-            .find(point)
-            .map(|at| at + cursor);
+        let found = candidate[cursor..].find(point).map(|at| at + cursor);
         let Some(found) = found else {
             return None;
         };
@@ -2848,6 +2912,24 @@ pub fn settings_row_infos(state: &ClientState) -> Vec<SettingsRowInfo> {
     rows
 }
 
+/// Harness preset level names, in the workbench registry order. Only the
+/// names live here: the values are the server's registry, applied through
+/// `settings.patch` with the single `preset` key, so the client offers and
+/// validates the level but can never disagree about what it contains.
+pub const HARNESS_PRESET_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max", "absolute"];
+
+/// The preset level the wire panel currently names, or "unknown" when the
+/// server sent no panel or an older server omitted the additive field. The
+/// server derives the name from its own registry, so the client never
+/// mirrors the preset values and cannot disagree with what was applied.
+pub fn current_preset_name(state: &ClientState) -> String {
+    state
+        .settings_panel
+        .as_ref()
+        .and_then(|panel| panel.preset.clone())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 /// The unified indexes of settings rows matching the filter query, exactly
 /// the TypeScript `visibleSettingsControls` filter: every candidate is the
 /// fuzzy scorer's input over the section, label, key and description, and
@@ -2893,7 +2975,11 @@ pub fn settings_row_infos_filtered(state: &ClientState, query: &str) -> Vec<Sett
 }
 
 /// Keep whole words where possible; a long identifier may not have spaces.
-pub(crate) fn settings_excerpt(text: &str, width: usize, symbols: &crate::render::Symbols) -> String {
+pub(crate) fn settings_excerpt(
+    text: &str,
+    width: usize,
+    symbols: &crate::render::Symbols,
+) -> String {
     use crate::render::{fit, visible_len};
     if visible_len(text) <= width {
         return fit(text, width, symbols);
@@ -2901,10 +2987,14 @@ pub(crate) fn settings_excerpt(text: &str, width: usize, symbols: &crate::render
     let dots = if symbols.ascii { ".." } else { "…" };
     let room = width.saturating_sub(visible_len(dots));
     let head = fit(text, room, symbols);
-    let whole = if text.get(head.len()..).is_some_and(|tail| tail.starts_with(' ')) {
+    let whole = if text
+        .get(head.len()..)
+        .is_some_and(|tail| tail.starts_with(' '))
+    {
         &head
     } else {
-        head.rsplit_once(' ').map_or(head.as_str(), |(words, _)| words)
+        head.rsplit_once(' ')
+            .map_or(head.as_str(), |(words, _)| words)
     };
     format!("{}{}", whole.trim_end(), fit(dots, width, symbols))
 }
@@ -2913,7 +3003,8 @@ pub(crate) fn settings_excerpt(text: &str, width: usize, symbols: &crate::render
 fn settings_model_id(value: &str, width: usize, symbols: &crate::render::Symbols) -> String {
     use crate::render::{tail_fit, visible_len};
     if visible_len(value) > width {
-        if let (Some((first, _)), Some((_, last))) = (value.split_once('/'), value.rsplit_once('/')) {
+        if let (Some((first, _)), Some((_, last))) = (value.split_once('/'), value.rsplit_once('/'))
+        {
             let dots = if symbols.ascii { ".." } else { "…" };
             for short in [format!("{first}/{dots}/{last}"), format!("{dots}/{last}")] {
                 if visible_len(&short) <= width {
@@ -2965,7 +3056,11 @@ fn settings_help_excerpt(
         ],
         _ => &[],
     };
-    let copy = hints.iter().copied().find(|hint| visible_len(hint) <= width).unwrap_or(description);
+    let copy = hints
+        .iter()
+        .copied()
+        .find(|hint| visible_len(hint) <= width)
+        .unwrap_or(description);
     settings_excerpt(copy, width, symbols)
 }
 
@@ -3016,13 +3111,22 @@ fn settings_display_value(key: &str, value: f64) -> String {
 
 fn settings_type_glyph(key: &str, symbols: &crate::render::Symbols) -> &'static str {
     let (unicode, ascii) = match key {
-        "maxRunTimeoutMs" | "hookTimeoutMs" | "retryBaseDelayMs" | "retryMaxDelayMs"
-        | "refinementCooldownMs" | "providerRequestTimeoutMs" | "toolRequestTimeoutMs" => ("◷", "t"),
+        "maxRunTimeoutMs"
+        | "hookTimeoutMs"
+        | "retryBaseDelayMs"
+        | "retryMaxDelayMs"
+        | "refinementCooldownMs"
+        | "providerRequestTimeoutMs"
+        | "toolRequestTimeoutMs" => ("◷", "t"),
         "refinementEnabled" | "webToolsEnabled" | "sessionSearchEnabled" => ("◐", "="),
         "refinementModel" => ("◆", "M"),
         _ => ("#", "#"),
     };
-    if symbols.ascii || crate::render::visible_len(unicode) != 1 { ascii } else { unicode }
+    if symbols.ascii || crate::render::visible_len(unicode) != 1 {
+        ascii
+    } else {
+        unicode
+    }
 }
 
 /// The first and last rows stay pinned. Each filtered setting occupies
@@ -3055,24 +3159,42 @@ pub(crate) fn settings_panel_projection(
     let position = if visible.is_empty() {
         String::new()
     } else {
-        format!("{}/{}", selected.unwrap_or(0).min(visible.len() - 1) + 1, visible.len())
+        format!(
+            "{}/{}",
+            selected.unwrap_or(0).min(visible.len() - 1) + 1,
+            visible.len()
+        )
     };
     let room = width.saturating_sub(visible_len(&position) + 1);
     let filter = if query.is_empty() {
         "type filter".to_string()
     } else {
-        format!("filter: {}", tail_fit(query, room.saturating_sub(8), symbols))
+        format!(
+            "filter: {}",
+            tail_fit(query, room.saturating_sub(8), symbols)
+        )
     };
-    let mut rows = vec![FrameRow::plain(format!("{} {position}", pad(&filter, room, symbols)))];
+    let mut rows = vec![FrameRow::plain(format!(
+        "{} {position}",
+        pad(&filter, room, symbols)
+    ))];
     let mut row_lines = Vec::new();
     let escape = settings_escape(query);
-    let Some(panel) = state.settings_panel.as_ref().filter(|_| !visible.is_empty()) else {
+    let Some(panel) = state
+        .settings_panel
+        .as_ref()
+        .filter(|_| !visible.is_empty())
+    else {
         let message = match state.settings_panel.as_ref() {
             None => "No settings surface on the wire.",
             Some(p) if p.numeric.is_empty() && p.text.is_empty() => "No harness settings reported.",
             _ => "No settings match this filter.",
         };
-        rows.extend(crate::render::wrap_words(message, width, symbols).into_iter().map(FrameRow::plain));
+        rows.extend(
+            crate::render::wrap_words(message, width, symbols)
+                .into_iter()
+                .map(FrameRow::plain),
+        );
         rows.push(FrameRow::plain(escape.to_string()));
         return (rows, row_lines);
     };
@@ -3096,12 +3218,20 @@ pub(crate) fn settings_panel_projection(
     };
 
     for (index, &unified) in visible.iter().enumerate() {
-        let group = if unified < numeric_len { "run limits" } else { "selections" };
+        let group = if unified < numeric_len {
+            "run limits"
+        } else {
+            "selections"
+        };
         if section != group {
             section = group;
             rows.push(FrameRow::plain(section.to_string()));
         }
-        let marker = if selected == Some(index) { symbols.select_marker } else { ' ' };
+        let marker = if selected == Some(index) {
+            symbols.select_marker
+        } else {
+            ' '
+        };
         row_lines.push(rows.len());
         if let Some(row) = panel.numeric.get(unified) {
             let value = settings_display_value(&row.key, row.value);
@@ -3119,8 +3249,15 @@ pub(crate) fn settings_panel_projection(
                 let label = crate::render::fit(label, label_slot, symbols);
                 let label_pad = label_slot.saturating_sub(visible_len(&label));
                 rows.push(settings_primary_row(
-                    marker, Some(settings_type_glyph(&row.key, symbols)), (&label, label_pad),
-                    &[("  ", style_plain), badge, (&value_gap, style_plain), (&value, style_value)],
+                    marker,
+                    Some(settings_type_glyph(&row.key, symbols)),
+                    (&label, label_pad),
+                    &[
+                        ("  ", style_plain),
+                        badge,
+                        (&value_gap, style_plain),
+                        (&value, style_value),
+                    ],
                     theme,
                 ));
                 let mut detail = format!("{DETAIL_INSET}{facts}");
@@ -3150,14 +3287,18 @@ pub(crate) fn settings_panel_projection(
                 let label = settings_excerpt(label, room, symbols);
                 let label_pad = room.saturating_sub(visible_len(&label));
                 rows.push(settings_primary_row(
-                    marker, None, (&label, label_pad),
-                    &[(" ", style_plain), (value, style_value)], theme,
+                    marker,
+                    None,
+                    (&label, label_pad),
+                    &[(" ", style_plain), (value, style_value)],
+                    theme,
                 ));
                 let flag = compact_badge(row.changed);
                 let facts = format!("default {default}  {bounds}{flag}");
                 let short = format!("def {default}  {bounds}{flag}");
                 let bounds_and_flag = format!("{bounds}{flag}");
-                let detail = [&facts, &short, &bounds_and_flag, &bounds].into_iter()
+                let detail = [&facts, &short, &bounds_and_flag, &bounds]
+                    .into_iter()
                     .find(|candidate| visible_len(candidate) <= detail_width)
                     .map_or("range too wide", String::as_str);
                 rows.push(FrameRow::plain(format!("{indent}{detail}")));
@@ -3170,8 +3311,11 @@ pub(crate) fn settings_panel_projection(
                 let label = crate::render::fit(label, label_slot, symbols);
                 let label_pad = label_slot.saturating_sub(visible_len(&label));
                 rows.push(settings_primary_row(
-                    marker, Some(settings_type_glyph(&row.key, symbols)), (&label, label_pad),
-                    &[("  ", style_plain), grid_badge(row.changed)], theme,
+                    marker,
+                    Some(settings_type_glyph(&row.key, symbols)),
+                    (&label, label_pad),
+                    &[("  ", style_plain), grid_badge(row.changed)],
+                    theme,
                 ));
             } else {
                 let mut flag = compact_badge(row.changed);
@@ -3186,9 +3330,17 @@ pub(crate) fn settings_panel_projection(
                 } else {
                     detail_width
                 };
-                let label = settings_excerpt(label, label_width.saturating_sub(visible_len(flag)), symbols);
+                let label = settings_excerpt(
+                    label,
+                    label_width.saturating_sub(visible_len(flag)),
+                    symbols,
+                );
                 rows.push(settings_primary_row(
-                    marker, None, (&label, 0), &[(flag, style_changed)], theme,
+                    marker,
+                    None,
+                    (&label, 0),
+                    &[(flag, style_changed)],
+                    theme,
                 ));
             }
             let indent = if grid { DETAIL_INSET } else { indent };
@@ -3196,7 +3348,11 @@ pub(crate) fn settings_panel_projection(
             let value = if row.value.is_empty() && single_body_row {
                 "(unset)".to_string()
             } else if row.value.is_empty() {
-                settings_excerpt("(unset, the conversation's own model)", detail_width, symbols)
+                settings_excerpt(
+                    "(unset, the conversation's own model)",
+                    detail_width,
+                    symbols,
+                )
             } else {
                 settings_model_id(&row.value, detail_width, symbols)
             };
@@ -3205,7 +3361,12 @@ pub(crate) fn settings_panel_projection(
     }
 
     // The viewport, not the projection, knows if the selected limit is on screen.
-    rows.push(FrameRow::plain(settings_footer((columns, rows_count), query, false, symbols)));
+    rows.push(FrameRow::plain(settings_footer(
+        (columns, rows_count),
+        query,
+        false,
+        symbols,
+    )));
     (rows, row_lines)
 }
 
@@ -3223,7 +3384,11 @@ pub fn settings_panel_view(
 }
 
 fn settings_escape(query: &str) -> &'static str {
-    if query.is_empty() { "Esc close" } else { "Esc clear" }
+    if query.is_empty() {
+        "Esc close"
+    } else {
+        "Esc clear"
+    }
 }
 
 pub(crate) fn settings_footer(
@@ -3235,7 +3400,11 @@ pub(crate) fn settings_footer(
     use crate::render::{icon, settings_width, visible_len};
     let width = settings_width(columns).saturating_sub(2);
     let escape = settings_escape(query);
-    let wide = if adjustable { "Left/Right adjust  " } else { "" };
+    let wide = if adjustable {
+        "Left/Right adjust  "
+    } else {
+        ""
+    };
     let compact = (adjustable && rows > 8).then(|| {
         let keys = icon(symbols, "↑↓ ←→ set", "U/D L/R set");
         format!("{keys} Enter edit {escape}")
@@ -3256,7 +3425,13 @@ pub fn settings_panel_render(
     selected: Option<usize>,
     query: &str,
 ) -> (Vec<String>, Vec<usize>) {
-    settings_panel_view(state, selected, query, (80, 24), &crate::render::UNICODE_SYMBOLS)
+    settings_panel_view(
+        state,
+        selected,
+        query,
+        (80, 24),
+        &crate::render::UNICODE_SYMBOLS,
+    )
 }
 
 /// Content rows without selection tracking, the plain surface.
@@ -3399,7 +3574,10 @@ fn extract_markdown_checklist(text: &str) -> Vec<TodoItem> {
 /// TS regex), or None. Text trimmed, capped at 200 chars.
 fn parse_checklist_line(line: &str) -> Option<TodoItem> {
     let trimmed = line.trim_start();
-    let rest = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('*')).or_else(|| trimmed.strip_prefix('+'))?;
+    let rest = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('*'))
+        .or_else(|| trimmed.strip_prefix('+'))?;
     let rest = rest.trim_start_matches(|ch| ch == ' ');
     let rest = rest.strip_prefix('[')?;
     let mark = rest.chars().next()?;
@@ -3439,11 +3617,7 @@ pub fn transcript_todos(state: &ClientState) -> (Vec<TodoItem>, bool) {
             structured_run = None;
         }
         if event.kind == "tool" && event.wire_type == "todo.updated" {
-            if let Some(items) = event
-                .payload
-                .as_ref()
-                .and_then(todo_items_from_payload)
-            {
+            if let Some(items) = event.payload.as_ref().and_then(todo_items_from_payload) {
                 todos = items;
                 structured = true;
                 structured_run = event.run_id.clone();
@@ -3486,9 +3660,7 @@ pub fn todos_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         let open = todos.iter().filter(|item| !item.done).count();
         let done = todos.len() - open;
         let source = if structured { "structured" } else { "markdown" };
-        rows.push(format!(
-            "{open} open, {done} done · {source} source",
-        ));
+        rows.push(format!("{open} open, {done} done · {source} source",));
         rows.push(String::new());
         for item in &todos {
             // TS railItemRow shapes exactly: done rows carry the check
@@ -3517,7 +3689,9 @@ pub fn todos_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
                 .to_string(),
         );
     } else {
-        rows.push("Read-only: the checklist is what the agent recorded, not operator state.".to_string());
+        rows.push(
+            "Read-only: the checklist is what the agent recorded, not operator state.".to_string(),
+        );
     }
     rows
 }
@@ -3627,7 +3801,10 @@ pub fn session_row_glyph(status: &str, section: SessionSection) -> char {
     if key.contains("fail") || key.contains("error") {
         return '\u{00d7}'; // ×
     }
-    if ATTENTION_KEYS[2..].iter().any(|needle| key.contains(needle)) {
+    if ATTENTION_KEYS[2..]
+        .iter()
+        .any(|needle| key.contains(needle))
+    {
         return '\u{25d0}'; // ◐
     }
     '\u{25cb}' // ○
@@ -3636,11 +3813,7 @@ pub fn session_row_glyph(status: &str, section: SessionSection) -> char {
 /// The model id without its provider prefix, capped at 18 characters
 /// exactly like TS sessionModelLabel.
 pub fn session_model_label(model: &str) -> String {
-    let clean: String = model
-        .trim()
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .collect();
+    let clean: String = model.trim().chars().filter(|ch| !ch.is_control()).collect();
     if clean.is_empty() {
         return String::new();
     }
@@ -3724,10 +3897,7 @@ pub struct BrowserEntry {
 /// exactly the TS tree's two node shapes.
 #[derive(Clone, Debug)]
 pub enum BrowserRow {
-    Section {
-        id: SessionSection,
-        count: usize,
-    },
+    Section { id: SessionSection, count: usize },
     Entry(BrowserEntry),
 }
 
@@ -3791,9 +3961,7 @@ pub fn browser_model(
                 continue;
             }
             let title = state.session_label(&session.id).to_string();
-            if !needle.is_empty()
-                && !filter_haystack(session, &title).contains(needle.as_str())
-            {
+            if !needle.is_empty() && !filter_haystack(session, &title).contains(needle.as_str()) {
                 continue;
             }
             entries.push(BrowserEntry {
@@ -3852,7 +4020,9 @@ fn browser_title(title: &str, width: usize, symbols: &crate::render::Symbols) ->
             if room >= 8 && !last.is_empty() {
                 let dots = if symbols.ascii { ".." } else { "…" };
                 let excerpt = settings_excerpt(head, room, symbols);
-                let prefix = excerpt.trim_end_matches(dots).trim_end_matches([':', ',', ';', '\u{2014}']);
+                let prefix = excerpt
+                    .trim_end_matches(dots)
+                    .trim_end_matches([':', ',', ';', '\u{2014}']);
                 let words = match prefix.rsplit_once(' ') {
                     Some((words, last)) if last.chars().count() == 1 => words,
                     _ => prefix,
@@ -3897,7 +4067,14 @@ pub fn browser_row_line(
     for (icon, value) in [
         (icons.model, entry.model.as_str()),
         (icons.tokens, entry.tokens.as_str()),
-        (icons.children, if entry.children > 0 { children.as_str() } else { "" }),
+        (
+            icons.children,
+            if entry.children > 0 {
+                children.as_str()
+            } else {
+                ""
+            },
+        ),
     ] {
         if value.is_empty() {
             continue;
@@ -4141,21 +4318,42 @@ pub fn session_inspector_lines(
     };
     field(" ", "id", session_id, true);
     field(" ", "status", &session.status, false);
-    let model = if session.model.is_empty() { "not set" } else { &session.model };
+    let model = if session.model.is_empty() {
+        "not set"
+    } else {
+        &session.model
+    };
     field(icons.model, "model", model, true);
     if full {
         // The summary wire carries no creation timestamp.
         field(icons.created, "created", "unknown", false);
     }
-    field(icons.tokens, "tokens", &format!("{} run tokens", session.run_token_count), false);
+    field(
+        icons.tokens,
+        "tokens",
+        &format!("{} run tokens", session.run_token_count),
+        false,
+    );
     if let Some(parent) = session.parent_id.as_deref().filter(|id| !id.is_empty()) {
-        field(if symbols.ascii { "n" } else { "↔" }, "parent", parent, true);
+        field(
+            if symbols.ascii { "n" } else { "↔" },
+            "parent",
+            parent,
+            true,
+        );
     }
-    let children = state.sessions.iter()
+    let children = state
+        .sessions
+        .iter()
         .filter(|candidate| candidate.parent_id.as_deref() == Some(session_id))
         .count();
     if children > 0 {
-        field(icons.children, "children", &format!("{children} spawned"), false);
+        field(
+            icons.children,
+            "children",
+            &format!("{children} spawned"),
+            false,
+        );
     }
     if rows.len() >= budget {
         rows.truncate(budget);
@@ -4166,14 +4364,23 @@ pub fn session_inspector_lines(
     }
     if state.session_id == session_id {
         let room = (budget - rows.len()).min(5);
-        let events: Vec<_> = state.transcript.iter()
+        let events: Vec<_> = state
+            .transcript
+            .iter()
             .filter(|row| row.kind != "usage")
-            .rev().take(room).map(browser_event_line).collect();
+            .rev()
+            .take(room)
+            .map(browser_event_line)
+            .collect();
         if events.is_empty() {
             rows.push("No retained events.".into());
         } else {
             for event in events.iter().rev() {
-                let text = if symbols.ascii { event.replacen(" · ", " | ", 1) } else { event.clone() };
+                let text = if symbols.ascii {
+                    event.replacen(" · ", " | ", 1)
+                } else {
+                    event.clone()
+                };
                 rows.push(settings_excerpt(&text, width, symbols));
             }
         }
@@ -4288,10 +4495,9 @@ fn strict_iso_ms(at: &str) -> Option<i64> {
         && bytes[16] == b':'
         && bytes[19] == b'.'
         && bytes[23] == b'Z'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit());
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            matches!(index, 4 | 7 | 10 | 13 | 16 | 19 | 23) || byte.is_ascii_digit()
+        });
     if !shape_ok {
         return None;
     }
@@ -4455,7 +4661,11 @@ pub fn render_timeline(state: &TimelineState, width: usize, height: usize) -> Ve
         let label = step.phase.label();
         let duration = timeline_duration(step.ms);
         let detail = step.detail.clone().unwrap_or_default();
-        let mark = if slowest == Some(index) { " slowest" } else { "" };
+        let mark = if slowest == Some(index) {
+            " slowest"
+        } else {
+            ""
+        };
         let head = format!("{glyph} {label} {duration}");
         let tail = format!(
             "{}{}",
@@ -4468,7 +4678,8 @@ pub fn render_timeline(state: &TimelineState, width: usize, height: usize) -> Ve
         );
         let head_width = crate::render::visible_len(&head);
         let tail_width = crate::render::visible_len(&tail);
-        let bar_width = (cells as isize - head_width as isize - tail_width as isize - 1).max(0) as usize;
+        let bar_width =
+            (cells as isize - head_width as isize - tail_width as isize - 1).max(0) as usize;
         let bar = timeline_bar(step.ms.unwrap_or(0), max_ms, bar_width);
         let line = format!(
             "{glyph} {label} {duration}{}{}",
@@ -4611,10 +4822,7 @@ fn split_prose(sentence: &str) -> Vec<String> {
         return vec![sentence.to_string()];
     }
     let half = words.len() / 2;
-    vec![
-        words[..half].join(" "),
-        words[half..].join(" "),
-    ]
+    vec![words[..half].join(" "), words[half..].join(" ")]
 }
 
 /// TS sessionTimestamp exactly: the ISO minute precision plus the UTC
@@ -4639,12 +4847,7 @@ fn session_timestamp_word(value: &str) -> String {
 /// as separate entries the way TS streams them, so the delta-accumulation
 /// branch of the TS helper has no input here; the exclusion predicate below
 /// already keeps delta rows out of the search either way.
-pub fn transcript_event_lines(
-    kind: &str,
-    text: &str,
-    at: &str,
-    rows: &mut Vec<String>,
-) {
+pub fn transcript_event_lines(kind: &str, text: &str, at: &str, rows: &mut Vec<String>) {
     if kind == "tool" || kind == "error" {
         let clock = at.get(11..19).unwrap_or(at);
         rows.push(format!(
@@ -4864,7 +5067,10 @@ pub fn keybinding_lines(query: Option<&str>) -> Vec<String> {
         String::new(),
     ];
     if matching.is_empty() {
-        rows.push(format!("No binding matches \"{}\".", query.unwrap_or("").trim()));
+        rows.push(format!(
+            "No binding matches \"{}\".",
+            query.unwrap_or("").trim()
+        ));
         rows.push(String::new());
         rows.push("/keybindings alone lists every binding.".to_string());
         return rows;
@@ -4935,7 +5141,10 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/documents", "Documents and operations"),
     ("/context", "Open the session context panel"),
     ("/learned", "Learned rules mined from this workspace"),
-    ("/harness scores", "Harness scoring detail over the learned wire"),
+    (
+        "/harness scores",
+        "Harness scoring detail over the learned wire",
+    ),
     ("/ledger", "Signed workspace evidence chains"),
     ("/approvals", "Pending decisions"),
     ("/models", "Open the model picker"),
@@ -4947,10 +5156,20 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/usage", "Alias of /cost: token usage and cost"),
     ("/compact", "Compact the session context, with confirmation"),
     ("/todos", "Checklist from agent output"),
-    ("/project", "Client-local project selection for new sessions"),
+    (
+        "/project",
+        "Client-local project selection for new sessions",
+    ),
     ("/projects", "Workspace projects"),
     ("/agent", "Client-local agent selection for new sessions"),
-    ("/settings", "Harness settings, or /settings key value to write"),
+    (
+        "/settings",
+        "Harness settings, or /settings key value to write",
+    ),
+    (
+        "/preset",
+        "Harness preset level, or bare to report the current one",
+    ),
     ("/memory", "Open the workspace memory panel"),
     ("/model", "Set the model for new sessions"),
     ("/share", "Redacted share preview of this conversation"),
@@ -5036,13 +5255,85 @@ fn discovery_group_for(id: &str) -> &'static str {
         }
     }
     let members: &[(&str, &[&str])] = &[
-        ("starting", &["new", "resume", "sessions", "chat", "bottom", "clear"]),
-        ("reading", &["documents", "context", "learned", "harness", "ledger", "history", "runs", "find", "todos", "memory", "cost", "usage", "keybindings", "help", "diff"]),
-        ("writing", &["edit", "undo", "approve", "deny", "compact", "expand", "export", "filter", "archive"]),
-        ("running", &["queue", "cancel", "stop", "retry", "branch", "rewind", "recovery", "verify", "revoke-agent"]),
-        ("watching", &["status", "health", "policy", "permissions", "tools", "models", "settings", "discover"]),
+        (
+            "starting",
+            &["new", "resume", "sessions", "chat", "bottom", "clear"],
+        ),
+        (
+            "reading",
+            &[
+                "documents",
+                "context",
+                "learned",
+                "harness",
+                "ledger",
+                "history",
+                "runs",
+                "find",
+                "todos",
+                "memory",
+                "cost",
+                "usage",
+                "keybindings",
+                "help",
+                "diff",
+            ],
+        ),
+        (
+            "writing",
+            &[
+                "edit", "undo", "approve", "deny", "compact", "expand", "export", "filter",
+                "archive",
+            ],
+        ),
+        (
+            "running",
+            &[
+                "queue",
+                "cancel",
+                "stop",
+                "retry",
+                "branch",
+                "rewind",
+                "recovery",
+                "verify",
+                "revoke-agent",
+            ],
+        ),
+        (
+            "watching",
+            &[
+                "status",
+                "health",
+                "policy",
+                "permissions",
+                "tools",
+                "models",
+                "settings",
+                "preset",
+                "discover",
+            ],
+        ),
         ("sharing", &["projects", "project", "share"]),
-        ("configuring", &["config", "model", "theme", "pet", "vim", "terminal-setup", "output-style", "login", "connect", "logout", "providers", "agent", "exit", "quit"]),
+        (
+            "configuring",
+            &[
+                "config",
+                "model",
+                "theme",
+                "pet",
+                "vim",
+                "terminal-setup",
+                "output-style",
+                "login",
+                "connect",
+                "logout",
+                "providers",
+                "agent",
+                "exit",
+                "quit",
+            ],
+        ),
     ];
     for (group, prefixes) in members {
         if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
@@ -5181,11 +5472,11 @@ pub const PLAN_MODE_NOTICE: &str = "Plan mode. Prompts ask for a plan before any
 pub const ACCEPT_MODE_NOTICE: &str = "Accept mode. Shorter edit keys, approvals stay explicit.";
 /// The TS verbatim restore notice when plan mode toggles off into normal
 /// (workspace.ts:4374).
-pub const NORMAL_MODE_NOTICE: &str = "Normal mode restored. Every change and approval needs your key.";
+pub const NORMAL_MODE_NOTICE: &str =
+    "Normal mode restored. Every change and approval needs your key.";
 /// The TS verbatim notice when Shift+Tab cycles into normal
 /// (workspace.ts:4361). Distinct from the plan-toggle restore wording.
-pub const NORMAL_MODE_CYCLE_NOTICE: &str =
-    "Normal mode. Every change and approval needs your key.";
+pub const NORMAL_MODE_CYCLE_NOTICE: &str = "Normal mode. Every change and approval needs your key.";
 /// The TS verbatim restore notice when plan mode toggles back into accept
 /// (workspace.ts:4372).
 pub const ACCEPT_RESTORED_NOTICE: &str = "Accept mode restored. Tool approvals stay explicit.";
@@ -5202,7 +5493,9 @@ pub enum ThemeOutcome {
         preset: Option<&'static str>,
         notice: String,
     },
-    Reset { notice: String },
+    Reset {
+        notice: String,
+    },
     Save,
     Forget,
 }
@@ -5214,7 +5507,11 @@ fn theme_list_rows(current_color: &str, current_symbols: &str) -> Vec<String> {
     for theme in crate::theme::ColorTheme::ALL {
         rows.push(format!(
             "  {} {}",
-            if theme.id() == current_color { "▸" } else { " " },
+            if theme.id() == current_color {
+                "▸"
+            } else {
+                " "
+            },
             theme.id()
         ));
     }
@@ -5223,7 +5520,11 @@ fn theme_list_rows(current_color: &str, current_symbols: &str) -> Vec<String> {
     for preset in SYMBOL_PRESETS {
         rows.push(format!(
             "  {} {}",
-            if preset == current_symbols { "▸" } else { " " },
+            if preset == current_symbols {
+                "▸"
+            } else {
+                " "
+            },
             preset
         ));
     }
@@ -5313,7 +5614,10 @@ pub fn theme_command(
     } else if color.is_none() {
         // Keep the established symbol-only wording for compatibility with
         // the r43 PTY driver.
-        format!("symbol preset {} for this session", preset.unwrap_or_default())
+        format!(
+            "symbol preset {} for this session",
+            preset.unwrap_or_default()
+        )
     } else {
         format!("{} for this session", applied.join(" + "))
     };

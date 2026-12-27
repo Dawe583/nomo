@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-21T19:38:11Z",
+ "updatedAt": "2026-12-23T17:08:15Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -11021,6 +11021,656 @@
        "Parent observed doc-truth, docs-release and handbook tests 26 passed, 0 failed; ASCII dash scan found 0 en/em dashes in edited docs.",
        "Committed locally as 62a8886e; not pushed. Limit: MCP OAuth Milestone A remains incomplete."
       ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "wave3-tui-web-presets-20261221",
+   "status": "done",
+   "owner": "opencode-session-20261221-cont-pi-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/tui-rs/src/theme.rs",
+    "packages/tui-rs/src/icons.rs",
+    "packages/tui-rs/src/rail.rs",
+    "packages/tui-rs/src/mouse_selection.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/chrome.rs",
+    "packages/workbench/src/harness-settings.ts",
+    "packages/workbench/src/harness-settings.test.ts",
+    "apps/control-plane/api/server.ts",
+    "apps/control-plane/api/harness-settings.test.ts",
+    "apps/control-plane/ui/src/settings.tsx",
+    "apps/control-plane/ui/src/styles.css",
+    "apps/control-plane/ui/src/harness-presets.tsx",
+    "apps/control-plane/ui/src/harness-presets.test.ts",
+    "docs/TUI-WORKSPACE.md",
+    "docs/HARNESS-SETTINGS.md",
+    "CHANGELOG.md",
+    ".nomo/TUI-OWNERSHIP.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "packages/tui-rs/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "TUI removes the right-edge chat rail/scroll column completely and its geometry/hit-test wiring; transcript uses the full width at every terminal size.",
+    "TUI visual layer gains unified OMP/Prime-inspired palettes, icons and panel styling with existing theme save/forget and compact help contracts preserved.",
+    "Harness settings expose six preset levels (low, medium, high, xhigh, max, absolute) in workbench, API, TUI and web; applying a preset updates all numeric limits through the existing validated patch path.",
+    "Web settings surface renders and applies presets; docs and CHANGELOG record the change honestly; parent-run checks pass or blockers are recorded.",
+    "Commit locally only; no push, tag, release, deploy or hosted action without a new explicit request."
+   ],
+   "verifier": [
+    "cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+    "pnpm --filter @nomo/workbench test",
+    "node --test apps/control-plane/api/harness-settings.test.ts",
+    "node --test apps/control-plane/ui/src/*.test.ts",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs",
+    "node scripts/src/work-graph-check.mjs",
+    "pnpm run typecheck",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Continuation 2026-12-21: Pi left this node in_progress with an uncommitted diff that did not compile (94 cargo errors: broken string in icons.rs preset_icon, rail helper test type errors, missing ascii icon tables). An OpenCode session continued it with four parallel subagents on disjoint paths (visual theme/icons, rail removal, API preset route, web presets), all explicitly on opencode/muse-ember-1.1-free after the inherited default model proved unavailable; the parent integrated main/render/tests/slash, fixed Pi preset test types, and ran every verifier below serially.",
+    "cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml: 691 passed, 0 failed, 0 warnings (includes 3 new preset tests: table key coverage in registry order, current_preset_name level/custom/unknown, /preset slash parsing and unknown-level refusal). Rail absence grep over packages/tui-rs/src for ChatRail/chat_rail/rail_start/rail_owns_point/todos_from_transcript/run_summary_from_events returns only the positive test name transcript_owns_full_width_without_a_chat_rail.",
+    "pnpm --filter @nomo/workbench test: 1662 tests, 1659 pass, 3 skipped, 0 fail.",
+    "node --test apps/control-plane/api/harness-settings.test.ts: 4 pass, 0 fail (2 new: preset applies whole level and GET names it; unknown, mixed and non-string presets refuse 409 and apply nothing).",
+    "node --test apps/control-plane/ui/src/*.test.ts: 173 pass, 0 fail (harness-presets.test.ts carries 7 tests for levels, active logic and custom/unknown handling).",
+    "node --test scripts/src/doc-truth.test.mjs scripts/src/docs-release.test.mjs scripts/src/handbook.test.mjs: 26 pass, 0 fail. node --test scripts/src/css-budget.test.mjs scripts/src/design-source.test.mjs scripts/src/design-token.test.mjs: 28 pass, 0 fail (preset CSS adds no font-size or border-radius declaration). node --test scripts/src/licence-line.test.mjs: 13 pass, 0 fail.",
+    "pnpm run typecheck: exit 0 across all packages including workbench and control-plane ui. git diff --check: exit 0. Literal U+2013/U+2014 scan over every touched file: zero matches (workbench preset labels rewritten with colons).",
+    "Formatter note: opencode.json sets formatter:true, so the harness normalized every edited file on save; untouched crate files the formatter also rewrote (charts, draft_store, motion, pet, share, state, toast) were restored to HEAD and verified by the green cargo run. Semantics in wave files are reviewable with git diff -w.",
+    "Not run in this wave: the serial PTY battery (scripts/rust-tui-pty/final_battery.sh) and any browser check. Live-terminal and browser behavior of the rail removal and preset panel therefore rest on crate and unit tests only; docs/TUI-WORKSPACE.md states this limit. No push, tag, release or hosted action taken.",
+    "2026-12-22 follow-up: the serial PTY battery was finally run; six drivers fail but all six fail identically on a clean HEAD worktree, so they are stale drivers, not regressions of this wave."
+   ],
+   "stopCondition": "Stop when verified or a concrete blocker is recorded; local commits only.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 4,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-21T21:43:48Z",
+     "scope": "Run four parallel workstreams in two pairs: TUI visual theme/icons and rail removal; workbench settings presets and web settings presets. Edit protected path packages/tui-rs/** only where assigned; nomo-web/** and docs/memory/vault/** stay untouched. Parent pi-main is sole writer of .nomo/work-state.json. Commit locally only, no push without a new explicit request.",
+     "protectedPathsAuthorized": [
+      "packages/tui-rs/**"
+     ],
+     "commitPolicy": "commit locally only; no push without a new explicit request"
+    },
+    "assignments": [
+     {
+      "id": "wave3-tui-web-presets-20261221/visual-theme-icons",
+      "status": "done",
+      "owner": "sub-visual",
+      "goal": "Add OMP and Prime inspired color themes and thematic icons for presets/settings without changing existing saved-theme or color contracts.",
+      "inputs": [
+       "packages/tui-rs/src/theme.rs",
+       "packages/tui-rs/src/icons.rs",
+       "~/Developer/upstream/omp-src/packages/tui/src/theme/dark.json",
+       "~/Developer/upstream/prime-src/crates/pa-types/themes/prime.json"
+      ],
+      "allowedPaths": [
+       "packages/tui-rs/src/theme.rs",
+       "packages/tui-rs/src/icons.rs"
+      ],
+      "actions": [
+       "Read owned files fully",
+       "Add ColorTheme::Omp and ColorTheme::Prime palettes and ids omp/prime",
+       "Add preset_icon and section_icon helpers plus new command/panel glyphs where needed while preserving uniqueness contracts"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "theme.rs and icons.rs compile conceptually and expose new palettes/icons; report exact changes and any symbol collisions.",
+      "verifier": "Parent runs cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+      "resourceLimit": "Bounded single edit pass; no cargo build to avoid target contention with the parent.",
+      "stopCondition": "Stop after edits and concise handoff; do not commit or edit other files.",
+      "acceptanceEvidence": [
+       "Parent cargo run after the handoff: 691 passed, 0 failed, 0 warnings. icons.rs compiles with ascii tiers for preset_icon and section_icon, unique unicode glyphs per table, and theme ids omp/prime parse through ColorTheme::parse used by /theme, NOMO_TUI_THEME and saved state (verified by reading theme.rs parse/ALL and the green theme tests)."
+      ]
+     },
+     {
+      "id": "wave3-tui-web-presets-20261221/rail-removal",
+      "status": "done",
+      "owner": "sub-rail",
+      "goal": "Delete the right-edge chat rail layout implementation and rail mouse bounds, retaining only shared text-redaction/tool-output helpers used by render.",
+      "inputs": [
+       "packages/tui-rs/src/rail.rs",
+       "packages/tui-rs/src/mouse_selection.rs"
+      ],
+      "allowedPaths": [
+       "packages/tui-rs/src/rail.rs",
+       "packages/tui-rs/src/mouse_selection.rs"
+      ],
+      "actions": [
+       "Read both files",
+       "Rewrite rail.rs to keep only sanitize/redact/tool_result helpers and their tests",
+       "Remove rail_start/rail_top/rail_rows/rail_owns_point from mouse_selection.rs and update its tests"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "No ChatRail/todo/subagent rail code or rail mouse bounds remain; helpers used by render retain names.",
+      "verifier": "Parent runs cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+      "resourceLimit": "Bounded single edit pass; no cargo build.",
+      "stopCondition": "Stop after edits and concise handoff; do not commit or edit other files.",
+      "acceptanceEvidence": [
+       "Parent cargo run after the handoff: 691 passed, 0 failed, 0 warnings. rail.rs keeps only strip_ansi, sanitize_text, redact_tool_detail, tool_output_text and tool_result_failed with their tests; grep for ChatRail/chat_rail/rail_start/rail_owns_point/todos_from_transcript/run_summary_from_events over packages/tui-rs/src finds only the positive test name transcript_owns_full_width_without_a_chat_rail."
+      ]
+     },
+     {
+      "id": "wave3-tui-web-presets-20261221/settings-presets",
+      "status": "done",
+      "owner": "sub-settings",
+      "goal": "Add six harness preset levels mapped over all numeric settings and tested in harness-settings.ts.",
+      "inputs": [
+       "packages/workbench/src/harness-settings.ts",
+       "packages/workbench/src/harness-settings.test.ts"
+      ],
+      "allowedPaths": [
+       "packages/workbench/src/harness-settings.ts",
+       "packages/workbench/src/harness-settings.test.ts"
+      ],
+      "actions": [
+       "Read owned files",
+       "Define HARNESS_PRESET_LEVELS = low, medium, high, xhigh, max, absolute",
+       "Define HARNESS_PRESETS full numeric maps within spec bounds",
+       "Export harnessPresetPatch, harnessPresetName, harnessPresetView",
+       "Add tests for bounds, coverage, matching and patch"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Workbench preset API exported and tests added; derive absolute as the widest allowed values.",
+      "verifier": "Parent runs pnpm --filter @nomo/workbench test",
+      "resourceLimit": "Bounded edit pass; no network/install.",
+      "stopCondition": "Stop after edits and concise handoff; do not commit or edit other files.",
+      "acceptanceEvidence": [
+       "pnpm --filter @nomo/workbench test: 1662 tests, 1659 pass, 3 skipped, 0 fail, including the preset tests (every level covers every HARNESS_SETTINGS key within bounds, absolute equals spec max, labels unique, harnessPresetPatch returns a detached copy). The parent fixed the test file's missing type imports, a readonly mutation and an incomplete custom-settings object so the package typecheck passes."
+      ]
+     },
+     {
+      "id": "wave3-tui-web-presets-20261221/web-presets",
+      "status": "done",
+      "owner": "sub-web",
+      "goal": "Add a harness preset panel to web Settings that lists six levels, shows the active level and patches /api/harness-settings with {preset}",
+      "inputs": [
+       "apps/control-plane/ui/src/settings.tsx",
+       "apps/control-plane/ui/src/styles.css",
+       "apps/control-plane/ui/src/desktop-downloads.test.ts"
+      ],
+      "allowedPaths": [
+       "apps/control-plane/ui/src/settings.tsx",
+       "apps/control-plane/ui/src/styles.css",
+       "apps/control-plane/ui/src/harness-presets.tsx",
+       "apps/control-plane/ui/src/harness-presets.test.ts"
+      ],
+      "actions": [
+       "Read Settings and API helpers",
+       "Create HarnessPresets component and pure preset metadata helper",
+       "Render it in Settings without touching the generated token block",
+       "Add node test for preset labels and active-status logic"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Web Settings exposes six preset choices and PATCHes {preset: name}; error shown on refusal.",
+      "verifier": "Parent runs node --test apps/control-plane/ui/src/*.test.ts",
+      "resourceLimit": "Bounded edit pass; no browser/network.",
+      "stopCondition": "Stop after edits and concise handoff; do not commit or edit other files.",
+      "acceptanceEvidence": [
+       "node --test apps/control-plane/ui/src/*.test.ts: 173 pass, 0 fail, harness-presets.test.ts carrying 7 tests for the six-level order, active level per preset and custom for unknown/missing values. The component renders the active level as text (aria-pressed plus an active label), shows ErrorBox on a refused patch, and the CSS panel adds no font-size or border-radius declaration (css-budget and design-source 28 pass). The API route it calls is covered by apps/control-plane/api/harness-settings.test.ts 4 pass."
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "wave4-preset-depth-20261222",
+   "status": "done",
+   "owner": "opencode-main",
+   "dependsOn": [],
+   "scope": [
+    "packages/workbench/src/harness-settings.ts",
+    "packages/workbench/src/harness-settings.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-protocol.test.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/tests.rs",
+    "docs/HANDBOOK.md",
+    "docs/HANDBOOK.cs.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-remote/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "The workbench accepts {preset: level} on the settings patch path, expanding it to every numeric key through the validated registry, and refuses a mixed or unknown preset by name without applying anything.",
+    "The TUI settings panel wire carries the active preset name (level or custom) as an optional bounded field, additive to version 1, with transport and protocol tests.",
+    "The Rust client parses the optional preset field, reports the current level from it instead of a duplicated 28x6 table, and /preset LEVEL emits one settings.patch with the single key preset.",
+    "Both handbook editions document /preset in the same command set and pass the handbook gate.",
+    "Parent runs the serial verifiers; no push, release or hosted action without a new explicit request."
+   ],
+   "verifier": [
+    "node --test packages/workbench/src/harness-settings.test.ts",
+    "node --test packages/workbench/src/tui-transport-server.test.ts",
+    "cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+    "node --test scripts/src/handbook.test.mjs",
+    "pnpm run typecheck",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "2026-12-22: all four subagents failed to start on opencode/muse-ember-1.1-free with 'Free usage limit reached'; no child work ran. Assignments recorded blocked and the parent opencode-main executed the same four slices in the main session.",
+    "preset-core: expandHarnessPresetPatch in harness-settings.ts (no-preset passthrough, mixed refusal naming the keys, non-string refusal, unknown level via harnessPresetPatch) wired into Workbench.patchHarnessSettings. node --test packages/workbench/src/harness-settings.test.ts: 39 pass, 0 fail (3 new).",
+    "preset-wire: TuiSettingsPanel carries optional bounded preset (max 40, empty refused), the transport projects harnessPresetName(settings), and older payloads without the field still parse. node --test packages/workbench/src/tui-transport-server.test.ts: 118 pass, 0 fail (defaults name medium, one edited limit reads custom, applying high names high). node --test packages/workbench/src/tui-protocol.test.ts: 15 pass, 0 fail (present, absent and empty preset).",
+    "preset-tui: WireSettingsPanel parses the optional preset, current_preset_name reads it (unknown when absent, never a guess), the 28x6 client value tables are deleted with HARNESS_PRESET_LEVELS kept as names only, and /preset emits one settings.patch key. cargo test --offline --locked: 692 passed, 0 failed, 0 warnings (one-key intent test, panel-present/custom/absent test).",
+    "preset-docs: /preset added to the terminal command list of both handbook editions with the six levels, the exclusive-profile rule and the custom report. node --test scripts/src/handbook.test.mjs: 14 pass, 0 fail.",
+    "pnpm run typecheck: exit 0 across all packages. git diff --check: exit 0. Literal U+2013/U+2014 scan over every touched file: zero matches.",
+    "Serial PTY battery after the crate was green: 35 drivers pass, 6 fail (r50_models_visual, r41, r43, r23b, r23cd, r153_154_155) and every one of the six fails identically on a clean HEAD bfdf9b27 worktree built separately (r153 times out there too, rc 124), so none is a regression from this wave; the drivers are stale against later commits. No browser check. No push, release or hosted action.",
+    "Final full workbench suite after the wave: 1666 tests, 1663 pass, 3 skipped, 0 fail."
+   ],
+   "stopCondition": "Stop when verified or a concrete blocker is recorded; local commits only.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 4,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-22T00:04:24Z",
+     "scope": "The user asked for continued NOMO development with four or more parallel subagents, all running on opencode/muse-ember-1.1-free. This wave deepens the harness preset system across four disjoint path sets: workbench patch acceptance, the TUI settings wire, the Rust client, and the handbook. nomo-remote/**, nomo-web/** and docs/memory/vault/** stay untouched. Parent opencode-main is sole writer of .nomo/work-state.json. Commit locally only, no push without a new explicit request.",
+     "protectedPathsAuthorized": [],
+     "commitPolicy": "commit locally only; no push without a new explicit request"
+    },
+    "assignments": [
+     {
+      "id": "wave4-preset-depth-20261222/preset-core",
+      "status": "blocked",
+      "owner": "sub-preset-core",
+      "goal": "Make the workbench settings patch path accept {preset: level} by expanding it through the validated preset registry, refusing mixed or unknown presets by name.",
+      "inputs": [
+       "packages/workbench/src/harness-settings.ts",
+       "packages/workbench/src/index.ts"
+      ],
+      "allowedPaths": [
+       "packages/workbench/src/harness-settings.ts",
+       "packages/workbench/src/harness-settings.test.ts",
+       "packages/workbench/src/index.ts"
+      ],
+      "actions": [
+       "Add a pure expandHarnessPresetPatch(body) helper in harness-settings.ts",
+       "Call it from Workbench.patchHarnessSettings before harnessSettingsPatch",
+       "Test apply, mixed refusal, unknown refusal and no partial application"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "patchHarnessSettings({preset:\"high\"}) applies every high value; {preset, other} and unknown levels throw by name; numeric-only patches unchanged.",
+      "verifier": "Parent plus child run node --test packages/workbench/src/harness-settings.test.ts",
+      "resourceLimit": "Bounded edit pass; one narrow test file; no install.",
+      "stopCondition": "Stop after edits and handoff; do not commit or edit other files.",
+      "note": "Executed by the parent opencode-main after the free-model quota blocked the child."
+     },
+     {
+      "id": "wave4-preset-depth-20261222/preset-wire",
+      "status": "blocked",
+      "owner": "sub-preset-wire",
+      "goal": "Carry the active preset name on the TUI settings panel wire as an optional bounded field, with protocol and transport tests.",
+      "inputs": [
+       "packages/workbench/src/tui-protocol.ts",
+       "packages/workbench/src/tui-transport-server.ts"
+      ],
+      "allowedPaths": [
+       "packages/workbench/src/tui-protocol.ts",
+       "packages/workbench/src/tui-transport-server.ts",
+       "packages/workbench/src/tui-transport-server.test.ts"
+      ],
+      "actions": [
+       "Add optional readonly preset to TuiSettingsPanel and validate it as a bounded string",
+       "Project harnessPresetName(settings) in the transport snapshot",
+       "Test parse with and without the field and a republish after settings.patch"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "settings.preset is present as \"medium\" by default, updates after a patch, and older payloads without it still parse.",
+      "verifier": "Parent plus child run node --test packages/workbench/src/tui-transport-server.test.ts",
+      "resourceLimit": "Bounded additive edit; the omp-owned wire files are quiet, so this is the documented minimal crossing; no reformatting.",
+      "stopCondition": "Stop after edits and handoff; do not commit or edit other files.",
+      "note": "Executed by the parent opencode-main after the free-model quota blocked the child."
+     },
+     {
+      "id": "wave4-preset-depth-20261222/preset-tui",
+      "status": "blocked",
+      "owner": "sub-preset-tui",
+      "goal": "Rust client: parse the optional panel preset, derive the current level from the wire instead of a duplicated table, and emit one-key preset patches.",
+      "inputs": [
+       "packages/tui-rs/src/protocol.rs",
+       "packages/tui-rs/src/slash.rs",
+       "packages/tui-rs/src/main.rs"
+      ],
+      "allowedPaths": [
+       "packages/tui-rs/src/protocol.rs",
+       "packages/tui-rs/src/slash.rs",
+       "packages/tui-rs/src/main.rs",
+       "packages/tui-rs/src/tests.rs"
+      ],
+      "actions": [
+       "Add serde-default optional preset to WireSettingsPanel",
+       "current_preset_name reads the panel field, unknown when absent; delete the 28x6 value tables but keep the level name list",
+       "emit_preset_patch sends settings_patch_intent with the single key preset",
+       "Update and extend crate tests"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "No duplicated preset values remain in Rust; /preset high emits {preset: high}; panel without the field reports unknown honestly.",
+      "verifier": "Parent runs cargo test --offline --locked --manifest-path packages/tui-rs/Cargo.toml",
+      "resourceLimit": "Bounded edit pass; no cargo run by the child to avoid target contention.",
+      "stopCondition": "Stop after edits and handoff; do not commit or edit other files.",
+      "note": "Executed by the parent opencode-main after the free-model quota blocked the child."
+     },
+     {
+      "id": "wave4-preset-depth-20261222/preset-docs",
+      "status": "blocked",
+      "owner": "sub-preset-docs",
+      "goal": "Document /preset and the preset levels in both handbook editions, keeping the two editions structurally identical.",
+      "inputs": [
+       "docs/HANDBOOK.md",
+       "docs/HANDBOOK.cs.md"
+      ],
+      "allowedPaths": [
+       "docs/HANDBOOK.md",
+       "docs/HANDBOOK.cs.md"
+      ],
+      "actions": [
+       "Add /preset to the command list and the command table in both editions",
+       "Explain the six levels, the exclusive patch and the custom/unknown report in the settings section",
+       "Run the handbook gate"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Both editions name /preset in the same command set and the handbook gate stays green with its count pins.",
+      "verifier": "Parent plus child run node --test scripts/src/handbook.test.mjs",
+      "resourceLimit": "Bounded doc edit; no network.",
+      "stopCondition": "Stop after edits and handoff; do not commit or edit other files.",
+      "note": "Executed by the parent opencode-main after the free-model quota blocked the child."
+     }
+    ]
+   }
+  },
+  {
+   "id": "pty-driver-repair-20261222",
+   "status": "done",
+   "owner": "opencode-main",
+   "dependsOn": [
+    "wave4-preset-depth-20261222"
+   ],
+   "scope": [
+    "scripts/rust-tui-pty/r23b_verify.py",
+    "scripts/rust-tui-pty/r23cd_verify.py",
+    "scripts/rust-tui-pty/r41_verify.py",
+    "scripts/rust-tui-pty/r43_verify.py",
+    "scripts/rust-tui-pty/r50_models_visual_verify.py",
+    "scripts/rust-tui-pty/r153_154_155_verify.py",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-remote/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "The six stale PTY drivers assert current rendered UI behavior without dropping their existing coverage.",
+    "Each repaired driver passes individually against the current worktree binary.",
+    "The full serial final_battery.sh passes every driver and every gate.",
+    "No commit, push, release or hosted action without a new explicit request."
+   ],
+   "verifier": [
+    "bash scripts/rust-tui-pty/final_battery.sh",
+    "python3 scripts/rust-tui-pty/r153_154_155_verify.py",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Driver inventory has 41 files total; the earlier tally in wave4 evidence overcounted passes (35 pass / 6 fail before this repair). All six failures reproduced identically on clean detached HEAD bfdf9b27 with a separately built binary, so they were stale driver assertions against later UI changes, not regressions from the wave.",
+    "r23b now rejects the rendered changed badges (*changed, middle-dot changed, space changed) instead of the word changed inside the help copy, and passed 30 checks.",
+    "r23cd proves the archive acceptance state through the SESSIONS picker archived (1) section and then closes the picker to assert the session archived transcript notice; passed 21 checks.",
+    "r41 boots on the current welcome frame (no active session plus Start a conversation) and asserts the user and gap 5m+ activity legend once the checklist answer gives the transcript activity; passed 18 checks.",
+    "r43 asserts visible derived /keybindings rows (command palette and close without submitting) and passed 34 checks.",
+    "r50 asserts the capability separators and the model detail identity after End, Home and PgDn; passed 47 checks.",
+    "r153/154/155 replaced fixed sleeps in open_settings_filtered and close_settings with bounded condition waits, preserving every assertion; the full driver passed 110 checks in 136.08 seconds, under the 180 second battery timeout (was over 214 seconds and timed out).",
+    "Full serial bash scripts/rust-tui-pty/final_battery.sh: all 41 PTY drivers PASS, cargo test 692 passed / 0 failed, transport 118 pass / 0 fail, graph-check 0 violations, git diff --check pass, overall BATTERY PASS exit 0.",
+    "No commit, push, tag, release, deploy or hosted job performed."
+   ],
+   "stopCondition": "Stop when the full serial battery is green and evidence is recorded; local commits only on explicit request."
+  },
+  {
+   "id": "installed-tui-verifier-20261222",
+   "status": "done",
+   "owner": "opencode-main",
+   "dependsOn": [
+    "pty-driver-repair-20261222"
+   ],
+   "scope": [
+    "scripts/src/verify-installed-tui.py",
+    "scripts/src/release-packaging.test.mjs",
+    "docs/GITHUB-PACKAGES.md",
+    "packages/cli/README.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-remote/**",
+    "nomo-web/**",
+    "docs/memory/vault/**"
+   ],
+   "acceptance": [
+    "verify-installed-tui.py verifies plain nomo tui on a Rust-capable launcher through the real PTY: first Ctrl+D shows the exit confirmation while alive, second Ctrl+D exits 0, alternate screen and bracketed paste restore, termios matches after exit.",
+    "An explicit --js-only path runs --frontend ts, asserts the TypeScript stopping message, and labels its PASS as JS-only rather than a native receipt.",
+    "The dist-only clean-install packaging test invokes the explicit JS-only mode and expects the JS-only PASS line.",
+    "GitHub Packages and CLI README docs state the staged package is JS-only and point at nomo tui --frontend ts."
+   ],
+   "verifier": [
+    "python3 scripts/src/verify-installed-tui.py ~/.local/bin/nomo",
+    "python3 scripts/src/verify-installed-tui.py --js-only ~/.local/bin/nomo",
+    "NOMO_TUI_RS_BIN=$PWD/packages/tui-rs/target/release/nomo-tui python3 scripts/rust-tui-pty/r153_154_155_verify.py",
+    "NOMO_NETWORK_PACKAGING_TEST=1 node --test --test-name-pattern=\"packages/cli fresh-cache install integration runs\" scripts/src/release-packaging.test.mjs",
+    "node --test scripts/src/release-packaging.test.mjs scripts/src/docs-release.test.mjs scripts/src/doc-truth.test.mjs",
+    "node scripts/src/check-package-staging.mjs",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Launcher path is ~/.local/bin/nomo -> node ~/Developer/Claude-Projects/NOMO/packages/cli/bin/nomo.mjs. resolveRustBinary selects the newer release binary packages/tui-rs/target/release/nomo-tui (mtime 2026-12-22 22:41:28, newer than debug 2026-12-21 20:06:38), SHA-256 ad8c17937e9f54450a50bd7d68b3da510ac139d34ce028f207d88ecab08fcf90.",
+    "python3 scripts/src/verify-installed-tui.py ~/.local/bin/nomo: PASS: installed launcher renders the TUI and restores the terminal. The old verifier sent Tab and expected the TS-only NOMO: stopping line; both were stale for the Rust-default launch path.",
+    "python3 scripts/src/verify-installed-tui.py --js-only ~/.local/bin/nomo: PASS: installed JS-only launcher renders the TypeScript TUI and restores the terminal. --js-only adds --frontend ts and never reports a native receipt.",
+    "NOMO_TUI_RS_BIN=$PWD/packages/tui-rs/target/release/nomo-tui python3 scripts/rust-tui-pty/r153_154_155_verify.py: 110 PASS checks, all checks passed, exit 0.",
+    "NOMO_NETWORK_PACKAGING_TEST=1 node --test --test-name-pattern=\"packages/cli fresh-cache install integration runs\" scripts/src/release-packaging.test.mjs: 1 pass, 0 fail, duration 12705 ms; the dist-only packed CLI validates through the explicit JS-only verifier path.",
+    "node --test scripts/src/release-packaging.test.mjs: 30 tests, 29 pass, 0 fail, 1 skipped (network opt-in), exit 0. node --test scripts/src/docs-release.test.mjs scripts/src/doc-truth.test.mjs: 12 pass, 0 fail. node scripts/src/check-package-staging.mjs: all six checks PASS.",
+    "No commit, push, tag, release, deploy or hosted action performed this node."
+   ],
+   "stopCondition": "Stop when both installed launcher modes and the clean-install packaging test pass and evidence is recorded; local commit only on explicit request."
+  },
+  {
+   "id": "wave5-adversarial-review-20261223",
+   "status": "active",
+   "owner": "opencode-main",
+   "dependsOn": [
+    "installed-tui-verifier-20261222"
+   ],
+   "scope": [
+    "packages/tui-rs/**",
+    "packages/workbench/**",
+    "apps/control-plane/**",
+    "scripts/**",
+    "docs/**",
+    "packages/cli/README.md",
+    "CHANGELOG.md",
+    ".nomo/work-state.json"
+   ],
+   "protectedPaths": [
+    "nomo-remote/**",
+    "nomo-web/**",
+    "docs/memory/vault/**",
+    "packages/cli/src/tui/**"
+   ],
+   "acceptance": [
+    "Five read-only reviewers cover the uncommitted Rust TUI, workbench/API/UI, security, truthfulness and usability surfaces.",
+    "Every reported defect is reproduced or refuted by the parent from source or a targeted check before a change.",
+    "Any confirmed defect gets a minimal fix and narrow verifier; unrefuted claims are recorded without code changes."
+   ],
+   "verifier": [
+    "node --test scripts/src/release-packaging.test.mjs scripts/src/docs-release.test.mjs scripts/src/doc-truth.test.mjs",
+    "node scripts/src/check-package-staging.mjs",
+    "node scripts/src/work-graph-check.mjs",
+    "git diff --check"
+   ],
+   "evidence": [
+    "Started at 2026-12-23T17:08:15Z after the user asked to continue with five subagents. All five reviewers are read-only on opencode/muse-ember-1.1-free; parent opencode-main is the only writer and reproduces findings."
+   ],
+   "stopCondition": "Stop when the five review reports are reconciled and any verified defect is fixed or recorded blocked; no commit or push.",
+   "parallel": {
+    "authorization": {
+     "maxConcurrentChildren": 5,
+     "authorizedBy": "user",
+     "authorizedAt": "2026-12-23T17:08:15Z",
+     "scope": "The user asked to continue with five subagents. They perform read-only adversarial review of the uncommitted NOMO TUI wave and local launch verification diff; only the parent edits files, reproduces findings, runs verifiers and writes the graph.",
+     "protectedPathsAuthorized": [],
+     "commitPolicy": "no commit or push"
+    },
+    "assignments": [
+     {
+      "id": "wave5-adversarial-review-20261223/rust-tui",
+      "status": "active",
+      "owner": "sub-rust-tui",
+      "goal": "Review the uncommitted Rust TUI and PTY diff for correctness regressions.",
+      "inputs": [
+       "git diff",
+       "packages/tui-rs/src/**",
+       "packages/workbench/src/**",
+       "apps/control-plane/**",
+       "scripts/rust-tui-pty/**",
+       "scripts/src/verify-installed-tui.py",
+       "scripts/src/release-packaging.test.mjs",
+       "docs/**"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read the uncommitted diff and affected source",
+       "Report evidence-backed findings with file:line and impact",
+       "Make no edits, run no build or test, do no git write"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Structured review report with severity, reproduction or counterexample, and suggested minimal fix.",
+      "acceptanceEvidence": "",
+      "verifier": "Parent reproduces each claim before any edit.",
+      "resourceLimit": "Read-only pass; no builds, tests, PTY or network.",
+      "stopCondition": "Stop after reporting findings; do not edit files."
+     },
+     {
+      "id": "wave5-adversarial-review-20261223/workbench-api-ui",
+      "status": "active",
+      "owner": "sub-workbench-api-ui",
+      "goal": "Review the uncommitted workbench, API and harness preset UI diff for protocol and contract bugs.",
+      "inputs": [
+       "git diff",
+       "packages/tui-rs/src/**",
+       "packages/workbench/src/**",
+       "apps/control-plane/**",
+       "scripts/rust-tui-pty/**",
+       "scripts/src/verify-installed-tui.py",
+       "scripts/src/release-packaging.test.mjs",
+       "docs/**"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read the uncommitted diff and affected source",
+       "Report evidence-backed findings with file:line and impact",
+       "Make no edits, run no build or test, do no git write"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Structured review report with severity, reproduction or counterexample, and suggested minimal fix.",
+      "acceptanceEvidence": "",
+      "verifier": "Parent reproduces each claim before any edit.",
+      "resourceLimit": "Read-only pass; no builds, tests, PTY or network.",
+      "stopCondition": "Stop after reporting findings; do not edit files."
+     },
+     {
+      "id": "wave5-adversarial-review-20261223/security",
+      "status": "active",
+      "owner": "sub-security",
+      "goal": "Review the uncommitted diff for security, privacy and fail-closed defects.",
+      "inputs": [
+       "git diff",
+       "packages/tui-rs/src/**",
+       "packages/workbench/src/**",
+       "apps/control-plane/**",
+       "scripts/rust-tui-pty/**",
+       "scripts/src/verify-installed-tui.py",
+       "scripts/src/release-packaging.test.mjs",
+       "docs/**"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read the uncommitted diff and affected source",
+       "Report evidence-backed findings with file:line and impact",
+       "Make no edits, run no build or test, do no git write"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Structured review report with severity, reproduction or counterexample, and suggested minimal fix.",
+      "acceptanceEvidence": "",
+      "verifier": "Parent reproduces each claim before any edit.",
+      "resourceLimit": "Read-only pass; no builds, tests, PTY or network.",
+      "stopCondition": "Stop after reporting findings; do not edit files."
+     },
+     {
+      "id": "wave5-adversarial-review-20261223/truthfulness",
+      "status": "active",
+      "owner": "sub-truthfulness",
+      "goal": "Review the uncommitted docs, verifier labels and packaging test for claims that overstate behavior.",
+      "inputs": [
+       "git diff",
+       "packages/tui-rs/src/**",
+       "packages/workbench/src/**",
+       "apps/control-plane/**",
+       "scripts/rust-tui-pty/**",
+       "scripts/src/verify-installed-tui.py",
+       "scripts/src/release-packaging.test.mjs",
+       "docs/**"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read the uncommitted diff and affected source",
+       "Report evidence-backed findings with file:line and impact",
+       "Make no edits, run no build or test, do no git write"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Structured review report with severity, reproduction or counterexample, and suggested minimal fix.",
+      "acceptanceEvidence": "",
+      "verifier": "Parent reproduces each claim before any edit.",
+      "resourceLimit": "Read-only pass; no builds, tests, PTY or network.",
+      "stopCondition": "Stop after reporting findings; do not edit files."
+     },
+     {
+      "id": "wave5-adversarial-review-20261223/usability",
+      "status": "active",
+      "owner": "sub-usability",
+      "goal": "Review the uncommitted web and Rust preset surfaces for accessibility and usability defects.",
+      "inputs": [
+       "git diff",
+       "packages/tui-rs/src/**",
+       "packages/workbench/src/**",
+       "apps/control-plane/**",
+       "scripts/rust-tui-pty/**",
+       "scripts/src/verify-installed-tui.py",
+       "scripts/src/release-packaging.test.mjs",
+       "docs/**"
+      ],
+      "allowedPaths": [],
+      "actions": [
+       "Read the uncommitted diff and affected source",
+       "Report evidence-backed findings with file:line and impact",
+       "Make no edits, run no build or test, do no git write"
+      ],
+      "dependsOn": [],
+      "expectedOutput": "Structured review report with severity, reproduction or counterexample, and suggested minimal fix.",
+      "acceptanceEvidence": "",
+      "verifier": "Parent reproduces each claim before any edit.",
+      "resourceLimit": "Read-only pass; no builds, tests, PTY or network.",
+      "stopCondition": "Stop after reporting findings; do not edit files."
      }
     ]
    }

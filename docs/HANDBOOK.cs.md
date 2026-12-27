@@ -304,12 +304,12 @@ NOMO vypíše `unknown`, nikdy `$0.00`.
 
 ## 7. Který povrch použít
 
-| Povrch              | Spusť                                   | Použij, když                                                                                              |
-| ------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Terminál (TUI)      | `pnpm tui`                              | Žiješ v terminálu, chceš ledger vedle a chceš ovládání klávesnicí. Plné klávesy pro schvalování a obnovu. |
-| Webová aplikace     | `pnpm gui`                              | Chceš prohlížeč, velikost pro telefon, nebo pohledy na dokumenty a obnovu.                                |
-| CLI                 | `nomo <příkaz>`                         | Skriptuješ, audituješ, nebo stav ověřuješ z jiného nástroje.                                              |
-| MCP host            | `nomo recovery serve --config <soubor>` | Volajícím je jiný agent a chceš zachytávání před jeho nástroji.                                           |
+| Povrch          | Spusť                                   | Použij, když                                                                                              |
+| --------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Terminál (TUI)  | `pnpm tui`                              | Žiješ v terminálu, chceš ledger vedle a chceš ovládání klávesnicí. Plné klávesy pro schvalování a obnovu. |
+| Webová aplikace | `pnpm gui`                              | Chceš prohlížeč, velikost pro telefon, nebo pohledy na dokumenty a obnovu.                                |
+| CLI             | `nomo <příkaz>`                         | Skriptuješ, audituješ, nebo stav ověřuješ z jiného nástroje.                                              |
+| MCP host        | `nomo recovery serve --config <soubor>` | Volajícím je jiný agent a chceš zachytávání před jeho nástroji.                                           |
 
 TUI a GUI jsou stejný engine nad stejným pracovním prostorem. Schválení vyřešené v
 jednom je vidět ve druhém. TUI má klávesy, které GUI nemá, a GUI má historii
@@ -374,9 +374,10 @@ Navigace a session: `/new [prompt]`, `/clear`, `/quit`, `/exit`,
 `/branch [seq]`, `/retry [seq]`.
 
 Kontext a stav: `/status`, `/context`, `/cost`, `/usage`, `/stats`, `/diff`,
-`/diff-next`, `/todos`, `/memory`, `/history`, `/config`, `/settings`, `/sources`,
-`/queue [resume]`, `/compact`, `/expand`, `/edit`, `/bottom`, `/theme
-<color|mono|motion|still|reset>`, `/keybindings`, `/command-palette`, `/pet`.
+`/diff-next`, `/todos`, `/memory`, `/history`, `/config`, `/settings`,
+`/preset <úroveň>`, `/sources`, `/queue [resume]`, `/compact`, `/expand`,
+`/edit`, `/bottom`, `/theme <color|mono|motion|still|reset>`, `/keybindings`,
+`/command-palette`, `/pet`.
 
 Konfigurace prostoru: `/policy`, `/tools`, `/models`, `/permissions` (také `/mcp`),
 `/policy-file <connector-ID> <cesta-k-YAML>`, `/connector-file <cesta.json>`,
@@ -401,6 +402,12 @@ Nastavení a diagnostika: `/doctor`, `/init`, `/conformance`, `/health`,
 `/usage` je measured model usage, `/diff-next` posune další outstanding
 operaci ve stejném filtrovaném diff seznamu, `/settings` otevře interaktivní
 settings surface a `/pet` ovládá jen zobrazení terminálového companiona.
+`/preset <úroveň>` aplikuje jednu ze šesti úrovní harnessu (`low`, `medium`,
+`high`, `xhigh`, `max`, `absolute`) na všechny numerické limity harnessu stejnou
+validovanou patch cestou, kterou upravuje panel nastavení; holé `/preset` ohlásí
+úroveň, které aktuální hodnoty odpovídají, nebo `custom`. Preset je celý profil,
+takže kombinace s jednotlivými limity se odmítá. Stejné úrovně nabízí i HTTP
+routa a stránka Settings ve webu.
 `/health` otevře measured stav subsystémů a `/discover` seskupí příkazy podle
 operátorova úkolu. `/revoke-agent <ID>` otevře kontrolu local revocation: zastaví
 lokální sessions agenta, zruší local grants a zapíše signed evidence jen na tomto
@@ -711,33 +718,33 @@ seznamu zmizí, protože harness čte stav, který vrácení obnovilo.
 Dvacet pět příkazů. `nomo --help` vypíše seznam; `nomo <příkaz>` bez argumentů
 vypíše usage daného příkazu.
 
-| Příkaz               | Co dělá                                                         |
-| -------------------- | --------------------------------------------------------------- |
-| `nomo tui`           | Terminálový pracovní prostor.                                   |
-| `nomo watch`         | Celoobrazkový živý pohled na ledger.                            |
-| `nomo run`           | MCP proxy: `nomo-proxy` před nástroji agenta.                   |
-| `nomo classify`      | Klasifikovat volání nástrojů v transkriptu nebo jedno volání.        |
-| `nomo feed`          | Vypsat záznamy ledgeru, volitelně sledovat.                     |
-| `nomo verify`        | Ověřit řetězec a podpisy ledgeru.                               |
-| `nomo attest`        | Zapsat podepsanou attestaci nad záznamy workspace.              |
-| `nomo export`        | Zapsat svazek důkazů pro obnovu.                                |
-| `nomo replay`        | Přehrát nebo nasucho pustit zaznamenanou inverzi.               |
-| `nomo taint`         | Ukázat sousedství závislostí záznamu ledgeru.                   |
-| `nomo metrics`       | Strojově čitelné čítače ledgeru a journalu.                     |
-| `nomo policy`        | Vypsat, ukázat a ověřit packy a soubory policy.                 |
-| `nomo approvals`     | Vypsat čekající holds.                                          |
-| `nomo approve`       | Zapsat rozhodnutí proti holdu.                                  |
-| `nomo recovery`      | Spravovaný vykonavatel: inspect, plan, apply, reconcile, serve. |
-| `nomo agent`         | Spustit jeden agent turn neinteraktivně.                        |
-| `nomo doctor`        | Nahlásit prostředí.                                             |
-| `nomo config`        | Vypsat rozřešenou konfiguraci. Tajemství nikdy nevypíše.        |
-| `nomo init`          | Vytvořit rozvržení pracovního prostoru.                         |
-| `nomo ledger verify` | Ověřit adresář ledgeru.                                         |
-| `nomo update`     | Posunout instalovaný strom na sledovanou větev, jen dopředu.         |
-| `nomo state`      | Shrnutí nebo migrace trvalého stavu pracovního prostoru.             |
-| `nomo harness`    | Seznam a rozhodnutí nad návrhy harnesse relace a model, na kterém jeho recenze běží. |
-| `nomo goal`       | Spustit, zobrazit nebo zrušit cíl: jeden objektiv, tokenový rozpočet a volitelné dokončovací gate. |
-| `nomo schedule`   | Operátorská tabulka plánů: výpis, přidání, pozastavení, obnovení, odebrání a jedna kontrola splatnosti. |
+| Příkaz               | Co dělá                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------- |
+| `nomo tui`           | Terminálový pracovní prostor.                                                                           |
+| `nomo watch`         | Celoobrazkový živý pohled na ledger.                                                                    |
+| `nomo run`           | MCP proxy: `nomo-proxy` před nástroji agenta.                                                           |
+| `nomo classify`      | Klasifikovat volání nástrojů v transkriptu nebo jedno volání.                                           |
+| `nomo feed`          | Vypsat záznamy ledgeru, volitelně sledovat.                                                             |
+| `nomo verify`        | Ověřit řetězec a podpisy ledgeru.                                                                       |
+| `nomo attest`        | Zapsat podepsanou attestaci nad záznamy workspace.                                                      |
+| `nomo export`        | Zapsat svazek důkazů pro obnovu.                                                                        |
+| `nomo replay`        | Přehrát nebo nasucho pustit zaznamenanou inverzi.                                                       |
+| `nomo taint`         | Ukázat sousedství závislostí záznamu ledgeru.                                                           |
+| `nomo metrics`       | Strojově čitelné čítače ledgeru a journalu.                                                             |
+| `nomo policy`        | Vypsat, ukázat a ověřit packy a soubory policy.                                                         |
+| `nomo approvals`     | Vypsat čekající holds.                                                                                  |
+| `nomo approve`       | Zapsat rozhodnutí proti holdu.                                                                          |
+| `nomo recovery`      | Spravovaný vykonavatel: inspect, plan, apply, reconcile, serve.                                         |
+| `nomo agent`         | Spustit jeden agent turn neinteraktivně.                                                                |
+| `nomo doctor`        | Nahlásit prostředí.                                                                                     |
+| `nomo config`        | Vypsat rozřešenou konfiguraci. Tajemství nikdy nevypíše.                                                |
+| `nomo init`          | Vytvořit rozvržení pracovního prostoru.                                                                 |
+| `nomo ledger verify` | Ověřit adresář ledgeru.                                                                                 |
+| `nomo update`        | Posunout instalovaný strom na sledovanou větev, jen dopředu.                                            |
+| `nomo state`         | Shrnutí nebo migrace trvalého stavu pracovního prostoru.                                                |
+| `nomo harness`       | Seznam a rozhodnutí nad návrhy harnesse relace a model, na kterém jeho recenze běží.                    |
+| `nomo goal`          | Spustit, zobrazit nebo zrušit cíl: jeden objektiv, tokenový rozpočet a volitelné dokončovací gate.      |
+| `nomo schedule`      | Operátorská tabulka plánů: výpis, přidání, pozastavení, obnovení, odebrání a jedna kontrola splatnosti. |
 
 Tě s argumenty, přesně:
 
@@ -1201,28 +1208,28 @@ Kontrolní seznam v pořadí, které chytí nejvíc.
 
 ## 19. Kam dál
 
-| Téma                                                | Dokument                                                 |
-| --------------------------------------------------- | -------------------------------------------------------- |
-| Terminálový prostor česky, s úplným seznamem kláves | [Terminálový prostor česky, s úplným seznamem kláves](TUI-WORKSPACE.md)                                  |
-| GUI příkazy a katalog nástrojů                      | [příkazy GUI a katalog nástrojů](GUI-COMMANDS.md)                                   |
-| Provoz proxy, schválení a rozvržení ledgeru         | [provoz proxy, schválení a rozvržení ledgeru](OPERATIONS.md)                                     |
-| Referenční gramatika policy                         | [referenční gramatika policy](POLICY-REFERENCE.md)                               |
-| Co je certifikované a co ne                         | [vykonavatelný smluvní rámec obnovy a jeho meze](RECOVERY-CONTRACT.md), [co je certifikované a co ne](RECOVERY-COVERAGE.md) |
-| Vykonavatelný smluvní rámec obnovy a jeho meze      | [vykonavatelný smluvní rámec obnovy a jeho meze](RECOVERY-CONTRACT.md)                              |
-| Přidání konektoru                                   | [přidání konektoru](CONNECTOR-GUIDE.md)                                |
-| SDK pro zabudování                                  | [SDK pro zabudování](SDK.md)                                            |
-| Nasazení do cloudu                                  | [nasazení do cloudu](CLOUD-INTEGRATION.md)                              |
-| Spravovaná obnova Postgresu                         | [spravovaná obnova Postgresu](MANAGED-RECOVERY.md)                               |
-| Spravovaná obnova filesystému                       | [spravovaná obnova filesystému](MANAGED-FILESYSTEM.md)                             |
-| Spravovaná obnova Gitu                              | [spravovaná obnova Gitu](MANAGED-GIT.md)                                    |
-| Konformance adaptéru a co znamená certifikace       | [konformance adaptéru a co znamená certifikace](ADAPTER-CONFORMANCE.md)                            |
-| Potvrzení obnovy a jeho kontrola bez NOMO             | [potvrzení obnovy ověřené bez NOMO](../scripts/receipt-demo/README.md), [SQL, které spustí třetí strana](RECEIPT-VERIFY.sql) |
-| Rozhodnutí za návrhem                               | `docs/CONTEXT.md`, `docs/DECISIONS.md`                   |
-| Standardy, které si tento repozitář drží            | [standardy](STANDARDS.md)                             |
-| Matice releasových důkazů                           | [matice releasových důkazů](RELEASE-1.0.1-MATRIX.md)                           |
-| Aktivní plán NOMO MVP a roadmapa                  | [plán implementace NOMO](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md) |
-| Specifika Windows desktopu                          | [specifika Windows desktopu](WINDOWS-DESKTOP.md)                                |
-| Hranice beta                                        | [hranice beta](BETA.md)                                           |
-| Nastavení harnesse a audit limitů běhu              | [nastavení harnesse a audit limitů běhu](HARNESS-SETTINGS.md)     |
-| End-to-end důkaz a transkript harnesse              | [end-to-end důkaz a transkript harnesse](superpowers/evidence/2026-11-21-h7-harness-proof.md) |
-| Jak se tento návod udržuje pravdivý                 | [jak se tento návod udržuje pravdivý](../scripts/src/handbook.test.mjs)                          |
+| Téma                                                | Dokument                                                                                                                     |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Terminálový prostor česky, s úplným seznamem kláves | [Terminálový prostor česky, s úplným seznamem kláves](TUI-WORKSPACE.md)                                                      |
+| GUI příkazy a katalog nástrojů                      | [příkazy GUI a katalog nástrojů](GUI-COMMANDS.md)                                                                            |
+| Provoz proxy, schválení a rozvržení ledgeru         | [provoz proxy, schválení a rozvržení ledgeru](OPERATIONS.md)                                                                 |
+| Referenční gramatika policy                         | [referenční gramatika policy](POLICY-REFERENCE.md)                                                                           |
+| Co je certifikované a co ne                         | [vykonavatelný smluvní rámec obnovy a jeho meze](RECOVERY-CONTRACT.md), [co je certifikované a co ne](RECOVERY-COVERAGE.md)  |
+| Vykonavatelný smluvní rámec obnovy a jeho meze      | [vykonavatelný smluvní rámec obnovy a jeho meze](RECOVERY-CONTRACT.md)                                                       |
+| Přidání konektoru                                   | [přidání konektoru](CONNECTOR-GUIDE.md)                                                                                      |
+| SDK pro zabudování                                  | [SDK pro zabudování](SDK.md)                                                                                                 |
+| Nasazení do cloudu                                  | [nasazení do cloudu](CLOUD-INTEGRATION.md)                                                                                   |
+| Spravovaná obnova Postgresu                         | [spravovaná obnova Postgresu](MANAGED-RECOVERY.md)                                                                           |
+| Spravovaná obnova filesystému                       | [spravovaná obnova filesystému](MANAGED-FILESYSTEM.md)                                                                       |
+| Spravovaná obnova Gitu                              | [spravovaná obnova Gitu](MANAGED-GIT.md)                                                                                     |
+| Konformance adaptéru a co znamená certifikace       | [konformance adaptéru a co znamená certifikace](ADAPTER-CONFORMANCE.md)                                                      |
+| Potvrzení obnovy a jeho kontrola bez NOMO           | [potvrzení obnovy ověřené bez NOMO](../scripts/receipt-demo/README.md), [SQL, které spustí třetí strana](RECEIPT-VERIFY.sql) |
+| Rozhodnutí za návrhem                               | `docs/CONTEXT.md`, `docs/DECISIONS.md`                                                                                       |
+| Standardy, které si tento repozitář drží            | [standardy](STANDARDS.md)                                                                                                    |
+| Matice releasových důkazů                           | [matice releasových důkazů](RELEASE-1.0.1-MATRIX.md)                                                                         |
+| Aktivní plán NOMO MVP a roadmapa                    | [plán implementace NOMO](superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md)                          |
+| Specifika Windows desktopu                          | [specifika Windows desktopu](WINDOWS-DESKTOP.md)                                                                             |
+| Hranice beta                                        | [hranice beta](BETA.md)                                                                                                      |
+| Nastavení harnesse a audit limitů běhu              | [nastavení harnesse a audit limitů běhu](HARNESS-SETTINGS.md)                                                                |
+| End-to-end důkaz a transkript harnesse              | [end-to-end důkaz a transkript harnesse](superpowers/evidence/2026-11-21-h7-harness-proof.md)                                |
+| Jak se tento návod udržuje pravdivý                 | [jak se tento návod udržuje pravdivý](../scripts/src/handbook.test.mjs)                                                      |

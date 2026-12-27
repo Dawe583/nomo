@@ -218,6 +218,11 @@ export type TuiSettingsTextRow = {
 export type TuiSettingsPanel = {
   readonly numeric: readonly TuiSettingsNumericRow[];
   readonly text: readonly TuiSettingsTextRow[];
+  /* The active preset level, or "custom" when the values match no level.
+     Derived by the server from the same registry it validates against, so a
+     client prints it instead of mirroring the preset tables. Optional and
+     additive: an older server omits it and a client must say unknown. */
+  readonly preset?: string;
 };
 
 /** One mined learned rule as the wire carries it: the mining OUTPUT,
@@ -500,7 +505,8 @@ export type TuiApprovalSummary = {
   readonly sessionId?: string;
   readonly tool: string;
   readonly reversibilityClass?: string;
-  readonly status: "pending" | "approved" | "denied" | "expired" | "interrupted";
+  readonly status:
+    "pending" | "approved" | "denied" | "expired" | "interrupted";
   readonly expiresAt?: number;
 };
 
@@ -538,7 +544,9 @@ export function tuiApprovalSummary(hold: TuiApprovalInput): TuiApprovalSummary {
     holdId: hold.holdId,
     ...(hold.sessionId === undefined ? {} : { sessionId: hold.sessionId }),
     tool:
-      typeof rawTool === "string" && rawTool.trim() ? rawTool.trim() : "unknown",
+      typeof rawTool === "string" && rawTool.trim()
+        ? rawTool.trim()
+        : "unknown",
     ...(typeof rawClass === "string" && rawClass.trim()
       ? { reversibilityClass: rawClass.trim() }
       : {}),
@@ -789,8 +797,11 @@ export type TuiIntent =
       readonly type: "workspace.recovery-plan";
       readonly sessionId: string;
       readonly selection:
-       | { readonly kind: "operations"; readonly operationIds: readonly string[] }
-       | { readonly kind: "run"; readonly runId: string };
+        | {
+            readonly kind: "operations";
+            readonly operationIds: readonly string[];
+          }
+        | { readonly kind: "run"; readonly runId: string };
       readonly jobId: string;
       readonly idempotencyKey: string;
     }
@@ -902,47 +913,47 @@ export type TuiExportResult = {
  * display never weakens the drift check. Absent counts are never invented:
  * truncation flags tell the operator exactly what the wire carried. */
 export type TuiRecoveryPlan = {
- readonly jobId: string;
- readonly planDigest: string;
- readonly selectionKind: "operations" | "run";
- readonly boundarySequence: number;
- readonly boundaryDigest: string;
- readonly steps: readonly {
-  readonly operationId: string;
-  readonly sequence: number;
-  readonly scope: string;
-  readonly resources: readonly string[];
- }[];
- readonly stepCount: number;
- readonly stepsTruncated: boolean;
- readonly residuals: readonly unknown[];
- readonly residualCount: number;
- readonly residualsTruncated: boolean;
+  readonly jobId: string;
+  readonly planDigest: string;
+  readonly selectionKind: "operations" | "run";
+  readonly boundarySequence: number;
+  readonly boundaryDigest: string;
+  readonly steps: readonly {
+    readonly operationId: string;
+    readonly sequence: number;
+    readonly scope: string;
+    readonly resources: readonly string[];
+  }[];
+  readonly stepCount: number;
+  readonly stepsTruncated: boolean;
+  readonly residuals: readonly unknown[];
+  readonly residualCount: number;
+  readonly residualsTruncated: boolean;
 };
 /** Recovery outcome: status exactly as the runtime reports. `unconfirmed`
  * is the crash-honest shape, an apply error means the recovery may have
  * partially applied; it is never reported as a clean refusal. TS parity:
  * the TS surface treats every apply throw as unconfirmed. */
 export type TuiRecoveryOutcome = {
- readonly jobId: string;
- readonly status: string;
- readonly unconfirmed?: true;
- readonly message?: string;
- readonly outcomes?: readonly unknown[];
- readonly residuals?: readonly unknown[];
- readonly pause?: { readonly code: string; readonly operationId: string };
+  readonly jobId: string;
+  readonly status: string;
+  readonly unconfirmed?: true;
+  readonly message?: string;
+  readonly outcomes?: readonly unknown[];
+  readonly residuals?: readonly unknown[];
+  readonly pause?: { readonly code: string; readonly operationId: string };
 };
 /** Recovery status read: whichever shape the runtime currently holds ,
  * a plan-shaped digest status or a terminal result. */
 export type TuiRecoveryStatus = {
- readonly jobId: string;
- readonly shape: "plan" | "result";
- readonly status?: string;
- readonly planDigest?: string;
- readonly steps?: readonly unknown[];
- readonly outcomes?: readonly unknown[];
- readonly residuals?: readonly unknown[];
- readonly detailJson: string;
+  readonly jobId: string;
+  readonly shape: "plan" | "result";
+  readonly status?: string;
+  readonly planDigest?: string;
+  readonly steps?: readonly unknown[];
+  readonly outcomes?: readonly unknown[];
+  readonly residuals?: readonly unknown[];
+  readonly detailJson: string;
 };
 
 /** The document read: full content within the workspace's own byte bounds
@@ -950,9 +961,9 @@ export type TuiRecoveryStatus = {
  * never a client-side summary. Revision rides verbatim for the optimistic
  * concurrency guard the edit path requires. */
 export type TuiDocumentContent = {
- readonly path: string;
- readonly content: string;
- readonly revision: string;
+  readonly path: string;
+  readonly content: string;
+  readonly revision: string;
 };
 
 /** The lazy diff-review answer: one workspace operation's full before and
@@ -977,9 +988,9 @@ export type TuiDocumentsDiffResult = {
  * itself arrives through the normal snapshot republish, this event carries
  * only the correlation the operator's client needs to follow it. */
 export type TuiBranchResult = {
- readonly parentId: string;
- readonly childId: string;
- readonly seq: number;
+  readonly parentId: string;
+  readonly childId: string;
+  readonly seq: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1005,7 +1016,11 @@ function text(
   return result;
 }
 
-function optionalText(value: unknown, field: string, max: number): string | undefined {
+function optionalText(
+  value: unknown,
+  field: string,
+  max: number,
+): string | undefined {
   return value === undefined ? undefined : text(value, field, max);
 }
 
@@ -1024,7 +1039,8 @@ export function parseTuiIntent(
 ): TuiIntent {
   if (!isRecord(value) || typeof value.type !== "string")
     invalid("type is required");
-  const promptMax = options.maxPromptCharacters ?? TUI_DEFAULT_PROMPT_MAX_CHARACTERS;
+  const promptMax =
+    options.maxPromptCharacters ?? TUI_DEFAULT_PROMPT_MAX_CHARACTERS;
   if (value.type === "session.create") {
     return {
       type: "session.create",
@@ -1140,7 +1156,9 @@ export function parseTuiIntent(
     if (keys.length > 64) invalid("patch carries more than 64 keys");
     for (const key of keys) {
       if (!key.trim() || key.length > 80)
-        invalid("patch keys must be non-empty strings of at most 80 characters");
+        invalid(
+          "patch keys must be non-empty strings of at most 80 characters",
+        );
       // Values deliberately pass unexamined: the numeric/text registry
       // semantics, type, range, precision, shape, are server-side domain
       // validation, and a wire validator that guessed them would duplicate
@@ -1202,27 +1220,39 @@ export function parseTuiIntent(
     const sessionId = text(value.sessionId, "sessionId", 160),
       jobId = text(value.jobId, "jobId", 160),
       key = idempotencyKey(value.idempotencyKey);
-    const selection = isRecord(value.selection) ? value.selection : invalid("selection");
+    const selection = isRecord(value.selection)
+      ? value.selection
+      : invalid("selection");
     if (selection.kind === "operations") {
       const ids = wireArray(selection.operationIds, "selection.operationIds");
-      if (ids.length < 1 || ids.length > 1000) invalid("selection.operationIds length");
+      if (ids.length < 1 || ids.length > 1000)
+        invalid("selection.operationIds length");
       const operationIds = ids.map((entry) => {
-        if (typeof entry !== "string" || !/^[\w-]{1,120}$/.test(entry)) invalid("selection.operationIds entry");
+        if (typeof entry !== "string" || !/^[\w-]{1,120}$/.test(entry))
+          invalid("selection.operationIds entry");
         return entry;
       });
-      if (new Set(operationIds).size !== operationIds.length) invalid("selection.operationIds duplicates");
+      if (new Set(operationIds).size !== operationIds.length)
+        invalid("selection.operationIds duplicates");
       return {
         type: "workspace.recovery-plan",
-        sessionId, jobId, idempotencyKey: key,
+        sessionId,
+        jobId,
+        idempotencyKey: key,
         selection: { kind: "operations", operationIds },
       };
     }
     if (selection.kind === "run") {
-      if (typeof selection.runId !== "string" || !/^[\w:-]{1,120}$/.test(selection.runId))
+      if (
+        typeof selection.runId !== "string" ||
+        !/^[\w:-]{1,120}$/.test(selection.runId)
+      )
         invalid("selection.runId");
       return {
         type: "workspace.recovery-plan",
-        sessionId, jobId, idempotencyKey: key,
+        sessionId,
+        jobId,
+        idempotencyKey: key,
         selection: { kind: "run", runId: selection.runId },
       };
     }
@@ -1231,11 +1261,18 @@ export function parseTuiIntent(
   if (value.type === "workspace.recovery-apply") {
     const sessionId = text(value.sessionId, "sessionId", 160),
       jobId = text(value.jobId, "jobId", 160),
-      confirmedPlanDigest = text(value.confirmedPlanDigest, "confirmedPlanDigest", 160),
+      confirmedPlanDigest = text(
+        value.confirmedPlanDigest,
+        "confirmedPlanDigest",
+        160,
+      ),
       key = idempotencyKey(value.idempotencyKey);
     return {
       type: "workspace.recovery-apply",
-      sessionId, jobId, confirmedPlanDigest, idempotencyKey: key,
+      sessionId,
+      jobId,
+      confirmedPlanDigest,
+      idempotencyKey: key,
     };
   }
   if (value.type === "workspace.recovery-status") {
@@ -1263,9 +1300,15 @@ export function parseTuiIntent(
       key = idempotencyKey(value.idempotencyKey);
     if (typeof value.content !== "string" || value.content.length > 256_000)
       invalid("content must be a string within the workspace file bound");
-    if (value.expectedRevision !== null && typeof value.expectedRevision !== "string")
+    if (
+      value.expectedRevision !== null &&
+      typeof value.expectedRevision !== "string"
+    )
       invalid("expectedRevision must be a string or null");
-    if (typeof value.expectedRevision === "string" && value.expectedRevision.length > 160)
+    if (
+      typeof value.expectedRevision === "string" &&
+      value.expectedRevision.length > 160
+    )
       invalid("expectedRevision exceeds 160 characters");
     return {
       type: "workspace.document-edit",
@@ -1280,7 +1323,11 @@ export function parseTuiIntent(
     const sessionId = text(value.sessionId, "sessionId", 160),
       key = idempotencyKey(value.idempotencyKey);
     if (value.seq !== undefined) {
-      if (typeof value.seq !== "number" || !Number.isSafeInteger(value.seq) || value.seq < 1)
+      if (
+        typeof value.seq !== "number" ||
+        !Number.isSafeInteger(value.seq) ||
+        value.seq < 1
+      )
         invalid("seq must be a positive integer");
       return {
         type: "session.branch",
@@ -1302,7 +1349,9 @@ export function parseTuiIntent(
       invalid("kind must be ledger, chat, document or share");
     const documentPath = optionalText(value.documentPath, "documentPath", 400);
     if (value.kind === "document" && documentPath === undefined)
-      invalid("document exports carry the document path, the server never guesses which document");
+      invalid(
+        "document exports carry the document path, the server never guesses which document",
+      );
     if (value.kind !== "document" && documentPath !== undefined)
       invalid("documentPath only rides document exports");
     const confirmedShareDigest = optionalText(
@@ -1311,7 +1360,9 @@ export function parseTuiIntent(
       160,
     );
     if (value.kind === "share" && confirmedShareDigest === undefined)
-      invalid("share exports carry the confirmed share digest, the server never exports an unconfirmed preview");
+      invalid(
+        "share exports carry the confirmed share digest, the server never exports an unconfirmed preview",
+      );
     if (value.kind !== "share" && confirmedShareDigest !== undefined)
       invalid("confirmedShareDigest only rides share exports");
     return {
@@ -1319,9 +1370,7 @@ export function parseTuiIntent(
       kind: value.kind,
       sessionId,
       ...(documentPath === undefined ? {} : { documentPath }),
-      ...(confirmedShareDigest === undefined
-        ? {}
-        : { confirmedShareDigest }),
+      ...(confirmedShareDigest === undefined ? {} : { confirmedShareDigest }),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -1333,7 +1382,6 @@ export function parseTuiIntent(
   invalid(`unknown type ${value.type}`);
 }
 
-
 function invalidProtocolMessage(message: string): never {
   throw new Error(`Invalid TUI protocol message: ${message}`);
 }
@@ -1344,9 +1392,11 @@ function wireRecord(value: unknown, field: string): Record<string, unknown> {
 }
 
 function wireText(value: unknown, field: string, max = 4096): string {
-  if (typeof value !== "string") invalidProtocolMessage(`${field} must be a string`);
+  if (typeof value !== "string")
+    invalidProtocolMessage(`${field} must be a string`);
   if (!value.trim()) invalidProtocolMessage(`${field} must not be empty`);
-  if (value.length > max) invalidProtocolMessage(`${field} exceeds ${max} characters`);
+  if (value.length > max)
+    invalidProtocolMessage(`${field} exceeds ${max} characters`);
   return value;
 }
 
@@ -1357,7 +1407,8 @@ function wireInteger(value: unknown, field: string, minimum = 0): number {
 }
 
 function wireArray(value: unknown, field: string): readonly unknown[] {
-  if (!Array.isArray(value)) invalidProtocolMessage(`${field} must be an array`);
+  if (!Array.isArray(value))
+    invalidProtocolMessage(`${field} must be an array`);
   return value;
 }
 
@@ -1377,7 +1428,9 @@ function wireSession(value: unknown, field: string): void {
       invalidProtocolMessage(`${field}.tags holds at most 20 entries`);
     tags.forEach((tag, index) => {
       if (typeof tag !== "string" || (tag as string).length > 40)
-        invalidProtocolMessage(`${field}.tags.${index} must be a string of at most 40 characters`);
+        invalidProtocolMessage(
+          `${field}.tags.${index} must be a string of at most 40 characters`,
+        );
     });
   }
   // F4: the remaining declared optional fields validate to their shapes.
@@ -1486,7 +1539,8 @@ function wireProvider(value: unknown, field: string): void {
     invalidProtocolMessage(`${field}.status is not a protocol provider status`);
   if (provider.providerId !== undefined)
     wireText(provider.providerId, `${field}.providerId`, 200);
-  if (provider.model !== undefined) wireText(provider.model, `${field}.model`, 240);
+  if (provider.model !== undefined)
+    wireText(provider.model, `${field}.model`, 240);
   if (provider.detail !== undefined)
     wireText(provider.detail, `${field}.detail`, 1000);
 }
@@ -1495,14 +1549,15 @@ function wireSnapshot(value: unknown, field: string): void {
   const snapshot = wireRecord(value, field);
   if (snapshot.version !== TUI_PROTOCOL_VERSION)
     invalidProtocolMessage(`${field}.version must be ${TUI_PROTOCOL_VERSION}`);
-  if (snapshot.session !== undefined) wireSession(snapshot.session, `${field}.session`);
+  if (snapshot.session !== undefined)
+    wireSession(snapshot.session, `${field}.session`);
   wireArray(snapshot.sessions, `${field}.sessions`).forEach((session, index) =>
     wireSession(session, `${field}.sessions.${index}`),
   );
   if (snapshot.transcript !== undefined)
     wireTranscriptPage(snapshot.transcript, `${field}.transcript`);
-  wireArray(snapshot.approvals, `${field}.approvals`).forEach((approval, index) =>
-    wireApproval(approval, `${field}.approvals.${index}`),
+  wireArray(snapshot.approvals, `${field}.approvals`).forEach(
+    (approval, index) => wireApproval(approval, `${field}.approvals.${index}`),
   );
   wireProvider(snapshot.provider, `${field}.provider`);
   if (snapshot.usage !== undefined) wireUsage(snapshot.usage, `${field}.usage`);
@@ -1516,10 +1571,7 @@ function wireSnapshot(value: unknown, field: string): void {
       wireText(diagnostic, `${field}.diagnostics.${index}`, 1000),
   );
   if (snapshot.projectOffer !== undefined) {
-    const offer = wireRecord(
-      snapshot.projectOffer,
-      `${field}.projectOffer`,
-    );
+    const offer = wireRecord(snapshot.projectOffer, `${field}.projectOffer`);
     wireText(offer.root, `${field}.projectOffer.root`, 1000);
     wireArray(offer.skills, `${field}.projectOffer.skills`).forEach(
       (skill, index) =>
@@ -1546,10 +1598,7 @@ function wireSnapshot(value: unknown, field: string): void {
   if (snapshot.modelCatalog !== undefined) {
     wireArray(snapshot.modelCatalog, `${field}.modelCatalog`).forEach(
       (provider, index) => {
-        const row = wireRecord(
-          provider,
-          `${field}.modelCatalog.${index}`,
-        );
+        const row = wireRecord(provider, `${field}.modelCatalog.${index}`);
         wireText(row.id, `${field}.modelCatalog.${index}.id`, 200);
         wireText(row.name, `${field}.modelCatalog.${index}.name`, 200);
         if (typeof row.attached !== "boolean")
@@ -1658,26 +1707,48 @@ function wireSnapshot(value: unknown, field: string): void {
     const panel = wireRecord(snapshot.learned, `${field}.learned`);
     wireArray(panel.rules, `${field}.learned.rules`).forEach((rule, index) => {
       const row = wireRecord(rule, `${field}.learned.rules.${index}`);
-      wireText(row.workspaceId8, `${field}.learned.rules.${index}.workspaceId8`, 40);
+      wireText(
+        row.workspaceId8,
+        `${field}.learned.rules.${index}.workspaceId8`,
+        40,
+      );
       wireText(row.tool, `${field}.learned.rules.${index}.tool`, 240);
       wireText(row.klass, `${field}.learned.rules.${index}.klass`, 240);
       wireText(row.decision, `${field}.learned.rules.${index}.decision`, 60);
       if (typeof row.rationale !== "string")
-        invalidProtocolMessage(`${field}.learned.rules.${index}.rationale must be a string`);
+        invalidProtocolMessage(
+          `${field}.learned.rules.${index}.rationale must be a string`,
+        );
       wireInteger(row.repeats, `${field}.learned.rules.${index}.repeats`, 1);
       wireArray(row.seqs, `${field}.learned.rules.${index}.seqs`).forEach(
         (seq, seqIndex) =>
-          wireInteger(seq, `${field}.learned.rules.${index}.seqs.${seqIndex}`, 1),
+          wireInteger(
+            seq,
+            `${field}.learned.rules.${index}.seqs.${seqIndex}`,
+            1,
+          ),
       );
     });
     wireInteger(panel.totalRules, `${field}.learned.totalRules`);
     wireArray(panel.workspaces, `${field}.learned.workspaces`).forEach(
       (workspace, index) => {
-        const row = wireRecord(workspace, `${field}.learned.workspaces.${index}`);
-        wireText(row.workspaceId8, `${field}.learned.workspaces.${index}.workspaceId8`, 40);
-        wireInteger(row.verified, `${field}.learned.workspaces.${index}.verified`);
+        const row = wireRecord(
+          workspace,
+          `${field}.learned.workspaces.${index}`,
+        );
+        wireText(
+          row.workspaceId8,
+          `${field}.learned.workspaces.${index}.workspaceId8`,
+          40,
+        );
+        wireInteger(
+          row.verified,
+          `${field}.learned.workspaces.${index}.verified`,
+        );
         if (typeof row.zeroState !== "string")
-          invalidProtocolMessage(`${field}.learned.workspaces.${index}.zeroState must be a string`);
+          invalidProtocolMessage(
+            `${field}.learned.workspaces.${index}.zeroState must be a string`,
+          );
       },
     );
     wireInteger(panel.verifiedCount, `${field}.learned.verifiedCount`);
@@ -1693,20 +1764,26 @@ function wireSnapshot(value: unknown, field: string): void {
         wireText(key, `${field}.learned.scores.unmeasured.${index}`, 120),
     );
     if (scores.rollbackCandidate !== undefined)
-      wireText(scores.rollbackCandidate, `${field}.learned.scores.rollbackCandidate`, 400);
+      wireText(
+        scores.rollbackCandidate,
+        `${field}.learned.scores.rollbackCandidate`,
+        400,
+      );
   }
   if (snapshot.documents !== undefined) {
     const panel = wireRecord(snapshot.documents, `${field}.documents`);
     wireText(panel.workspace, `${field}.documents.workspace`, 200);
-    wireArray(panel.files, `${field}.documents.files`).forEach((file, index) => {
-      const row = wireRecord(file, `${field}.documents.files.${index}`);
-      wireText(row.path, `${field}.documents.files.${index}.path`, 400);
-      wireText(
-        row.digestShort,
-        `${field}.documents.files.${index}.digestShort`,
-        40,
-      );
-    });
+    wireArray(panel.files, `${field}.documents.files`).forEach(
+      (file, index) => {
+        const row = wireRecord(file, `${field}.documents.files.${index}`);
+        wireText(row.path, `${field}.documents.files.${index}.path`, 400);
+        wireText(
+          row.digestShort,
+          `${field}.documents.files.${index}.digestShort`,
+          40,
+        );
+      },
+    );
     wireArray(panel.operations, `${field}.documents.operations`).forEach(
       (operation, index) => {
         const row = wireRecord(
@@ -1744,12 +1821,14 @@ function wireSnapshot(value: unknown, field: string): void {
   }
   if (snapshot.settings !== undefined) {
     const panel = wireRecord(snapshot.settings, `${field}.settings`);
-    wireArray(panel.numeric, `${field}.settings.numeric`).forEach((row, index) => {
-      const entry = wireRecord(row, `${field}.settings.numeric.${index}`);
-      wireText(entry.key, `${field}.settings.numeric.${index}.key`, 80);
-      wireText(entry.label, `${field}.settings.numeric.${index}.label`, 200);
-      wireText(entry.icon, `${field}.settings.numeric.${index}.icon`, 16);
-    });
+    wireArray(panel.numeric, `${field}.settings.numeric`).forEach(
+      (row, index) => {
+        const entry = wireRecord(row, `${field}.settings.numeric.${index}`);
+        wireText(entry.key, `${field}.settings.numeric.${index}.key`, 80);
+        wireText(entry.label, `${field}.settings.numeric.${index}.label`, 200);
+        wireText(entry.icon, `${field}.settings.numeric.${index}.icon`, 16);
+      },
+    );
     wireArray(panel.text, `${field}.settings.text`).forEach((row, index) => {
       const entry = wireRecord(row, `${field}.settings.text.${index}`);
       wireText(entry.key, `${field}.settings.text.${index}.key`, 80);
@@ -1767,6 +1846,10 @@ function wireSnapshot(value: unknown, field: string): void {
           `${field}.settings.text.${index}.value exceeds 200 characters`,
         );
     });
+    // Optional additive field: absent on older servers, a bounded string
+    // when present. The empty string is not a level, so it is refused.
+    if (panel.preset !== undefined)
+      wireText(panel.preset, `${field}.settings.preset`, 40);
   }
   if (snapshot.runs !== undefined) {
     const panel = wireRecord(snapshot.runs, `${field}.runs`);
@@ -1775,13 +1858,17 @@ function wireSnapshot(value: unknown, field: string): void {
       !Number.isInteger(panel.total) ||
       (panel.total as number) < 0
     )
-      invalidProtocolMessage(`${field}.runs.total must be a non-negative integer`);
+      invalidProtocolMessage(
+        `${field}.runs.total must be a non-negative integer`,
+      );
     if (
       typeof panel.shown !== "number" ||
       !Number.isInteger(panel.shown) ||
       (panel.shown as number) < 0
     )
-      invalidProtocolMessage(`${field}.runs.shown must be a non-negative integer`);
+      invalidProtocolMessage(
+        `${field}.runs.shown must be a non-negative integer`,
+      );
     wireArray(panel.rows, `${field}.runs.rows`).forEach((row, index) => {
       const entry = wireRecord(row, `${field}.runs.rows.${index}`);
       wireText(entry.runId, `${field}.runs.rows.${index}.runId`, 240);
@@ -1844,29 +1931,48 @@ function wireSnapshot(value: unknown, field: string): void {
   if (snapshot.tools !== undefined) {
     const panel = wireRecord(snapshot.tools, `${field}.tools`);
     if (!TUI_TOOLS_SCOPES.includes(panel.scope as TuiToolsScope))
-      invalidProtocolMessage(`${field}.tools.scope is not a protocol tools scope`);
+      invalidProtocolMessage(
+        `${field}.tools.scope is not a protocol tools scope`,
+      );
     wireArray(panel.rows, `${field}.tools.rows`).forEach((row, index) => {
       const entry = wireRecord(row, `${field}.tools.rows.${index}`);
       wireText(entry.id, `${field}.tools.rows.${index}.id`, 400);
       wireText(entry.name, `${field}.tools.rows.${index}.name`, 200);
       // description may honestly be empty (tools without docs), unlike
       // every other wire text field: presence-shaped, never non-empty.
-      if (typeof entry.description !== "string" || entry.description.length > 2000)
-        invalidProtocolMessage(`${field}.tools.rows.${index}.description must be a bounded string`);
+      if (
+        typeof entry.description !== "string" ||
+        entry.description.length > 2000
+      )
+        invalidProtocolMessage(
+          `${field}.tools.rows.${index}.description must be a bounded string`,
+        );
       wireText(entry.source, `${field}.tools.rows.${index}.source`, 200);
       wireText(entry.klass, `${field}.tools.rows.${index}.klass`, 80);
       if (typeof entry.capturedUndo !== "boolean")
-        invalidProtocolMessage(`${field}.tools.rows.${index}.capturedUndo must be a boolean`);
+        invalidProtocolMessage(
+          `${field}.tools.rows.${index}.capturedUndo must be a boolean`,
+        );
       if (typeof entry.schemaTruncated !== "boolean")
-        invalidProtocolMessage(`${field}.tools.rows.${index}.schemaTruncated must be a boolean`);
+        invalidProtocolMessage(
+          `${field}.tools.rows.${index}.schemaTruncated must be a boolean`,
+        );
       if (entry.inputSchema !== undefined) {
-        if (typeof entry.inputSchema !== "object" || entry.inputSchema === null || Array.isArray(entry.inputSchema))
-          invalidProtocolMessage(`${field}.tools.rows.${index}.inputSchema must be an object when present`);
+        if (
+          typeof entry.inputSchema !== "object" ||
+          entry.inputSchema === null ||
+          Array.isArray(entry.inputSchema)
+        )
+          invalidProtocolMessage(
+            `${field}.tools.rows.${index}.inputSchema must be an object when present`,
+          );
         // The schema is operator documentation the server already bounded
         // at serialization time; the wire validates shape and size, never
         // schema semantics.
         if (JSON.stringify(entry.inputSchema).length > 8192)
-          invalidProtocolMessage(`${field}.tools.rows.${index}.inputSchema exceeds the wire bound`);
+          invalidProtocolMessage(
+            `${field}.tools.rows.${index}.inputSchema exceeds the wire bound`,
+          );
       }
     });
   }
@@ -1885,7 +1991,10 @@ function wireSnapshot(value: unknown, field: string): void {
   if (snapshot.context !== undefined) {
     const panel = wireRecord(snapshot.context, `${field}.context`);
     wireText(panel.sessionId, `${field}.context.sessionId`, 120);
-    wireInteger(panel.transcriptMessages, `${field}.context.transcriptMessages`);
+    wireInteger(
+      panel.transcriptMessages,
+      `${field}.context.transcriptMessages`,
+    );
     if (panel.contextMessages !== undefined)
       wireInteger(panel.contextMessages, `${field}.context.contextMessages`);
     if (panel.cumulativeTokens !== undefined)
@@ -1893,11 +2002,13 @@ function wireSnapshot(value: unknown, field: string): void {
     if (panel.documentsCount !== undefined)
       wireInteger(panel.documentsCount, `${field}.context.documentsCount`);
     if (panel.files !== undefined)
-      wireArray(panel.files, `${field}.context.files`).forEach((file, index) => {
-        const entry = wireRecord(file, `${field}.context.files.${index}`);
-        wireText(entry.path, `${field}.context.files.${index}.path`, 400);
-        wireInteger(entry.bytes, `${field}.context.files.${index}.bytes`);
-      });
+      wireArray(panel.files, `${field}.context.files`).forEach(
+        (file, index) => {
+          const entry = wireRecord(file, `${field}.context.files.${index}`);
+          wireText(entry.path, `${field}.context.files.${index}.path`, 400);
+          wireInteger(entry.bytes, `${field}.context.files.${index}.bytes`);
+        },
+      );
     if (panel.filesTotal !== undefined)
       wireInteger(panel.filesTotal, `${field}.context.filesTotal`);
     wireArray(panel.agentProfiles, `${field}.context.agentProfiles`).forEach(
@@ -1905,9 +2016,16 @@ function wireSnapshot(value: unknown, field: string): void {
         wireText(profile, `${field}.context.agentProfiles.${index}`, 200),
     );
     if (panel.contextLimitTokens !== undefined)
-      wireInteger(panel.contextLimitTokens, `${field}.context.contextLimitTokens`);
+      wireInteger(
+        panel.contextLimitTokens,
+        `${field}.context.contextLimitTokens`,
+      );
     if (panel.contextLimitProfile !== undefined)
-      wireText(panel.contextLimitProfile, `${field}.context.contextLimitProfile`, 120);
+      wireText(
+        panel.contextLimitProfile,
+        `${field}.context.contextLimitProfile`,
+        120,
+      );
   }
   if (snapshot.policy !== undefined) {
     const panel = wireRecord(snapshot.policy, `${field}.policy`);
@@ -1916,7 +2034,9 @@ function wireSnapshot(value: unknown, field: string): void {
       wireText(entry.id, `${field}.policy.rows.${index}.id`, 240);
       wireText(entry.name, `${field}.policy.rows.${index}.name`, 240);
       if (typeof entry.builtin !== "boolean")
-        invalidProtocolMessage(`${field}.policy.rows.${index}.builtin must be a boolean`);
+        invalidProtocolMessage(
+          `${field}.policy.rows.${index}.builtin must be a boolean`,
+        );
       if (
         entry.consentState !== "staged" &&
         entry.consentState !== "probed" &&
@@ -1938,28 +2058,68 @@ function wireSnapshot(value: unknown, field: string): void {
       wireText(entry.id, `${field}.projects.rows.${index}.id`, 240);
       wireText(entry.name, `${field}.projects.rows.${index}.name`, 240);
       wireText(entry.root, `${field}.projects.rows.${index}.root`, 400);
-      wireText(entry.updatedAt, `${field}.projects.rows.${index}.updatedAt`, 80);
+      wireText(
+        entry.updatedAt,
+        `${field}.projects.rows.${index}.updatedAt`,
+        80,
+      );
     });
     wireInteger(panel.total, `${field}.projects.total`);
   }
   if (snapshot.sessionCreateInput !== undefined) {
-    const input = wireRecord(snapshot.sessionCreateInput, `${field}.sessionCreateInput`);
+    const input = wireRecord(
+      snapshot.sessionCreateInput,
+      `${field}.sessionCreateInput`,
+    );
     if (input.agents !== undefined)
-      wireArray(input.agents, `${field}.sessionCreateInput.agents`).forEach((row, index) => {
-        const entry = wireRecord(row, `${field}.sessionCreateInput.agents.${index}`);
-        wireText(entry.id, `${field}.sessionCreateInput.agents.${index}.id`, 240);
-        wireText(entry.description, `${field}.sessionCreateInput.agents.${index}.description`, 500);
-      });
+      wireArray(input.agents, `${field}.sessionCreateInput.agents`).forEach(
+        (row, index) => {
+          const entry = wireRecord(
+            row,
+            `${field}.sessionCreateInput.agents.${index}`,
+          );
+          wireText(
+            entry.id,
+            `${field}.sessionCreateInput.agents.${index}.id`,
+            240,
+          );
+          wireText(
+            entry.description,
+            `${field}.sessionCreateInput.agents.${index}.description`,
+            500,
+          );
+        },
+      );
     if (input.projects !== undefined)
-      wireArray(input.projects, `${field}.sessionCreateInput.projects`).forEach((row, index) => {
-        const entry = wireRecord(row, `${field}.sessionCreateInput.projects.${index}`);
-        wireText(entry.id, `${field}.sessionCreateInput.projects.${index}.id`, 240);
-        wireText(entry.name, `${field}.sessionCreateInput.projects.${index}.name`, 240);
-        wireText(entry.root, `${field}.sessionCreateInput.projects.${index}.root`, 400);
-        wireText(entry.updatedAt, `${field}.sessionCreateInput.projects.${index}.updatedAt`, 80);
-      });
+      wireArray(input.projects, `${field}.sessionCreateInput.projects`).forEach(
+        (row, index) => {
+          const entry = wireRecord(
+            row,
+            `${field}.sessionCreateInput.projects.${index}`,
+          );
+          wireText(
+            entry.id,
+            `${field}.sessionCreateInput.projects.${index}.id`,
+            240,
+          );
+          wireText(
+            entry.name,
+            `${field}.sessionCreateInput.projects.${index}.name`,
+            240,
+          );
+          wireText(
+            entry.root,
+            `${field}.sessionCreateInput.projects.${index}.root`,
+            400,
+          );
+          wireText(
+            entry.updatedAt,
+            `${field}.sessionCreateInput.projects.${index}.updatedAt`,
+            80,
+          );
+        },
+      );
   }
-
 }
 
 function wireServerEvent(event: Record<string, unknown>): void {
@@ -2034,18 +2194,32 @@ function wireServerEvent(event: Record<string, unknown>): void {
     wireText(result.sessionId, "event.result.sessionId", 160);
     wireInteger(result.omittedMessageCount, "event.result.omittedMessageCount");
     wireText(result.createdAt, "event.result.createdAt", 80);
-    const ids = wireArray(result.retainedMessageIds, "event.result.retainedMessageIds");
+    const ids = wireArray(
+      result.retainedMessageIds,
+      "event.result.retainedMessageIds",
+    );
     if (ids.length > 50)
-      invalidProtocolMessage("event.result.retainedMessageIds holds at most 50 entries");
+      invalidProtocolMessage(
+        "event.result.retainedMessageIds holds at most 50 entries",
+      );
     ids.forEach((id, index) => {
       if (typeof id !== "string")
-        invalidProtocolMessage(`event.result.retainedMessageIds.${index} must be a string`);
+        invalidProtocolMessage(
+          `event.result.retainedMessageIds.${index} must be a string`,
+        );
     });
     wireInteger(result.retainedCount, "event.result.retainedCount");
     if (typeof result.retainedTruncated !== "boolean")
-      invalidProtocolMessage("event.result.retainedTruncated must be a boolean");
-    if (typeof result.summary !== "string" || (result.summary as string).length > 2000)
-      invalidProtocolMessage("event.result.summary must be a string of at most 2000 characters");
+      invalidProtocolMessage(
+        "event.result.retainedTruncated must be a boolean",
+      );
+    if (
+      typeof result.summary !== "string" ||
+      (result.summary as string).length > 2000
+    )
+      invalidProtocolMessage(
+        "event.result.summary must be a string of at most 2000 characters",
+      );
     if (typeof result.summaryTruncated !== "boolean")
       invalidProtocolMessage("event.result.summaryTruncated must be a boolean");
     return;
@@ -2057,7 +2231,10 @@ function wireServerEvent(event: Record<string, unknown>): void {
     wireInteger(result.boundarySequence, "event.result.boundarySequence");
     wireInteger(result.stepCount, "event.result.stepCount");
     wireInteger(result.residualCount, "event.result.residualCount");
-    if (typeof result.stepsTruncated !== "boolean" || typeof result.residualsTruncated !== "boolean")
+    if (
+      typeof result.stepsTruncated !== "boolean" ||
+      typeof result.residualsTruncated !== "boolean"
+    )
       invalidProtocolMessage("event.result truncation flags must be boolean");
     return;
   }
@@ -2080,8 +2257,13 @@ function wireServerEvent(event: Record<string, unknown>): void {
     wireText(result.path, "event.result.path", 240);
     // Content rides within the workspace's own 256 kB file bound; the wire
     // carries the document, never a truncation of it.
-    if (typeof result.content !== "string" || (result.content as string).length > 256_000)
-      invalidProtocolMessage("event.result.content must be a string within the workspace file bound");
+    if (
+      typeof result.content !== "string" ||
+      (result.content as string).length > 256_000
+    )
+      invalidProtocolMessage(
+        "event.result.content must be a string within the workspace file bound",
+      );
     wireText(result.revision, "event.result.revision", 160);
     return;
   }
@@ -2089,15 +2271,29 @@ function wireServerEvent(event: Record<string, unknown>): void {
     const result = wireRecord(event.result, "event.result");
     wireText(result.operationId, "event.result.operationId", 240);
     wireText(result.path, "event.result.path", 400);
-    if (result.kind !== "write" && result.kind !== "delete" && result.kind !== "undo")
+    if (
+      result.kind !== "write" &&
+      result.kind !== "delete" &&
+      result.kind !== "undo"
+    )
       invalidProtocolMessage("event.result.kind must be write, delete or undo");
     // Both sides ride within the workspace's own 256 kB per-side file
     // bound exactly like document-content; combined oversize refuses at
     // the source, so anything crossing the wire is complete.
-    if (typeof result.before !== "string" || (result.before as string).length > 256_000)
-      invalidProtocolMessage("event.result.before must be a string within the workspace file bound");
-    if (typeof result.after !== "string" || (result.after as string).length > 256_000)
-      invalidProtocolMessage("event.result.after must be a string within the workspace file bound");
+    if (
+      typeof result.before !== "string" ||
+      (result.before as string).length > 256_000
+    )
+      invalidProtocolMessage(
+        "event.result.before must be a string within the workspace file bound",
+      );
+    if (
+      typeof result.after !== "string" ||
+      (result.after as string).length > 256_000
+    )
+      invalidProtocolMessage(
+        "event.result.after must be a string within the workspace file bound",
+      );
     return;
   }
   if (type === "session.branched") {
@@ -2115,7 +2311,9 @@ function wireServerEvent(event: Record<string, unknown>): void {
       result.kind !== "document" &&
       result.kind !== "share"
     )
-      invalidProtocolMessage("event.result.kind must be ledger, chat, document or share");
+      invalidProtocolMessage(
+        "event.result.kind must be ledger, chat, document or share",
+      );
     wireText(result.path, "event.result.path", 1024);
     wireInteger(result.bytes, "event.result.bytes");
     if (result.entriesCount !== undefined)
@@ -2207,7 +2405,8 @@ export function tuiSessionSummary(view: SessionView): TuiSessionSummary {
   const derived =
     firstUser === undefined ? undefined : firstUser.text.trim().slice(0, 80);
   const carryTitle =
-    view.title !== undefined && (derived === undefined || view.title !== derived);
+    view.title !== undefined &&
+    (derived === undefined || view.title !== derived);
   return {
     id: view.id,
     workspace: view.workspace,
@@ -2258,7 +2457,11 @@ export function tuiTranscriptPage(
   input: { readonly beforeSeq?: number; readonly limit?: number } = {},
 ): TuiTranscriptPage {
   const limit = input.limit ?? TUI_TRANSCRIPT_PAGE_DEFAULT_LIMIT;
-  if (!Number.isInteger(limit) || limit < 1 || limit > TUI_TRANSCRIPT_PAGE_MAX_LIMIT)
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > TUI_TRANSCRIPT_PAGE_MAX_LIMIT
+  )
     throw new Error(
       `TUI transcript limit must be an integer between 1 and ${TUI_TRANSCRIPT_PAGE_MAX_LIMIT}.`,
     );
@@ -2281,18 +2484,26 @@ export function tuiTranscriptPage(
     oldestSeq: view.events[0]?.seq ?? 0,
     hasMore: first !== undefined && view.events[0]?.seq !== first.seq,
     nextBeforeSeq:
-      first !== undefined && view.events[0]?.seq !== first.seq ? first.seq : null,
+      first !== undefined && view.events[0]?.seq !== first.seq
+        ? first.seq
+        : null,
   };
 }
 
-function usageNumber(payload: Record<string, unknown>, key: string): number | undefined {
+function usageNumber(
+  payload: Record<string, unknown>,
+  key: string,
+): number | undefined {
   const value = payload[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
 }
 
 export function tuiUsageStatus(view: SessionView): TuiUsageStatus {
-  const usage = [...view.events].reverse().find((event) => event.kind === "usage")
-    ?.payload;
+  const usage = [...view.events]
+    .reverse()
+    .find((event) => event.kind === "usage")?.payload;
   return {
     contextMessages: view.contextMessages ?? 0,
     runTokenCount: view.runTokenCount,
@@ -2366,16 +2577,10 @@ export function tuiSnapshot(input: {
     ...(input.modelCatalog === undefined
       ? {}
       : { modelCatalog: input.modelCatalog }),
-    ...(input.usagePanel === undefined
-      ? {}
-      : { usagePanel: input.usagePanel }),
+    ...(input.usagePanel === undefined ? {} : { usagePanel: input.usagePanel }),
     ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
-    ...(input.documents === undefined
-      ? {}
-      : { documents: input.documents }),
-    ...(input.settings === undefined
-      ? {}
-      : { settings: input.settings }),
+    ...(input.documents === undefined ? {} : { documents: input.documents }),
+    ...(input.settings === undefined ? {} : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
@@ -2389,7 +2594,6 @@ export function tuiSnapshot(input: {
     ...(input.learned === undefined ? {} : { learned: input.learned }),
   };
 }
-
 
 /** Adapt the read-only workbench projection into the wire snapshot without
  * probing providers or letting the client choose server state. The active
@@ -2451,16 +2655,10 @@ export function tuiSnapshotFromWorkbench(
     ...(input.modelCatalog === undefined
       ? {}
       : { modelCatalog: input.modelCatalog }),
-    ...(input.usagePanel === undefined
-      ? {}
-      : { usagePanel: input.usagePanel }),
+    ...(input.usagePanel === undefined ? {} : { usagePanel: input.usagePanel }),
     ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
-    ...(input.documents === undefined
-      ? {}
-      : { documents: input.documents }),
-    ...(input.settings === undefined
-      ? {}
-      : { settings: input.settings }),
+    ...(input.documents === undefined ? {} : { documents: input.documents }),
+    ...(input.settings === undefined ? {} : { settings: input.settings }),
     ...(input.runs === undefined ? {} : { runs: input.runs }),
     ...(input.health === undefined ? {} : { health: input.health }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),

@@ -8,6 +8,7 @@ with the honest counts and the checkbox rows; Ctrl+O cycles the activity
 mode with the TS notice; a follow-up prompt resets the checklist wholesale
 exactly like TS. q exits clean.
 """
+
 import fcntl
 import importlib.util
 import json
@@ -33,6 +34,7 @@ Screen = module.Screen
 ROOT = module.ROOT
 
 failures = []
+
 
 def check(label, condition, detail=""):
     if condition:
@@ -63,8 +65,15 @@ class ForkTui:
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
         env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
-        argv = ["node", "--import", str(module.FIXTURE_PATH),
-                "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
+        argv = [
+            "node",
+            "--import",
+            str(module.FIXTURE_PATH),
+            "packages/cli/bin/nomo.mjs",
+            "tui",
+            "--frontend",
+            "rust",
+        ]
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(str(ROOT))
@@ -145,26 +154,23 @@ try:
     booted = False
     while time.monotonic() < deadline:
         tui.pump(0.2)
-        # The first frame is written in several terminal chunks: the header
-        # can arrive before the activity strip rows, so an "any text"
-        # predicate races the legend check below (captured boot screen was
-        # only " NOMO live · co" plus blank rows). Wait for the frame the
-        # check actually reads: the strip legend is painted in every frame,
-        # including the empty-transcript boot frame.
+        # The first frame is written in several terminal chunks: wait for
+        # the booted welcome frame, not the activity strip, which paints
+        # only once the transcript holds activity.
         if (
             "waiting for snapshot" not in tui.text()
-            and "user" in tui.text()
-            and "gap 5m+" in tui.text()
+            and "no active session" in tui.text()
+            and "Start a conversation" in tui.text()
         ):
             booted = True
             break
     check("client booted and painted", booted, tui.dump()[-800:])
 
-    # The activity strip rows sit above the transcript: the legend names
-    # every mark in words.
-    check("the activity strip legend paints above the transcript",
-          "user" in tui.text() and "gap 5m+" in tui.text(),
-          tui.dump()[:600])
+    check(
+        "the welcome frame paints its first-prompt guidance",
+        "Start a conversation" in tui.text() and "Write a prompt" in tui.text(),
+        tui.dump()[:600],
+    )
 
     # --- the fixture checklist prompt --------------------------------------
     tui.type("i")
@@ -175,10 +181,21 @@ try:
     answered = wait_for(
         tui,
         lambda: "write the migration plan" in tui.text(),
-        20, "the checklist answer streaming in",
+        20,
+        "the checklist answer streaming in",
     )
-    check("the fixture checklist answer landed in the transcript", answered,
-          tui.dump()[-1200:])
+    check(
+        "the fixture checklist answer landed in the transcript",
+        answered,
+        tui.dump()[-1200:],
+    )
+
+    # The activity strip legend paints once the transcript holds activity.
+    check(
+        "the activity strip legend paints above the transcript",
+        "user" in tui.text() and "gap 5m+" in tui.text(),
+        tui.dump()[:600],
+    )
 
     # --- /todos shows the honest counts and rows ----------------------------
     tui.pump(0.6)
@@ -188,47 +205,62 @@ try:
     opened = wait_for(
         tui,
         lambda: "TODOS" in tui.text(),
-        10, "the todos panel opening",
+        10,
+        "the todos panel opening",
     )
     check("/todos opens the panel", opened, tui.dump()[-1200:])
     text = tui.text()
-    check("the panel carries honest open/done counts",
-          "2 open, 1 done" in text,
-          tui.dump()[-1200:])
-    check("the open rows carry the box glyph",
-          "[ ] write the migration plan" in text,
-          tui.dump()[-1200:])
-    check("the done row carries the check",
-          "[x]" in text and "read the brief" in text,
-          tui.dump()[-1200:])
-    check("the fenced item never counts",
-          "inside the fence" not in text,
-          tui.dump()[-1200:])
-    check("the panel names the markdown source",
-          "markdown source" in text,
-          tui.dump()[-1200:])
+    check(
+        "the panel carries honest open/done counts",
+        "2 open, 1 done" in text,
+        tui.dump()[-1200:],
+    )
+    check(
+        "the open rows carry the box glyph",
+        "[ ] write the migration plan" in text,
+        tui.dump()[-1200:],
+    )
+    check(
+        "the done row carries the check",
+        "[x]" in text and "read the brief" in text,
+        tui.dump()[-1200:],
+    )
+    check(
+        "the fenced item never counts",
+        "inside the fence" not in text,
+        tui.dump()[-1200:],
+    )
+    check(
+        "the panel names the markdown source",
+        "markdown source" in text,
+        tui.dump()[-1200:],
+    )
 
     # j/k scroll without closing, Esc closes.
     tui.type("j")
     tui.pump(0.4)
-    check("j scrolls without closing the panel",
-          "TODOS" in tui.text(), tui.dump()[-800:])
+    check(
+        "j scrolls without closing the panel", "TODOS" in tui.text(), tui.dump()[-800:]
+    )
     tui.send("\x1b")
     tui.pump(0.5)
-    check("Esc closes the todos panel",
-          "TODOS" not in tui.text(), tui.dump()[-800:])
+    check("Esc closes the todos panel", "TODOS" not in tui.text(), tui.dump()[-800:])
 
     # --- Ctrl+O cycles the activity mode with the TS notice -----------------
     tui.send("\x0f")  # Ctrl+O
     tui.pump(0.6)
-    check("Ctrl+O cycles the activity mode with the TS notice",
-          "Agent activity: expanded." in tui.text(),
-          tui.dump()[-800:])
+    check(
+        "Ctrl+O cycles the activity mode with the TS notice",
+        "Agent activity: expanded." in tui.text(),
+        tui.dump()[-800:],
+    )
     tui.send("\x0f")
     tui.pump(0.6)
-    check("the second Ctrl+O wraps back to compact",
-          "Agent activity: compact." in tui.text(),
-          tui.dump()[-800:])
+    check(
+        "the second Ctrl+O wraps back to compact",
+        "Agent activity: compact." in tui.text(),
+        tui.dump()[-800:],
+    )
     tui.send("\x0f")
     tui.pump(0.5)
 
@@ -237,9 +269,11 @@ try:
     tui.pump(0.3)
     tui.command("/expand")
     tui.pump(0.8)
-    check("/expand sets expanded with the TS notice",
-          "Agent activity: expanded." in tui.text(),
-          tui.dump()[-800:])
+    check(
+        "/expand sets expanded with the TS notice",
+        "Agent activity: expanded." in tui.text(),
+        tui.dump()[-800:],
+    )
 
     # --- a follow-up prompt resets the checklist wholesale ------------------
     tui.type("i")
@@ -250,7 +284,8 @@ try:
     answered = wait_for(
         tui,
         lambda: "arrived." in tui.text(),
-        20, "the follow-up answer",
+        20,
+        "the follow-up answer",
     )
     check("the follow-up answer landed", answered, tui.dump()[-800:])
     tui.type("i")
@@ -258,9 +293,11 @@ try:
     tui.command("/todos")
     tui.pump(0.8)
     text = tui.text()
-    check("the follow-up user prompt reset the checklist honestly",
-          "TODOS" in text and "No checklist in the retained transcript." in text,
-          tui.dump()[-1200:])
+    check(
+        "the follow-up user prompt reset the checklist honestly",
+        "TODOS" in text and "No checklist in the retained transcript." in text,
+        tui.dump()[-1200:],
+    )
     tui.send("\x1b")
     tui.pump(0.5)
 
@@ -281,4 +318,7 @@ print()
 if failures:
     print("FAILED: %d checks: %s" % (len(failures), ", ".join(failures)), flush=True)
     sys.exit(1)
-print("r41 PASS: todos extraction, expand machine, activity strip, PTY verified", flush=True)
+print(
+    "r41 PASS: todos extraction, expand machine, activity strip, PTY verified",
+    flush=True,
+)

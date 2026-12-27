@@ -8,10 +8,8 @@ use crate::protocol::{
 };
 use crate::render::{
     anchored_scroll, body_budget, composer_draft_rows, composer_height_px_from, draw_lines,
-    frame_lines, history_down,
-    history_up,
-    symbols_from_env, transcript_lines, visible_len, Composer, FrameOptions, ASCII_SYMBOLS,
-    UNICODE_SYMBOLS,
+    frame_lines, history_down, history_up, symbols_from_env, transcript_lines, visible_len,
+    Composer, FrameOptions, ASCII_SYMBOLS, UNICODE_SYMBOLS,
 };
 use crate::state::ClientState;
 use ratatui::{
@@ -113,14 +111,12 @@ fn frame_rows_with_composer(
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -139,14 +135,65 @@ fn icon_registry_never_collides_within_a_table() {
     // arm by construction and never reach this table twice.
     use std::collections::HashMap;
     let commands = [
-        "new", "clear", "stop", "sessions", "approvals", "help", "bottom", "chat",
-        "exit", "status", "cost", "usage", "ledger", "runs", "documents", "learned",
-        "harness scores", "health", "tools", "models", "model", "memory", "context",
-        "policy", "projects", "project", "agent", "settings", "undo", "rename",
-        "archive", "compact", "export", "share", "rewind", "todos", "expand",
-        "recovery", "queue", "cancel", "resume", "open", "branch", "retry", "diff",
-        "diff-next", "edit", "filter", "verify", "find", "approve", "deny",
-        "history", "keybindings", "theme", "pet", "discover", "plan", "revoke-agent",
+        "new",
+        "clear",
+        "stop",
+        "sessions",
+        "approvals",
+        "help",
+        "bottom",
+        "chat",
+        "exit",
+        "status",
+        "cost",
+        "usage",
+        "ledger",
+        "runs",
+        "documents",
+        "learned",
+        "harness scores",
+        "health",
+        "tools",
+        "models",
+        "model",
+        "memory",
+        "context",
+        "policy",
+        "projects",
+        "project",
+        "agent",
+        "settings",
+        "undo",
+        "rename",
+        "archive",
+        "compact",
+        "export",
+        "share",
+        "rewind",
+        "todos",
+        "expand",
+        "recovery",
+        "queue",
+        "cancel",
+        "resume",
+        "open",
+        "branch",
+        "retry",
+        "diff",
+        "diff-next",
+        "edit",
+        "filter",
+        "verify",
+        "find",
+        "approve",
+        "deny",
+        "history",
+        "keybindings",
+        "theme",
+        "pet",
+        "discover",
+        "plan",
+        "revoke-agent",
     ];
     let mut seen: HashMap<&str, &str> = HashMap::new();
     for verb in commands {
@@ -156,10 +203,31 @@ fn icon_registry_never_collides_within_a_table() {
         }
     }
     let panels = [
-        "sessions", "models", "approvals", "usage", "ledger", "help", "settings",
-        "documents", "tools", "health", "context", "memory", "policy", "projects",
-        "runs", "todos", "diff", "recovery", "learned", "harness", "discover",
-        "keybindings", "status", "theme", "palette",
+        "sessions",
+        "models",
+        "approvals",
+        "usage",
+        "ledger",
+        "help",
+        "settings",
+        "documents",
+        "tools",
+        "health",
+        "context",
+        "memory",
+        "policy",
+        "projects",
+        "runs",
+        "todos",
+        "diff",
+        "recovery",
+        "learned",
+        "harness",
+        "discover",
+        "keybindings",
+        "status",
+        "theme",
+        "palette",
     ];
     let mut seen: HashMap<&str, &str> = HashMap::new();
     for panel in panels {
@@ -186,14 +254,12 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
                 toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+                pet_card_open: false,
+                chat_base_visible: true,
                 search: None,
                 search_hits: None,
                 editing: false,
-        dismissed_run_error_seq: None,
+                dismissed_run_error_seq: None,
                 motion_frame: frame,
                 run_elapsed_secs: None,
             },
@@ -206,7 +272,10 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
     };
     for (frame, expect_index) in [(0u64, 1usize), (7, 1), (8, 2), (16, 3)] {
         let bottom = probe(frame);
-        assert!(!bottom.is_empty(), "frame {frame}: composer bottom rail renders");
+        assert!(
+            !bottom.is_empty(),
+            "frame {frame}: composer bottom rail renders"
+        );
         let lit = bottom.chars().position(|ch| ch == '\u{2501}' || ch == '=');
         assert_eq!(
             lit,
@@ -449,7 +518,10 @@ fn delta_fragments_never_become_persistent_rows() {
         "Streamed answer arrived.",
         "message.completed",
     );
-    assert!(state.partial_answer.is_empty(), "completion clears the partial");
+    assert!(
+        state.partial_answer.is_empty(),
+        "completion clears the partial"
+    );
     assert_eq!(state.transcript.len(), 2, "user + one completion row");
     let rows = crate::render::transcript_rich_lines(
         &state,
@@ -473,16 +545,31 @@ fn reasoning_deltas_form_one_labeled_block_ahead_of_the_answer() {
         "reasoning.delta",
     );
     append_typed(&mut state, 3, "assistant", "the stream", "reasoning.delta");
-    append_typed(&mut state, 4, "assistant", "partial answer", "message.delta");
-    assert_eq!(state.transcript.len(), 2, "user + one flushed thinking block");
+    append_typed(
+        &mut state,
+        4,
+        "assistant",
+        "partial answer",
+        "message.delta",
+    );
+    assert_eq!(
+        state.transcript.len(),
+        2,
+        "user + one flushed thinking block"
+    );
     assert_eq!(state.transcript[1].kind, "reasoning");
     assert_eq!(state.transcript[1].seq, 2, "keyed by the opening delta");
     assert_eq!(
-        state.transcript[1].text,
-        "deciding how to pin the stream",
+        state.transcript[1].text, "deciding how to pin the stream",
         "consecutive deltas form one block"
     );
-    append_typed(&mut state, 5, "assistant", "Reasoned answer.", "message.completed");
+    append_typed(
+        &mut state,
+        5,
+        "assistant",
+        "Reasoned answer.",
+        "message.completed",
+    );
     let rows = crate::render::transcript_rich_lines(
         &state,
         80,
@@ -506,15 +593,26 @@ fn skipped_wire_events_leave_no_rows_and_never_split_reasoning() {
     append_typed(&mut state, 2, "assistant", "phase", "run.status");
     append_typed(&mut state, 3, "tool", "harness noise", "harness.started");
     assert!(state.transcript.is_empty(), "bookkeeping is never chat");
-    append_typed(&mut state, 4, "assistant", "first thought ", "reasoning.delta");
+    append_typed(
+        &mut state,
+        4,
+        "assistant",
+        "first thought ",
+        "reasoning.delta",
+    );
     append_typed(&mut state, 5, "assistant", "phase", "run.status");
-    append_typed(&mut state, 6, "assistant", "second thought", "reasoning.delta");
+    append_typed(
+        &mut state,
+        6,
+        "assistant",
+        "second thought",
+        "reasoning.delta",
+    );
     append_typed(&mut state, 7, "assistant", "Answer.", "message.completed");
     assert_eq!(state.transcript.len(), 2, "one block + one completion");
     assert_eq!(state.transcript[0].kind, "reasoning");
     assert_eq!(
-        state.transcript[0].text,
-        "first thought second thought",
+        state.transcript[0].text, "first thought second thought",
         "a skipped status does not split the block"
     );
 }
@@ -630,11 +728,20 @@ fn home_and_pages_follow_the_visible_nib_and_band_rows() {
     let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         let toasts = toast::toast_stack_rows(
-            &stack, 104, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
+            &stack,
+            104,
+            200,
+            None,
+            toast::ToastGlyphs::from_symbols(symbols),
+            symbols,
         );
         for pet in [false, true] {
             state.pet_enabled = pet;
-            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            state.pet_placement = if pet {
+                PetPlacement::Auto
+            } else {
+                PetPlacement::Off
+            };
             for (height, notice, toast_rows, composer) in [
                 (40, None, &[][..], None),
                 (40, Some("Test"), toasts.as_slice(), None),
@@ -645,10 +752,20 @@ fn home_and_pages_follow_the_visible_nib_and_band_rows() {
                 let mut view = ChatViewport::default();
                 let mut paint = |view: &mut ChatViewport| {
                     let opts = FrameOptions {
-                        symbols, scroll: view.offset, composer, theme: crate::theme::UiTheme::default(),
-                        notice, toast_rows, rail: None, rail_width: 0,
-                        pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-                        editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                        symbols,
+                        scroll: view.offset,
+                        composer,
+                        theme: crate::theme::UiTheme::default(),
+                        notice,
+                        toast_rows,
+                        pet_card_open: false,
+                        chat_base_visible: true,
+                        search: None,
+                        search_hits: None,
+                        editing: false,
+                        dismissed_run_error_seq: None,
+                        motion_frame: 0,
+                        run_elapsed_secs: None,
                     };
                     view.paint(104, height, &state, &opts, &mut cache, 0)
                 };
@@ -658,14 +775,24 @@ fn home_and_pages_follow_the_visible_nib_and_band_rows() {
                 let top = render::body_top(104, height);
                 view.offset = view.max_scroll; // Home
                 let home = paint(&mut view);
-                assert!(home[top].text.contains("row-001"), "{height}, {pet}: {:?}", home[top].text);
+                assert!(
+                    home[top].text.contains("row-001"),
+                    "{height}, {pet}: {:?}",
+                    home[top].text
+                );
                 // The next two full pages must touch: no overlap or skipped spacer.
                 let page = view.page;
                 assert!(page > 0);
-                assert!(home.iter().any(|r| r.text.contains(&format!("History 1-{page}/"))));
+                assert!(home
+                    .iter()
+                    .any(|r| r.text.contains(&format!("History 1-{page}/"))));
                 view.offset = view.offset.saturating_sub(page);
                 let down = paint(&mut view);
-                assert!(down.iter().any(|r| r.text.contains(&format!("History {}-{}/", page + 1, 2 * page))));
+                assert!(down.iter().any(|r| r.text.contains(&format!(
+                    "History {}-{}/",
+                    page + 1,
+                    2 * page
+                ))));
                 view.offset = (view.offset + view.page).min(view.max_scroll);
                 assert_eq!(paint(&mut view)[top].text, home[top].text);
             }
@@ -684,40 +811,73 @@ fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
     let mut view = ChatViewport::default();
     let mut cache = render::MarkdownCache::new();
     let options = FrameOptions {
-        symbols: &ASCII_SYMBOLS, scroll: 0, composer: None, theme: crate::theme::UiTheme::default(),
-        notice: None, toast_rows: &[], rail: None, rail_width: 0,
-        pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-        editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+        symbols: &ASCII_SYMBOLS,
+        scroll: 0,
+        composer: None,
+        theme: crate::theme::UiTheme::default(),
+        notice: None,
+        toast_rows: &[],
+        pet_card_open: false,
+        chat_base_visible: true,
+        search: None,
+        search_hits: None,
+        editing: false,
+        dismissed_run_error_seq: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
     };
     let tail = view.paint(104, 40, &state, &options, &mut cache, 0);
     let top = render::body_top(104, 40);
     assert!(!tail[top].text.contains("row-001"));
     assert_eq!((view.page, view.max_scroll), (21, 1));
-    let help = FrameOptions { chat_base_visible: false, ..options };
+    let help = FrameOptions {
+        chat_base_visible: false,
+        ..options
+    };
     view.paint(104, 40, &state, &help, &mut cache, 0);
-    assert!(!view.at_oldest(), "opening Help must not request older history");
+    assert!(
+        !view.at_oldest(),
+        "opening Help must not request older history"
+    );
     view.paint(104, 40, &state, &options, &mut cache, 0);
     view.offset = view.max_scroll;
-    let home = FrameOptions { scroll: view.offset, ..options };
+    let home = FrameOptions {
+        scroll: view.offset,
+        ..options
+    };
     let rows = view.paint(104, 40, &state, &home, &mut cache, 0);
     assert!(rows[top].text.contains("row-001"));
     assert!(rows.last().unwrap().text.contains("History 1-21/22"));
     // Help suppresses the bubble. This temporarily makes all rows fit,
     // but that hidden frame must not switch a reader to tail-follow.
-    let covered = FrameOptions { chat_base_visible: false, scroll: view.offset, ..home };
+    let covered = FrameOptions {
+        chat_base_visible: false,
+        scroll: view.offset,
+        ..home
+    };
     view.paint(104, 40, &state, &covered, &mut cache, 0);
     assert!(!view.at_oldest());
     // Simulate a resize while the panel owns the screen. A taller
     // interim viewport fits everything, but is never the reader's view.
     let rich = render::transcript_rich_lines(
-        &state, render::transcript_width(104), &ASCII_SYMBOLS, options.theme,
+        &state,
+        render::transcript_width(104),
+        &ASCII_SYMBOLS,
+        options.theme,
     );
     view.anchor = crate::ResizeAnchor::capture(&rich, view.max_scroll, view.offset);
     view.paint(104, 42, &state, &covered, &mut cache, 0);
     assert!(view.anchor.is_some());
-    let restored = FrameOptions { chat_base_visible: true, scroll: view.offset, ..covered };
+    let restored = FrameOptions {
+        chat_base_visible: true,
+        scroll: view.offset,
+        ..covered
+    };
     let rows = view.paint(104, 40, &state, &restored, &mut cache, 0);
-    assert!(rows[top].text.contains("row-001"), "Help must not move Home to End");
+    assert!(
+        rows[top].text.contains("row-001"),
+        "Help must not move Home to End"
+    );
     assert!(view.at_oldest());
     assert!(view.anchor.is_none());
 }
@@ -728,7 +888,9 @@ fn resize_preserves_the_reader_across_the_run_rail_threshold() {
     use crate::theme::{ColorTheme, UiTheme};
     use crate::ResizeAnchor;
 
-    let texts: Vec<_> = (1..=20).map(|i| format!("row{i:02}{}", "a".repeat(75))).collect();
+    let texts: Vec<_> = (1..=20)
+        .map(|i| format!("row{i:02}{}", "a".repeat(75)))
+        .collect();
     let mut state = transcript_with(&texts.iter().map(String::as_str).collect::<Vec<_>>());
     apply_line(
         &mut state,
@@ -822,16 +984,14 @@ fn frame_width_exact_with_ascii_symbols_and_control_characters() {
                 theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
                 notice: None,
                 toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+                pet_card_open: false,
+                chat_base_visible: true,
                 search: None,
                 search_hits: None,
                 editing: false,
-        dismissed_run_error_seq: None,
-            motion_frame: 0,
-            run_elapsed_secs: None,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             },
         );
         for row in &frame {
@@ -848,26 +1008,50 @@ fn transcript_edges_are_clear_at_every_scroll_position() {
     let theme = crate::theme::UiTheme::default();
     for state in [state_with_rows(1), state_with_rows(80)] {
         for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-            for (width, height) in [(24, 8), (40, 12), (71, 20), (72, 20), (75, 24),
-                                    (76, 24), (80, 24), (120, 40)] {
-                let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+            for (width, height) in [
+                (24, 8),
+                (40, 12),
+                (71, 20),
+                (72, 20),
+                (75, 24),
+                (76, 24),
+                (80, 24),
+                (120, 40),
+            ] {
+                let mut terminal =
+                    Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
                 for scroll in [0, 17, usize::MAX, 0] {
                     let options = FrameOptions {
-                        symbols, scroll, composer: None, theme, notice: None,
-                        toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
-                        chat_base_visible: true, search: None, search_hits: None, editing: false,
-                        dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                        symbols,
+                        scroll,
+                        composer: None,
+                        theme,
+                        notice: None,
+                        toast_rows: &[],
+                        pet_card_open: false,
+                        chat_base_visible: true,
+                        search: None,
+                        search_hits: None,
+                        editing: false,
+                        dismissed_run_error_seq: None,
+                        motion_frame: 0,
+                        run_elapsed_secs: None,
                     };
                     let rows = frame_lines(width, height, &state, &options);
-                    terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+                    terminal
+                        .draw(|frame| draw_lines(frame, &rows, theme, None))
+                        .unwrap();
                     let buffer = terminal.backend().buffer();
                     let top = crate::render::body_top(width, height);
                     let panel_end = width - crate::render::chat_panel_margin_x(width);
                     for y in top..top + body_budget(width, height) {
                         for x in panel_end - 2..width {
-                            assert_eq!(buffer[(x as u16, y as u16)].symbol(), " ",
+                            assert_eq!(
+                                buffer[(x as u16, y as u16)].symbol(),
+                                " ",
                                 "body edge at {x},{y} ({width}x{height}, scroll {scroll}): {:?}",
-                                rows[y].text);
+                                rows[y].text
+                            );
                         }
                     }
                 }
@@ -890,60 +1074,69 @@ fn transcript_width_keeps_symmetric_insets_without_a_rail_breakpoint() {
         state.transcript[0].text = text.clone();
         let rows = frame_of(&state, width, 24, 0);
         let row = &rows[crate::render::body_top(width, 24)];
-        assert!(row.ends_with(&format!("{text}{}", " ".repeat(inset))), "{width}: {row:?}");
+        assert!(
+            row.ends_with(&format!("{text}{}", " ".repeat(inset))),
+            "{width}: {row:?}"
+        );
         assert_eq!(visible_len(row), width);
     }
 }
 
 #[test]
 fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
-    use crate::mouse_selection::{apply_reverse_highlight, selected_text, MousePoint, MouseSelection};
+    use crate::mouse_selection::{
+        apply_reverse_highlight, selected_text, MousePoint, MouseSelection,
+    };
     let mut state = state_with_rows(1);
     let hits = std::collections::HashSet::from([1_u64]);
-    let todo = crate::rail::ChatRail { rows: vec!["TODO".into()], ..Default::default() };
-    for (width, rail_width) in [
-        (104, 0), (39, 0), (40, 0), (55, 0), (56, 0), (71, 0), (72, 0),
-        (104, 28), (120, 32),
-    ] {
+    for width in [104, 39, 40, 55, 56, 71, 72] {
         let inset = crate::render::chat_panel_margin_x(width) + 2;
-        let edge = width - inset - rail_width;
+        let edge = width - inset;
         let y = crate::render::body_top(width, 24);
-        let limit = crate::frame_selection_limit(width, rail_width);
+        let limit = crate::frame_selection_limit(width);
         for suffix in ["Z", "界", "e\u{301}"] {
             // The role mark occupies two cells. Fill the row to its painted edge.
             let prefix = "a".repeat(edge - inset - 2 - visible_len(suffix));
             state.transcript[0].text = format!("{prefix}{suffix}");
-            let rows = frame_lines(width, 24, &state, &FrameOptions {
-                symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None,
-                theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-                rail: (rail_width > 0).then_some(&todo), rail_width,
-                pet_card_open: false, chat_base_visible: true, search: None,
-                search_hits: Some(&hits), editing: false, dismissed_run_error_seq: None,
-                motion_frame: 0, run_elapsed_secs: None,
-            });
+            let rows = frame_lines(
+                width,
+                24,
+                &state,
+                &FrameOptions {
+                    symbols: &UNICODE_SYMBOLS,
+                    scroll: 0,
+                    composer: None,
+                    theme: crate::theme::UiTheme::default(),
+                    notice: None,
+                    toast_rows: &[],
+                    pet_card_open: false,
+                    chat_base_visible: true,
+                    search: None,
+                    search_hits: Some(&hits),
+                    editing: false,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: None,
+                },
+            );
             let last = MousePoint::new(edge - 1, y);
-            assert_eq!(selected_text(&rows, last, last, limit), suffix, "at width {width}");
+            assert_eq!(
+                selected_text(&rows, last, last, limit),
+                suffix,
+                "at width {width}"
+            );
             let mut selection = MouseSelection::default();
             selection.press(last);
             let (start, end) = selection.endpoints(limit).unwrap();
             let mut row = rows[y].clone();
             apply_reverse_highlight(&mut row, start.x, end.x);
-            let highlighted: String = row.spans.iter()
+            let highlighted: String = row
+                .spans
+                .iter()
                 .filter(|(_, _, style)| style.add_modifier.contains(Modifier::REVERSED))
                 .map(|(from, to, _)| &row.text[*from..*to])
                 .collect();
             assert_eq!(highlighted, suffix);
-            let first = MousePoint::new(edge - visible_len(suffix) - 1, y);
-            let right = MousePoint::new(width - 1, y);
-            let tail = if rail_width == 0 {
-                " ".repeat(inset)
-            } else {
-                assert!(row.text.contains("TODO"));
-                String::new()
-            };
-            for (a, b) in [(first, right), (right, first)] {
-                assert_eq!(selected_text(&rows, a, b, limit), format!("a{suffix}{tail}"));
-            }
         }
     }
 }
@@ -971,8 +1164,11 @@ fn resting_prompt_is_visible_before_focus_and_between_turns() {
         for (columns, rows) in [(24, 8), (40, 12), (24, 16), (80, 24), (200, 48)] {
             let frame = frame_rows_of(&state, columns, rows, 0);
             let field = &frame[rows - if rows < 16 { 2 } else { 3 }];
-            assert!(field.text.contains("› Message NOMO") && field.text.contains("Tab"),
-                "missing prompt at {columns}x{rows}: {:?}", field.text);
+            assert!(
+                field.text.contains("› Message NOMO") && field.text.contains("Tab"),
+                "missing prompt at {columns}x{rows}: {:?}",
+                field.text
+            );
             assert!(!field.text.contains('▏') && !field.text.contains('▌'));
             assert_eq!(frame.len(), rows);
             assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
@@ -997,8 +1193,6 @@ fn resting_prompt_yields_to_search_overlays_and_decisions() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: Some("fixture notice"),
         toast_rows: &[],
-        rail: None,
-        rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
         search: None,
@@ -1028,7 +1222,10 @@ fn resting_prompt_yields_to_search_overlays_and_decisions() {
     assert!(paint(&failure, &options).text.contains("Esc dismiss"));
     options.dismissed_run_error_seq = Some(failure.transcript.last().unwrap().seq);
     assert!(paint(&failure, &options).text.contains("> Message NOMO"));
-    apply_line(&mut state, r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"fixture","status":"pending"}}}"#);
+    apply_line(
+        &mut state,
+        r#"{"version":1,"event":{"type":"approval.changed","approval":{"holdId":"h1","tool":"fixture","status":"pending"}}}"#,
+    );
     assert!(paint(&state, &options).text.contains("Shift+A review"));
 }
 
@@ -1039,23 +1236,43 @@ fn short_prompt_preserves_stop_notice_and_one_transcript_row() {
     let input = composer_at("draft", 5);
     for (columns, rows) in [(24, 8), (40, 9), (40, 10), (40, 12)] {
         for composer in [None, Some(&input)] {
-            let frame = frame_lines(columns, rows, &state, &FrameOptions {
-                symbols: &UNICODE_SYMBOLS, scroll: 0, composer,
-                theme: crate::theme::UiTheme::default(),
-                notice: Some("Stop requested."), toast_rows: &[], rail: None,
-                rail_width: 0, pet_card_open: false, chat_base_visible: true,
-                search: None, search_hits: None, editing: false,
-                dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: Some(12),
-            });
+            let frame = frame_lines(
+                columns,
+                rows,
+                &state,
+                &FrameOptions {
+                    symbols: &UNICODE_SYMBOLS,
+                    scroll: 0,
+                    composer,
+                    theme: crate::theme::UiTheme::default(),
+                    notice: Some("Stop requested."),
+                    toast_rows: &[],
+                    pet_card_open: false,
+                    chat_base_visible: true,
+                    search: None,
+                    search_hits: None,
+                    editing: false,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: Some(12),
+                },
+            );
             assert!(frame[rows - 1].text.contains("Stop requested."));
             assert!(frame[rows - 2].text.contains("Esc stop"));
             let target = &frame[rows - 3];
             assert_eq!(target.prompt_target, composer.is_none());
-            assert!(target.text.contains(if composer.is_some() { "draft▏" } else { "Resume draft" }));
+            assert!(target.text.contains(if composer.is_some() {
+                "draft▏"
+            } else {
+                "Resume draft"
+            }));
             let band = crate::render::body_band(columns, rows, 1, 1);
             assert!(band.rows >= 2);
-            assert!(frame[band.top].text.contains("row-001"),
-                "missing transcript at {columns}x{rows}: {:?}", frame[band.top].text);
+            assert!(
+                frame[band.top].text.contains("row-001"),
+                "missing transcript at {columns}x{rows}: {:?}",
+                frame[band.top].text
+            );
         }
     }
 }
@@ -1067,14 +1284,24 @@ fn focused_prompt_names_esc_stop_only_for_running_chat() {
     for status in ["running", "queued", "idle"] {
         state.status = status.to_string();
         let frame = frame_rows_with_composer(&state, 24, 8, 0, Some(&input));
-        let action = if status == "running" { "Esc stop" } else { "Esc close" };
-        assert!(frame[1].text.contains(action), "{status}: {:?}", frame[1].text);
+        let action = if status == "running" {
+            "Esc stop"
+        } else {
+            "Esc close"
+        };
+        assert!(
+            frame[1].text.contains(action),
+            "{status}: {:?}",
+            frame[1].text
+        );
     }
     let mut first = ClientState::new();
     first.connected = true;
     first.status = "no-session".to_string();
     let frame = frame_rows_with_composer(&first, 24, 8, 0, Some(&input));
-    assert!(frame.iter().any(|row| row.text.trim() == "Your first prompt"));
+    assert!(frame
+        .iter()
+        .any(|row| row.text.trim() == "Your first prompt"));
 }
 
 #[test]
@@ -1086,29 +1313,56 @@ fn composer_right_corners_align_with_the_content_edge() {
         for width in [104, 8, 24, 39, 40, 55, 56, 70, 72, 120] {
             let height = 24;
             let right = (width - crate::render::chat_panel_margin_x(width) - 1) as u16;
-            let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+            let mut terminal =
+                Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
             for composer in [None, Some(&draft)] {
                 let options = FrameOptions {
-                    symbols, scroll: 0, composer, theme, notice: None,
-                    toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
-                    chat_base_visible: true, search: None, search_hits: None, editing: false,
-                    dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                    symbols,
+                    scroll: 0,
+                    composer,
+                    theme,
+                    notice: None,
+                    toast_rows: &[],
+                    pet_card_open: false,
+                    chat_base_visible: true,
+                    search: None,
+                    search_hits: None,
+                    editing: false,
+                    dismissed_run_error_seq: None,
+                    motion_frame: 0,
+                    run_elapsed_secs: None,
                 };
                 let rows = frame_lines(width, height, &fixture_state(), &options);
-                terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+                terminal
+                    .draw(|frame| draw_lines(frame, &rows, theme, None))
+                    .unwrap();
                 let buffer = terminal.backend().buffer();
                 let bottom = height - 2;
-                let top = (0..bottom).rev().find(|&y| {
-                    rows[y].text.trim_start().starts_with(glyphs.top_left)
-                }).expect("boxed composer");
+                let top = (0..bottom)
+                    .rev()
+                    .find(|&y| rows[y].text.trim_start().starts_with(glyphs.top_left))
+                    .expect("boxed composer");
                 assert!(top + 1 < bottom);
-                assert_eq!(buffer[(right, bottom as u16)].symbol(), glyphs.bottom_right.to_string());
+                assert_eq!(
+                    buffer[(right, bottom as u16)].symbol(),
+                    glyphs.bottom_right.to_string()
+                );
                 for y in top + 1..bottom {
-                    assert_eq!(buffer[(right, y as u16)].symbol(), glyphs.vertical.to_string());
+                    assert_eq!(
+                        buffer[(right, y as u16)].symbol(),
+                        glyphs.vertical.to_string()
+                    );
                 }
-                assert_eq!(buffer[(right, top as u16)].symbol(), glyphs.top_right.to_string(),
-                    "composer edge at {width} columns: {:?}", rows[top].text);
-                assert_eq!(buffer[(right - 1, top as u16)].symbol(), glyphs.horizontal.to_string());
+                assert_eq!(
+                    buffer[(right, top as u16)].symbol(),
+                    glyphs.top_right.to_string(),
+                    "composer edge at {width} columns: {:?}",
+                    rows[top].text
+                );
+                assert_eq!(
+                    buffer[(right - 1, top as u16)].symbol(),
+                    glyphs.horizontal.to_string()
+                );
             }
         }
     }
@@ -1119,18 +1373,32 @@ fn streaming_composer_highlight_stays_inside_the_box() {
     let state = fixture_state();
     let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, true);
     let options = FrameOptions {
-        symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None, theme, notice: None,
-        toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
-        chat_base_visible: true, search: None, search_hits: None, editing: false,
-        dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+        symbols: &UNICODE_SYMBOLS,
+        scroll: 0,
+        composer: None,
+        theme,
+        notice: None,
+        toast_rows: &[],
+        pet_card_open: false,
+        chat_base_visible: true,
+        search: None,
+        search_hits: None,
+        editing: false,
+        dismissed_run_error_seq: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
     };
     let rows = frame_lines(80, 24, &state, &options);
     // A colored rail and its accent cannot both paint the same cell. Test
     // actual terminal cells, not just the pre-paint text width.
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+    terminal
+        .draw(|frame| draw_lines(frame, &rows, theme, None))
+        .unwrap();
     let buffer = terminal.backend().buffer();
-    let rail = (0..80).map(|x| buffer[(x, 22)].symbol()).collect::<String>();
+    let rail = (0..80)
+        .map(|x| buffer[(x, 22)].symbol())
+        .collect::<String>();
     assert_eq!(rail, rows[22].text);
     assert_eq!(rail.matches('━').count(), 1);
 }
@@ -1196,20 +1464,38 @@ fn assert_draft_viewport(rows: usize, text: &str, cursor: usize, expected: &[&st
     let draft = composer_at(text, cursor);
     for (symbols, caret) in [(&ASCII_SYMBOLS, "|"), (&UNICODE_SYMBOLS, "▌")] {
         let options = FrameOptions {
-            symbols, motion_frame: 0, composer: Some(&draft), scroll: 0,
-            theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-            rail: None, rail_width: 0, pet_card_open: false, chat_base_visible: true,
-            search: None, search_hits: None, editing: false,
-            dismissed_run_error_seq: None, run_elapsed_secs: None,
+            symbols,
+            motion_frame: 0,
+            composer: Some(&draft),
+            scroll: 0,
+            theme: crate::theme::UiTheme::default(),
+            notice: None,
+            toast_rows: &[],
+            pet_card_open: false,
+            chat_base_visible: true,
+            search: None,
+            search_hits: None,
+            editing: false,
+            dismissed_run_error_seq: None,
+            run_elapsed_secs: None,
         };
         let frame = frame_lines(WIDTH, rows, &fixture_state(), &options);
         assert_eq!(frame.len(), rows);
         assert_eq!(composer_draft_rows(text, WIDTH, rows), expected.len());
         let edge = crate::render::border_glyphs(symbols).vertical;
-        let actual: Vec<_> = frame[rows - 2 - expected.len()..rows - 2].iter().map(|row| {
-            assert_eq!(visible_len(&row.text), WIDTH);
-            row.text.trim().strip_prefix(edge).unwrap().strip_suffix(edge).unwrap().trim()
-        }).collect();
+        let actual: Vec<_> = frame[rows - 2 - expected.len()..rows - 2]
+            .iter()
+            .map(|row| {
+                assert_eq!(visible_len(&row.text), WIDTH);
+                row.text
+                    .trim()
+                    .strip_prefix(edge)
+                    .unwrap()
+                    .strip_suffix(edge)
+                    .unwrap()
+                    .trim()
+            })
+            .collect();
         let wanted: Vec<_> = expected.iter().map(|s| s.replace('~', caret)).collect();
         assert_eq!(actual, wanted, "40x{rows}, byte {cursor}");
         assert_eq!((draft.text.as_str(), draft.cursor), (text, cursor));
@@ -1254,13 +1540,17 @@ fn boxed_draft_keeps_the_caron_on_the_last_cell_before_a_wrap() {
         let rows = frame_rows_with_composer(&fixture_state(), 40, 22, 0, Some(&draft));
         let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
         let mut term = Terminal::new(TestBackend::new(40, 22)).unwrap();
-        term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+        term.draw(|frame| draw_lines(frame, &rows, theme, None))
+            .unwrap();
         let cells = term.backend().buffer();
         assert_eq!(cells[(36, 17)].symbol(), last, "last cell for {text:?}");
         assert_eq!(cells[(3, 18)].symbol(), "海");
         assert_eq!(cells[(5, 18)].symbol(), "Z");
         assert_eq!(cells[(6, 18)].symbol(), "▌");
-        assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), text.len()));
+        assert_eq!(
+            (draft.text.as_str(), draft.cursor),
+            (text.as_str(), text.len())
+        );
     }
 }
 
@@ -1280,18 +1570,41 @@ fn boxed_draft_paints_a_split_cursor_after_the_attached_diacritics() {
             let draft = composer_at(&text, cursor);
             let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false);
             let options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&draft), theme, notice: None,
-                toast_rows: &[], rail: None, rail_width: 0, pet_card_open: false,
-                chat_base_visible: true, search: None, search_hits: None, editing: false,
-                dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                symbols,
+                scroll: 0,
+                composer: Some(&draft),
+                theme,
+                notice: None,
+                toast_rows: &[],
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             };
             let rows = frame_lines(40, 22, &fixture_state(), &options);
             let mut term = Terminal::new(TestBackend::new(40, 22)).unwrap();
-            term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, None))
+                .unwrap();
             let cells = term.backend().buffer();
-            assert_eq!(cells[(9, 17)].symbol(), caret, "literal marker is unchanged");
-            assert_eq!(cells[(35, 17)].symbol(), format!("r{marks}"), "{text:?} at {cursor}");
-            assert_eq!(cells[(36, 17)].symbol(), caret, "synthetic marker has no accent");
+            assert_eq!(
+                cells[(9, 17)].symbol(),
+                caret,
+                "literal marker is unchanged"
+            );
+            assert_eq!(
+                cells[(35, 17)].symbol(),
+                format!("r{marks}"),
+                "{text:?} at {cursor}"
+            );
+            assert_eq!(
+                cells[(36, 17)].symbol(),
+                caret,
+                "synthetic marker has no accent"
+            );
             assert_eq!(cells[(3, 18)].symbol(), "海");
             assert_eq!(cells[(5, 18)].symbol(), "Z");
             assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), cursor));
@@ -1303,8 +1616,10 @@ fn boxed_draft_paints_a_split_cursor_after_the_attached_diacritics() {
 fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
     let state = ClientState::new();
     for (symbols, motion_frame, caret) in [
-        (&ASCII_SYMBOLS, 0, '|'), (&ASCII_SYMBOLS, 4, '_'),
-        (&UNICODE_SYMBOLS, 0, '▌'), (&UNICODE_SYMBOLS, 4, '█'),
+        (&ASCII_SYMBOLS, 0, '|'),
+        (&ASCII_SYMBOLS, 4, '_'),
+        (&UNICODE_SYMBOLS, 0, '▌'),
+        (&UNICODE_SYMBOLS, 4, '█'),
     ] {
         // Literal markers on both sides rule out anchoring to the first
         // or last match. The long word also crosses several soft wraps.
@@ -1312,17 +1627,32 @@ fn multiline_draft_scrolls_to_the_inserted_caret_not_a_literal_glyph() {
         let text = format!("{prefix}now\n1\n2\n3\n4\n5\n{caret} end");
         let draft = composer_at(&text, prefix.len());
         let options = FrameOptions {
-            symbols, motion_frame, composer: Some(&draft), scroll: 0,
-            theme: crate::theme::UiTheme::default(), notice: None, toast_rows: &[],
-            rail: None, rail_width: 0, pet_card_open: false, chat_base_visible: true,
-            search: None, search_hits: None, editing: false,
-            dismissed_run_error_seq: None, run_elapsed_secs: None,
+            symbols,
+            motion_frame,
+            composer: Some(&draft),
+            scroll: 0,
+            theme: crate::theme::UiTheme::default(),
+            notice: None,
+            toast_rows: &[],
+            pet_card_open: false,
+            chat_base_visible: true,
+            search: None,
+            search_hits: None,
+            editing: false,
+            dismissed_run_error_seq: None,
+            run_elapsed_secs: None,
         };
         let frame = frame_lines(80, 24, &state, &options);
         assert!(frame.iter().all(|row| visible_len(&row.text) == 80));
         let expected = format!("界here{caret}now");
-        assert!(frame.iter().any(|row| row.text.contains(&expected)), "missing {expected}");
-        assert_eq!((draft.text.as_str(), draft.cursor), (text.as_str(), prefix.len()));
+        assert!(
+            frame.iter().any(|row| row.text.contains(&expected)),
+            "missing {expected}"
+        );
+        assert_eq!(
+            (draft.text.as_str(), draft.cursor),
+            (text.as_str(), prefix.len())
+        );
     }
 }
 
@@ -1331,7 +1661,8 @@ fn multiline_draft_keeps_the_caret_in_the_compact_row() {
     let state = ClientState::new();
     let text = "Plzeň 1\nsecond line with several words\nreview\nfinal界";
     for (cursor, expected) in [
-        (0, "▏Plzeň 1⏎second"), (text.find("review").unwrap(), "⏎▏"),
+        (0, "▏Plzeň 1⏎second"),
+        (text.find("review").unwrap(), "⏎▏"),
         (text.len(), "review⏎final界▏"),
     ] {
         let draft = composer_at(text, cursor);
@@ -1357,14 +1688,12 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -1392,14 +1721,12 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -1423,22 +1750,18 @@ fn composer_row_and_pending_indicator_are_visible() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
     );
     assert!(
-        frame
-            .iter()
-            .any(|row| row.text.contains("Tab complete")),
+        frame.iter().any(|row| row.text.contains("Tab complete")),
         "slash draft names the completion affordance"
     );
     assert!(frame.iter().any(|row| row.text.contains("\u{258c}")));
@@ -1479,20 +1802,28 @@ fn first_prompt_guide_fits_and_follows_focus_without_color() {
         for frame in [&idle, &writing] {
             assert_eq!(frame.len(), rows);
             assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
-            assert!(!frame.iter().any(|row| row.text.contains("press i and Enter")
-                || row.text.contains("no activity yet")
-                || row.text.contains("user ● assistant")));
+            assert!(!frame
+                .iter()
+                .any(|row| row.text.contains("press i and Enter")
+                    || row.text.contains("no activity yet")
+                    || row.text.contains("user ● assistant")));
         }
         let has_plain = |frame: &[crate::render::FrameRow], text: &str| {
-            frame.iter().any(|row| row.text.trim() == text && row.spans.is_empty())
+            frame
+                .iter()
+                .any(|row| row.text.trim() == text && row.spans.is_empty())
         };
         assert!(has_plain(&idle, "Start a conversation"));
         assert!(has_plain(&idle, "Tab  Write a prompt    Enter  Send"));
         assert!(has_plain(&writing, "Ctrl+J  New line    Esc  Close"));
-        assert!(!writing.iter().any(|row| row.text.contains("Write a prompt")));
+        assert!(!writing
+            .iter()
+            .any(|row| row.text.contains("Write a prompt")));
     }
     for other in [ClientState::new(), fixture_state(), state_with_rows(1)] {
-        assert!(!frame_of(&other, 80, 24, 0).iter().any(|row| row.contains("Start a conversation")));
+        assert!(!frame_of(&other, 80, 24, 0)
+            .iter()
+            .any(|row| row.contains("Start a conversation")));
     }
 }
 
@@ -1537,7 +1868,14 @@ fn role_labels_are_styled_without_changing_text() {
     let backend = TestBackend::new(30, 1);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| draw_lines(frame, &lines, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false), None))
+        .draw(|frame| {
+            draw_lines(
+                frame,
+                &lines,
+                crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+                None,
+            )
+        })
         .expect("draw uncolored line");
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(2, 0)].fg, Color::Reset);
@@ -1763,10 +2101,16 @@ fn composer_word_movement_is_punctuation_aware() {
     assert_eq!(lines.cursor, 7, "word-back stops at the word start");
     lines.cursor = 13;
     lines.word_left();
-    assert_eq!(lines.cursor, 12, "word-back at line start lands on the newline");
+    assert_eq!(
+        lines.cursor, 12,
+        "word-back at line start lands on the newline"
+    );
     lines.cursor = 12;
     lines.word_right();
-    assert_eq!(lines.cursor, 13, "word-forward at a newline lands on the next line");
+    assert_eq!(
+        lines.cursor, 13,
+        "word-forward at a newline lands on the next line"
+    );
 }
 
 #[test]
@@ -1802,7 +2146,10 @@ fn composer_alt_d_forward_kill_skips_non_word_then_takes_ascii_word() {
     assert_eq!(composer.text, " def");
     assert_eq!(composer.cursor, 0);
     composer.cursor = composer.text.len();
-    assert!(!composer.kill_word_forward(), "end of buffer is an honest no-op");
+    assert!(
+        !composer.kill_word_forward(),
+        "end of buffer is an honest no-op"
+    );
 }
 
 #[test]
@@ -1838,9 +2185,15 @@ fn composer_kill_ring_evicts_the_oldest_entry_after_sixteen() {
     for _ in 0..15 {
         composer.yank_pop();
     }
-    assert_eq!(composer.text, "entry-1", "the oldest retained entry survives");
+    assert_eq!(
+        composer.text, "entry-1",
+        "the oldest retained entry survives"
+    );
     composer.yank_pop();
-    assert_eq!(composer.text, "entry-16", "yank-pop wraps to the newest entry");
+    assert_eq!(
+        composer.text, "entry-16",
+        "yank-pop wraps to the newest entry"
+    );
 }
 
 #[test]
@@ -1858,7 +2211,10 @@ fn composer_yank_pop_rotates_and_requires_the_yank_end_cursor() {
     assert_eq!(composer.text, "nomo ");
     composer.left();
     composer.yank_pop();
-    assert_eq!(composer.text, "nomo ", "a moved cursor makes yank-pop a no-op");
+    assert_eq!(
+        composer.text, "nomo ",
+        "a moved cursor makes yank-pop a no-op"
+    );
 }
 
 #[test]
@@ -1867,11 +2223,17 @@ fn composer_kill_to_end_is_line_aware_and_joins_at_the_newline() {
     assert!(composer.kill_to_end());
     assert_eq!(composer.text, "a\ndef");
     assert_eq!(composer.cursor, 1);
-    assert!(composer.kill_to_end(), "at line end only the newline is killed");
+    assert!(
+        composer.kill_to_end(),
+        "at line end only the newline is killed"
+    );
     assert_eq!(composer.text, "adef");
     assert_eq!(composer.cursor, 1);
     composer.yank();
-    assert_eq!(composer.text, "abc\ndef", "consecutive forward kills concatenate");
+    assert_eq!(
+        composer.text, "abc\ndef",
+        "consecutive forward kills concatenate"
+    );
     composer.cursor = composer.text.len();
     assert!(!composer.kill_to_end(), "buffer end is an honest no-op");
 }
@@ -1901,7 +2263,10 @@ fn composer_transpose_is_line_aware() {
 
     let mut multiline = composer_at("no\nmo", 2);
     assert!(multiline.transpose());
-    assert_eq!(multiline.text, "on\nmo", "transpose never crosses the newline");
+    assert_eq!(
+        multiline.text, "on\nmo",
+        "transpose never crosses the newline"
+    );
 
     let mut single = composer_at("a\nbc", 1);
     assert!(!single.transpose(), "a one-character line is a no-op");
@@ -1943,7 +2308,10 @@ fn composer_noop_ctrl_u_still_clears_the_redo_slot() {
     assert!(composer.undo_edit());
     composer.cursor = 0;
     assert!(!composer.kill_to_start());
-    assert!(!composer.redo_edit(), "Ctrl+U snapshots even when it cannot kill");
+    assert!(
+        !composer.redo_edit(),
+        "Ctrl+U snapshots even when it cannot kill"
+    );
 }
 
 #[test]
@@ -1960,7 +2328,10 @@ fn composer_vertical_movement_preserves_columns_and_utf8_boundaries() {
 
     composer.cursor = 3;
     composer.line_down();
-    assert_eq!(composer.cursor, 7, "a long column clamps to the shorter line end");
+    assert_eq!(
+        composer.cursor, 7,
+        "a long column clamps to the shorter line end"
+    );
 
     let mut unicode = composer_at("a😀\nbc", 1);
     unicode.line_down();
@@ -2008,7 +2379,10 @@ fn composer_character_jump_searches_forward_backward_and_cancels() {
     assert_eq!(composer.cursor, 3);
     composer.begin_character_jump(CharacterJumpDirection::Forward);
     composer.character_jump('z');
-    assert_eq!(composer.cursor, 3, "a missing character consumes the jump without motion");
+    assert_eq!(
+        composer.cursor, 3,
+        "a missing character consumes the jump without motion"
+    );
     composer.begin_character_jump(CharacterJumpDirection::Forward);
     composer.cancel_character_jump();
     assert!(composer.pending_character_jump().is_none());
@@ -2034,7 +2408,10 @@ fn composer_mid_buffer_insertion_displaces_the_tail_at_the_unit_cap() {
     composer.insert_str("yy");
     assert_eq!(composer.text.encode_utf16().count(), 32000);
     assert!(composer.text.starts_with("yy"));
-    assert!(composer.text.ends_with('h'), "the cap evicts buffer tail units");
+    assert!(
+        composer.text.ends_with('h'),
+        "the cap evicts buffer tail units"
+    );
     assert!(!composer.text.ends_with('j'));
     assert_eq!(composer.cursor, 2);
 }
@@ -2061,12 +2438,24 @@ fn prompt_recall_is_session_local_with_one_global_limit() {
     let mut history = PromptHistory::default();
     let mut state = fixture_state();
     let mut buffer = Composer::new();
-    history.push(HistoryOwner::Session(state.session_id.clone()), "first".into());
-    assert!(apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1"))));
+    history.push(
+        HistoryOwner::Session(state.session_id.clone()),
+        "first".into(),
+    );
+    assert!(apply_line(
+        &mut state,
+        &snapshot_envelope("sess-2", Some("sess-1"))
+    ));
     history_up(&mut buffer, &history.for_session(&state.session_id));
     assert!(buffer.text.is_empty());
-    history.push(HistoryOwner::Session(state.session_id.clone()), "second".into());
-    assert!(apply_line(&mut state, &snapshot_envelope("sess-1", Some("sess-2"))));
+    history.push(
+        HistoryOwner::Session(state.session_id.clone()),
+        "second".into(),
+    );
+    assert!(apply_line(
+        &mut state,
+        &snapshot_envelope("sess-1", Some("sess-2"))
+    ));
     history_up(&mut buffer, &history.for_session(&state.session_id));
     assert_eq!(buffer.text, "first");
     for n in 2..=HISTORY_CAP {
@@ -2084,12 +2473,18 @@ fn new_prompt_recall_requires_a_confirmed_destination() {
     let mut state = fixture_state();
     for key in ["created", "refused", "other"] {
         history.push(
-            HistoryOwner::Creating { key: key.into(), from: state.session_id.clone() },
+            HistoryOwner::Creating {
+                key: key.into(),
+                from: state.session_id.clone(),
+            },
             format!("prompt-{key}"),
         );
     }
     assert!(history.for_session(&state.session_id).is_empty());
-    assert!(apply_line(&mut state, &snapshot_envelope("sess-2", Some("sess-1"))));
+    assert!(apply_line(
+        &mut state,
+        &snapshot_envelope("sess-2", Some("sess-1"))
+    ));
     let event = serde_json::json!({
         "version": 1, "event": {"type": "transcript.appended", "sessionId": "sess-2",
         "event": {"seq": 1, "kind": "user", "text": format!("{}prompt-created", crate::slash::PLAN_PROMPT_PREFIX),
@@ -2099,7 +2494,10 @@ fn new_prompt_recall_requires_a_confirmed_destination() {
     // A delayed acknowledgement without a changed target cannot bind
     // this text back to the originating session, even on an exact match.
     history.push(
-        HistoryOwner::Creating { key: "stale".into(), from: state.session_id.clone() },
+        HistoryOwner::Creating {
+            key: "stale".into(),
+            from: state.session_id.clone(),
+        },
         "prompt-created".into(),
     );
     history.resolve_creation("stale", Some(&state));
@@ -2402,7 +2800,10 @@ fn status_strip_exact_width_at_matrix_sizes() {
         // The active strip leads with the spinner, the live phase and the
         // stop affordance, exactly the TypeScript running row; the bare word
         // "running" is intentionally gone.
-        assert!(strip.contains("Esc stop"), "active affordance in strip: {strip}");
+        assert!(
+            strip.contains("Esc stop"),
+            "active affordance in strip: {strip}"
+        );
         // The rich active row (spinner + phase + stop affordance) costs
         // roughly thirty cells before the model name, so usage facts only
         // fit from 120 columns up; below that the tail falls off honestly.
@@ -2425,8 +2826,6 @@ fn timed_run_keeps_the_stop_hint_whole_without_displacing_input() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: None,
         toast_rows: &[],
-        rail: None,
-        rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
         search: None,
@@ -2470,7 +2869,10 @@ fn timed_run_keeps_the_stop_hint_whole_without_displacing_input() {
     options.editing = false;
     for status in ["idle", "queued", "awaiting-approval", "failed"] {
         state.status = status.to_string();
-        assert!(!strip(&state, &options, 40).contains("Esc stop"), "{status}");
+        assert!(
+            !strip(&state, &options, 40).contains("Esc stop"),
+            "{status}"
+        );
     }
 }
 
@@ -2521,9 +2923,18 @@ fn tool_lifecycle_card_pairs_start_and_result() {
     let frame = frame_of(&state, 100, 30, 0);
     let joined = frame.join("\n");
     assert!(joined.contains("write"), "tool name in heading: {joined}");
-    assert!(joined.contains("completed"), "status word in heading: {joined}");
-    assert!(joined.contains("+fn main() {}") || joined.contains("fn main()"), "diff body visible: {joined}");
-    assert!(joined.contains("elapsed"), "duration footer visible: {joined}");
+    assert!(
+        joined.contains("completed"),
+        "status word in heading: {joined}"
+    );
+    assert!(
+        joined.contains("+fn main() {}") || joined.contains("fn main()"),
+        "diff body visible: {joined}"
+    );
+    assert!(
+        joined.contains("elapsed"),
+        "duration footer visible: {joined}"
+    );
 }
 
 #[test]
@@ -2538,7 +2949,10 @@ fn tool_card_exit_code_marks_failure() {
     state.activity_mode = crate::state::ToolActivityMode::Details;
     let frame = frame_of(&state, 100, 30, 0);
     let joined = frame.join("\n");
-    assert!(joined.contains("bash · failed"), "failure status in heading: {joined}");
+    assert!(
+        joined.contains("bash · failed"),
+        "failure status in heading: {joined}"
+    );
     assert!(joined.contains("boom"), "output body visible: {joined}");
 }
 
@@ -2557,7 +2971,10 @@ fn tool_result_verdict_agrees_in_compact_details_and_running_strip() {
         (json!({"status":"error"}), "failed"),
         (json!({"status":"FAILED"}), "failed"),
         (json!({"result":{"exit_code":0}}), "completed"),
-        (json!({"result":{"output":"failure discussion"}}), "completed"),
+        (
+            json!({"result":{"output":"failure discussion"}}),
+            "completed",
+        ),
         (json!({"result":null}), "result"),
     ];
     for (payload, expected) in cases {
@@ -2600,7 +3017,9 @@ fn first_tool_heading_and_page_boundary_take_priority_over_the_pet_bubble() {
         let end = frame_of(&state, 80, 24, 0).join("\n");
         assert!(home.contains("lab · failed"), "{mode:?}: {home}");
         assert!(home.contains("│ three") && end.contains("│ four"));
-        assert!(home.lines().any(|line| line.contains("Draft") && line.contains("using lab")));
+        assert!(home
+            .lines()
+            .any(|line| line.contains("Draft") && line.contains("using lab")));
         assert!(frame_of(&state, 80, 32, 0).join("\n").contains("( NIB:"));
     }
     state.activity_mode = ToolActivityMode::Compact;
@@ -2609,7 +3028,10 @@ fn first_tool_heading_and_page_boundary_take_priority_over_the_pet_bubble() {
 
 #[test]
 fn tool_card_fence_bounds_long_output_honestly() {
-    let long_output = (1..=40).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let long_output = (1..=40)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let payload = serde_json::json!({
         "version": 1,
         "event": {
@@ -2635,8 +3057,14 @@ fn tool_card_fence_bounds_long_output_honestly() {
     state.activity_mode = crate::state::ToolActivityMode::Details;
     let frame = frame_of(&state, 100, 40, 0);
     let joined = frame.join("\n");
-    assert!(joined.contains("line 1"), "first fence line visible: {joined}");
-    assert!(joined.contains("more lines") || joined.contains('\u{2026}'), "hidden remainder named: {joined}");
+    assert!(
+        joined.contains("line 1"),
+        "first fence line visible: {joined}"
+    );
+    assert!(
+        joined.contains("more lines") || joined.contains('\u{2026}'),
+        "hidden remainder named: {joined}"
+    );
 }
 
 #[test]
@@ -2670,8 +3098,14 @@ fn queued_run_names_the_explicit_stop_command_not_escape_or_provider_activity() 
     state.status = "queued".to_string();
     for (width, height) in [(40, 12), (80, 24), (120, 40)] {
         let frame = frame_of(&state, width, height, 0).join("\n");
-        assert!(frame.contains("Queued") && frame.contains("/stop"), "{frame}");
-        assert!(!frame.contains("Esc stop") && !frame.contains("Waiting for provider"), "{frame}");
+        assert!(
+            frame.contains("Queued") && frame.contains("/stop"),
+            "{frame}"
+        );
+        assert!(
+            !frame.contains("Esc stop") && !frame.contains("Waiting for provider"),
+            "{frame}"
+        );
     }
     assert_eq!(crate::render::run_phase(&state).as_deref(), Some("Queued"));
 }
@@ -2687,7 +3121,10 @@ fn status_strip_shows_the_queue_chip_only_while_a_prompt_waits() {
     );
     state.queued_prompt_waiting = true;
     let strip = status_strip(&state, &UNICODE_SYMBOLS, 0, None);
-    assert!(strip.contains("1 queued"), "chip visible while waiting: {strip}");
+    assert!(
+        strip.contains("1 queued"),
+        "chip visible while waiting: {strip}"
+    );
 }
 
 #[test]
@@ -2737,7 +3174,18 @@ fn key_catalog_is_complete_and_generated() {
         assert!(!entry.context.is_empty());
     }
     // every key documented in the crate-level docs exists in the catalog
-    for required in ["q", "Ctrl+C / Ctrl+D x2", "i", "s", "[ / ]", "o", "A", "?", "Enter", "r"] {
+    for required in [
+        "q",
+        "Ctrl+C / Ctrl+D x2",
+        "i",
+        "s",
+        "[ / ]",
+        "o",
+        "A",
+        "?",
+        "Enter",
+        "r",
+    ] {
         assert!(
             KEY_CATALOG
                 .iter()
@@ -2767,7 +3215,10 @@ fn header_hints_are_width_tiered_and_context_sensitive() {
     // 40 columns: the four essentials fit whole, never truncated mid-chip.
     let narrow = global_hints(40, idle);
     assert_eq!(narrow, "? help  Ctrl+P cmds  i prompt  q quit");
-    assert!(visible_len(&narrow) < 40, "hint row overflows 40: {narrow:?}");
+    assert!(
+        visible_len(&narrow) < 40,
+        "hint row overflows 40: {narrow:?}"
+    );
 
     // 80 columns earns the context keys: stop while a run is active,
     // models, approvals and transcript search.
@@ -2872,7 +3323,11 @@ fn hint_chips_match_the_key_catalog() {
 
 #[test]
 fn help_rows_retain_complete_bindings_and_actions() {
-    let compact = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+    };
     for width in [32, 58, 24, 16] {
         for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
             let rows = help_rows(width, symbols);
@@ -2882,18 +3337,30 @@ fn help_rows_retain_complete_bindings_and_actions() {
             for entry in crate::render::KEY_CATALOG {
                 if context != entry.context {
                     context = entry.context;
-                    rest = rest.strip_prefix(&compact(&context.to_ascii_uppercase()))
+                    rest = rest
+                        .strip_prefix(&compact(&context.to_ascii_uppercase()))
                         .expect("context heading stays in catalog order");
                 }
                 rest = rest.strip_prefix(&compact(entry.keys)).unwrap_or_else(|| {
-                    panic!("width {width}, ASCII={}: missing binding {:?}", symbols.ascii, entry.keys)
+                    panic!(
+                        "width {width}, ASCII={}: missing binding {:?}",
+                        symbols.ascii, entry.keys
+                    )
                 });
-                rest = rest.strip_prefix(&compact(entry.action)).unwrap_or_else(|| {
-                    panic!("width {width}, ASCII={}: missing action for {:?}", symbols.ascii, entry.keys)
-                });
+                rest = rest
+                    .strip_prefix(&compact(entry.action))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "width {width}, ASCII={}: missing action for {:?}",
+                            symbols.ascii, entry.keys
+                        )
+                    });
             }
             assert!(rest.is_empty());
-            assert!(rows.iter().all(|row| visible_len(row) <= width), "overflow at {width} columns");
+            assert!(
+                rows.iter().all(|row| visible_len(row) <= width),
+                "overflow at {width} columns"
+            );
         }
     }
 }
@@ -2902,9 +3369,14 @@ fn help_rows_retain_complete_bindings_and_actions() {
 fn help_minimum_width_leaves_room_for_the_action() {
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         let compact = help_rows(16, symbols);
-        assert_eq!(compact[1].split_whitespace().collect::<Vec<_>>(), ["q", "quit"]);
+        assert_eq!(
+            compact[1].split_whitespace().collect::<Vec<_>>(),
+            ["q", "quit"]
+        );
         let mid = help_rows(32, symbols);
-        let binding = mid.iter().position(|row| row.trim() == "Ctrl+C / Ctrl+D x2")
+        let binding = mid
+            .iter()
+            .position(|row| row.trim() == "Ctrl+C / Ctrl+D x2")
             .expect("the whole binding has a dedicated line");
         assert!(mid[binding + 1].starts_with("  cancel the active run"));
     }
@@ -2913,14 +3385,31 @@ fn help_minimum_width_leaves_room_for_the_action() {
 #[test]
 fn help_pages_never_skip_rows_and_reverse_from_the_visible_end() {
     let rows: Vec<_> = (0..43).map(|i| format!("shortcut {i}")).collect();
-    for (height, step) in [(8, 1), (9, 1), (10, 2), (12, 4), (14, 6), (16, 8), (24, 8), (40, 8)] {
+    for (height, step) in [
+        (8, 1),
+        (9, 1),
+        (10, 2),
+        (12, 4),
+        (14, 6),
+        (16, 8),
+        (24, 8),
+        (40, 8),
+    ] {
         let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(40)); height];
         let mut paint = |offset| {
             let start = overlay_help_panel(
-                &mut frame, 40, height, &rows, offset, &UNICODE_SYMBOLS,
+                &mut frame,
+                40,
+                height,
+                &rows,
+                offset,
+                &UNICODE_SYMBOLS,
                 crate::theme::UiTheme::default(),
             );
-            let visible = frame.iter().filter(|row| row.text.contains("shortcut")).count();
+            let visible = frame
+                .iter()
+                .filter(|row| row.text.contains("shortcut"))
+                .count();
             (start, visible)
         };
         let page = crate::render::help_page_rows(height);
@@ -2943,13 +3432,29 @@ fn help_shows_its_own_controls_without_spending_a_shortcut_row() {
                 let mut frame = frame_rows_of(&state, width, height, 0);
                 let status = frame.last().unwrap().text.clone();
                 overlay_help_panel(
-                    &mut frame, width, height, &lines, offset, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    width,
+                    height,
+                    &lines,
+                    offset,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
-                let text = frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+                let text = frame
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 assert_eq!(text.matches("? help").count(), 1, "{text}");
-                let title = frame.iter().position(|row| row.text.contains("? help")).unwrap();
+                let title = frame
+                    .iter()
+                    .position(|row| row.text.contains("? help"))
+                    .unwrap();
                 let keys = &frame[title + 1].text;
-                assert!(keys.contains("Esc close") || keys.contains("Esc back"), "{text}");
+                assert!(
+                    keys.contains("Esc close") || keys.contains("Esc back"),
+                    "{text}"
+                );
                 assert!(keys.contains("PgUp/PgDn"), "{text}");
                 for stale in ["i prompt", "q quit", "Ctrl+P cmds"] {
                     assert!(!text.contains(stale), "{text}");
@@ -2974,26 +3479,55 @@ fn compact_help_paints_an_indicator_and_freezes_the_hidden_offset() {
         // The 24x8 boundary is the normal panel; everything below is compact.
         assert!(!help_compact(24, 8));
         assert!(!help_compact(80, 24));
-        assert_eq!(help_scrolled(24, 8, 5, false, crate::render::help_page_rows(8)), 6);
-        assert_eq!(help_scrolled(80, 24, 5, false, crate::render::help_page_rows(24)), 13);
+        assert_eq!(
+            help_scrolled(24, 8, 5, false, crate::render::help_page_rows(8)),
+            6
+        );
+        assert_eq!(
+            help_scrolled(80, 24, 5, false, crate::render::help_page_rows(24)),
+            13
+        );
         assert_eq!(help_scrolled(80, 24, 5, true, 3), 2);
         for (columns, rows) in [(23, 8), (24, 7), (20, 4), (10, 2), (8, 2), (5, 1), (1, 1)] {
             assert!(help_compact(columns, rows), "{columns}x{rows}");
             // Hidden keyboard and wheel movement never shift the offset.
-            assert_eq!(help_scrolled(columns, rows, 5, false, 8), 5, "{columns}x{rows}");
-            assert_eq!(help_scrolled(columns, rows, 5, true, 3), 5, "{columns}x{rows}");
+            assert_eq!(
+                help_scrolled(columns, rows, 5, false, 8),
+                5,
+                "{columns}x{rows}"
+            );
+            assert_eq!(
+                help_scrolled(columns, rows, 5, true, 3),
+                5,
+                "{columns}x{rows}"
+            );
             let mut frame: Vec<FrameRow> = frame_rows_of(&state, columns, rows, 0);
             let untouched: Vec<_> = frame.iter().skip(1).cloned().collect();
             let returned = overlay_help_panel(&mut frame, columns, rows, &lines, 5, symbols, theme);
             assert_eq!(returned, 5, "{columns}x{rows} keeps the hidden position");
-            assert_eq!(frame.len(), rows, "{columns}x{rows} paints every row only where present");
-            assert_eq!(&frame[1..], untouched.as_slice(), "{columns}x{rows} only the indicator row");
-            let text = frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+            assert_eq!(
+                frame.len(),
+                rows,
+                "{columns}x{rows} paints every row only where present"
+            );
+            assert_eq!(
+                &frame[1..],
+                untouched.as_slice(),
+                "{columns}x{rows} only the indicator row"
+            );
+            let text = frame
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             if columns >= 4 {
                 assert!(text.contains("help"), "{columns}x{rows} indicator: {text}");
             }
             if columns >= 8 {
-                assert!(text.contains("Esc"), "{columns}x{rows} keeps Escape visible: {text}");
+                assert!(
+                    text.contains("Esc"),
+                    "{columns}x{rows} keeps Escape visible: {text}"
+                );
             }
             assert!(
                 frame.iter().all(|row| visible_len(&row.text) == columns),
@@ -3005,14 +3539,27 @@ fn compact_help_paints_an_indicator_and_freezes_the_hidden_offset() {
         }
         // Growing back restores the exact shortcut at the frozen offset.
         let mut compact = frame_rows_of(&state, 23, 8, 0);
-        assert_eq!(overlay_help_panel(&mut compact, 23, 8, &lines, 5, symbols, theme), 5);
+        assert_eq!(
+            overlay_help_panel(&mut compact, 23, 8, &lines, 5, symbols, theme),
+            5
+        );
         let mut grown = frame_rows_of(&state, 80, 24, 0);
-        assert_eq!(overlay_help_panel(&mut grown, 80, 24, &lines, 5, symbols, theme), 5);
-        assert!(grown.iter().any(|row| row.text.contains("binding 05")), "{symbols:?}");
+        assert_eq!(
+            overlay_help_panel(&mut grown, 80, 24, &lines, 5, symbols, theme),
+            5
+        );
+        assert!(
+            grown.iter().any(|row| row.text.contains("binding 05")),
+            "{symbols:?}"
+        );
         // The boundary viewport paints the normal catalog, not the indicator.
         let mut boundary = frame_rows_of(&state, 24, 8, 0);
         overlay_help_panel(&mut boundary, 24, 8, &lines, 5, symbols, theme);
-        let boundary_text = boundary.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
+        let boundary_text = boundary
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(boundary_text.contains("? help"), "{boundary_text}");
         assert!(boundary_text.contains("binding 05"), "{boundary_text}");
     }
@@ -3027,15 +3574,38 @@ fn compact_help_leaves_an_unsent_draft_intact() {
     draft.set("unsent draft text");
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         for (columns, rows) in [(23, 8), (24, 7)] {
-            let mut frame: Vec<FrameRow> = frame_rows_with_composer(&state, columns, rows, 0, Some(&draft));
-            overlay_help_panel(&mut frame, columns, rows, &lines, 5, symbols, crate::theme::UiTheme::default());
-            assert!(frame.iter().any(|row| row.text.contains("unsent draft")), "{columns}x{rows}");
-            assert!(frame.iter().all(|row| visible_len(&row.text) == columns), "{columns}x{rows}");
+            let mut frame: Vec<FrameRow> =
+                frame_rows_with_composer(&state, columns, rows, 0, Some(&draft));
+            overlay_help_panel(
+                &mut frame,
+                columns,
+                rows,
+                &lines,
+                5,
+                symbols,
+                crate::theme::UiTheme::default(),
+            );
+            assert!(
+                frame.iter().any(|row| row.text.contains("unsent draft")),
+                "{columns}x{rows}"
+            );
+            assert!(
+                frame.iter().all(|row| visible_len(&row.text) == columns),
+                "{columns}x{rows}"
+            );
         }
         // At normal size the panel owns the screen, but the draft state is
         // never consumed or sent; closing Help restores the same composer.
         let mut frame: Vec<FrameRow> = frame_rows_with_composer(&state, 80, 24, 0, Some(&draft));
-        overlay_help_panel(&mut frame, 80, 24, &lines, 5, symbols, crate::theme::UiTheme::default());
+        overlay_help_panel(
+            &mut frame,
+            80,
+            24,
+            &lines,
+            5,
+            symbols,
+            crate::theme::UiTheme::default(),
+        );
         assert!(frame.iter().all(|row| visible_len(&row.text) == 80));
         assert_eq!(draft.text, "unsent draft text");
     }
@@ -3058,7 +3628,15 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 80, 24, &lines, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_help_panel(
+        &mut rich,
+        80,
+        24,
+        &lines,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
     for row in &frame {
         assert_eq!(visible_len(row), 80);
@@ -3075,7 +3653,15 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 80, 24, &lines, lines.len(), &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_help_panel(
+        &mut rich,
+        80,
+        24,
+        &lines,
+        lines.len(),
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let frame: Vec<String> = rich.iter().map(|row| row.text.clone()).collect();
     let bottom_text = frame.join("\n");
     assert!(
@@ -3092,7 +3678,15 @@ fn help_panel_overlay_exact_width_scrollable_and_generated() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_help_panel(&mut rich, 60, 14, &lines, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_help_panel(
+        &mut rich,
+        60,
+        14,
+        &lines,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     for row in rich.iter() {
         assert_eq!(visible_len(&row.text), 60);
     }
@@ -3106,7 +3700,12 @@ use crate::markdown::{bold_style, code_style, italic_style, parse_markdown};
 use crate::render::transcript_rich_lines;
 
 fn md_render(state: &ClientState, width: usize) -> Vec<crate::render::FrameRow> {
-    transcript_rich_lines(state, width, &UNICODE_SYMBOLS, crate::theme::UiTheme::default())
+    transcript_rich_lines(
+        state,
+        width,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    )
 }
 
 fn assistant_state(text: &str) -> ClientState {
@@ -3583,11 +4182,23 @@ fn markdown_cache_makes_repeat_paints_cheap() {
     let mut cache = MarkdownCache::new();
     // first paint populates
     let start = std::time::Instant::now();
-    let first = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(), &mut cache);
+    let first = transcript_rich_lines_cached(
+        &state,
+        76,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+        &mut cache,
+    );
     let cold = start.elapsed();
     // second paint is all cache hits
     let start = std::time::Instant::now();
-    let second = transcript_rich_lines_cached(&state, 76, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(), &mut cache);
+    let second = transcript_rich_lines_cached(
+        &state,
+        76,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+        &mut cache,
+    );
     let warm = start.elapsed();
     assert_eq!(first.len(), second.len());
     assert_eq!(
@@ -3702,7 +4313,10 @@ fn slash_stop_matches_workbench_running_and_queued_states() {
     let mut state = fixture_state();
     for status in ["running", "queued"] {
         state.status = status.to_string();
-        assert!(matches!(interpret("/stop", &state, false), SlashAction::StopRun));
+        assert!(matches!(
+            interpret("/stop", &state, false),
+            SlashAction::StopRun
+        ));
     }
     for status in ["idle", "cancelled", "unknown", "working"] {
         state.status = status.to_string();
@@ -3711,7 +4325,10 @@ fn slash_stop_matches_workbench_running_and_queued_states() {
             SlashAction::Notice(note) if note == "Stop not sent. Check /runs."
         ));
         let mut wire = Vec::new();
-        assert_eq!(crate::request_stop(&mut wire, &state, 80).unwrap(), "Stop not sent. Check /runs.");
+        assert_eq!(
+            crate::request_stop(&mut wire, &state, 80).unwrap(),
+            "Stop not sent. Check /runs."
+        );
         assert!(wire.is_empty());
     }
     let empty = ClientState::new();
@@ -3728,12 +4345,19 @@ fn stop_reports_only_a_sent_request_and_preserves_the_session() {
         ("running", 24, "Stop requested."),
         ("queued", 24, "Stop requested."),
         ("running", 40, "Stop requested. Tools may finish."),
-        ("running", 80, "Stop requested. A dispatched tool may still complete. Check /runs."),
+        (
+            "running",
+            80,
+            "Stop requested. A dispatched tool may still complete. Check /runs.",
+        ),
         ("queued", 80, "Stop requested. Check /runs."),
     ] {
         state.status = status.to_string();
         let mut wire = Vec::new();
-        assert_eq!(crate::request_stop(&mut wire, &state, width).unwrap(), expected);
+        assert_eq!(
+            crate::request_stop(&mut wire, &state, width).unwrap(),
+            expected
+        );
         assert_eq!(state.status, status);
         let sent: serde_json::Value = serde_json::from_slice(&wire).unwrap();
         assert_eq!(sent["intent"]["type"], "run.stop");
@@ -3741,7 +4365,9 @@ fn stop_reports_only_a_sent_request_and_preserves_the_session() {
     }
     state.session_id = " ".to_string();
     let mut wire = Vec::new();
-    assert!(crate::request_stop(&mut wire, &state, 80).unwrap().starts_with("Stop not sent."));
+    assert!(crate::request_stop(&mut wire, &state, 80)
+        .unwrap()
+        .starts_with("Stop not sent."));
     assert!(wire.is_empty());
 }
 
@@ -3902,7 +4528,16 @@ fn palette_overlay_exact_width_and_empty_honesty() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_palette_panel(&mut rich, 80, 24, &panel, &[], true, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_palette_panel(
+        &mut rich,
+        80,
+        24,
+        &panel,
+        &[],
+        true,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -3988,8 +4623,16 @@ fn palette_keeps_the_caret_and_complete_graphemes_through_draw_lines() {
         let bar = crate::render::border_glyphs(symbols).vertical.to_string();
         // 24 columns: 18 inner cells, 13 of them available for the filter.
         let cases = [
-            (format!("xxe\u{301}{suffix}"), format!("{marker}{suffix}"), 13),
-            (format!("{}👩‍💻", "x".repeat(11)), format!("{}👩‍💻", "x".repeat(11)), 13),
+            (
+                format!("xxe\u{301}{suffix}"),
+                format!("{marker}{suffix}"),
+                13,
+            ),
+            (
+                format!("{}👩‍💻", "x".repeat(11)),
+                format!("{}👩‍💻", "x".repeat(11)),
+                13,
+            ),
             (
                 format!("{}👩‍💻", "x".repeat(80)),
                 format!("{marker}{}👩‍💻", "x".repeat(suffix.len() - 2)),
@@ -4004,7 +4647,10 @@ fn palette_keeps_the_caret_and_complete_graphemes_through_draw_lines() {
             ("ｶﾞ".to_string(), "ｶﾞ".to_string(), 2),
         ];
         for (raw, expected, cells) in cases {
-            let panel = PalettePanel { filter: raw, selected: 0 };
+            let panel = PalettePanel {
+                filter: raw,
+                selected: 0,
+            };
             for color in [false, true] {
                 let theme = UiTheme::new(ColorTheme::Default, color);
                 let mut frame = vec![FrameRow::plain(format!("L{}R", " ".repeat(22))); 8];
@@ -4013,10 +4659,15 @@ fn palette_keeps_the_caret_and_complete_graphemes_through_draw_lines() {
                 let prefix = if symbols.ascii { " / /" } else { " ⌕ /" };
                 assert_eq!(
                     row.text,
-                    format!("L {bar}{prefix}{expected}{cursor}{}{bar} R", " ".repeat(13 - cells))
+                    format!(
+                        "L {bar}{prefix}{expected}{cursor}{}{bar} R",
+                        " ".repeat(13 - cells)
+                    )
                 );
                 let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
-                terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                terminal
+                    .draw(|area| draw_lines(area, &frame, theme, None))
+                    .unwrap();
                 let buffer = terminal.backend().buffer();
                 assert_eq!(buffer[(2, 2)].symbol(), bar);
                 assert_eq!(buffer[((7 + cells) as u16, 2)].symbol(), cursor);
@@ -4033,12 +4684,27 @@ fn palette_describes_real_controls_and_suppresses_stale_chat_hints() {
     let commands = [palette_command("new", "start a fresh session")];
     let refs = [&commands[0]];
     for (columns, rows) in [
-        (24, 8), (28, 8), (29, 10), (30, 8), (34, 10), (35, 10), (37, 12),
-        (38, 12), (40, 12), (43, 16), (44, 18), (64, 22), (80, 24), (120, 40),
+        (24, 8),
+        (28, 8),
+        (29, 10),
+        (30, 8),
+        (34, 10),
+        (35, 10),
+        (37, 12),
+        (38, 12),
+        (40, 12),
+        (43, 16),
+        (44, 18),
+        (64, 22),
+        (80, 24),
+        (120, 40),
     ] {
         for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
             for (wire_empty, has_match, selected) in [
-                (true, false, 0), (false, false, 0), (false, true, 0), (false, true, 1)
+                (true, false, 0),
+                (false, false, 0),
+                (false, true, 0),
+                (false, true, 1),
             ] {
                 let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
                 let hint = chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 1;
@@ -4047,10 +4713,20 @@ fn palette_describes_real_controls_and_suppresses_stale_chat_hints() {
                 panel.selected = selected;
                 let filtered: &[_] = if has_match { &refs } else { &[] };
                 overlay_palette_panel(
-                    &mut frame, columns, rows, &panel, filtered, wire_empty,
-                    symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    rows,
+                    &panel,
+                    filtered,
+                    wire_empty,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
-                let text = frame.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+                let text = frame
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
                 assert!(!text.contains("i prompt") && !text.contains("q quit"));
                 let active = has_match && selected == 0;
@@ -4063,14 +4739,23 @@ fn palette_describes_real_controls_and_suppresses_stale_chat_hints() {
                 };
                 let inner = 58usize.min(columns - 6);
                 let bar = crate::render::border_glyphs(symbols).vertical;
-                let intact = |line: &str| text.contains(format!("{bar}{line:<inner$}{bar}").as_str());
+                let intact =
+                    |line: &str| text.contains(format!("{bar}{line:<inner$}{bar}").as_str());
                 assert!(intact(controls), "{text}");
                 assert_eq!(text.contains("Enter"), active);
                 if wire_empty {
-                    let msg = if columns < 38 { " No commands" } else { " no palette commands on the wire" };
+                    let msg = if columns < 38 {
+                        " No commands"
+                    } else {
+                        " no palette commands on the wire"
+                    };
                     assert!(intact(msg), "{text}");
                 } else if !has_match {
-                    let msg = if columns < 35 { " No matches" } else { " no commands match the filter" };
+                    let msg = if columns < 35 {
+                        " No matches"
+                    } else {
+                        " no commands match the filter"
+                    };
                     assert!(intact(msg), "{text}");
                 } else {
                     assert!(text.contains("/new"));
@@ -4106,17 +4791,35 @@ fn config_distinguishes_color_preference_from_ansi_without_shifting_rows() {
         "tui-color: on [NOMO_TUI_COLOR]".to_string(),
         "tui-motion: on [default]".to_string(),
     ];
-    let theme = crate::theme::UiTheme { color: false, ..Default::default() };
+    let theme = crate::theme::UiTheme {
+        color: false,
+        ..Default::default()
+    };
     for (columns, height, offset) in [(40, 12, 0), (40, 10, 1), (80, 24, 0), (24, 8, 1)] {
         let paint = |title| {
             let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); height];
             crate::render::overlay_detail_panel(
-                &mut frame, columns, height, title, &content, offset, &UNICODE_SYMBOLS, theme,
+                &mut frame,
+                columns,
+                height,
+                title,
+                &content,
+                offset,
+                &UNICODE_SYMBOLS,
+                theme,
             );
             assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
-            frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n")
+            frame
+                .into_iter()
+                .map(|r| r.text)
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        let label = if columns == 24 { "Pref:on ANSI:off" } else { "Color pref: on  ANSI color: off" };
+        let label = if columns == 24 {
+            "Pref:on ANSI:off"
+        } else {
+            "Color pref: on  ANSI color: off"
+        };
         let config = paint("config");
         assert!(config.contains(label), "{config}");
         if columns >= 40 {
@@ -4138,7 +4841,16 @@ fn detail_overlay_renders_status_content_exact_width() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_detail_panel(&mut rich, 80, 24, "status", &content, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_detail_panel(
+        &mut rich,
+        80,
+        24,
+        "status",
+        &content,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -4164,22 +4876,39 @@ fn status_model_values_are_not_silently_truncated_to_other_ids() {
             let paint = |scroll| {
                 let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
                 overlay_detail_panel(
-                    &mut frame, columns, rows, "status", &content, scroll, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    rows,
+                    "status",
+                    &content,
+                    scroll,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
-                frame.into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n")
+                frame
+                    .into_iter()
+                    .map(|row| row.text)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
             let visible = (0..20).map(paint).collect::<Vec<_>>().join("\n");
             let continuation = if symbols.ascii { " >" } else { " ↴" };
             if columns == 24 {
-                assert!(visible.contains(&format!("studio/test/{continuation}")), "{visible}");
+                assert!(
+                    visible.contains(&format!("studio/test/{continuation}")),
+                    "{visible}"
+                );
                 assert!(visible.contains("sonata-v17"), "{visible}");
             } else {
                 assert!(visible.contains(model), "{visible}");
             }
-            assert!(!visible.lines().any(|line| {
-                line.trim_matches([' ', '│', '|']).ends_with("sonata-v1")
-            }), "{visible}");
+            assert!(
+                !visible
+                    .lines()
+                    .any(|line| { line.trim_matches([' ', '│', '|']).ends_with("sonata-v1") }),
+                "{visible}"
+            );
         }
     }
 }
@@ -4201,14 +4930,12 @@ fn notice_band_renders_above_the_footer() {
                 "/vim is not available in the Rust frontend yet, use nomo tui (TypeScript) for it",
             ),
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4256,14 +4983,12 @@ fn strip_row_position_with_and_without_notice() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("probe notice"),
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
             pet_card_open: false,
-        chat_base_visible: true,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4306,7 +5031,9 @@ fn strip_chip_spans_align_with_their_text() {
     state.prompt_tokens = Some(4096);
     let (text, targets) = crate::render::status_strip_targeted(&state, &UNICODE_SYMBOLS, 0, None);
     assert!(
-        targets.iter().any(|(_, _, chip)| *chip == crate::render::StripChip::Usage),
+        targets
+            .iter()
+            .any(|(_, _, chip)| *chip == crate::render::StripChip::Usage),
         "ctx meter chip rides: {text}"
     );
 }
@@ -4331,14 +5058,12 @@ fn notice_band_coexists_with_the_open_composer() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: Some("Prompt copied to clipboard."),
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4498,7 +5223,12 @@ fn search_hit_rows_get_gutter_marker() {
     use crate::render::line_index_of_seq;
     let state = transcript_with(&["alpha one", "beta two", "alpha three"]);
     let width = 76;
-    let lines = crate::render::transcript_rich_lines(&state, width, &UNICODE_SYMBOLS, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false));
+    let lines = crate::render::transcript_rich_lines(
+        &state,
+        width,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
     // seq 1 is 'alpha one', first row of the transcript lines
     assert_eq!(line_index_of_seq(&lines, 1), Some(0));
     let beta_at = line_index_of_seq(&lines, 2).expect("seq 2 present");
@@ -4516,14 +5246,12 @@ fn search_hit_rows_get_gutter_marker() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: Some(&hits),
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4555,14 +5283,12 @@ fn search_hit_rows_get_gutter_marker() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: None,
             search_hits: Some(&hits),
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4572,7 +5298,11 @@ fn search_hit_rows_get_gutter_marker() {
         .find(|row| row.text.contains("beta two"))
         .unwrap();
     assert!(
-        hit_row.text.chars().nth(crate::render::chat_panel_margin_x(80)) == Some('>'),
+        hit_row
+            .text
+            .chars()
+            .nth(crate::render::chat_panel_margin_x(80))
+            == Some('>'),
         "ascii marker rides at the inner left edge: {:?}",
         hit_row.text
     );
@@ -4602,14 +5332,12 @@ fn search_input_renders_find_prompt() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
-        pet_card_open: false,
-        chat_base_visible: true,
+            pet_card_open: false,
+            chat_base_visible: true,
             search: Some(&input),
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -4623,7 +5351,10 @@ fn search_input_renders_find_prompt() {
         text.contains("Find Enter search"),
         "search rail names the find mode: {text}"
     );
-    assert!(text.contains("hello"), "query rides the box content: {text}");
+    assert!(
+        text.contains("hello"),
+        "query rides the box content: {text}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -4730,7 +5461,14 @@ fn project_panel_overlay_exact_width_and_content() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_project_panel(&mut rich, 80, 24, &offer, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_project_panel(
+        &mut rich,
+        80,
+        24,
+        &offer,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -4765,7 +5503,14 @@ fn probe_project_overlay_at_100x30() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_project_panel(&mut rich, 100, 30, &offer, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_project_panel(
+        &mut rich,
+        100,
+        30,
+        &offer,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -5020,7 +5765,16 @@ fn model_panel_overlay_honest_states_and_exact_width() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    overlay_model_panel(&mut rich, 90, 26, &picker, &[], None, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    overlay_model_panel(
+        &mut rich,
+        90,
+        26,
+        &picker,
+        &[],
+        None,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rich
         .iter()
         .map(|row| row.text.clone())
@@ -5039,7 +5793,16 @@ fn picker_filter_empty_and_provider_empty_are_distinct_states() {
         let mut frame: Vec<crate::render::FrameRow> = (0..30)
             .map(|_| crate::render::FrameRow::plain(" ".repeat(90)))
             .collect();
-        overlay_model_panel(&mut frame, 90, 30, picker, filtered, Some(catalog), &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+        overlay_model_panel(
+            &mut frame,
+            90,
+            30,
+            picker,
+            filtered,
+            Some(catalog),
+            &UNICODE_SYMBOLS,
+            crate::theme::UiTheme::default(),
+        );
         frame
             .iter()
             .map(|row| row.text.clone())
@@ -5090,7 +5853,10 @@ fn picker_preselects_the_current_model() {
         "not-in-the-catalog",
     );
     assert_eq!(fallback.provider, 0);
-    assert_eq!(fallback.selected, 0, "unknown current model starts at the top");
+    assert_eq!(
+        fallback.selected, 0,
+        "unknown current model starts at the top"
+    );
 }
 
 #[test]
@@ -5634,7 +6400,15 @@ fn usage_panel_scroll_clamps_inside_overlay() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_usage_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    crate::render::overlay_usage_panel(
+        &mut rows,
+        90,
+        24,
+        &content,
+        usize::MAX,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rows
         .iter()
         .map(|row| row.text.clone())
@@ -5947,7 +6721,15 @@ fn ledger_panel_scroll_clamps_inside_overlay() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_ledger_panel(&mut rows, 90, 24, &content, usize::MAX, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    crate::render::overlay_ledger_panel(
+        &mut rows,
+        90,
+        24,
+        &content,
+        usize::MAX,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = rows
         .iter()
         .map(|row| row.text.clone())
@@ -6084,9 +6866,7 @@ fn documents_absent_states_are_honest() {
         lines
     );
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("no operations yet")),
+        lines.iter().any(|line| line.contains("no operations yet")),
         "{:?}",
         lines
     );
@@ -6316,6 +7096,8 @@ fn settings_absent_states_are_honest() {
     let empty = settings_state(Some(WireSettingsPanel {
         numeric: vec![],
         text: vec![],
+
+        preset: None,
     }));
     let lines = settings_panel_lines(&empty, "");
     assert!(
@@ -6328,53 +7110,245 @@ fn settings_absent_states_are_honest() {
 }
 
 #[test]
+fn preset_levels_are_the_only_client_side_mirror() {
+    // The values live in the server registry: the client knows the level
+    // names it may offer and validate, and nothing else to disagree about.
+    use crate::slash::HARNESS_PRESET_LEVELS;
+    assert_eq!(
+        HARNESS_PRESET_LEVELS,
+        &["low", "medium", "high", "xhigh", "max", "absolute"]
+    );
+}
+
+#[test]
+fn current_preset_name_reads_the_wire_and_never_guesses() {
+    use crate::slash::current_preset_name;
+    let panel = |preset: Option<&str>| {
+        settings_state(Some(WireSettingsPanel {
+            numeric: vec![],
+            text: vec![],
+            preset: preset.map(str::to_string),
+        }))
+    };
+    assert_eq!(
+        current_preset_name(&fixture_state()),
+        "unknown",
+        "no panel on the wire is not evidence of custom limits"
+    );
+    assert_eq!(
+        current_preset_name(&panel(None)),
+        "unknown",
+        "an older server omitting the field is unknown, not custom"
+    );
+    assert_eq!(current_preset_name(&panel(Some("high"))), "high");
+    assert_eq!(current_preset_name(&panel(Some("custom"))), "custom");
+}
+
+#[test]
+fn preset_patch_intent_carries_one_key() {
+    use crate::protocol::settings_patch_intent;
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        "preset".to_string(),
+        serde_json::Value::String("high".to_string()),
+    );
+    let line = settings_patch_intent(&patch, "idem-0001").expect("one-key preset intent validates");
+    assert!(line.contains("\"preset\":\"high\""), "{line}");
+    assert_eq!(line.matches("maxTurns").count(), 0, "no values ride along");
+}
+
+#[test]
+fn preset_slash_parses_levels_and_refuses_unknown_ones_by_name() {
+    let state = fixture_state();
+    match interpret("/preset HIGH", &state, false) {
+        SlashAction::ApplyPreset { level } => {
+            assert_eq!(level.as_deref(), Some("high"), "level names fold case")
+        }
+        other => panic!("known level applies, got {other:?}"),
+    }
+    match interpret("/preset", &state, false) {
+        SlashAction::ApplyPreset { level } => {
+            assert_eq!(level, None, "bare /preset reports instead of applying")
+        }
+        other => panic!("bare /preset reports, got {other:?}"),
+    }
+    match interpret("/preset ultra", &state, false) {
+        SlashAction::Notice(note) => {
+            assert!(note.contains("unknown level"), "{note}");
+            for level in ["low", "medium", "high", "xhigh", "max", "absolute"] {
+                assert!(note.contains(level), "{note} names {level}");
+            }
+        }
+        other => panic!("unknown level must refuse, got {other:?}"),
+    }
+}
+
+#[test]
 fn settings_numeric_labels_do_not_disappear_when_the_terminal_grows() {
     // Match the labels on the workbench wire, not shortened mock captions.
     let numeric: Vec<_> = [
         ("maxTurns", "Turns per run", "20", "1", "20"),
-        ("maxOutputTokens", "Output tokens per request", "4096", "256", "32768"),
-        ("maxPromptCharacters", "Prompt characters", "32000", "256", "200000"),
+        (
+            "maxOutputTokens",
+            "Output tokens per request",
+            "4096",
+            "256",
+            "32768",
+        ),
+        (
+            "maxPromptCharacters",
+            "Prompt characters",
+            "32000",
+            "256",
+            "200000",
+        ),
         ("maxQueuedRuns", "Queued background runs", "20", "1", "1000"),
-        ("maxRequestBytes", "Request bytes", "65536", "1024", "10485760"),
-        ("maxRunTimeoutMs", "Run timeout", "600000", "1000", "86400000"),
-        ("maxToolCallsPerTurn", "Tool calls per turn", "32", "1", "256"),
+        (
+            "maxRequestBytes",
+            "Request bytes",
+            "65536",
+            "1024",
+            "10485760",
+        ),
+        (
+            "maxRunTimeoutMs",
+            "Run timeout",
+            "600000",
+            "1000",
+            "86400000",
+        ),
+        (
+            "maxToolCallsPerTurn",
+            "Tool calls per turn",
+            "32",
+            "1",
+            "256",
+        ),
         ("hookTimeoutMs", "Hook timeout", "5000", "100", "60000"),
         ("retryAttempts", "Provider retry attempts", "3", "1", "10"),
-        ("retryBaseDelayMs", "Retry base delay", "1000", "100", "60000"),
+        (
+            "retryBaseDelayMs",
+            "Retry base delay",
+            "1000",
+            "100",
+            "60000",
+        ),
         ("maxConcurrentRuns", "Concurrent runs", "1", "1", "10"),
         ("maxContinuations", "Run continuations", "3", "0", "20"),
         ("maxRunTokens", "Run token budget", "0", "0", "1000000"),
-        ("retryMaxDelayMs", "Retry max delay", "60000", "1000", "600000"),
-        ("contextEntryLimit", "Learned entries per kind in a prompt", "3", "0", "20"),
-        ("contextCharsPerEntry", "Characters per retrieved entry", "240", "40", "4000"),
+        (
+            "retryMaxDelayMs",
+            "Retry max delay",
+            "60000",
+            "1000",
+            "600000",
+        ),
+        (
+            "contextEntryLimit",
+            "Learned entries per kind in a prompt",
+            "3",
+            "0",
+            "20",
+        ),
+        (
+            "contextCharsPerEntry",
+            "Characters per retrieved entry",
+            "240",
+            "40",
+            "4000",
+        ),
         ("refinementEnabled", "Harness refinement", "1", "0", "1"),
-        ("refinementTurnInterval", "Turns between reviews", "25", "1", "1000"),
-        ("refinementCooldownMs", "Review cooldown (ms)", "1200000", "0", "86400000"),
+        (
+            "refinementTurnInterval",
+            "Turns between reviews",
+            "25",
+            "1",
+            "1000",
+        ),
+        (
+            "refinementCooldownMs",
+            "Review cooldown (ms)",
+            "1200000",
+            "0",
+            "86400000",
+        ),
         ("refinementLensCount", "Review lenses", "1", "1", "3"),
-        ("providerRequestTimeoutMs", "Provider request timeout (ms)", "60000", "1000", "600000"),
+        (
+            "providerRequestTimeoutMs",
+            "Provider request timeout (ms)",
+            "60000",
+            "1000",
+            "600000",
+        ),
         ("webToolsEnabled", "Web fetch and search", "0", "0", "1"),
-        ("sessionSearchEnabled", "Search other conversations", "0", "0", "1"),
-        ("toolRequestTimeoutMs", "Tool request timeout", "180000", "1000", "600000"),
-        ("maxToolResultCharacters", "Tool result characters", "64000", "256", "200000"),
+        (
+            "sessionSearchEnabled",
+            "Search other conversations",
+            "0",
+            "0",
+            "1",
+        ),
+        (
+            "toolRequestTimeoutMs",
+            "Tool request timeout",
+            "180000",
+            "1000",
+            "600000",
+        ),
+        (
+            "maxToolResultCharacters",
+            "Tool result characters",
+            "64000",
+            "256",
+            "200000",
+        ),
         ("rewardCostWeight", "Reward cost weight", "1", "0", "1000"),
-        ("rewardLatencyWeight", "Reward latency weight", "0.001", "0", "1"),
-        ("autoCompactMessages", "Automatic compaction", "150", "0", "199"),
-    ].into_iter().map(|(key, label, default, min, max)| {
+        (
+            "rewardLatencyWeight",
+            "Reward latency weight",
+            "0.001",
+            "0",
+            "1",
+        ),
+        (
+            "autoCompactMessages",
+            "Automatic compaction",
+            "150",
+            "0",
+            "199",
+        ),
+    ]
+    .into_iter()
+    .map(|(key, label, default, min, max)| {
         let default = default.parse::<f64>().unwrap();
-        numeric_row(key, label, default, default, min.parse().unwrap(), max.parse().unwrap())
-    }).collect();
-    let state = settings_state(Some(WireSettingsPanel { numeric, text: vec![] }));
+        numeric_row(
+            key,
+            label,
+            default,
+            default,
+            min.parse().unwrap(),
+            max.parse().unwrap(),
+        )
+    })
+    .collect();
+    let state = settings_state(Some(WireSettingsPanel {
+        numeric,
+        text: vec![],
+
+        preset: None,
+    }));
     let numeric = &state.settings_panel.as_ref().unwrap().numeric;
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         for columns in [72, 75, 76, 80, 91, 104, 72] {
-            let (lines, starts) = crate::slash::settings_panel_view(
-                &state, Some(0), "", (columns, 24), symbols,
-            );
+            let (lines, starts) =
+                crate::slash::settings_panel_view(&state, Some(0), "", (columns, 24), symbols);
             assert_eq!(starts.len(), numeric.len());
             for (row, start) in numeric.iter().zip(starts) {
                 assert!(
                     lines[start].contains(row.label.as_str()),
-                    "{columns} columns clipped {}: {:?}", row.label, lines[start],
+                    "{columns} columns clipped {}: {:?}",
+                    row.label,
+                    lines[start],
                 );
             }
         }
@@ -6406,6 +7380,8 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
             changed: false,
             max_length: 128,
         }],
+
+        preset: None,
     };
     let lines = settings_panel_lines(&settings_state(Some(panel)), "");
     let default_index = lines
@@ -6414,7 +7390,10 @@ fn settings_rows_render_value_default_bounds_and_changed_marking() {
         .expect("row");
     let default_row = &lines[default_index];
     assert!(default_row.contains("20"), "value rides: {default_row}");
-    assert!(lines[default_index + 1].contains("range 1-20"), "bounds follow the exact row");
+    assert!(
+        lines[default_index + 1].contains("range 1-20"),
+        "bounds follow the exact row"
+    );
     assert!(
         !default_row.contains("changed"),
         "unchanged rows carry no marking: {default_row}"
@@ -6459,7 +7438,14 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
     for (value, shown) in [(100.0, "100ms"), (1000.0, "1000ms"), (60000.0, "60000ms")] {
         let panel = WireSettingsPanel {
             numeric: vec![
-                numeric_row("retryAttempts", "Provider retry attempts", 3.0, 3.0, 1.0, 10.0),
+                numeric_row(
+                    "retryAttempts",
+                    "Provider retry attempts",
+                    3.0,
+                    3.0,
+                    1.0,
+                    10.0,
+                ),
                 numeric_row(
                     "retryBaseDelayMs",
                     "Retry base delay",
@@ -6478,6 +7464,8 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
                 ),
             ],
             text: vec![],
+
+            preset: None,
         };
         let mut state = settings_state(Some(panel));
         // The wire and the editor pre-fill stay the raw integer.
@@ -6503,13 +7491,7 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
         assert_eq!(parsed["intent"]["patch"]["retryBaseDelayMs"], value as i64);
 
         for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-            for (columns, rows_count) in [
-                (30, 8),
-                (30, 12),
-                (69, 24),
-                (70, 24),
-                (80, 24),
-            ] {
+            for (columns, rows_count) in [(30, 8), (30, 12), (69, 24), (70, 24), (80, 24)] {
                 let (lines, starts) =
                     settings_panel_view(&state, Some(1), "", (columns, rows_count), symbols);
                 assert_eq!(starts.len(), 3, "{columns}x{rows_count}");
@@ -6520,8 +7502,14 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
                     "{columns}x{rows_count} ascii={}: {base_row:?} misses {shown}",
                     symbols.ascii
                 );
-                assert!(base_row.contains("Retry base"), "{columns}x{rows_count}: {base_row:?}");
-                assert!(max_row.contains("Retry max"), "{columns}x{rows_count}: {max_row:?}");
+                assert!(
+                    base_row.contains("Retry base"),
+                    "{columns}x{rows_count}: {base_row:?}"
+                );
+                assert!(
+                    max_row.contains("Retry max"),
+                    "{columns}x{rows_count}: {max_row:?}"
+                );
                 assert_ne!(base_row, max_row, "neighbors stay distinguishable");
                 // Keep the full label wherever it fits; compact only where needed.
                 if columns >= 69 {
@@ -6541,13 +7529,25 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
                 // Defaults and bounds stay raw integers so the constants never
                 // get a unit appended to them.
                 let detail = &lines[starts[1] + 1];
-                assert!(detail.contains("100-60000"), "{columns}x{rows_count}: {detail:?}");
-                assert!(!detail.contains("1000ms"), "{columns}x{rows_count}: {detail:?}");
+                assert!(
+                    detail.contains("100-60000"),
+                    "{columns}x{rows_count}: {detail:?}"
+                );
+                assert!(
+                    !detail.contains("1000ms"),
+                    "{columns}x{rows_count}: {detail:?}"
+                );
                 if columns >= 69 {
-                    assert!(detail.contains("default 1000"), "{columns}x{rows_count}: {detail:?}");
+                    assert!(
+                        detail.contains("default 1000"),
+                        "{columns}x{rows_count}: {detail:?}"
+                    );
                 }
                 if columns >= 70 {
-                    assert!(detail.contains("range 100-60000"), "{columns}x{rows_count}: {detail:?}");
+                    assert!(
+                        detail.contains("range 100-60000"),
+                        "{columns}x{rows_count}: {detail:?}"
+                    );
                 }
             }
         }
@@ -6571,7 +7571,9 @@ fn settings_millisecond_values_show_ms_and_editors_keep_the_raw_integer() {
 
 #[test]
 fn settings_paints_the_current_value_separately_from_focus_and_change() {
-    use crate::render::{overlay_settings_panel, settings_adjustment_legend, settings_row_hit, FrameRow};
+    use crate::render::{
+        overlay_settings_panel, settings_adjustment_legend, settings_row_hit, FrameRow,
+    };
     use crate::slash::settings_panel_projection;
     use crate::theme::{ColorTheme, Tone, UiTheme};
     use ratatui::style::Style;
@@ -6581,8 +7583,12 @@ fn settings_paints_the_current_value_separately_from_focus_and_change() {
     panel.numeric[0].value = 8192.0;
     panel.numeric[0].changed = true;
     panel.numeric.push(numeric_row(
-        "providerRequestTimeoutMs", "Provider request timeout (ms)", 60_000.0, 60_000.0,
-        1_000.0, 600_000.0,
+        "providerRequestTimeoutMs",
+        "Provider request timeout (ms)",
+        60_000.0,
+        60_000.0,
+        1_000.0,
+        600_000.0,
     ));
     let rows = 24usize;
     for (columns, value_column) in [(72, 64), (75, 67), (76, 68), (80, 72), (91, 83), (104, 95)] {
@@ -6591,23 +7597,43 @@ fn settings_paints_the_current_value_separately_from_focus_and_change() {
                 for color in [false, true] {
                     let theme = UiTheme::new(name, color);
                     let size = (columns, rows);
-                    let (mut content, starts) = settings_panel_projection(
-                        &state, Some(0), "", size, symbols, theme,
+                    let (mut content, starts) =
+                        settings_panel_projection(&state, Some(0), "", size, symbols, theme);
+                    settings_adjustment_legend(
+                        &mut content,
+                        &starts,
+                        size,
+                        0,
+                        Some(0),
+                        "",
+                        symbols,
                     );
-                    settings_adjustment_legend(&mut content, &starts, size, 0, Some(0), "", symbols);
                     let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
-                    frame[rows - 1] = FrameRow::plain(crate::render::pad("live status", columns, symbols));
+                    frame[rows - 1] =
+                        FrameRow::plain(crate::render::pad("live status", columns, symbols));
                     overlay_settings_panel(
-                        &mut frame, columns, rows, (&content, &starts), 0, symbols, theme,
+                        &mut frame,
+                        columns,
+                        rows,
+                        (&content, &starts),
+                        0,
+                        symbols,
+                        theme,
                     );
                     assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
                     assert_eq!(frame[rows - 1].text.trim(), "live status");
 
-                    let top = frame.iter().position(|row| row.text.contains("Output tokens per request"))
+                    let top = frame
+                        .iter()
+                        .position(|row| row.text.contains("Output tokens per request"))
                         .expect("full first label paints");
                     let current = &frame[top];
                     let marker = symbols.select_marker.to_string();
-                    let badge = if symbols.ascii { "*changed" } else { "·changed" };
+                    let badge = if symbols.ascii {
+                        "*changed"
+                    } else {
+                        "·changed"
+                    };
                     let selected_style = theme.styled(Tone::Accent, Modifier::BOLD);
                     let value_style = theme.styled(Tone::Fg, Modifier::BOLD);
                     for (token, style) in [
@@ -6629,25 +7655,34 @@ fn settings_paints_the_current_value_separately_from_focus_and_change() {
                     }
                     assert!(current.spans.windows(2).all(|pair| pair[0].1 <= pair[1].0));
                     assert!(!current.text.contains("4096"));
-                    assert!(frame[top + 1].text.contains("default 4096  range 256-32768"));
-                    assert!(frame[top + 2].text.contains("Provider request timeout (ms)"));
+                    assert!(frame[top + 1]
+                        .text
+                        .contains("default 4096  range 256-32768"));
+                    assert!(frame[top + 2]
+                        .text
+                        .contains("Provider request timeout (ms)"));
                     assert!(!frame[top + 2].text.contains("changed"));
-                    assert!(frame[top + 3].text.contains("default 60000  range 1000-600000"));
+                    assert!(frame[top + 3]
+                        .text
+                        .contains("default 60000  range 1000-600000"));
                     assert_eq!(
                         visible_len(&current.text[..current.text.find("8192").unwrap()]),
                         value_column,
                     );
 
-                    let hit = |y| settings_row_hit(
-                        columns, rows, content.len(), 0, &starts, y, value_column,
-                    );
+                    let hit = |y| {
+                        settings_row_hit(columns, rows, content.len(), 0, &starts, y, value_column)
+                    };
                     assert_eq!(hit(top), Some(0));
                     assert_eq!(hit(top + 1), Some(0));
                     assert_eq!(hit(top + 2), Some(1));
                     assert_eq!(hit(top - 1), None);
 
-                    let mut terminal = Terminal::new(TestBackend::new(columns as u16, rows as u16)).unwrap();
-                    terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                    let mut terminal =
+                        Terminal::new(TestBackend::new(columns as u16, rows as u16)).unwrap();
+                    terminal
+                        .draw(|area| draw_lines(area, &frame, theme, None))
+                        .unwrap();
                     let buffer = terminal.backend().buffer();
                     let cell = &buffer[(value_column as u16, top as u16)];
                     assert_eq!(cell.symbol(), "8");
@@ -6687,34 +7722,56 @@ fn settings_short_help_keeps_decision_critical_meaning() {
                 "Messages at which a run compacts the conversation before its next turn. Zero disables it, so a conversation grows until the operator compacts it or the context limit stops the run."),
         ],
         text: vec![],
+        preset: None,
     };
     let mut state = settings_state(Some(panel));
     // The label, range, and decision-critical condition must be in the same
     // entry. Checking a whole-frame substring could match a different row.
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         for columns in [72, 75, 76, 80, 91, 104] {
-            let (lines, starts) = crate::slash::settings_panel_view(
-                &state, Some(0), "", (columns, 24), symbols,
-            );
+            let (lines, starts) =
+                crate::slash::settings_panel_view(&state, Some(0), "", (columns, 24), symbols);
             let detail = |index: usize| lines[starts[index] + 1].as_str();
             let entries = detail(0);
-            assert!(entries.contains("skills") && entries.to_ascii_lowercase().contains("signed history"), "{entries}");
+            assert!(
+                entries.contains("skills")
+                    && entries.to_ascii_lowercase().contains("signed history"),
+                "{entries}"
+            );
             if columns >= 76 {
                 assert!(entries.contains("ranked"), "{entries}");
             }
             let entry_text = detail(1);
-            assert!(entry_text.to_ascii_lowercase().contains("stored") && entry_text.contains("unchanged"), "{entry_text}");
+            assert!(
+                entry_text.to_ascii_lowercase().contains("stored")
+                    && entry_text.contains("unchanged"),
+                "{entry_text}"
+            );
             let enabled = detail(2);
-            assert!(enabled.contains("Off") && (enabled.contains("no new review") || enabled.contains("stops new reviews"))
-                && enabled.contains("stored entries"), "{enabled}");
+            assert!(
+                enabled.contains("Off")
+                    && (enabled.contains("no new review") || enabled.contains("stops new reviews"))
+                    && enabled.contains("stored entries"),
+                "{enabled}"
+            );
             let cooldown = detail(3);
             assert!(cooldown.contains("no wait"), "{cooldown}");
-            assert!(cooldown.contains("default 1200000  range 0-86400000"), "{cooldown}");
+            assert!(
+                cooldown.contains("default 1200000  range 0-86400000"),
+                "{cooldown}"
+            );
             if columns == 104 {
-                assert!(cooldown.contains("Zero means no wait at all."), "{cooldown}");
+                assert!(
+                    cooldown.contains("Zero means no wait at all."),
+                    "{cooldown}"
+                );
             }
             let lenses = detail(4);
-            assert!(lenses.to_ascii_lowercase().contains("one call per lens") && lenses.contains("approve"), "{lenses}");
+            assert!(
+                lenses.to_ascii_lowercase().contains("one call per lens")
+                    && lenses.contains("approve"),
+                "{lenses}"
+            );
             let auto = detail(5);
             assert!(auto.contains("disables"), "{auto}");
         }
@@ -6724,11 +7781,13 @@ fn settings_short_help_keeps_decision_critical_meaning() {
     // paste old zero semantics into a view of that wire payload.
     state.settings_panel.as_mut().unwrap().numeric[3].description =
         "Help from the revised wire payload describes a separate calibration.".to_string();
-    let (lines, starts) = crate::slash::settings_panel_view(
-        &state, Some(3), "", (80, 24), &UNICODE_SYMBOLS,
-    );
+    let (lines, starts) =
+        crate::slash::settings_panel_view(&state, Some(3), "", (80, 24), &UNICODE_SYMBOLS);
     let cooldown = &lines[starts[3] + 1];
-    assert!(cooldown.contains("Help from the revised wire"), "{cooldown}");
+    assert!(
+        cooldown.contains("Help from the revised wire"),
+        "{cooldown}"
+    );
     assert!(!cooldown.contains("no wait"), "{cooldown}");
 }
 
@@ -6740,26 +7799,51 @@ fn settings_eight_row_numeric_bounds_remain_visible_but_not_clickable() {
 
     // Current and compiled default differ, so 20 cannot be satisfied by
     // seeing only the active 12. This is the one-body-row geometry.
-    let numeric = vec![numeric_row("maxTurns", "Turns per run", 12.0, 20.0, 1.0, 20.0)];
-    let state = settings_state(Some(WireSettingsPanel { numeric, text: vec![] }));
+    let numeric = vec![numeric_row(
+        "maxTurns",
+        "Turns per run",
+        12.0,
+        20.0,
+        1.0,
+        20.0,
+    )];
+    let state = settings_state(Some(WireSettingsPanel {
+        numeric,
+        text: vec![],
+
+        preset: None,
+    }));
     let (columns, rows) = (80usize, 8usize);
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         let theme = UiTheme::default();
-        let (content, starts) = settings_panel_projection(
-            &state, Some(0), "", (columns, rows), symbols, theme,
-        );
+        let (content, starts) =
+            settings_panel_projection(&state, Some(0), "", (columns, rows), symbols, theme);
         let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
         frame[7] = FrameRow::plain(crate::render::pad("live status", columns, symbols));
         overlay_settings_panel(
-            &mut frame, columns, rows, (&content, &starts), 0, symbols, theme,
+            &mut frame,
+            columns,
+            rows,
+            (&content, &starts),
+            0,
+            symbols,
+            theme,
         );
         assert!(frame[3].text.contains("Turns per run") && frame[3].text.contains("12"));
-        assert!(frame[4].text.contains("default 20") && frame[4].text.contains("1-20"), "{:?}", frame[4].text);
+        assert!(
+            frame[4].text.contains("default 20") && frame[4].text.contains("1-20"),
+            "{:?}",
+            frame[4].text
+        );
         assert!(frame[5].text.contains("Enter edit"));
         assert_eq!(frame[7].text.trim(), "live status");
         let hit = |y| settings_row_hit(columns, rows, content.len(), 0, &starts, y, 20);
         assert_eq!(hit(3), Some(0));
-        assert_eq!(hit(4), None, "reflected numeric facts must not add another target");
+        assert_eq!(
+            hit(4),
+            None,
+            "reflected numeric facts must not add another target"
+        );
     }
 }
 
@@ -6769,6 +7853,8 @@ fn settings_workbench_scoped_survives_session_switch() {
     state.settings_panel = Some(WireSettingsPanel {
         numeric: vec![],
         text: vec![],
+
+        preset: None,
     });
     // a snapshot for another session carrying no settings field clears the
     // surface, but workspace semantics mean the same workbench settings
@@ -6797,10 +7883,17 @@ fn settings_panel_scroll_clamps_inside_overlay() {
             })
             .collect(),
         text: vec![],
+
+        preset: None,
     };
     let state = settings_state(Some(panel));
     let (content, starts) = crate::slash::settings_panel_projection(
-        &state, None, "", (90, 24), &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+        &state,
+        None,
+        "",
+        (90, 24),
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
     );
     let frame = frame_of(&state, 90, 24, 0);
     let mut rows: Vec<crate::render::FrameRow> = frame
@@ -6830,6 +7923,8 @@ fn settings_slash_command_opens_panel() {
     state.settings_panel = Some(WireSettingsPanel {
         numeric: vec![],
         text: vec![],
+
+        preset: None,
     });
     match crate::slash::interpret("/settings", &state, false) {
         crate::slash::SlashAction::OpenSettings => {}
@@ -7107,7 +8202,8 @@ fn undo_slash_opens_documents_with_guidance() {
 
 #[test]
 fn documents_operation_cursor_keeps_the_filename_and_recovery_state() {
-    let dir = "reporting/2026/december/northern-office/shared-reviews/price-history/workbooks/versioned";
+    let dir =
+        "reporting/2026/december/northern-office/shared-reviews/price-history/workbooks/versioned";
     let examples = [
         ("write", "beta-18.md", "kept"),
         ("undo", "beta-18.md", "already-undone"),
@@ -7119,22 +8215,40 @@ fn documents_operation_cursor_keeps_the_filename_and_recovery_state() {
         .iter()
         .enumerate()
         .map(|(i, (kind, file, status))| {
-            doc_operation(&format!("op-{i}"), kind, &format!("{dir}/{file}"), status, None, false)
+            doc_operation(
+                &format!("op-{i}"),
+                kind,
+                &format!("{dir}/{file}"),
+                status,
+                None,
+                false,
+            )
         })
         .collect();
     let state = documents_state(Some(sample_panel(vec![], ops)));
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         for (columns, height) in [(40, 12), (80, 24), (120, 40)] {
             for (index, (kind, file, status)) in examples.iter().enumerate() {
-                let (_, starts) = crate::slash::documents_panel_render(&state, Some(index), symbols);
+                let (_, starts) =
+                    crate::slash::documents_panel_render(&state, Some(index), symbols);
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); height];
                 crate::render::overlay_documents_panel(
-                    &mut frame, columns, height, &state, Some(index), starts[index], symbols,
+                    &mut frame,
+                    columns,
+                    height,
+                    &state,
+                    Some(index),
+                    starts[index],
+                    symbols,
                     crate::theme::UiTheme::default(),
                 );
                 let marker = format!("{} ", symbols.select_marker);
                 let row = frame.iter().find(|r| r.text.contains(&marker)).unwrap();
-                assert!(row.text.contains(file) && row.text.contains(status), "{}", row.text);
+                assert!(
+                    row.text.contains(file) && row.text.contains(status),
+                    "{}",
+                    row.text
+                );
                 assert!(row.text.contains(&format!(" {kind} ")), "{}", row.text);
                 assert_eq!(visible_len(&row.text), columns);
                 if columns >= 80 {
@@ -7211,7 +8325,14 @@ fn documents_narrow_panel_shows_the_target_and_exit_while_scrolling() {
         digest_short: "aaaa1111bbbb".into(),
     };
     let ops = vec![
-        doc_operation("op-1", "write", "část/履歴-17.md", "recoverable", None, false),
+        doc_operation(
+            "op-1",
+            "write",
+            "část/履歴-17.md",
+            "recoverable",
+            None,
+            false,
+        ),
         doc_operation("op-2", "delete", "část/zápis-18.md", "kept", None, false),
     ];
     let full = documents_state(Some(sample_panel(vec![file.clone()], ops)));
@@ -7221,23 +8342,48 @@ fn documents_narrow_panel_shows_the_target_and_exit_while_scrolling() {
             let paint = |state: &ClientState, selected, scroll| {
                 let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); height];
                 crate::render::overlay_documents_panel(
-                    &mut frame, columns, height, state, selected, scroll, symbols,
+                    &mut frame,
+                    columns,
+                    height,
+                    state,
+                    selected,
+                    scroll,
+                    symbols,
                     crate::theme::UiTheme::default(),
                 );
                 assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
                 assert_eq!(frame.pop().unwrap().text, "=".repeat(columns), "status row");
-                let text = frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n");
-                assert!(text.contains("DOCUMENTS") && text.contains("Esc close"), "{text}");
-                assert!(!text.contains('=') && !text.contains("... more rows"), "{text}");
+                let text = frame
+                    .into_iter()
+                    .map(|r| r.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    text.contains("DOCUMENTS") && text.contains("Esc close"),
+                    "{text}"
+                );
+                assert!(
+                    !text.contains('=') && !text.contains("... more rows"),
+                    "{text}"
+                );
                 text
             };
             let first = paint(&full, Some(0), 0);
-            assert!(first.contains("j/k") && first.contains("履歴-17.md"), "{first}");
+            assert!(
+                first.contains("j/k") && first.contains("履歴-17.md"),
+                "{first}"
+            );
             // The navigation projection ends after 17 rows. Adding the
             // selected ID must not leave the footer one key past that end.
             let last = paint(&full, Some(1), 16);
-            assert!(last.contains("delete") && last.contains("zápis-18.md"), "{last}");
-            assert!(last.contains("17/17") && last.contains("End of list"), "{last}");
+            assert!(
+                last.contains("delete") && last.contains("zápis-18.md"),
+                "{last}"
+            );
+            assert!(
+                last.contains("17/17") && last.contains("End of list"),
+                "{last}"
+            );
             let id = paint(&full, Some(0), 12);
             assert!(id.contains("op-1") && !id.contains("/rewind"), "{id}");
             let only = paint(&files, None, 0);
@@ -7255,18 +8401,35 @@ fn documents_empty_card_distinguishes_unavailable_data_and_keeps_the_workspace()
             let paint = |state: &ClientState| {
                 let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); height];
                 crate::render::overlay_documents_panel(
-                    &mut frame, columns, height, state, None, usize::MAX, symbols,
+                    &mut frame,
+                    columns,
+                    height,
+                    state,
+                    None,
+                    usize::MAX,
+                    symbols,
                     crate::theme::UiTheme::default(),
                 );
-                assert_eq!(frame.last().unwrap().text, "=".repeat(columns), "status row");
+                assert_eq!(
+                    frame.last().unwrap().text,
+                    "=".repeat(columns),
+                    "status row"
+                );
                 frame.pop();
-                let text = frame.into_iter().map(|r| r.text).collect::<Vec<_>>().join("\n");
+                let text = frame
+                    .into_iter()
+                    .map(|r| r.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 assert!(text.contains("Esc close") && !text.contains('='), "{text}");
                 assert!(!text.contains("... more rows") && !text.contains("undo preview"));
                 text
             };
             let empty = paint(&documents_state(Some(panel.clone())));
-            assert!(empty.contains("Plzeň-18") && empty.contains("No operations"), "{empty}");
+            assert!(
+                empty.contains("Plzeň-18") && empty.contains("No operations"),
+                "{empty}"
+            );
             let unavailable = paint(&documents_state(None));
             assert!(unavailable.contains("unavailable") && !unavailable.contains("No operations"));
             assert!(paint(&ClientState::new()).contains("No active session."));
@@ -7278,7 +8441,14 @@ fn documents_empty_card_distinguishes_unavailable_data_and_keeps_the_workspace()
 fn documents_footer_guides_the_undo_flow() {
     let panel = sample_panel(
         vec![],
-        vec![doc_operation("op-1", "write", "a.md", "recoverable", None, false)],
+        vec![doc_operation(
+            "op-1",
+            "write",
+            "a.md",
+            "recoverable",
+            None,
+            false,
+        )],
     );
     let lines = documents_panel_lines(&documents_state(Some(panel)));
     assert!(
@@ -7326,6 +8496,8 @@ fn settings_state_full() -> ClientState {
             changed: false,
             max_length: 128,
         }],
+
+        preset: None,
     });
     state
 }
@@ -7400,11 +8572,22 @@ fn settings_short_panel_keeps_the_selection_and_controls_in_view() {
     let state = settings_state_full();
     for query in ["", "reviewer", "zzzz-no-such-setting"] {
         let (content, starts) = crate::slash::settings_panel_projection(
-            &state, Some(0), query, (80, 12), &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+            &state,
+            Some(0),
+            query,
+            (80, 12),
+            &UNICODE_SYMBOLS,
+            crate::theme::UiTheme::default(),
         );
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(80)); 12];
         crate::render::overlay_settings_panel(
-            &mut frame, 80, 12, (&content, &starts), 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default(),
+            &mut frame,
+            80,
+            12,
+            (&content, &starts),
+            0,
+            &UNICODE_SYMBOLS,
+            crate::theme::UiTheme::default(),
         );
         let contains = |needle: &str| frame.iter().any(|row| row.text.contains(needle));
         if query.is_empty() {
@@ -7440,14 +8623,22 @@ fn settings_resize_pauses_at_the_same_boundary_as_hit_testing() {
                 let mut frame = vec![stale; height];
                 frame[height - 1] = FrameRow::plain(pad("status", width, symbols));
                 overlay_settings_pause(
-                    &mut frame, width, height, editing, filtered, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    width,
+                    height,
+                    editing,
+                    filtered,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 let has = |needle: &str| frame.iter().any(|row| row.text.contains(needle));
                 assert!(has(if editing { "Edit setting" } else { "Settings" }));
                 assert!(has("Resize to 30x8") && has(action));
                 assert!(!has("? help") && !has("Enter"));
                 assert_eq!(frame[height - 1].text.trim(), "status");
-                assert!(frame.iter().all(|row| !row.prompt_target && visible_len(&row.text) == width));
+                assert!(frame
+                    .iter()
+                    .all(|row| !row.prompt_target && visible_len(&row.text) == width));
                 if symbols.ascii {
                     assert!(frame.iter().all(|row| row.text.is_ascii()));
                 }
@@ -7467,16 +8658,34 @@ fn settings_single_body_line_shows_the_filter_result() {
                 ("zzzz-no-such-setting", "No settings match"),
             ] {
                 let (content, starts) = crate::slash::settings_panel_projection(
-                    &state, Some(0), query, (columns, 8), symbols, crate::theme::UiTheme::default(),
+                    &state,
+                    Some(0),
+                    query,
+                    (columns, 8),
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 8];
-                frame[7] = crate::render::FrameRow::plain(crate::render::pad("status", columns, symbols));
+                frame[7] =
+                    crate::render::FrameRow::plain(crate::render::pad("status", columns, symbols));
                 crate::render::overlay_settings_panel(
-                    &mut frame, columns, 8, (&content, &starts), 0, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    8,
+                    (&content, &starts),
+                    0,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
-                assert!(frame[3].text.contains(expected),
-                    "{columns}x8, {query:?}: expected {expected:?} in {:?}", frame[3].text);
-                assert_eq!(frame[3].text.contains(symbols.select_marker), !starts.is_empty());
+                assert!(
+                    frame[3].text.contains(expected),
+                    "{columns}x8, {query:?}: expected {expected:?} in {:?}",
+                    frame[3].text
+                );
+                assert_eq!(
+                    frame[3].text.contains(symbols.select_marker),
+                    !starts.is_empty()
+                );
                 assert_eq!(frame[5].text.contains("Enter edit"), !starts.is_empty());
                 assert_eq!(frame[7].text.trim(), "status");
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
@@ -7489,18 +8698,24 @@ fn settings_single_body_line_shows_the_filter_result() {
 fn settings_single_body_line_hit_targets_the_painted_filter_result() {
     let state = settings_state_full();
     for (query, expected) in [("reviewer", Some(0)), ("zzzz-no-such-setting", None)] {
-        let (content, starts) = crate::slash::settings_panel_view(
-            &state, Some(0), query, (40, 8), &UNICODE_SYMBOLS,
-        );
-        let hit = |rows, y, x| crate::render::settings_row_hit(
-            40, rows, content.len(), 0, &starts, y, x,
-        );
+        let (content, starts) =
+            crate::slash::settings_panel_view(&state, Some(0), query, (40, 8), &UNICODE_SYMBOLS);
+        let hit =
+            |rows, y, x| crate::render::settings_row_hit(40, rows, content.len(), 0, &starts, y, x);
         assert_eq!(hit(8, 3, 10), expected, "single body line with {query:?}");
         assert_eq!(hit(8, 1, 10), None, "filter is not a setting");
         assert_eq!(hit(8, 3, 0), None, "outside the panel is not a setting");
         assert_eq!(hit(8, 5, 10), None, "footer is not a setting");
-        assert_eq!(hit(9, 3, 10), None, "taller panels retain the section heading");
-        assert_eq!(hit(9, 4, 10), expected, "taller panels retain the existing label position");
+        assert_eq!(
+            hit(9, 3, 10),
+            None,
+            "taller panels retain the section heading"
+        );
+        assert_eq!(
+            hit(9, 4, 10),
+            expected,
+            "taller panels retain the existing label position"
+        );
     }
 }
 
@@ -7515,20 +8730,48 @@ fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
     row.min = row.max;
     let mut scrolled = settings_state_full();
     for index in 0..12 {
-        scrolled.settings_panel.as_mut().unwrap().numeric.push(numeric_row(
-            &format!("fixture{index}"), &format!("Fixture {index}"), 5.0, 5.0, 1.0, 20.0,
-        ));
+        scrolled
+            .settings_panel
+            .as_mut()
+            .unwrap()
+            .numeric
+            .push(numeric_row(
+                &format!("fixture{index}"),
+                &format!("Fixture {index}"),
+                5.0,
+                5.0,
+                1.0,
+                20.0,
+            ));
     }
     let paint = |state: &ClientState, size: (usize, usize), query: &str, scroll, symbols| {
         let (mut content, starts) = settings_panel_projection(
-            state, Some(0), query, size, symbols, crate::theme::UiTheme::default(),
+            state,
+            Some(0),
+            query,
+            size,
+            symbols,
+            crate::theme::UiTheme::default(),
         );
         let rows = settings_row_infos_filtered(state, query);
         let adjustable = rows.first().filter(|row| row.adjustable).map(|_| 0);
-        settings_adjustment_legend(&mut content, &starts, size, scroll, adjustable, query, symbols);
+        settings_adjustment_legend(
+            &mut content,
+            &starts,
+            size,
+            scroll,
+            adjustable,
+            query,
+            symbols,
+        );
         let mut frame = vec![FrameRow::plain(" ".repeat(size.0)); size.1];
         overlay_settings_panel(
-            &mut frame, size.0, size.1, (&content, &starts), scroll, symbols,
+            &mut frame,
+            size.0,
+            size.1,
+            (&content, &starts),
+            scroll,
+            symbols,
             crate::theme::UiTheme::default(),
         );
         let hint = frame[size.1 - 3].text.clone();
@@ -7543,7 +8786,10 @@ fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
             let size = (columns, 12);
             for (query, escape) in [("", "Esc close"), ("output", "Esc clear")] {
                 let line = paint(&state, size, query, 0, symbols);
-                assert!(line.contains("Enter edit") && line.contains(escape), "{line}");
+                assert!(
+                    line.contains("Enter edit") && line.contains(escape),
+                    "{line}"
+                );
                 assert_eq!(set_hint(&line), columns >= 40, "{size:?} {line}");
                 let fixed_hint = paint(&fixed, size, query, 0, symbols);
                 assert!(fixed_hint.contains("Enter edit") && fixed_hint.contains(escape));
@@ -7552,9 +8798,13 @@ fn settings_adjustment_legend_follows_a_visible_adjustable_row() {
             let text = paint(&state, size, "reviewer", 0, symbols);
             assert!(text.contains("Enter edit") && text.contains("Esc clear") && !set_hint(&text));
             let missing = paint(&state, size, "zzzz-missing", 0, symbols);
-            assert!(missing.contains("Esc clear") && !missing.contains("Enter") && !set_hint(&missing));
+            assert!(
+                missing.contains("Esc clear") && !missing.contains("Enter") && !set_hint(&missing)
+            );
             let hidden = paint(&scrolled, size, "", usize::MAX, symbols);
-            assert!(hidden.contains("Enter edit") && hidden.contains("Esc close") && !set_hint(&hidden));
+            assert!(
+                hidden.contains("Enter edit") && hidden.contains("Esc close") && !set_hint(&hidden)
+            );
         }
         let eight = paint(&state, (40, 8), "", 0, symbols);
         assert!(eight.contains("Enter edit") && eight.contains("Esc close") && !set_hint(&eight));
@@ -7583,20 +8833,36 @@ fn settings_eight_row_reviewer_value_is_readable_but_not_clickable() {
             for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
                 let size = (columns, 8);
                 let (content, starts) = crate::slash::settings_panel_projection(
-                    &state, Some(0), "reviewer", size, symbols, crate::theme::UiTheme::default(),
+                    &state,
+                    Some(0),
+                    "reviewer",
+                    size,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 let mut frame = vec![FrameRow::plain(" ".repeat(columns)); size.1];
                 frame[7] = FrameRow::plain(pad("status", columns, symbols));
                 overlay_settings_panel(
-                    &mut frame, size.0, size.1, (&content, &starts), 0, symbols,
+                    &mut frame,
+                    size.0,
+                    size.1,
+                    (&content, &starts),
+                    0,
+                    symbols,
                     crate::theme::UiTheme::default(),
                 );
-                assert!(frame[4].text.contains(expected), "{size:?}: {:?}", frame[4].text);
+                assert!(
+                    frame[4].text.contains(expected),
+                    "{size:?}: {:?}",
+                    frame[4].text
+                );
                 assert!(frame[3].text.contains("Reviewer model"));
                 assert!(frame[3].text.contains(symbols.select_marker));
                 let changed = frame[3].text.contains("changed") || frame[3].text.contains("custom");
                 assert_eq!(changed, !value.is_empty());
-                assert!(frame[5].text.contains("Enter edit") && frame[5].text.contains("Esc clear"));
+                assert!(
+                    frame[5].text.contains("Enter edit") && frame[5].text.contains("Esc clear")
+                );
                 assert_eq!(frame[7].text.trim(), "status");
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
 
@@ -7616,7 +8882,10 @@ fn settings_nine_rows_keep_the_first_result_detail_visible_without_an_extra_hit(
 
     let mut state = settings_state_full();
     let panel = state.settings_panel.as_mut().unwrap();
-    panel.numeric.insert(0, numeric_row("maxTurns", "Turns per run", 12.0, 20.0, 1.0, 20.0));
+    panel.numeric.insert(
+        0,
+        numeric_row("maxTurns", "Turns per run", 12.0, 20.0, 1.0, 20.0),
+    );
     panel.text[0].label = "Reviewer model".to_string();
     panel.text[0].value = "lab/model-r7".to_string();
     panel.text[0].changed = true;
@@ -7630,38 +8899,68 @@ fn settings_nine_rows_keep_the_first_result_detail_visible_without_an_extra_hit(
                 ("", "run limits", "Turns per run", "1-20"),
             ] {
                 let (content, starts) = crate::slash::settings_panel_projection(
-                    &state, Some(0), query, (columns, 9), symbols, theme,
+                    &state,
+                    Some(0),
+                    query,
+                    (columns, 9),
+                    symbols,
+                    theme,
                 );
                 let paint = |scroll| {
                     let mut frame = vec![FrameRow::plain(" ".repeat(columns)); 9];
                     frame[8] = FrameRow::plain(pad("live status", columns, symbols));
                     overlay_settings_panel(
-                        &mut frame, columns, 9, (&content, &starts), scroll, symbols, theme,
+                        &mut frame,
+                        columns,
+                        9,
+                        (&content, &starts),
+                        scroll,
+                        symbols,
+                        theme,
                     );
                     frame
                 };
-                let hit = |scroll, row| settings_row_hit(columns, 9, content.len(), scroll, &starts, row, 10);
+                let hit = |scroll, row| {
+                    settings_row_hit(columns, 9, content.len(), scroll, &starts, row, 10)
+                };
                 let frame = paint(0);
                 assert!(frame[3].text.contains(section));
-                assert!(frame[4].text.contains(label) && frame[4].text.contains(symbols.select_marker));
-                assert!(frame[5].text.contains(detail),
-                    "{columns}x9 {query:?}: selected setting detail {detail:?} missing from {:?}", frame[5].text);
+                assert!(
+                    frame[4].text.contains(label) && frame[4].text.contains(symbols.select_marker)
+                );
+                assert!(
+                    frame[5].text.contains(detail),
+                    "{columns}x9 {query:?}: selected setting detail {detail:?} missing from {:?}",
+                    frame[5].text
+                );
                 if query != "reviewer" {
                     assert!(frame[4].text.split_whitespace().any(|word| word == "12"));
                     assert!(frame[5].text.contains("default 20"));
                 }
                 assert!(frame[6].text.contains("Enter edit"));
-                assert!(frame[6].text.contains(if query.is_empty() { "Esc close" } else { "Esc clear" }));
+                assert!(frame[6].text.contains(if query.is_empty() {
+                    "Esc close"
+                } else {
+                    "Esc clear"
+                }));
                 assert_eq!(frame[8].text.trim(), "live status");
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
-                assert_eq!([hit(0, 3), hit(0, 4), hit(0, 5), hit(0, 6)],
-                    [None, Some(0), None, None]);
+                assert_eq!(
+                    [hit(0, 3), hit(0, 4), hit(0, 5), hit(0, 6)],
+                    [None, Some(0), None, None]
+                );
 
                 // Scrolling to the real detail keeps that row interactive and
                 // must not duplicate it in the spare separator.
                 let followed = paint(1);
                 assert!(followed[3].text.contains(label) && followed[4].text.contains(detail));
-                assert_eq!(followed.iter().filter(|row| row.text.contains(detail)).count(), 1);
+                assert_eq!(
+                    followed
+                        .iter()
+                        .filter(|row| row.text.contains(detail))
+                        .count(),
+                    1
+                );
                 assert_eq!([hit(1, 3), hit(1, 4), hit(1, 5)], [Some(0), Some(0), None]);
             }
         }
@@ -7677,7 +8976,12 @@ fn settings_compact_rows_preserve_values_actions_and_click_targets() {
     panel.text[0].value = format!("studio/{}/souhrn-v72", "ověření/".repeat(12));
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         let (lines, starts) = crate::slash::settings_panel_projection(
-            &state, Some(0), "", (40, 12), symbols, crate::theme::UiTheme::default(),
+            &state,
+            Some(0),
+            "",
+            (40, 12),
+            symbols,
+            crate::theme::UiTheme::default(),
         );
         assert!(lines.iter().all(|line| visible_len(&line.text) <= 32));
         assert!(lines[starts[0]].text.contains("8192"));
@@ -7687,12 +8991,21 @@ fn settings_compact_rows_preserve_values_actions_and_click_targets() {
         assert!(lines[starts[1] + 1].text.contains("studio/"));
         let mut frame = vec![crate::render::FrameRow::plain("x".repeat(40)); 12];
         crate::render::overlay_settings_panel(
-            &mut frame, 40, 12, (&lines, &starts), usize::MAX, symbols, crate::theme::UiTheme::default(),
+            &mut frame,
+            40,
+            12,
+            (&lines, &starts),
+            usize::MAX,
+            symbols,
+            crate::theme::UiTheme::default(),
         );
-        let hit = |row| crate::render::settings_row_hit(
-            40, 12, lines.len(), usize::MAX, &starts, row, 12,
-        );
-        let label = frame.iter().position(|row| row.text.contains("Reviewer model")).unwrap();
+        let hit = |row| {
+            crate::render::settings_row_hit(40, 12, lines.len(), usize::MAX, &starts, row, 12)
+        };
+        let label = frame
+            .iter()
+            .position(|row| row.text.contains("Reviewer model"))
+            .unwrap();
         assert_eq!(hit(label), Some(1));
         assert_eq!(hit(label + 1), Some(1));
         assert_eq!(hit(label - 1), None);
@@ -7710,8 +9023,15 @@ fn settings_long_editor_keeps_actions_and_caret_at_both_ends() {
             buffer.cursor = if end { buffer.text.len() } else { 0 };
             let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(40)); 12];
             crate::render::overlay_settings_edit(
-                &mut frame, 40, 12, "Reviewer model", "refinementModel", false,
-                &buffer, symbols, crate::theme::UiTheme::default(),
+                &mut frame,
+                40,
+                12,
+                "Reviewer model",
+                "refinementModel",
+                false,
+                &buffer,
+                symbols,
+                crate::theme::UiTheme::default(),
             );
             let caret = if end {
                 format!("souhrn-v72{}", symbols.cursor)
@@ -7719,7 +9039,9 @@ fn settings_long_editor_keeps_actions_and_caret_at_both_ends() {
                 format!("{}studio/", symbols.cursor)
             };
             assert!(frame.iter().any(|row| row.text.contains(&caret)));
-            assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
+            assert!(frame
+                .iter()
+                .any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
             assert!(frame.iter().all(|row| visible_len(&row.text) == 40));
         }
     }
@@ -7731,7 +9053,10 @@ fn settings_editor_wraps_real_labels_and_units() {
         ("Turns per run", "maxTurns"),
         ("Learned entries per kind in a prompt", "contextEntryLimit"),
         ("Provider request timeout (ms)", "providerRequestTimeoutMs"),
-        ("Průvodce výběrem modelu pro ověření 長文資料 a závěrečný souhrn", "unicodeFixture"),
+        (
+            "Průvodce výběrem modelu pro ověření 長文資料 a závěrečný souhrn",
+            "unicodeFixture",
+        ),
     ];
     let buffer = composer_at("12", 2);
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
@@ -7739,14 +9064,26 @@ fn settings_editor_wraps_real_labels_and_units() {
             for (label, key) in labels {
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
                 crate::render::overlay_settings_edit(
-                    &mut frame, columns, rows, label, key, true,
-                    &buffer, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    rows,
+                    label,
+                    key,
+                    true,
+                    &buffer,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
-                let text = frame.iter()
+                let text = frame
+                    .iter()
                     .map(|row| row.text.trim().trim_matches(['│', '|']).trim())
-                    .collect::<Vec<_>>().join(" ");
-                assert!(text.contains(&format!("EDIT {label}")),
-                    "{columns}x{rows}, ASCII={}: missing {label:?} in {text:?}", symbols.ascii);
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(
+                    text.contains(&format!("EDIT {label}")),
+                    "{columns}x{rows}, ASCII={}: missing {label:?} in {text:?}",
+                    symbols.ascii
+                );
                 assert!(text.contains(&format!("setting {key}")));
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
             }
@@ -7756,7 +9093,10 @@ fn settings_editor_wraps_real_labels_and_units() {
 
 #[test]
 fn settings_editor_keeps_status_when_value_fills_the_frame() {
-    let value = format!("fixture/Český/界世界/{}koncovka-72", "aaaaaaaaaaaaaaaaaaaaa/".repeat(3));
+    let value = format!(
+        "fixture/Český/界世界/{}koncovka-72",
+        "aaaaaaaaaaaaaaaaaaaaa/".repeat(3)
+    );
     let before = "projected status";
     let tail = "koncovka-72";
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
@@ -7767,20 +9107,39 @@ fn settings_editor_keeps_status_when_value_fills_the_frame() {
                 let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
                 frame[rows - 1] = crate::render::FrameRow::plain(status.clone());
                 crate::render::overlay_settings_edit(
-                    &mut frame, columns, rows, "Reviewer model", "refinementModel", false,
-                    &buffer, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    rows,
+                    "Reviewer model",
+                    "refinementModel",
+                    false,
+                    &buffer,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
-                assert!(frame.iter().any(|row| row.text.contains("Reviewer model")),
-                    "hidden editor at {columns}x{rows}, ASCII={}", symbols.ascii);
+                assert!(
+                    frame.iter().any(|row| row.text.contains("Reviewer model")),
+                    "hidden editor at {columns}x{rows}, ASCII={}",
+                    symbols.ascii
+                );
                 let caret = if cursor == 0 {
                     format!("{}fixture/", symbols.cursor)
                 } else {
                     format!("{tail}{}", symbols.cursor)
                 };
-                assert!(frame.iter().any(|row| row.text.contains(&caret)),
-                    "lost {caret:?} at {columns}x{rows}, ASCII={}", symbols.ascii);
-                assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")),
-                    "actions missing at {columns}x{rows}, ASCII={}", symbols.ascii);
+                assert!(
+                    frame.iter().any(|row| row.text.contains(&caret)),
+                    "lost {caret:?} at {columns}x{rows}, ASCII={}",
+                    symbols.ascii
+                );
+                assert!(
+                    frame
+                        .iter()
+                        .any(|row| row.text.contains("Enter apply")
+                            && row.text.contains("Esc cancel")),
+                    "actions missing at {columns}x{rows}, ASCII={}",
+                    symbols.ascii
+                );
                 assert_eq!(frame[rows - 1].text, status, "status at {columns}x{rows}");
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
                 assert_eq!(buffer.text, value);
@@ -7798,16 +9157,30 @@ fn settings_editor_bounds_extreme_labels_before_the_caret_and_controls() {
         let (columns, rows) = (40, 8);
         let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
         crate::render::overlay_settings_edit(
-            &mut frame, columns, rows, &label, "refinementModel", false,
-            &buffer, symbols, crate::theme::UiTheme::default(),
+            &mut frame,
+            columns,
+            rows,
+            &label,
+            "refinementModel",
+            false,
+            &buffer,
+            symbols,
+            crate::theme::UiTheme::default(),
         );
-        let label_rows = frame.iter().filter(|row| row.text.contains("Dlouhá položka")).collect::<Vec<_>>();
+        let label_rows = frame
+            .iter()
+            .filter(|row| row.text.contains("Dlouhá položka"))
+            .collect::<Vec<_>>();
         assert_eq!(label_rows.len(), 2);
         let mark = if symbols.ascii { ".." } else { "…" };
         assert!(label_rows[1].text.contains(mark));
         assert!(frame.iter().all(|row| !row.text.contains("SENTINEL")));
-        assert!(frame.iter().any(|row| row.text.contains(&format!("fixture/last|part{}", symbols.cursor))));
-        assert!(frame.iter().any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
+        assert!(frame.iter().any(|row| row
+            .text
+            .contains(&format!("fixture/last|part{}", symbols.cursor))));
+        assert!(frame
+            .iter()
+            .any(|row| row.text.contains("Enter apply") && row.text.contains("Esc cancel")));
     }
 }
 
@@ -7842,9 +9215,9 @@ fn settings_filter_narrows_rows_and_collapses_sections() {
         "the matching row survives: {:?}",
         lines
     );
-    assert!(
-        !lines.iter().any(|line| line.contains("Output tokens per request")),
-    );
+    assert!(!lines
+        .iter()
+        .any(|line| line.contains("Output tokens per request")),);
     assert!(
         !lines.iter().any(|line| line.contains("run limits")),
         "an empty section collapses with its header: {:?}",
@@ -8001,7 +9374,9 @@ fn emit_settings_patch_numeric_conversion() {
 // r23c session metadata + r24 compaction over the wire
 // ---------------------------------------------------------------------------
 
-use crate::protocol::{session_compact_intent, session_model_select_intent, session_patch_intent, WireCompactResult};
+use crate::protocol::{
+    session_compact_intent, session_model_select_intent, session_patch_intent, WireCompactResult,
+};
 use crate::render::{compact_confirm_lines, compact_result_lines};
 
 #[test]
@@ -8025,8 +9400,8 @@ fn session_patch_intent_shape_and_guards() {
 
 #[test]
 fn session_model_select_intent_shape_and_guards() {
-    let line = session_model_select_intent("sess-1", "fixture-alt", "model-key-00001")
-        .expect("valid");
+    let line =
+        session_model_select_intent("sess-1", "fixture-alt", "model-key-00001").expect("valid");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["intent"]["type"], "session.model.select");
     assert_eq!(value["intent"]["sessionId"], "sess-1");
@@ -8070,8 +9445,8 @@ fn session_scoped_catalog_restricts_to_the_session_provider() {
 
 #[test]
 fn model_picker_scope_names_the_target_in_the_header() {
-    use crate::render::{overlay_model_panel, ModelPicker, ModelPickerScope, model_rows};
     use crate::render::ASCII_SYMBOLS;
+    use crate::render::{model_rows, overlay_model_panel, ModelPicker, ModelPickerScope};
     let catalog = vec![crate::protocol::WireProviderCatalog {
         id: "provider-a".to_string(),
         name: "Provider A".to_string(),
@@ -8089,13 +9464,25 @@ fn model_picker_scope_names_the_target_in_the_header() {
         let mut frame: Vec<crate::render::FrameRow> = (0..30)
             .map(|_| crate::render::FrameRow::plain(" ".repeat(90)))
             .collect();
-        overlay_model_panel(&mut frame, 90, 30, &picker, &filtered, Some(&catalog), &ASCII_SYMBOLS, crate::theme::UiTheme::default());
+        overlay_model_panel(
+            &mut frame,
+            90,
+            30,
+            &picker,
+            &filtered,
+            Some(&catalog),
+            &ASCII_SYMBOLS,
+            crate::theme::UiTheme::default(),
+        );
         let painted: String = frame
             .iter()
             .map(|row| row.text.clone())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(painted.contains(needle), "scope {scope:?} names itself: {painted}");
+        assert!(
+            painted.contains(needle),
+            "scope {scope:?} names itself: {painted}"
+        );
     }
 }
 
@@ -8210,11 +9597,17 @@ fn slash_retry_parses_bare_numeric_and_garbage() {
     let state = ClientState::default();
     match crate::slash::interpret("/retry", &state, false) {
         crate::slash::SlashAction::RetrySession { seq: None } => {}
-        other => panic!("bare retry parses, got {:?}", std::mem::discriminant(&other)),
+        other => panic!(
+            "bare retry parses, got {:?}",
+            std::mem::discriminant(&other)
+        ),
     }
     match crate::slash::interpret("/retry 12", &state, false) {
         crate::slash::SlashAction::RetrySession { seq: Some(12) } => {}
-        other => panic!("numeric retry parses, got {:?}", std::mem::discriminant(&other)),
+        other => panic!(
+            "numeric retry parses, got {:?}",
+            std::mem::discriminant(&other)
+        ),
     }
     // Garbage and zero are honest parse notices, never a silent bare retry:
     // a bare retry would target the wrong seq entirely.
@@ -8267,9 +9660,7 @@ fn retry_confirm_lines_carry_the_ts_copy_verbatim() {
     assert!(rows
         .iter()
         .any(|row| row == "Historical tools are not replayed."));
-    assert!(rows
-        .iter()
-        .any(|row| row == "y confirm · n or Esc cancel"));
+    assert!(rows.iter().any(|row| row == "y confirm · n or Esc cancel"));
 }
 
 #[test]
@@ -8280,14 +9671,23 @@ fn retry_overlay_panel_paints_the_ts_copy() {
         .cloned()
         .map(crate::render::FrameRow::plain)
         .collect();
-    crate::render::overlay_retry_panel(&mut rich, 100, 30, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    crate::render::overlay_retry_panel(
+        &mut rich,
+        100,
+        30,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     let painted: String = rich
         .iter()
         .map(|row| row.text.clone())
         .collect::<Vec<_>>()
         .join("\n");
     assert!(painted.contains("RETRY IN A NEW BRANCH?"), "{painted}");
-    assert!(painted.contains("Historical tools are not replayed."), "{painted}");
+    assert!(
+        painted.contains("Historical tools are not replayed."),
+        "{painted}"
+    );
 }
 
 #[test]
@@ -8388,7 +9788,8 @@ use crate::protocol::session_export_intent;
 
 #[test]
 fn session_export_intent_shapes_and_guards() {
-    let line = session_export_intent("ledger", "sess-1", None, None, "export-key-0001").expect("valid");
+    let line =
+        session_export_intent("ledger", "sess-1", None, None, "export-key-0001").expect("valid");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["intent"]["type"], "session.export");
     assert_eq!(value["intent"]["kind"], "ledger");
@@ -8399,12 +9800,20 @@ fn session_export_intent_shapes_and_guards() {
     );
     // Document exports must carry the path, the server never guesses.
     assert!(session_export_intent("document", "sess-1", None, None, "export-key-0002").is_none());
-    let line = session_export_intent("document", "sess-1", Some("notes.md"), None, "export-key-0003")
-        .expect("valid");
+    let line = session_export_intent(
+        "document",
+        "sess-1",
+        Some("notes.md"),
+        None,
+        "export-key-0003",
+    )
+    .expect("valid");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(value["intent"]["documentPath"], "notes.md");
     // Non-document kinds never carry a path.
-    assert!(session_export_intent("ledger", "sess-1", Some("x.md"), None, "export-key-0004").is_none());
+    assert!(
+        session_export_intent("ledger", "sess-1", Some("x.md"), None, "export-key-0004").is_none()
+    );
     // Unknown kinds never emit.
     assert!(session_export_intent("everything", "sess-1", None, None, "export-key-0005").is_none());
     assert!(session_export_intent("chat", "", None, None, "export-key-0006").is_none());
@@ -9916,7 +11325,15 @@ fn health_overlay_dim_spans_cover_unmeasured_rows() {
         .iter()
         .map(|line| crate::render::FrameRow::plain(line.clone()))
         .collect();
-    crate::render::overlay_health_panel(&mut frame_rows, 90, 24, &rows, 0, &UNICODE_SYMBOLS, crate::theme::UiTheme::default());
+    crate::render::overlay_health_panel(
+        &mut frame_rows,
+        90,
+        24,
+        &rows,
+        0,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::default(),
+    );
     // At least one frame row carries spans now (the check rows).
     let spanned: Vec<&crate::render::FrameRow> = frame_rows
         .iter()
@@ -10397,20 +11814,44 @@ fn policy_rows_keep_actual_consent_and_distinguish_similar_connectors() {
     let entries = [
         ("workspace", "confirmed", ["workspace", "builtin"]),
         ("calendar", "staged", ["calendar", "staged"]),
-        ("shared-calendar-east-weekly-reporting-primary-account", "confirmed", ["east", "primary"]),
-        ("shared-calendar-east-weekly-reporting-secondary-account", "staged", ["east", "secondary"]),
-        ("shared-calendar-west-weekly-reporting-primary-account", "probed", ["west", "primary"]),
-        ("shared-calendar-west-weekly-reporting-secondary-account", "confirmed", ["west", "secondary"]),
+        (
+            "shared-calendar-east-weekly-reporting-primary-account",
+            "confirmed",
+            ["east", "primary"],
+        ),
+        (
+            "shared-calendar-east-weekly-reporting-secondary-account",
+            "staged",
+            ["east", "secondary"],
+        ),
+        (
+            "shared-calendar-west-weekly-reporting-primary-account",
+            "probed",
+            ["west", "primary"],
+        ),
+        (
+            "shared-calendar-west-weekly-reporting-secondary-account",
+            "confirmed",
+            ["west", "secondary"],
+        ),
     ];
-    let rows = entries.iter().map(|(id, consent, _)| WirePolicyRow {
-        id: id.to_string(),
-        name: "Žurnál 報告".to_string(),
-        builtin: *id == "workspace",
-        consent_state: consent.to_string(),
-        tool_count: 6,
-    }).collect();
+    let rows = entries
+        .iter()
+        .map(|(id, consent, _)| WirePolicyRow {
+            id: id.to_string(),
+            name: "Žurnál 報告".to_string(),
+            builtin: *id == "workspace",
+            consent_state: consent.to_string(),
+            tool_count: 6,
+        })
+        .collect();
     let mut state = crate::state::ClientState::default();
-    state.policy_panel = Some(WirePolicyPanel { rows, staged: 2, probed: 1, confirmed: 3 });
+    state.policy_panel = Some(WirePolicyPanel {
+        rows,
+        staged: 2,
+        probed: 1,
+        confirmed: 3,
+    });
     let raw = crate::slash::policy_panel_render(&state);
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         for columns in [40, 48, 60, 80, 120] {
@@ -10420,14 +11861,23 @@ fn policy_rows_keep_actual_consent_and_distinguish_similar_connectors() {
             let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); 12];
             for (i, (id, consent, parts)) in entries.iter().enumerate() {
                 crate::render::overlay_policy_panel(
-                    &mut frame, columns, 12, &content, 4 + i, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    12,
+                    &content,
+                    4 + i,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 let matched = frame.iter().any(|r| {
                     r.text.contains(consent)
                         && parts.iter().all(|part| r.text.contains(part))
                         && (columns < 80 || r.text.contains(id))
                 });
-                assert!(matched, "missing {id} + {consent} at {columns}: {content:?}");
+                assert!(
+                    matched,
+                    "missing {id} + {consent} at {columns}: {content:?}"
+                );
                 assert!(frame.iter().all(|r| visible_len(&r.text) == columns));
             }
         }
@@ -10557,12 +12007,11 @@ fn r37_wire_fields_parse_from_snapshot() {
     assert_eq!(input.agents.as_ref().unwrap()[0].id, "cloud");
 }
 
-
 // --- r39: interactive diff review, Myers port + openOperations + staging ---
 
 use crate::render::{
-    build_diff_view, diff_detail_lines, move_hunk, myers_unified, render_diff_panel,
-    set_all_hunks, split_diff_hunks, toggle_hunk, DiffSide,
+    build_diff_view, diff_detail_lines, move_hunk, myers_unified, render_diff_panel, set_all_hunks,
+    split_diff_hunks, toggle_hunk, DiffSide,
 };
 use crate::state::open_operations;
 
@@ -10574,7 +12023,12 @@ fn r39_undo_operation(id: &str, kind: &str, undoes: Option<&str>) -> WireDocumen
         at: "2026-01-01T10:00:00Z".to_string(),
         digest_short: "abcd1234ef01".to_string(),
         undoes: undoes.map(|target| target.to_string()),
-        recoverable: if kind == "undo" { "already-undone" } else { "recoverable" }.to_string(),
+        recoverable: if kind == "undo" {
+            "already-undone"
+        } else {
+            "recoverable"
+        }
+        .to_string(),
         diff: None,
         diff_truncated: None,
     }
@@ -10658,7 +12112,10 @@ fn myers_unified_splits_separated_regions_into_two_hunks() {
     ];
     assert_eq!(
         rows,
-        expected.iter().map(|row| row.to_string()).collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|row| row.to_string())
+            .collect::<Vec<_>>(),
         "the rust Myers port renders the TS rows verbatim, @@ line numbers included"
     );
 }
@@ -10721,10 +12178,17 @@ fn diff_view_hunk_toggle_and_wrap_match_ts() {
     assert!(view.hunks[0].staged);
     assert!(!view.hunks[1].staged);
     // A stale out-of-range index is a stale event, never a crash (TS).
-    let snapshot = view.hunks.iter().map(|hunk| hunk.staged).collect::<Vec<_>>();
+    let snapshot = view
+        .hunks
+        .iter()
+        .map(|hunk| hunk.staged)
+        .collect::<Vec<_>>();
     toggle_hunk(&mut view, 9);
     assert_eq!(
-        view.hunks.iter().map(|hunk| hunk.staged).collect::<Vec<_>>(),
+        view.hunks
+            .iter()
+            .map(|hunk| hunk.staged)
+            .collect::<Vec<_>>(),
         snapshot
     );
 }
@@ -10751,10 +12215,18 @@ fn diff_detail_lines_carry_the_ts_verbatim_copy() {
     let before = "one\ntwo".to_string();
     let after = "one\ntwo\nthree".to_string();
     let view = build_diff_view(&before, &after);
-    let rows = diff_detail_lines(&view, 0, 2, "probe-evidence.md", "write", "op-1234567890abcdef", 80, 20);
+    let rows = diff_detail_lines(
+        &view,
+        0,
+        2,
+        "probe-evidence.md",
+        "write",
+        "op-1234567890abcdef",
+        80,
+        20,
+    );
     assert_eq!(
-        rows[0],
-        "DIFF 1 of 2: probe-evidence.md (write op-12345)",
+        rows[0], "DIFF 1 of 2: probe-evidence.md (write op-12345)",
         "the header carries index+1, count, path, kind and the id-first-8"
     );
     let joined = rows.join("\n");
@@ -10816,7 +12288,10 @@ fn documents_diff_result_wire_parses_into_client() {
             assert_eq!(result.before, "[does not exist]");
             assert_eq!(result.after, "new content");
         }
-        other => panic!("expected documents diff result, got {}", line_kind_name(&other)),
+        other => panic!(
+            "expected documents diff result, got {}",
+            line_kind_name(&other)
+        ),
     }
     // The state layer consumes it without touching the durable documents
     // surface: the answer is transient viewer input, never model truth.
@@ -10944,19 +12419,18 @@ fn share_digest_is_sha256_hex() {
     let digest = crate::share::share_digest(bytes);
     assert_eq!(digest.len(), 64, "a full sha256 hex");
     assert!(
-        digest.chars().all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()),
+        digest
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()),
         "lowercase hex"
     );
     // sha256("the exact bytes") computed independently:
-    assert_eq!(
-        digest,
-        {
-            use sha2::{Digest, Sha256};
-            let mut hasher = Sha256::new();
-            hasher.update(b"the exact bytes");
-            format!("{:x}", hasher.finalize())
-        }
-    );
+    assert_eq!(digest, {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"the exact bytes");
+        format!("{:x}", hasher.finalize())
+    });
 }
 
 #[test]
@@ -11017,8 +12491,14 @@ fn share_filtering_drops_usage_and_delta() {
 
 #[test]
 fn share_sanitize_flattens_control_characters() {
-    assert_eq!(crate::share::sanitize_text("line\nnext\ttab"), "line?next?tab");
-    assert_eq!(crate::share::sanitize_text("bidi\u{202e}override"), "bidi?override");
+    assert_eq!(
+        crate::share::sanitize_text("line\nnext\ttab"),
+        "line?next?tab"
+    );
+    assert_eq!(
+        crate::share::sanitize_text("bidi\u{202e}override"),
+        "bidi?override"
+    );
     assert_eq!(crate::share::sanitize_text("plain"), "plain");
 }
 
@@ -11068,12 +12548,18 @@ fn share_export_intent_shape_and_guards() {
         session_export_intent("share", "sess-1", None, Some("zz"), "share-key-00003").is_none()
     );
     // Digests on non-share kinds never validate.
-    assert!(session_export_intent("ledger", "sess-1", None, Some(&digest), "share-key-00004").is_none());
-    // Document paths never ride share exports.
     assert!(
-        session_export_intent("share", "sess-1", Some("x.md"), Some(&digest), "share-key-00005")
-            .is_none()
+        session_export_intent("ledger", "sess-1", None, Some(&digest), "share-key-00004").is_none()
     );
+    // Document paths never ride share exports.
+    assert!(session_export_intent(
+        "share",
+        "sess-1",
+        Some("x.md"),
+        Some(&digest),
+        "share-key-00005"
+    )
+    .is_none());
 }
 
 #[test]
@@ -11087,17 +12573,25 @@ fn share_preview_lines_carry_ts_copy_verbatim() {
         false,
     );
     assert_eq!(lines[0], "PREVIEW REDACTED SESSION SHARE");
-    assert!(lines.iter().any(|line| line == "Conversation: Redacted Title"));
+    assert!(lines
+        .iter()
+        .any(|line| line == "Conversation: Redacted Title"));
     assert!(lines.iter().any(|line| line == "Events: 7"));
     assert!(lines.iter().any(|line| line
         == "Includes timestamps, roles and redacted text; excludes IDs, provider settings, tool payloads, usage and decision tokens."));
-    assert!(lines.iter().any(|line| line
-        == "Destination: local file only (nomo-exports/session-share-<generated server-side>.json)"));
-    assert!(lines.iter().any(|line| line == "No network request is made."));
+    assert!(lines.iter().any(|line| {
+        line
+        == "Destination: local file only (nomo-exports/session-share-<generated server-side>.json)"
+    }));
+    assert!(lines
+        .iter()
+        .any(|line| line == "No network request is made."));
     assert!(lines.iter().any(|line| line == "Preview:"));
     assert!(lines.iter().any(|line| line == "USER: hello there"));
     // Without a partial window the honest line is absent.
-    assert!(!lines.iter().any(|line| line.contains("retained transcript window")));
+    assert!(!lines
+        .iter()
+        .any(|line| line.contains("retained transcript window")));
 }
 
 #[test]
@@ -11165,14 +12659,27 @@ fn share_overlay_panel_paints_within_bounds() {
     let tail = vec![("user".to_string(), "hello share review".to_string())];
     let lines = crate::render::share_preview_lines("Export probe", 3, "dest", &tail, true);
     let symbols = crate::render::symbols_from_env();
-    crate::render::overlay_share_panel(&mut frame, width, height, &lines, &symbols, crate::theme::UiTheme::default());
+    crate::render::overlay_share_panel(
+        &mut frame,
+        width,
+        height,
+        &lines,
+        &symbols,
+        crate::theme::UiTheme::default(),
+    );
     let text: String = frame
         .iter()
         .map(|row| row.text.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(text.contains("PREVIEW REDACTED SESSION SHARE"), "the title paints");
-    assert!(text.contains("No network request is made."), "the network line paints");
+    assert!(
+        text.contains("PREVIEW REDACTED SESSION SHARE"),
+        "the title paints"
+    );
+    assert!(
+        text.contains("No network request is made."),
+        "the network line paints"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -11185,20 +12692,22 @@ fn state_with_runs(rows: &[(&str, &str, &str, bool)]) -> ClientState {
     state.runs_panel = Some(crate::protocol::WireRunsPanel {
         rows: rows
             .iter()
-            .map(|(run_id, session_id, run_state, reconcile)| crate::protocol::WireRunRow {
-                run_id: run_id.to_string(),
-                session_id: session_id.to_string(),
-                model: "fixture-model".to_string(),
-                provider: None,
-                status: "ready".to_string(),
-                state: run_state.to_string(),
-                progress: None,
-                created_at: "2026-01-01T00:00:00.000Z".to_string(),
-                updated_at: None,
-                duration_ms: None,
-                steps: 0,
-                reconcile_required: *reconcile,
-            })
+            .map(
+                |(run_id, session_id, run_state, reconcile)| crate::protocol::WireRunRow {
+                    run_id: run_id.to_string(),
+                    session_id: session_id.to_string(),
+                    model: "fixture-model".to_string(),
+                    provider: None,
+                    status: "ready".to_string(),
+                    state: run_state.to_string(),
+                    progress: None,
+                    created_at: "2026-01-01T00:00:00.000Z".to_string(),
+                    updated_at: None,
+                    duration_ms: None,
+                    steps: 0,
+                    reconcile_required: *reconcile,
+                },
+            )
             .collect(),
         total: rows.len() as u64,
         shown: rows.len() as u64,
@@ -11287,7 +12796,10 @@ fn approval_row_carries_risk_badge() {
     let row = approval_row(approval, &UNICODE_SYMBOLS, 1_700_000_000_000);
     // The fixture carries no reversibility class: unclassified, never a
     // local-looking badge.
-    assert!(row.contains("[?] unclassified"), "absent class is honest: {row}");
+    assert!(
+        row.contains("[?] unclassified"),
+        "absent class is honest: {row}"
+    );
     let classified = crate::protocol::WireApproval {
         hold_id: "h".to_string(),
         session_id: Some("sess-1".to_string()),
@@ -11351,18 +12863,20 @@ fn usage_panel_sparkline_series_scaled() {
 
 #[test]
 fn usage_panel_shows_sparkline_and_peak_median() {
-    let state = state_with_usage_records(&[
-        Some(100.0),
-        Some(300.0),
-        Some(200.0),
-    ]);
+    let state = state_with_usage_records(&[Some(100.0), Some(300.0), Some(200.0)]);
     let text = usage_panel_lines(&state, false).join("\n");
-    assert!(text.contains("tokens per run"), "sparkline label paints: {text}");
+    assert!(
+        text.contains("tokens per run"),
+        "sparkline label paints: {text}"
+    );
     assert!(
         text.contains("sparkline scaled to the series, not to zero"),
         "scaling note paints: {text}"
     );
-    assert!(text.contains("peak 300 tok / median 200 tok"), "peak/median: {text}");
+    assert!(
+        text.contains("peak 300 tok / median 200 tok"),
+        "peak/median: {text}"
+    );
     assert!(text.contains("latest vs previous"), "trend row: {text}");
 }
 
@@ -11375,7 +12889,10 @@ fn usage_panel_omits_sparkline_under_two_measured_totals() {
         !text.contains("tokens per run"),
         "one measured total omits the sparkline: {text}"
     );
-    assert!(text.contains("peak 500 tok / median 500 tok"), "peak/median stays: {text}");
+    assert!(
+        text.contains("peak 500 tok / median 500 tok"),
+        "peak/median stays: {text}"
+    );
     // Zero measured totals: no sparkline, no peak line.
     let none = state_with_usage_records(&[None, None]);
     let text = usage_panel_lines(&none, false).join("\n");
@@ -11454,7 +12971,10 @@ fn activity_strip_gap_break_after_five_minutes() {
         })
         .collect();
     let strip = activity_strip_row(&tight, 40, false);
-    assert!(!strip.contains('|'), "close events draw no break: {strip:?}");
+    assert!(
+        !strip.contains('|'),
+        "close events draw no break: {strip:?}"
+    );
 }
 
 #[test]
@@ -11593,10 +13113,19 @@ fn todos_user_event_resets_wholesale() {
 fn todos_last_checklist_wins() {
     let state = state_with_transcript(vec![
         todo_row(1, "assistant", "message.completed", "- [ ] stale"),
-        todo_row(2, "assistant", "message.completed", "- [x] fresh\n- [ ] also fresh"),
+        todo_row(
+            2,
+            "assistant",
+            "message.completed",
+            "- [x] fresh\n- [ ] also fresh",
+        ),
     ]);
     let (todos, _) = crate::slash::transcript_todos(&state);
-    assert_eq!(todos.len(), 2, "the last message carrying items replaces wholesale");
+    assert_eq!(
+        todos.len(),
+        2,
+        "the last message carrying items replaces wholesale"
+    );
     assert_eq!(todos[0].text, "fresh");
 }
 
@@ -11677,7 +13206,12 @@ fn todos_markdown_speaks_again_in_a_new_run() {
     let mut structured_row = todo_row(1, "tool", "todo.updated", "");
     structured_row.payload = Some(payload);
     structured_row.run_id = Some("run-a".to_string());
-    let mut new_run = todo_row(2, "assistant", "message.completed", "- [ ] new run markdown");
+    let mut new_run = todo_row(
+        2,
+        "assistant",
+        "message.completed",
+        "- [ ] new run markdown",
+    );
     new_run.run_id = Some("run-b".to_string());
     let state = state_with_transcript(vec![structured_row, new_run]);
     let (todos, structured) = crate::slash::transcript_todos(&state);
@@ -11791,12 +13325,18 @@ fn expand_details_render_arguments() {
     }));
     let lines = tool_detail_lines(&row, false);
     let text = lines.join("\n");
-    assert!(text.starts_with("Arguments"), "the TS arguments heading: {text}");
+    assert!(
+        text.starts_with("Arguments"),
+        "the TS arguments heading: {text}"
+    );
     assert!(
         text.find("command:").unwrap() < text.find("path:").unwrap(),
         "priority ordering exactly like TS: {text}"
     );
-    assert!(!text.contains("hidden"), "private keys never render: {text}");
+    assert!(
+        !text.contains("hidden"),
+        "private keys never render: {text}"
+    );
 }
 
 #[test]
@@ -11828,7 +13368,10 @@ fn expand_redacts_secret_values() {
         "arguments": {"api_key": "whatever", "command": "echo"}
     }));
     let text = tool_detail_lines(&row, false).join("\n");
-    assert!(text.contains("api_key: [redacted]"), "secret keys redact whole: {text}");
+    assert!(
+        text.contains("api_key: [redacted]"),
+        "secret keys redact whole: {text}"
+    );
 }
 
 #[test]
@@ -11861,7 +13404,12 @@ fn expand_error_rows_cap_at_six_lines() {
     row.payload = None;
     let mut state = fixture_state();
     state.transcript = vec![row];
-    let lines = transcript_rich_lines(&state, 24, &UNICODE_SYMBOLS, crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false));
+    let lines = transcript_rich_lines(
+        &state,
+        24,
+        &UNICODE_SYMBOLS,
+        crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+    );
     let text: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
     assert!(
         text.iter().any(|line| line.contains("more lines")),
@@ -11912,35 +13460,99 @@ fn browser_state() -> ClientState {
 fn section_classification_mirrors_ts_exactly() {
     // Archived outranks everything, failure and blocked states outrank the
     // parent link, a running child stays in the working set.
-    assert_eq!(session_section("idle", true, None), SessionSection::Archived);
-    assert_eq!(session_section("running", true, Some("p")), SessionSection::Archived);
-    assert_eq!(session_section("failed", false, Some("p")), SessionSection::Attention);
-    assert_eq!(session_section("error", false, None), SessionSection::Attention);
-    assert_eq!(session_section("queued", false, None), SessionSection::Attention);
-    assert_eq!(session_section("pending", false, None), SessionSection::Attention);
-    assert_eq!(session_section("paused", false, None), SessionSection::Attention);
-    assert_eq!(session_section("blocked", false, None), SessionSection::Attention);
-    assert_eq!(session_section("awaiting-approval", false, None), SessionSection::Attention);
-    assert_eq!(session_section("rate-limited", false, None), SessionSection::Attention);
-    assert_eq!(session_section("setup-required", false, None), SessionSection::Attention);
-    assert_eq!(session_section("running", false, Some("p")), SessionSection::Active);
-    assert_eq!(session_section("active", false, Some("p")), SessionSection::Active);
-    assert_eq!(session_section("idle", false, Some("p")), SessionSection::Children);
+    assert_eq!(
+        session_section("idle", true, None),
+        SessionSection::Archived
+    );
+    assert_eq!(
+        session_section("running", true, Some("p")),
+        SessionSection::Archived
+    );
+    assert_eq!(
+        session_section("failed", false, Some("p")),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("error", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("queued", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("pending", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("paused", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("blocked", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("awaiting-approval", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("rate-limited", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("setup-required", false, None),
+        SessionSection::Attention
+    );
+    assert_eq!(
+        session_section("running", false, Some("p")),
+        SessionSection::Active
+    );
+    assert_eq!(
+        session_section("active", false, Some("p")),
+        SessionSection::Active
+    );
+    assert_eq!(
+        session_section("idle", false, Some("p")),
+        SessionSection::Children
+    );
     assert_eq!(session_section("idle", false, None), SessionSection::Active);
     assert_eq!(session_section("", false, None), SessionSection::Active);
     // An empty-string parentId is falsy exactly like TS.
-    assert_eq!(session_section("idle", false, Some("")), SessionSection::Active);
+    assert_eq!(
+        session_section("idle", false, Some("")),
+        SessionSection::Active
+    );
 }
 
 #[test]
 fn row_glyphs_mirror_ts_exactly() {
-    assert_eq!(session_row_glyph("idle", SessionSection::Children), '\u{25b8}');
-    assert_eq!(session_row_glyph("running", SessionSection::Active), '\u{25cf}');
-    assert_eq!(session_row_glyph("failed", SessionSection::Attention), '\u{00d7}');
-    assert_eq!(session_row_glyph("paused", SessionSection::Attention), '\u{25d0}');
-    assert_eq!(session_row_glyph("idle", SessionSection::Active), '\u{25cb}');
+    assert_eq!(
+        session_row_glyph("idle", SessionSection::Children),
+        '\u{25b8}'
+    );
+    assert_eq!(
+        session_row_glyph("running", SessionSection::Active),
+        '\u{25cf}'
+    );
+    assert_eq!(
+        session_row_glyph("failed", SessionSection::Attention),
+        '\u{00d7}'
+    );
+    assert_eq!(
+        session_row_glyph("paused", SessionSection::Attention),
+        '\u{25d0}'
+    );
+    assert_eq!(
+        session_row_glyph("idle", SessionSection::Active),
+        '\u{25cb}'
+    );
     for glyph in ['\u{25b8}', '\u{25cf}', '\u{00d7}', '\u{25d0}', '\u{25cb}'] {
-        assert_eq!(visible_len(&glyph.to_string()), 1, "every glyph is one cell");
+        assert_eq!(
+            visible_len(&glyph.to_string()),
+            1,
+            "every glyph is one cell"
+        );
     }
 }
 
@@ -11955,7 +13567,12 @@ fn token_and_model_labels_mirror_ts() {
     assert_eq!(session_model_label("openai/gpt-4"), "gpt-4");
     assert_eq!(session_model_label("plain-model"), "plain-model");
     assert_eq!(session_model_label(""), "");
-    assert_eq!(session_model_label("x/a-very-long-model-identifier-here").chars().count(), 18);
+    assert_eq!(
+        session_model_label("x/a-very-long-model-identifier-here")
+            .chars()
+            .count(),
+        18
+    );
 }
 
 #[test]
@@ -11978,13 +13595,20 @@ fn browser_model_sections_order_and_pinned_first() {
     assert_eq!(active[0].id, "pinned-5");
     assert_eq!(active[1].id, "parent-1");
     let attention = &model[1].1;
-    assert_eq!(attention.len(), 2, "failed and paused both file under attention");
+    assert_eq!(
+        attention.len(),
+        2,
+        "failed and paused both file under attention"
+    );
     let children = &model[2].1;
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].id, "child-4");
     // The parent's child count covers every child row, even the ones that
     // filed elsewhere, exactly like the TS childCounts pass.
-    assert_eq!(active.iter().find(|e| e.id == "parent-1").unwrap().children, 3);
+    assert_eq!(
+        active.iter().find(|e| e.id == "parent-1").unwrap().children,
+        3
+    );
 }
 
 #[test]
@@ -12009,7 +13633,10 @@ fn browser_initial_state_expands_only_first_section() {
     assert!(browser.collapsed.contains("section:children"));
     assert!(browser.collapsed.contains("section:archived"));
     assert!(!browser.collapsed.contains("section:active"));
-    assert_eq!(browser.cursor, 1, "the cursor starts on the first conversation");
+    assert_eq!(
+        browser.cursor, 1,
+        "the cursor starts on the first conversation"
+    );
     let rows = browser.rows(&state);
     match &rows[0] {
         BrowserRow::Section { id, .. } => assert_eq!(*id, SessionSection::Active),
@@ -12090,13 +13717,21 @@ fn browser_rows_distinguish_sibling_titles_before_spending_cells_on_facts() {
 fn row_line_drops_facts_before_the_title() {
     let state = browser_state();
     let model = browser_model(&state, "");
-    let entry = model[0].1.iter().find(|e| e.id == "parent-1").unwrap().clone();
+    let entry = model[0]
+        .1
+        .iter()
+        .find(|e| e.id == "parent-1")
+        .unwrap()
+        .clone();
     let wide = browser_row_line(&entry, 72, false, &UNICODE_SYMBOLS);
     assert!(wide.contains("parent-1"), "the title rides: {wide}");
     assert!(wide.contains('3'), "the child count survives wide: {wide}");
     let narrow = browser_row_line(&entry, 24, false, &UNICODE_SYMBOLS);
     assert!(visible_len(&narrow) <= 24, "the row fits the width");
-    assert!(narrow.contains("parent") || narrow.contains("par"), "the title shrinks last");
+    assert!(
+        narrow.contains("parent") || narrow.contains("par"),
+        "the title shrinks last"
+    );
 }
 
 #[test]
@@ -12104,13 +13739,19 @@ fn browser_actions_describe_the_selected_row_and_filter() {
     let full = session_browser_hint(60, false, "inspect", false);
     assert_eq!(full, "Up/Down move  [ ] groups  Enter inspect  Esc close");
     let ascii = session_browser_hint(32, true, "expand", true);
-    assert!(ascii.starts_with("^v"), "the ascii preset has no arrow shapes");
+    assert!(
+        ascii.starts_with("^v"),
+        "the ascii preset has no arrow shapes"
+    );
     assert!(ascii.contains("Enter expand") && ascii.ends_with("Esc clear"));
     let heading = session_browser_hint(32, false, "collapse", false);
     assert!(heading.contains("Enter collapse") && heading.ends_with("Esc close"));
     let short = session_browser_hint(20, false, "inspect", false);
     assert!(visible_len(&short) <= 20);
-    assert!(short.contains("Enter"), "Enter stays spelled at every width");
+    assert!(
+        short.contains("Enter"),
+        "Enter stays spelled at every width"
+    );
 }
 
 #[test]
@@ -12121,20 +13762,43 @@ fn browser_viewport_keeps_identity_and_actions_visible_without_chat() {
             let paint = |browser: &SessionBrowser| {
                 let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); rows];
                 crate::render::overlay_browser_panel(
-                    &mut frame, columns, rows, &state, browser, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    rows,
+                    &state,
+                    browser,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 for line in &frame {
                     assert_eq!(visible_len(&line.text), columns);
-                    assert!(!line.text.contains('='), "the transcript bled into the browser");
+                    assert!(
+                        !line.text.contains('='),
+                        "the transcript bled into the browser"
+                    );
                 }
-                frame.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n")
+                frame
+                    .into_iter()
+                    .map(|line| line.text)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             };
             let mut browser = SessionBrowser::new(&state);
             let list = paint(&browser);
-            assert!(list.contains("pinned-5") && list.contains("Enter inspect"), "{list}");
+            assert!(
+                list.contains("pinned-5") && list.contains("Enter inspect"),
+                "{list}"
+            );
             browser.inspecting = Some("pinned-5".to_string());
             let other = paint(&browser);
-            for fact in ["pinned-5", "idle", "fixture-model", "Enter open", "Chat", "Esc back"] {
+            for fact in [
+                "pinned-5",
+                "idle",
+                "fixture-model",
+                "Enter open",
+                "Chat",
+                "Esc back",
+            ] {
                 assert!(other.contains(fact), "missing {fact}: {other}");
             }
             assert!(other.contains("current chat only") || other.contains("other conversations"));
@@ -12165,23 +13829,45 @@ fn browser_minimum_viewport_shows_the_selected_entry_and_current_action() {
             let paint = |browser: &SessionBrowser| {
                 let mut frame = vec![crate::render::FrameRow::plain("=".repeat(columns)); 8];
                 crate::render::overlay_browser_panel(
-                    &mut frame, columns, 8, &state, browser, symbols, crate::theme::UiTheme::default(),
+                    &mut frame,
+                    columns,
+                    8,
+                    &state,
+                    browser,
+                    symbols,
+                    crate::theme::UiTheme::default(),
                 );
                 assert!(frame.iter().all(|row| visible_len(&row.text) == columns));
-                let text = frame.into_iter().map(|row| row.text).collect::<Vec<_>>().join("\n");
-                assert!(text.contains("SESSIONS") && !text.contains('='), "{columns}: {text}");
+                let text = frame
+                    .into_iter()
+                    .map(|row| row.text)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    text.contains("SESSIONS") && !text.contains('='),
+                    "{columns}: {text}"
+                );
                 text
             };
             let mut browser = SessionBrowser::new(&state);
             let list = paint(&browser);
-            assert!(list.contains("Plzeň-18") && list.contains("Enter inspect"), "{list}");
+            assert!(
+                list.contains("Plzeň-18") && list.contains("Enter inspect"),
+                "{list}"
+            );
             browser.inspecting = Some("pinned-5".to_string());
             let detail = paint(&browser);
-            assert!(detail.contains("pinned-5") && detail.contains("Enter open  Esc back"), "{detail}");
+            assert!(
+                detail.contains("pinned-5") && detail.contains("Enter open  Esc back"),
+                "{detail}"
+            );
             browser.inspecting = None;
             browser.filter = "zzx".to_string();
             let empty = paint(&browser);
-            assert!(empty.contains("No matches") && empty.contains("Backspace  Esc clear"), "{empty}");
+            assert!(
+                empty.contains("No matches") && empty.contains("Backspace  Esc clear"),
+                "{empty}"
+            );
         }
     }
 }
@@ -12191,16 +13877,20 @@ fn browser_title_wraps_only_as_needed_and_small_inspectors_keep_id_suffixes() {
     let title = "Výzkum atmosféry: srovnání sad dlouhodobých výsledků pro obě pracoviště a pozorování Plzeň-18";
     let id = "session-local-workspace-2026-12-14-testgroup-beta-18";
     let mut state = ClientState::new();
-    let data = browser_snapshot()
-        .replace("parent-1", id)
-        .replace("\"model\":\"fixture-model\"", &format!("\"title\":\"{title}\",\"model\":\"studio/test/sonata-v18\""));
+    let data = browser_snapshot().replace("parent-1", id).replace(
+        "\"model\":\"fixture-model\"",
+        &format!("\"title\":\"{title}\",\"model\":\"studio/test/sonata-v18\""),
+    );
     apply_line(&mut state, &data);
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         let smallest = session_inspector_lines(&state, id, 22, 4, symbols);
         assert!(smallest[1].ends_with("beta-18"), "{smallest:?}");
         assert!(smallest[3].ends_with("sonata-v18"), "{smallest:?}");
         let medium = session_inspector_lines(&state, id, 72, 20, symbols);
-        assert!(medium[1].starts_with("  ") && medium[1].ends_with("Plzeň-18"), "{medium:?}");
+        assert!(
+            medium[1].starts_with("  ") && medium[1].ends_with("Plzeň-18"),
+            "{medium:?}"
+        );
         let desktop = session_inspector_lines(&state, id, 94, 36, symbols);
         assert_eq!(desktop[0], title);
     }
@@ -12229,11 +13919,41 @@ fn flatten_respects_collapsed_sections() {
 fn timeline_state_with_run_events() -> ClientState {
     let mut state = browser_state();
     for (seq, run_id, wire_type, kind, at) in [
-        (1u64, Some("run-aaa"), "run.started", "run", "2026-01-01T00:00:00.000Z"),
-        (2, Some("run-aaa"), "tool.started", "tool", "2026-01-01T00:00:01.500Z"),
-        (3, Some("run-aaa"), "run.completed", "run", "2026-01-01T00:00:04.000Z"),
-        (4, Some("run-bbb"), "run.started", "run", "2026-01-01T00:01:00.000Z"),
-        (5, None, "assistant", "assistant", "2026-01-01T00:02:00.000Z"),
+        (
+            1u64,
+            Some("run-aaa"),
+            "run.started",
+            "run",
+            "2026-01-01T00:00:00.000Z",
+        ),
+        (
+            2,
+            Some("run-aaa"),
+            "tool.started",
+            "tool",
+            "2026-01-01T00:00:01.500Z",
+        ),
+        (
+            3,
+            Some("run-aaa"),
+            "run.completed",
+            "run",
+            "2026-01-01T00:00:04.000Z",
+        ),
+        (
+            4,
+            Some("run-bbb"),
+            "run.started",
+            "run",
+            "2026-01-01T00:01:00.000Z",
+        ),
+        (
+            5,
+            None,
+            "assistant",
+            "assistant",
+            "2026-01-01T00:02:00.000Z",
+        ),
     ] {
         let mut row = todo_row(seq, kind, wire_type, "");
         row.run_id = run_id.map(|id| id.to_string());
@@ -12283,7 +14003,10 @@ fn timeline_strict_iso_roundtrip() {
     row.at = "2026-01-01T00:00:00Z".to_string(); // no millis: not canonical
     let timeline = build_timeline(&[&row]);
     assert_eq!(timeline.steps.len(), 1);
-    assert_eq!(timeline.steps[0].ms, None, "non-canonical stamps measure nothing");
+    assert_eq!(
+        timeline.steps[0].ms, None,
+        "non-canonical stamps measure nothing"
+    );
     let _ = state;
 }
 
@@ -12297,7 +14020,11 @@ fn render_timeline_stepper_and_slowest() {
         .collect();
     let timeline = build_timeline(&events);
     let lines = render_timeline(&timeline, 72, 10);
-    assert!(lines[0].contains("<\u{25b8} done>"), "the stepper marks the current phase: {}", lines[0]);
+    assert!(
+        lines[0].contains("<\u{25b8} done>"),
+        "the stepper marks the current phase: {}",
+        lines[0]
+    );
     assert!(lines[0].contains("[starting]"), "completed steps bracket");
     let tool_row = lines
         .iter()
@@ -12306,11 +14033,17 @@ fn render_timeline_stepper_and_slowest() {
         .cloned()
         .unwrap_or_default();
     assert!(lines.len() >= 4, "stepper plus one row per step: {lines:?}");
-    assert!(tool_row.contains("slowest"), "the longest step carries the mark: {tool_row}");
+    assert!(
+        tool_row.contains("slowest"),
+        "the longest step carries the mark: {tool_row}"
+    );
     assert!(tool_row.contains("bash"), "the detail rides the row");
     assert!(tool_row.contains("2.5s"), "the duration is a measured word");
     let empty = build_timeline(&[]);
-    assert_eq!(render_timeline(&empty, 72, 10), vec!["no steps".to_string()]);
+    assert_eq!(
+        render_timeline(&empty, 72, 10),
+        vec!["no steps".to_string()]
+    );
 }
 
 #[test]
@@ -12345,14 +14078,32 @@ fn run_inspector_renders_timeline_for_tagged_events() {
     let run = fixture_run_row("run-aaa", "parent-1");
     let lines = run_inspector_lines(&state, &run, 72);
     let text = lines.join("\n");
-    assert!(text.contains("RUN IDLE"), "the title is the state uppercase");
-    assert!(text.contains("RECORDED ACTIVITY"), "the activity block renders");
-    assert!(text.contains("events           3"), "the event count is honest: {text}");
+    assert!(
+        text.contains("RUN IDLE"),
+        "the title is the state uppercase"
+    );
+    assert!(
+        text.contains("RECORDED ACTIVITY"),
+        "the activity block renders"
+    );
+    assert!(
+        text.contains("events           3"),
+        "the event count is honest: {text}"
+    );
     assert!(text.contains("progress         100%"), "progress formats");
     assert!(text.contains("duration         4.0s"), "duration formats");
-    assert!(text.contains("reported tokens  not reported"), "per-run tokens are impossible on this wire");
-    assert!(text.contains("not required by current state"), "reconciliation wording");
-    assert!(text.contains("<\u{25b8} done>"), "the timeline renders: {text}");
+    assert!(
+        text.contains("reported tokens  not reported"),
+        "per-run tokens are impossible on this wire"
+    );
+    assert!(
+        text.contains("not required by current state"),
+        "reconciliation wording"
+    );
+    assert!(
+        text.contains("<\u{25b8} done>"),
+        "the timeline renders: {text}"
+    );
 }
 
 #[test]
@@ -12366,22 +14117,30 @@ fn run_inspector_states_wire_scope_limit_for_foreign_runs() {
         text.contains("the transcript window covers the active conversation only"),
         "foreign runs state the wire-scope limit instead of an empty timeline: {text}"
     );
-    assert!(!text.contains("<\u{25b8}"), "no fabricated timeline: {text}");
+    assert!(
+        !text.contains("<\u{25b8}"),
+        "no fabricated timeline: {text}"
+    );
     // A run of the active session whose events paged out gets the same
     // honesty in different words.
     let paged = fixture_run_row("run-paged", "parent-1");
     let lines = run_inspector_lines(&state, &paged, 120);
     let text = lines.join("\n");
-    assert!(text.contains("No events tagged with this run survived in the retained transcript window"));
+    assert!(
+        text.contains("No events tagged with this run survived in the retained transcript window")
+    );
     // At panel width the sentence splits at a word boundary instead of
     // truncating mid-word.
     let narrow = run_inspector_lines(&state, &paged, 68).join("\n");
-    assert!(narrow.contains("No events tagged with this run"), "first half: {narrow}");
-    assert!(narrow.contains("survived in the retained transcript window."), "second half: {narrow}");
     assert!(
-        !narrow.contains("transc ript"),
-        "never mid-word: {narrow}"
+        narrow.contains("No events tagged with this run"),
+        "first half: {narrow}"
     );
+    assert!(
+        narrow.contains("survived in the retained transcript window."),
+        "second half: {narrow}"
+    );
+    assert!(!narrow.contains("transc ript"), "never mid-word: {narrow}");
 }
 
 #[test]
@@ -12390,15 +14149,24 @@ fn session_inspector_carries_parent_and_children_facts() {
     state.session_id = "parent-1".to_string();
     let lines = session_inspector_lines(&state, "child-4", 94, 20, &UNICODE_SYMBOLS);
     let text = lines.join("\n");
-    assert!(text.contains("parent       parent-1"), "the parent fact rides: {text}");
+    assert!(
+        text.contains("parent       parent-1"),
+        "the parent fact rides: {text}"
+    );
     assert!(
         text.contains("Events for other conversations are not in the client transcript window"),
         "the events honesty for non-active sessions: {text}"
     );
     let parent_lines = session_inspector_lines(&state, "parent-1", 94, 20, &UNICODE_SYMBOLS);
     let parent_text = parent_lines.join("\n");
-    assert!(parent_text.contains("3 spawned"), "the child count is the full wire count: {parent_text}");
-    assert!(parent_text.contains("created      unknown"), "the wire carries no timestamps");
+    assert!(
+        parent_text.contains("3 spawned"),
+        "the child count is the full wire count: {parent_text}"
+    );
+    assert!(
+        parent_text.contains("created      unknown"),
+        "the wire carries no timestamps"
+    );
 }
 
 #[test]
@@ -12428,7 +14196,12 @@ fn r43_state_with_transcript() -> ClientState {
     let rows = [
         (1u64, "user", "please run the migration", ""),
         (2, "assistant", "I will run MIGRATION steps now", ""),
-        (3, "tool", "tool output mentions migration too", "tool.started"),
+        (
+            3,
+            "tool",
+            "tool output mentions migration too",
+            "tool.started",
+        ),
         (4, "usage", "usage migration noise", ""),
         (5, "assistant", "delta migration noise", "message.delta"),
         (6, "assistant", "status migration noise", "run.status"),
@@ -12473,11 +14246,23 @@ fn find_search_result_lines_filter_case_insensitive() {
     assert!(text.contains("please run the migration"));
     assert!(text.contains("I will run MIGRATION steps now"));
     assert!(text.contains("tool output mentions migration too"));
-    assert!(!text.contains("usage migration noise"), "usage excluded: {text}");
-    assert!(!text.contains("delta migration noise"), "delta excluded: {text}");
-    assert!(!text.contains("status migration noise"), "run.status excluded: {text}");
+    assert!(
+        !text.contains("usage migration noise"),
+        "usage excluded: {text}"
+    );
+    assert!(
+        !text.contains("delta migration noise"),
+        "delta excluded: {text}"
+    );
+    assert!(
+        !text.contains("status migration noise"),
+        "run.status excluded: {text}"
+    );
     // No honesty line when the wire window is complete.
-    assert!(!text.contains("trimmed"), "no trimming truth, no line: {text}");
+    assert!(
+        !text.contains("trimmed"),
+        "no trimming truth, no line: {text}"
+    );
 }
 
 #[test]
@@ -12613,9 +14398,7 @@ fn learned_wire_panel(
         verified_count: workspace_verified,
         scores: crate::protocol::WireHarnessScores {
             verdict: "insufficient-data".to_string(),
-            reasons: vec![
-                "fewer than two cases, so no interval can be computed".to_string()
-            ],
+            reasons: vec!["fewer than two cases, so no interval can be computed".to_string()],
             case_count: 0,
             unmeasured: vec![
                 "hold_rate".to_string(),
@@ -12656,7 +14439,12 @@ fn learned_and_harness_scores_open_the_wire_surfaces() {
         SlashAction::OpenHarnessScores => {}
         other => panic!("/harness scores opens the wire detail surface, got {other:?}"),
     }
-    for input in ["/harness review", "/harness approve abc", "/harness cloud", "/harness"] {
+    for input in [
+        "/harness review",
+        "/harness approve abc",
+        "/harness cloud",
+        "/harness",
+    ] {
         match interpret(input, &state, false) {
             SlashAction::Notice(note) => assert!(note.contains("not available"), "{note}"),
             other => panic!("{input} stays refused, got {other:?}"),
@@ -12697,7 +14485,9 @@ fn learned_lines_render_the_wire_rows_verbatim() {
         "the footer verbatim: {text}"
     );
     assert!(
-        text.contains("operator's own rules, and under the mandatory terminal catch-all it never binds."),
+        text.contains(
+            "operator's own rules, and under the mandatory terminal catch-all it never binds."
+        ),
         "the footer second line verbatim: {text}"
     );
 }
@@ -12730,7 +14520,8 @@ fn learned_lines_zero_states_are_honest_never_fabricated() {
     ));
     let zero_text = learned_lines(&state).join("\n");
     assert!(
-        zero_text.contains("0 verified entries, so no refusal has been observed and no rule was mined."),
+        zero_text
+            .contains("0 verified entries, so no refusal has been observed and no rule was mined."),
         "the empty-chain zero-state verbatim: {zero_text}"
     );
     // No wire panel at all is honest absence, never a fake success.
@@ -12757,7 +14548,11 @@ fn ledger_panel_carries_the_harness_score_row_with_the_verbatim_lines() {
         vec![ledger_record(1, "verified", None)],
         None,
     )]));
-    state.learned_panel = Some(learned_wire_panel(vec![], 1, "0 recurring refusals across 1 verified entry."));
+    state.learned_panel = Some(learned_wire_panel(
+        vec![],
+        1,
+        "0 recurring refusals across 1 verified entry.",
+    ));
     let text = ledger_panel_lines(&state).join("\n");
     assert!(
         text.contains("harness score insufficient-data"),
@@ -12809,7 +14604,11 @@ fn ledger_panel_carries_the_harness_score_row_with_the_verbatim_lines() {
 fn harness_scores_detail_matches_the_ts_verbatim_render() {
     use crate::slash::harness_scores_detail_lines;
     let mut state = fixture_state();
-    state.learned_panel = Some(learned_wire_panel(vec![], 4, "0 recurring refusals across 4 verified entries."));
+    state.learned_panel = Some(learned_wire_panel(
+        vec![],
+        4,
+        "0 recurring refusals across 4 verified entries.",
+    ));
     let text = harness_scores_detail_lines(&state).join("\n");
     assert!(
         text.contains("HARNESS SCORES, verdict: insufficient-data"),
@@ -12855,13 +14654,19 @@ fn learned_wire_parses_from_the_snapshot_envelope() {
     let snap = r#"{"version":1,"event":{"type":"snapshot","snapshot":{"version":1,"session":{"id":"sess-1","workspace":"ws","model":"m","status":"idle","continuationCount":0,"runTokenCount":0},"sessions":[],"approvals":[],"palette":[],"diagnostics":[],"provider":{"status":"ready"},"learned":{"rules":[{"workspaceId8":"abcd1234","tool":"probe.refusal","klass":"r3","decision":"hold","rationale":"Refused 3 times on the signed ledger. Not written by an operator.","repeats":3,"seqs":[2,3,4]}],"totalRules":1,"workspaces":[{"workspaceId8":"abcd1234","verified":6,"zeroState":"0 recurring refusals across 6 verified entries."}],"verifiedCount":6,"scores":{"verdict":"insufficient-data","reasons":["fewer than two cases, so no interval can be computed"],"caseCount":0,"unmeasured":["first_pass_rate"]}}}}}"#;
     let mut state = ClientState::new();
     apply_line(&mut state, snap);
-    let panel = state.learned_panel.as_ref().expect("the learned panel parses");
+    let panel = state
+        .learned_panel
+        .as_ref()
+        .expect("the learned panel parses");
     assert_eq!(panel.rules.len(), 1);
     assert_eq!(panel.rules[0].tool, "probe.refusal");
     assert_eq!(panel.rules[0].repeats, 3);
     assert_eq!(panel.rules[0].workspace_id8, "abcd1234");
     assert_eq!(panel.verified_count, 6);
-    assert_eq!(panel.workspaces[0].zero_state, "0 recurring refusals across 6 verified entries.");
+    assert_eq!(
+        panel.workspaces[0].zero_state,
+        "0 recurring refusals across 6 verified entries."
+    );
     assert_eq!(panel.scores.unmeasured, vec!["first_pass_rate".to_string()]);
     assert!(panel.scores.rollback_candidate.is_none());
 }
@@ -12883,19 +14688,37 @@ fn history_lines_json_shape_and_filtering() {
     // Unfiltered: every operation, pretty-printed with sparse keys.
     let rows = history_lines(&state, None);
     let text = rows.join("\n");
-    assert!(text.contains("\"id\": \"op-1\""), "two-space indent like TS: {text}");
-    assert!(text.contains("\"digestShort\": \"abc123\""), "camelCase keys: {text}");
-    assert!(!text.contains("\"undoes\": null"), "absent keys never serialize: {text}");
-    assert!(text.contains("\"undoes\": \"op-9\""), "present keys appear: {text}");
+    assert!(
+        text.contains("\"id\": \"op-1\""),
+        "two-space indent like TS: {text}"
+    );
+    assert!(
+        text.contains("\"digestShort\": \"abc123\""),
+        "camelCase keys: {text}"
+    );
+    assert!(
+        !text.contains("\"undoes\": null"),
+        "absent keys never serialize: {text}"
+    );
+    assert!(
+        text.contains("\"undoes\": \"op-9\""),
+        "present keys appear: {text}"
+    );
     // Filtered to a document path exactly like TS documentPath filtering.
     let filtered = history_lines(&state, Some("plan.md")).join("\n");
     assert!(filtered.contains("\"id\": \"op-1\""));
     assert!(filtered.contains("\"id\": \"op-3\""));
-    assert!(!filtered.contains("\"id\": \"op-2\""), "other paths filter out");
+    assert!(
+        !filtered.contains("\"id\": \"op-2\""),
+        "other paths filter out"
+    );
     // A path with no operations names the honest empty result rather than
     // rendering a blank panel.
     let none = history_lines(&state, Some("missing.md")).join("\n");
-    assert!(none.contains("no operations recorded for missing.md"), "{none}");
+    assert!(
+        none.contains("no operations recorded for missing.md"),
+        "{none}"
+    );
     // No session is the TS verbatim refusal.
     let bare = ClientState::new();
     assert_eq!(history_lines(&bare, None)[0], "Select a document.");
@@ -12921,10 +14744,16 @@ fn keybinding_lines_derive_from_the_key_catalog() {
     let filtered = keybinding_lines(Some("approve"));
     let filtered_text = filtered.join("\n");
     assert!(filtered_text.contains("approve / deny"), "{filtered_text}");
-    assert!(!filtered_text.contains("open the prompt composer"), "{filtered_text}");
+    assert!(
+        !filtered_text.contains("open the prompt composer"),
+        "{filtered_text}"
+    );
     // A query matching nothing prints the honest empty state.
     let empty = keybinding_lines(Some("zzz-no-binding")).join("\n");
-    assert!(empty.contains("No binding matches \"zzz-no-binding\"."), "{empty}");
+    assert!(
+        empty.contains("No binding matches \"zzz-no-binding\"."),
+        "{empty}"
+    );
     // The catalog gaps filled in r43 surface here too: the plan-mode toggle
     // and the panels the catalog used to omit.
     assert!(text.contains("Alt+Shift+P"), "the toggle lists: {text}");
@@ -12959,7 +14788,10 @@ fn discover_lines_group_and_absent_tail() {
     use crate::slash::{discover_lines, rust_absent_capabilities, COMMAND_ROWS};
     let rows = discover_lines(&UNICODE_SYMBOLS);
     let text = rows.join("\n");
-    assert!(text.contains(&format!("{} commands", COMMAND_ROWS.len())), "{text}");
+    assert!(
+        text.contains(&format!("{} commands", COMMAND_ROWS.len())),
+        "{text}"
+    );
     // Group headings carry icons, counts and blurbs.
     assert!(text.contains("STARTING"), "{text}");
     assert!(text.contains("READING"), "{text}");
@@ -12974,11 +14806,16 @@ fn discover_lines_group_and_absent_tail() {
         "rust absences are adjusted, not copied"
     );
     assert!(
-        !absent.iter().any(|line| line.contains("pet display decoration")),
+        !absent
+            .iter()
+            .any(|line| line.contains("pet display decoration")),
         "the pet surface exists since r51, the absence must not claim otherwise"
     );
     assert!(
-        text.contains(&format!("{} capabilities deliberately absent", absent.len())),
+        text.contains(&format!(
+            "{} capabilities deliberately absent",
+            absent.len()
+        )),
         "{text}"
     );
     // /find, /approve, /history are in the catalog the panel prints.
@@ -13060,7 +14897,11 @@ fn saved_theme_persists_only_versioned_palette_and_falls_back_safely() {
     let record: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(record["version"], SAVED_THEME_VERSION);
     assert_eq!(record["theme"], "solarized-dark");
-    assert_eq!(record.as_object().unwrap().len(), 2, "only version and palette id");
+    assert_eq!(
+        record.as_object().unwrap().len(),
+        2,
+        "only version and palette id"
+    );
 
     // Explicit valid env wins over the saved default; no env uses it.
     let env = vec![("NOMO_TUI_THEME".to_string(), "paper".to_string())];
@@ -13068,8 +14909,14 @@ fn saved_theme_persists_only_versioned_palette_and_falls_back_safely() {
         resolve_from_env(&env, read_saved_theme(&path)),
         ColorTheme::Paper
     );
-    assert_eq!(resolve_from_env(&[], read_saved_theme(&path)), ColorTheme::SolarizedDark);
-    assert_eq!(resolve_from_env(&[], Some(ColorTheme::Default)), ColorTheme::Default);
+    assert_eq!(
+        resolve_from_env(&[], read_saved_theme(&path)),
+        ColorTheme::SolarizedDark
+    );
+    assert_eq!(
+        resolve_from_env(&[], Some(ColorTheme::Default)),
+        ColorTheme::Default
+    );
     // An invalid explicit env value is ignored like any other unknown name.
     let invalid_env = vec![("NOMO_TUI_THEME".to_string(), "neon".to_string())];
     assert_eq!(
@@ -13110,7 +14957,10 @@ fn saved_theme_persists_only_versioned_palette_and_falls_back_safely() {
     assert!(forget_saved_theme(&blocked_path).is_err());
     let current = crate::theme::UiTheme::new(ColorTheme::SolarizedDark, false);
     assert_eq!(current.name, ColorTheme::SolarizedDark);
-    assert!(!current.color, "saving or failing to save never alters color support");
+    assert!(
+        !current.color,
+        "saving or failing to save never alters color support"
+    );
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -13122,11 +14972,26 @@ fn theme_command_shapes() {
     match theme_command(None, "unicode", "default") {
         ThemeOutcome::Detail(rows) => {
             let text = rows.join("\n");
-            assert!(text.contains("THEME: color default | symbols unicode"), "{text}");
-            assert!(text.contains("\u{25b8} unicode"), "the active preset marks: {text}");
-            assert!(text.contains("\u{25b8} default"), "the active color marks: {text}");
-            assert!(text.contains("solarized-dark"), "every TS theme lists: {text}");
-            assert!(text.contains("No terminal background"), "the background rule: {text}");
+            assert!(
+                text.contains("THEME: color default | symbols unicode"),
+                "{text}"
+            );
+            assert!(
+                text.contains("\u{25b8} unicode"),
+                "the active preset marks: {text}"
+            );
+            assert!(
+                text.contains("\u{25b8} default"),
+                "the active color marks: {text}"
+            );
+            assert!(
+                text.contains("solarized-dark"),
+                "every TS theme lists: {text}"
+            );
+            assert!(
+                text.contains("No terminal background"),
+                "the background rule: {text}"
+            );
         }
         _ => panic!("bare /theme is informational"),
     }
@@ -13171,7 +15036,10 @@ fn theme_command_shapes() {
     // Unknown names refuse honestly instead of silently accepting.
     match theme_command(Some("nonsense"), "unicode", "default") {
         ThemeOutcome::Notice(note) => {
-            assert!(note.contains("Unknown theme or symbol preset: nonsense"), "{note}")
+            assert!(
+                note.contains("Unknown theme or symbol preset: nonsense"),
+                "{note}"
+            )
         }
         _ => panic!("unknown names refuse honestly"),
     }
@@ -13180,7 +15048,10 @@ fn theme_command_shapes() {
     for preset in ["classic", "nerd"] {
         match theme_command(Some(preset), "unicode", "default") {
             ThemeOutcome::Notice(note) => {
-                assert!(note.contains("is not available in the rust client"), "{note}");
+                assert!(
+                    note.contains("is not available in the rust client"),
+                    "{note}"
+                );
                 assert!(!note.contains("Unknown theme"), "absence named: {note}");
             }
             _ => panic!("{preset} refuses honestly"),
@@ -13314,13 +15185,19 @@ fn slash_revoke_agent_bare_refuses_with_ts_verbatim_usage() {
     let state = revoke_fixture_state();
     match interpret("/revoke-agent", &state, false) {
         SlashAction::Notice(note) => assert_eq!(note, "/revoke-agent agent-id"),
-        other => panic!("bare /revoke-agent must refuse, got {:?}", variant_name(&other)),
+        other => panic!(
+            "bare /revoke-agent must refuse, got {:?}",
+            variant_name(&other)
+        ),
     }
     // Whitespace-only argument is the same bare refusal exactly like the
     // TS trimmed arg.
     match interpret("/revoke-agent   ", &state, false) {
         SlashAction::Notice(note) => assert_eq!(note, "/revoke-agent agent-id"),
-        other => panic!("blank /revoke-agent must refuse, got {:?}", variant_name(&other)),
+        other => panic!(
+            "blank /revoke-agent must refuse, got {:?}",
+            variant_name(&other)
+        ),
     }
 }
 
@@ -13360,7 +15237,10 @@ fn slash_revoke_agent_already_revoked_refuses_with_ts_verbatim() {
     // the exact identity, never a substring guess.
     match interpret("/revoke-agent agent-beta", &state, false) {
         SlashAction::RevokeAgent { agent_id } => assert_eq!(agent_id, "agent-beta"),
-        other => panic!("unrevoked agent must review, got {:?}", variant_name(&other)),
+        other => panic!(
+            "unrevoked agent must review, got {:?}",
+            variant_name(&other)
+        ),
     }
 }
 
@@ -13436,13 +15316,8 @@ fn revoke_overlay_lines_mirror_the_ts_confirmation_copy() {
 #[test]
 fn revoke_overlay_absent_run_reads_none_like_ts() {
     use crate::render::{revoke_overlay_lines, RevokeConfirmation};
-    let overlay = RevokeConfirmation::new(
-        "agent-alpha".to_string(),
-        "ws-one".to_string(),
-        None,
-        1,
-        1,
-    );
+    let overlay =
+        RevokeConfirmation::new("agent-alpha".to_string(), "ws-one".to_string(), None, 1, 1);
     let rows = revoke_overlay_lines(&overlay);
     // TS latest.runId ?? "none" exactly: the wire-absent run reads the
     // same word the TS surface prints.
@@ -13453,13 +15328,8 @@ fn revoke_overlay_absent_run_reads_none_like_ts() {
 #[test]
 fn revoke_overlay_in_flight_latches_the_footer() {
     use crate::render::{revoke_overlay_lines, RevokeConfirmation};
-    let mut overlay = RevokeConfirmation::new(
-        "agent-alpha".to_string(),
-        "ws-one".to_string(),
-        None,
-        1,
-        1,
-    );
+    let mut overlay =
+        RevokeConfirmation::new("agent-alpha".to_string(), "ws-one".to_string(), None, 1, 1);
     overlay.in_flight = true;
     let rows = revoke_overlay_lines(&overlay);
     assert_eq!(
@@ -13515,16 +15385,14 @@ fn theme_reaches_chrome_rows_and_monochrome_stays_spanless() {
         theme,
         notice: Some("a visible notice"),
         toast_rows: &[],
-        rail: None,
-        rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
         search: None,
         search_hits: None,
         editing: false,
         dismissed_run_error_seq: None,
-            motion_frame: 0,
-            run_elapsed_secs: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
     };
     let rows = frame_lines(120, 24, &state, &options);
     assert_eq!(rows.len(), 24);
@@ -13630,9 +15498,7 @@ fn caps_match_the_ts_interactive_rules() {
         "ci"
     );
     // CI=0 is not CI, exactly the TS positive() rule.
-    assert!(
-        crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("CI", "0")]), true).interactive
-    );
+    assert!(crate::theme::detect_caps(&env(&[("TERM", "xterm"), ("CI", "0")]), true).interactive);
     assert_eq!(
         crate::theme::detect_caps(&env(&[("TERM", "xterm")]), false).reason,
         "not-tty"
@@ -13741,9 +15607,15 @@ fn slash_menu_visibility_excludes_editing_search_and_invisible_budget() {
     use crate::render::slash_menu_visible;
     assert!(slash_menu_visible(80, 24, 0, 1, false, false, false, false));
     // Invisible below the minimum: the input machine must not consume keys.
-    assert!(!slash_menu_visible(80, 10, 0, 1, false, false, false, false));
-    assert!(!slash_menu_visible(40, 11, 0, 1, false, false, false, false));
-    assert!(!slash_menu_visible(20, 24, 0, 1, false, false, false, false));
+    assert!(!slash_menu_visible(
+        80, 10, 0, 1, false, false, false, false
+    ));
+    assert!(!slash_menu_visible(
+        40, 11, 0, 1, false, false, false, false
+    ));
+    assert!(!slash_menu_visible(
+        20, 24, 0, 1, false, false, false, false
+    ));
     // Document editing and the search input own their keys.
     assert!(!slash_menu_visible(80, 24, 0, 1, true, false, false, false));
     assert!(!slash_menu_visible(80, 24, 0, 1, false, true, false, false));
@@ -13792,16 +15664,14 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
         notice: Some("notice"),
         toast_rows: &[],
-        rail: None,
-        rail_width: 0,
         pet_card_open: false,
         chat_base_visible: true,
         search: None,
         search_hits: None,
         editing: false,
         dismissed_run_error_seq: None,
-            motion_frame: 0,
-            run_elapsed_secs: None,
+        motion_frame: 0,
+        run_elapsed_secs: None,
     };
     let mut rows = frame_lines(80, 13, &state, &options);
     overlay_slash_menu(
@@ -13868,7 +15738,9 @@ fn slash_menu_overlay_is_a_noop_when_invisible_and_clamps_selection() {
         .find(|row| row.text.contains("/beta"))
         .expect("last candidate row");
     assert!(
-        beta.text.chars().nth(crate::render::chat_panel_margin_x(80))
+        beta.text
+            .chars()
+            .nth(crate::render::chat_panel_margin_x(80))
             == Some(UNICODE_SYMBOLS.select_marker),
         "out-of-range selection drew no marker at the inner edge: {:?}",
         beta.text
@@ -13974,9 +15846,7 @@ fn paint_model_panel(
     use crate::render::{model_rows_for_provider, overlay_model_panel, FrameRow};
     let rows = model_rows_for_provider(catalog, picker.provider);
     let filtered = picker.filtered(&rows);
-    let mut frame: Vec<FrameRow> = (0..30)
-        .map(|_| FrameRow::plain(" ".repeat(90)))
-        .collect();
+    let mut frame: Vec<FrameRow> = (0..30).map(|_| FrameRow::plain(" ".repeat(90))).collect();
     overlay_model_panel(
         &mut frame,
         90,
@@ -13998,14 +15868,20 @@ fn models_preserve_distinguishing_segments_when_only_one_choice_is_visible() {
     // Both names match, neither is current, and neither has metadata.
     // A checkmark, price or second list row cannot disambiguate them.
     let mut state = ClientState::new();
-    apply_line(&mut state, &snapshot_with_catalog(
-        r#""modelCatalog":[{"id":"studio","name":"Studio","attached":true,
+    apply_line(
+        &mut state,
+        &snapshot_with_catalog(
+            r#""modelCatalog":[{"id":"studio","name":"Studio","attached":true,
           "catalogStatus":"ready","models":[
             {"id":"laboratory/archive/region-us/sonata-v3","name":"Sonata"},
             {"id":"laboratory/archive/region-eu/sonata-v3","name":"Sonata"}
           ]}]"#,
+        ),
+    );
+    assert!(matches!(
+        interpret("/models", &state, false),
+        SlashAction::OpenModels
     ));
-    assert!(matches!(interpret("/models", &state, false), SlashAction::OpenModels));
     let catalog = state.model_catalog.as_deref().unwrap();
     let rows = model_rows_for_provider(catalog, 0);
     let mut picker = ModelPicker::for_catalog(ModelPickerScope::Default, catalog, &state.model);
@@ -14019,29 +15895,54 @@ fn models_preserve_distinguishing_segments_when_only_one_choice_is_visible() {
                     let theme = crate::theme::UiTheme::default();
                     let mut frame = vec![FrameRow::plain("=".repeat(width)); height];
                     overlay_model_panel(
-                        &mut frame, width, height, picker, &filtered, Some(catalog), symbols, theme,
+                        &mut frame,
+                        width,
+                        height,
+                        picker,
+                        &filtered,
+                        Some(catalog),
+                        symbols,
+                        theme,
                     );
-                    let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
-                    terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+                    let mut terminal =
+                        Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+                    terminal
+                        .draw(|area| draw_lines(area, &frame, theme, None))
+                        .unwrap();
                     let buffer = terminal.backend().buffer();
                     let y = if height == 8 { 4u16 } else { 5 };
-                    let row = (0..width as u16).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+                    let row = (0..width as u16)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>();
                     assert_eq!(visible_len(&row), width);
                     assert!(row.contains(symbols.select_marker), "{row}");
                     row
                 };
-                assert_eq!(picker.chosen_model(&filtered), Some(catalog[0].models[0].id.as_str()));
+                assert_eq!(
+                    picker.chosen_model(&filtered),
+                    Some(catalog[0].models[0].id.as_str())
+                );
                 let us = paint(&picker);
                 picker.move_down(&filtered);
-                assert_eq!(picker.chosen_model(&filtered), Some(catalog[0].models[1].id.as_str()));
+                assert_eq!(
+                    picker.chosen_model(&filtered),
+                    Some(catalog[0].models[1].id.as_str())
+                );
                 let eu = paint(&picker);
-                assert_ne!(us, eu, "{width}x{height}: Down must reveal a different model");
+                assert_ne!(
+                    us, eu,
+                    "{width}x{height}: Down must reveal a different model"
+                );
                 if width >= 33 {
                     assert!(us.contains("region-us/sonata-v3"), "{width}x{height}: {us}");
                     assert!(eu.contains("region-eu/sonata-v3"), "{width}x{height}: {eu}");
                 }
                 picker.move_up(&filtered);
-                assert_eq!(paint(&picker), us, "{width}x{height}: Up restores the first model");
+                assert_eq!(
+                    paint(&picker),
+                    us,
+                    "{width}x{height}: Up restores the first model"
+                );
             }
         }
     }
@@ -14065,14 +15966,66 @@ fn model_list_reserves_existing_labels_and_keeps_real_ids_in_both_layouts() {
         let us = "laboratory/archive/region-us/sonata-v3";
         let eu = "laboratory/archive/region-eu/sonata-v3";
         for (columns, ids) in [
-            (40, vec![us, us, eu, "laboratory/archive/region-ap/sonata-v3", &literal, &reserved]),
-            (narrow, vec!["studio/archive/region-us/sonata-v3", "studio/archive/region-eu/sonata-v3", other]),
-            (40, vec![us, eu, "simulation/archive/region-us/sonata-v3", "simulation/archive/region-eu/sonata-v3"]),
-            (40, vec!["laboratory/archive/日本/sonata-v3", "laboratory/archive/東京/sonata-v3"]),
-            (40, vec!["laboratory/archive/team-日本/sonata-v3", "laboratory/archive/team-東京/sonata-v3"]),
-            (24, vec!["abcdefghijklmnop", "Xabcdefghijklmnop", "Yabcdefghijklmnop"]),
-            (24, vec!["alpha-early-1-very-long-tail", "alpha-early-2-very-long-tail"]),
-            (40, vec!["laboratory/archive/team-👩‍💻/sonata-v3", "laboratory/archive/team-👨‍💻/sonata-v3"]),
+            (
+                40,
+                vec![
+                    us,
+                    us,
+                    eu,
+                    "laboratory/archive/region-ap/sonata-v3",
+                    &literal,
+                    &reserved,
+                ],
+            ),
+            (
+                narrow,
+                vec![
+                    "studio/archive/region-us/sonata-v3",
+                    "studio/archive/region-eu/sonata-v3",
+                    other,
+                ],
+            ),
+            (
+                40,
+                vec![
+                    us,
+                    eu,
+                    "simulation/archive/region-us/sonata-v3",
+                    "simulation/archive/region-eu/sonata-v3",
+                ],
+            ),
+            (
+                40,
+                vec![
+                    "laboratory/archive/日本/sonata-v3",
+                    "laboratory/archive/東京/sonata-v3",
+                ],
+            ),
+            (
+                40,
+                vec![
+                    "laboratory/archive/team-日本/sonata-v3",
+                    "laboratory/archive/team-東京/sonata-v3",
+                ],
+            ),
+            (
+                24,
+                vec!["abcdefghijklmnop", "Xabcdefghijklmnop", "Yabcdefghijklmnop"],
+            ),
+            (
+                24,
+                vec![
+                    "alpha-early-1-very-long-tail",
+                    "alpha-early-2-very-long-tail",
+                ],
+            ),
+            (
+                40,
+                vec![
+                    "laboratory/archive/team-👩‍💻/sonata-v3",
+                    "laboratory/archive/team-👨‍💻/sonata-v3",
+                ],
+            ),
             (40, vec![us, us]),
             (87, vec![wide_us.as_str(), wide_eu.as_str()]),
             (88, vec![&wide_us, &wide_eu]),
@@ -14086,24 +16039,36 @@ fn model_list_reserves_existing_labels_and_keeps_real_ids_in_both_layouts() {
 #[test]
 fn model_list_does_not_count_an_invisible_grapheme_as_distinct() {
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-        check_model_list_columns(symbols, 40, &[
-            "laboratory/archive/region-us/sonata-v3",
-            "laboratory/archive/region-us\u{200b}/sonata-v3",
-        ]);
+        check_model_list_columns(
+            symbols,
+            40,
+            &[
+                "laboratory/archive/region-us/sonata-v3",
+                "laboratory/archive/region-us\u{200b}/sonata-v3",
+            ],
+        );
     }
 }
 
 #[test]
 fn model_list_fits_emoji_modifiers_without_splitting_or_retrying_the_same_glyph() {
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
-        check_model_list_columns(symbols, 40, &[
-            "laboratory/archive/team-🧑🏽/sonata-v3",
-            "laboratory/archive/team-🧑🏾/sonata-v3",
-        ]);
-        check_model_list_columns(symbols, 40, &[
-            "lab/q/🧑🏽/production/releases/sonata-v3",
-            "lab/q/🧑🏾/production/releases/sonata-v3",
-        ]);
+        check_model_list_columns(
+            symbols,
+            40,
+            &[
+                "laboratory/archive/team-🧑🏽/sonata-v3",
+                "laboratory/archive/team-🧑🏾/sonata-v3",
+            ],
+        );
+        check_model_list_columns(
+            symbols,
+            40,
+            &[
+                "lab/q/🧑🏽/production/releases/sonata-v3",
+                "lab/q/🧑🏾/production/releases/sonata-v3",
+            ],
+        );
     }
 }
 
@@ -14111,9 +16076,15 @@ fn check_model_list_columns(symbols: &crate::render::Symbols, columns: usize, id
     use crate::render::{model_rows_for_provider, picker_label, FrameRow, ModelPickerScope};
     use std::collections::HashSet;
 
-    let entries: Vec<_> = ids.iter().map(|id| serde_json::json!({"id":id, "name":"Test"})).collect();
-    let fragment = format!(r#""modelCatalog":[{{"id":"s","name":"Studio","attached":true,
-        "catalogStatus":"ready","models":{}}}]"#, serde_json::Value::Array(entries));
+    let entries: Vec<_> = ids
+        .iter()
+        .map(|id| serde_json::json!({"id":id, "name":"Test"}))
+        .collect();
+    let fragment = format!(
+        r#""modelCatalog":[{{"id":"s","name":"Studio","attached":true,
+        "catalogStatus":"ready","models":{}}}]"#,
+        serde_json::Value::Array(entries)
+    );
     let mut state = ClientState::new();
     apply_line(&mut state, &snapshot_with_catalog(&fragment));
     let catalog = state.model_catalog.as_deref().unwrap();
@@ -14121,19 +16092,37 @@ fn check_model_list_columns(symbols: &crate::render::Symbols, columns: usize, id
     let mut picker = ModelPicker::for_catalog(ModelPickerScope::Session, catalog, "absent");
     let filtered = picker.filtered(&rows);
     let budget = columns - if columns >= 88 { 37 } else { 12 };
-    let normal: Vec<_> = ids.iter().map(|id| picker_label(id, budget, symbols, true)).collect();
+    let normal: Vec<_> = ids
+        .iter()
+        .map(|id| picker_label(id, budget, symbols, true))
+        .collect();
     let mut seen = HashSet::new();
     let mut painted = Vec::new();
     for (index, id) in ids.iter().enumerate() {
         assert_eq!(picker.chosen_model(&filtered), Some(*id));
         let theme = crate::theme::UiTheme::default();
         let mut frame = vec![FrameRow::plain(" ".repeat(columns)); 8];
-        overlay_model_panel(&mut frame, columns, 8, &picker, &filtered, Some(catalog), symbols, theme);
+        overlay_model_panel(
+            &mut frame,
+            columns,
+            8,
+            &picker,
+            &filtered,
+            Some(catalog),
+            symbols,
+            theme,
+        );
         let mut terminal = Terminal::new(TestBackend::new(columns as u16, 8)).unwrap();
-        terminal.draw(|area| draw_lines(area, &frame, theme, None)).unwrap();
+        terminal
+            .draw(|area| draw_lines(area, &frame, theme, None))
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let edge = columns as u16 - 3;
-        assert_eq!(buffer[(edge, 4)].symbol(), if symbols.ascii { "|" } else { "│" }, "{id}");
+        assert_eq!(
+            buffer[(edge, 4)].symbol(),
+            if symbols.ascii { "|" } else { "│" },
+            "{id}"
+        );
         let mut label = String::new();
         let mut x = edge - budget as u16 - 1;
         while x < edge - 1 {
@@ -14152,7 +16141,9 @@ fn check_model_list_columns(symbols: &crate::render::Symbols, columns: usize, id
         } else {
             assert!(seen.insert(label.clone()), "{columns}: {id}: {label:?}");
         }
-        let already_unique = ids.iter().zip(&normal)
+        let already_unique = ids
+            .iter()
+            .zip(&normal)
             .all(|(other, old)| other == id || old != &normal[index]);
         if already_unique || visible_len(id) <= budget {
             assert_eq!(label.trim_end(), normal[index].trim_end(), "{id}");
@@ -14178,41 +16169,78 @@ fn model_picker_keeps_similar_ids_and_real_pane_controls_visible() {
     }
     let paint = |picker: &ModelPicker, width: usize, height: usize, symbols: &Symbols| {
         let rows = model_rows_for_provider(&catalog, picker.provider);
-        let mut frame: Vec<_> = (0..height).map(|_| FrameRow::plain("=".repeat(width))).collect();
+        let mut frame: Vec<_> = (0..height)
+            .map(|_| FrameRow::plain("=".repeat(width)))
+            .collect();
         overlay_model_panel(
-            &mut frame, width, height, picker, &picker.filtered(&rows), Some(&catalog),
-            symbols, crate::theme::UiTheme::default(),
+            &mut frame,
+            width,
+            height,
+            picker,
+            &picker.filtered(&rows),
+            Some(&catalog),
+            symbols,
+            crate::theme::UiTheme::default(),
         );
         for row in &frame {
             assert_eq!(visible_len(&row.text), width);
             assert!(row.spans.iter().all(|(_, _, style)| style.bg.is_none()));
         }
-        frame.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n")
+        frame
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     for symbols in [&UNICODE_SYMBOLS, &ASCII_SYMBOLS] {
         for (width, height) in [(40, 12), (80, 24), (120, 40)] {
             let mut picker = ModelPicker::for_catalog(
-                ModelPickerScope::Default, &catalog, &catalog[0].models[1].id,
+                ModelPickerScope::Default,
+                &catalog,
+                &catalog[0].models[1].id,
             );
             let text = paint(&picker, width, height, symbols);
-            assert!(text.contains("sonata-v17") && text.contains("sonata-v18"), "{text}");
-            assert!(text.contains("Přehled 履歴 v18") && text.contains("Plzeň"), "{text}");
-            assert!(text.contains("Enter select") && text.contains("Esc close"), "{text}");
-            assert!(!text.lines().any(|line| line.contains('=') && !line.chars().all(|c| c == '=')), "{text}");
+            assert!(
+                text.contains("sonata-v17") && text.contains("sonata-v18"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Přehled 履歴 v18") && text.contains("Plzeň"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Enter select") && text.contains("Esc close"),
+                "{text}"
+            );
+            assert!(
+                !text
+                    .lines()
+                    .any(|line| line.contains('=') && !line.chars().all(|c| c == '=')),
+                "{text}"
+            );
             if width >= 80 {
                 assert!(text.contains("$2.35/M in / $11.90/M out"), "{text}");
             }
             picker.filter = "does-not-match".into();
             let empty = paint(&picker, width, height, symbols);
-            assert!(empty.contains("No models match") && empty.contains("Esc clear"), "{empty}");
+            assert!(
+                empty.contains("No models match") && empty.contains("Esc clear"),
+                "{empty}"
+            );
             assert!(!empty.contains("Enter"), "{empty}");
             picker.clear_filter();
             picker.toggle_pane();
             let providers = paint(&picker, width, height, symbols);
-            assert!(providers.contains("Enter models") && !providers.contains("type to filter"), "{providers}");
+            assert!(
+                providers.contains("Enter models") && !providers.contains("type to filter"),
+                "{providers}"
+            );
             picker.select_provider(1, &crate::render::provider_entries(&catalog));
             let idle = paint(&picker, width, height, symbols);
-            assert!(!idle.contains("Enter") && idle.contains("Esc close"), "{idle}");
+            assert!(
+                !idle.contains("Enter") && idle.contains("Esc close"),
+                "{idle}"
+            );
         }
     }
 }
@@ -14241,7 +16269,10 @@ fn model_panel_matches_the_omp_selector_visual_contract() {
     }
     assert!(text.contains("model (new sessions)"), "{text}");
     assert!(text.contains("⌕"), "search icon: {text}");
-    assert!(text.contains("type to filter"), "search placeholder: {text}");
+    assert!(
+        text.contains("type to filter"),
+        "search placeholder: {text}"
+    );
     assert!(text.contains("1/1"), "live match badge: {text}");
     // Active-model check and rich metadata.
     assert!(text.contains("✓"), "current model check: {text}");
@@ -14330,15 +16361,17 @@ fn overlays_carry_semantic_tones_and_stay_spanless_in_monochrome() {
     let accent = Color::Rgb(0xd6, 0x71, 0x47);
     let border = Color::Rgb(0x07, 0x36, 0x42);
     assert!(
-        colored
+        colored.iter().any(|row| row
+            .spans
             .iter()
-            .any(|row| row.spans.iter().any(|(_, _, style)| style.fg == Some(accent))),
+            .any(|(_, _, style)| style.fg == Some(accent))),
         "panel carries the palette accent"
     );
     assert!(
-        colored
+        colored.iter().any(|row| row
+            .spans
             .iter()
-            .any(|row| row.spans.iter().any(|(_, _, style)| style.fg == Some(border))),
+            .any(|(_, _, style)| style.fg == Some(border))),
         "borders carry the border tone"
     );
     for row in &colored {
@@ -14446,12 +16479,9 @@ fn header_carries_the_active_mode_pill() {
     assert!(plan[8].contains("PLAN"), "plan pill: {}", plan[8]);
 }
 
-
-
-
 #[test]
 fn model_panel_search_bar_keeps_the_typed_needle_visible() {
-    use crate::render::{overlay_model_panel, ModelPicker, ModelPickerScope, FrameRow};
+    use crate::render::{overlay_model_panel, FrameRow, ModelPicker, ModelPickerScope};
     let mut state = ClientState::new();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
     let catalog = state.model_catalog.as_deref().unwrap();
@@ -14482,7 +16512,10 @@ fn model_panel_search_bar_keeps_the_typed_needle_visible() {
             .join("\n")
     };
     let wide = paint(90);
-    assert!(wide.contains("zzzz-no-such-model"), "wide search bar: {wide}");
+    assert!(
+        wide.contains("zzzz-no-such-model"),
+        "wide search bar: {wide}"
+    );
     assert!(
         wide.contains("No models match the current filter."),
         "honest empty state: {wide}"
@@ -14495,7 +16528,6 @@ fn model_panel_search_bar_keeps_the_typed_needle_visible() {
     );
     assert!(narrow.contains("model (new sessions)"), "{narrow}");
 }
-
 
 #[test]
 fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
@@ -14523,7 +16555,10 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
     let text = (0..width)
         .map(|x| buffer[(x as u16, 0)].symbol())
         .collect::<String>();
-    assert_eq!(text, row.text, "buffer text matches the logical row exactly");
+    assert_eq!(
+        text, row.text,
+        "buffer text matches the logical row exactly"
+    );
     let bars: Vec<usize> = row
         .text
         .char_indices()
@@ -14533,202 +16568,14 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
     assert_eq!(bars, vec![0, 25, 93], "three borders, none duplicated");
 }
 
-
-
 // ---------------------------------------------------------------------------
-// Chat rail integration: tiling beside the narrowed transcript
+// Full-width transcript integration: the copy notice trades only the
+// outer divider because there is no rail column left to tile beside it
 // ---------------------------------------------------------------------------
-
-#[test]
-fn settled_run_keeps_reply_receipt_and_status_beside_five_draft_lines() {
-    use crate::{pet::PetPlacement, rail, render};
-    use serde_json::json;
-
-    const W: usize = 104;
-    let events = json!([
-        {"seq":1,"kind":"user","runId":"r1","text":"Stellar spectra",
-         "at":"2026-01-01T00:00:00.000Z"},
-        {"seq":3,"kind":"usage","runId":"r1","text":"tokens","at":"2026-01-01T00:00:02.000Z",
-         "payload":{"total_tokens":128}},
-        {"seq":4,"kind":"assistant","runId":"r1","text":"Fit ready","at":"2026-01-01T00:00:03.000Z",
-         "type":"message.completed"},
-        {"seq":5,"kind":"assistant","runId":"r1","text":"done","at":"2026-01-01T00:00:04.000Z",
-         "type":"run.status","payload":{"status":"completed"}}
-    ]);
-    // Keep the caret in the middle so all five short lines are in the draft window.
-    let text = "draft-A\ndraft-B\ndraft-C\ndraft-D\ndraft-E";
-    let composer = Some(composer_at(text, text.find("\ndraft-D").unwrap()));
-    let theme = crate::theme::UiTheme::default();
-    let mut missing = Vec::new();
-    for snapshot in [false, true] {
-        let mut state = ClientState::new();
-        let base = snapshot_envelope("sess-1", None)
-            .replace("running", "idle")
-            .replace("fixture-model", "demo")
-            .replace("120", "128");
-        let mut envelope: serde_json::Value = serde_json::from_str(&base).unwrap();
-        if snapshot {
-            envelope["event"]["snapshot"]["transcript"] = json!({
-                "sessionId":"sess-1","events":events,"latestSeq":5,"oldestSeq":1,"hasMore":false
-            });
-        }
-        apply_line(&mut state, &envelope.to_string());
-        if !snapshot {
-            for event in events.as_array().unwrap() {
-                apply_line(&mut state, &json!({"version":1,"event":{
-                    "type":"transcript.appended","sessionId":"sess-1","event":event
-                }}).to_string());
-            }
-        }
-        assert_eq!((state.transcript.len(), state.run_events.len()), (2, 2));
-        // The settled loop scans both rings. Never inject a precomposed rail.
-        let mut scan: Vec<rail::RailEvent> =
-            state.transcript.iter().map(rail::RailEvent::from).collect();
-        scan.extend(state.run_events.iter().map(rail::RailEvent::from));
-        scan.sort_by(|a, b| a.at.cmp(b.at));
-        let id = state.run_events.iter().rev().find_map(|e| e.run_id.as_deref());
-        let summary = rail::run_summary_from_events(&scan, id).expect("retained receipt");
-        assert_eq!(summary.tokens, Some(128));
-        let todos = rail::todos_from_transcript(&state.transcript);
-        let children = rail::child_subagents(&state.sessions, &state.session_id);
-        assert!(todos.is_empty() && children.is_empty());
-        let inner = W - 2 * render::chat_panel_margin_x(W);
-        let rail_width = ((inner as f64 * 0.28).floor() as usize).clamp(24, 34);
-        assert_eq!(rail_width, 28);
-
-        // Resize across the old logo breakpoint at both pet settings.
-        for (h, pet) in [(21usize, false), (22, false), (28, false), (21, true), (22, true), (28, true), (40, true)] {
-            state.pet_enabled = pet;
-            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
-            assert!(W >= rail::CHAT_RAIL_MIN_WIDTH && h >= rail::CHAT_RAIL_MIN_HEIGHT);
-            let draft = crate::draft_rows_for(&composer, W, h);
-            assert_eq!(draft, 5);
-            let height = render::body_budget_with_bands_and_draft(W, h, 0, draft);
-            let rail = rail::chat_rail_with_receipt_budget(&rail::ChatRailInput {
-                todos: &todos, subagents: &children, run_summary: Some(&summary),
-                width: rail_width, height, now_ms: None, indicator: None,
-            }, &UNICODE_SYMBOLS, render::brand_extra_rows(W, h));
-            let options = FrameOptions {
-                symbols: &UNICODE_SYMBOLS, scroll: 0, composer: composer.as_ref(), theme,
-                notice: None, toast_rows: &[], rail: Some(&rail), rail_width,
-                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-                editing: false, dismissed_run_error_seq: None,
-                motion_frame: 0, run_elapsed_secs: None,
-            };
-            let mut cache = render::MarkdownCache::new();
-            let rows = render::frame_lines_cached(W, h, &state, &options, &mut cache);
-            assert_eq!(rows.len(), h);
-            assert!(rows.iter().all(|row| visible_len(&row.text) == W));
-            let mut term = Terminal::new(TestBackend::new(W as u16, h as u16)).unwrap();
-            term.draw(|frame| draw_lines(frame, &rows, theme, Some(h - 1))).unwrap();
-            let buf = term.backend().buffer();
-            let painted: Vec<String> = (0..h).map(|y| {
-                (0..W).map(|x| buf[(x as u16, y as u16)].symbol()).collect()
-            }).collect();
-            let screen = painted.join("\n");
-            for label in ["Fit ready", "RUN done", "time 4s", "tokens 128", "tools 0", "files 0", "tests n/a"] {
-                if screen.matches(label).count() != 1 {
-                    missing.push(format!("snapshot={snapshot}, height={h}, pet={pet}: missing {label:?}"));
-                }
-            }
-            assert_eq!(screen.contains("( NIB: done )"), pet, "{screen}");
-            for label in ["draft-A", "draft-B", "draft-C▌", "draft-D", "draft-E"] {
-                assert_eq!(screen.matches(label).count(), 1, "{label}: {screen}");
-            }
-            let last = painted[h - 1].trim();
-            if h == 22 && pet {
-                if !last.starts_with("idle demo") {
-                    missing.push(format!(
-                        "snapshot={snapshot}, rail rows={}, bottom={last:?}", rail.rows.len()
-                    ));
-                }
-            } else {
-                assert!(last.starts_with("idle demo"), "control: {screen}");
-            }
-        }
-    }
-    assert!(missing.is_empty(), "resizing the settled run lost visible content: {missing:?}");
-}
-
-#[test]
-fn run_receipt_keeps_the_test_verdict_beside_nib_and_toasts() {
-    use crate::mouse_selection::{selected_text, MousePoint};
-    use crate::{pet::PetPlacement, rail, render, toast, ChatViewport};
-
-    let mut state = state_with_rows(50);
-    state.status = "idle".into();
-    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
-    state.pet_enabled = true;
-    state.pet_placement = PetPlacement::Auto;
-    let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
-    let mut stack = toast::ToastStack::new();
-    stack.push("saved", toast::ToastKind::Danger, "Fixture notice", 100, 0);
-
-    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        for (w, h, toast, tests) in [
-            (104, 21, false, None),
-            (104, 28, false, Some(false)),
-            (100, 29, true, Some(true)),
-            (144, 29, false, Some(false)),
-        ] {
-            let toasts = if toast {
-                toast::toast_stack_rows(
-                    &stack, w, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
-                )
-            } else {
-                Vec::new()
-            };
-            let draft_rows = composer_draft_rows(&draft.text, w, h);
-            let height = render::body_budget_with_bands_and_draft(w, h, toasts.len(), draft_rows);
-            let rail_width = (((w - 4) as f64 * 0.28).floor() as usize).clamp(24, 34);
-            let summary = rail::RunSummary {
-                outcome: Some(rail::RunOutcome::Done), ms: Some(19000), tokens: Some(128),
-                tools: Some(2), files: Some(1), tests,
-            };
-            let receipt = rail::chat_rail_lines(&rail::ChatRailInput {
-                todos: &[], subagents: &[], run_summary: Some(&summary),
-                width: rail_width, height, now_ms: None, indicator: None,
-            }, symbols);
-            assert!(receipt.has_receipt);
-            assert_eq!(receipt.rows.len(), 6);
-            let options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
-                notice: None, toast_rows: &toasts, rail: Some(&receipt), rail_width,
-                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
-            };
-            let mut view = ChatViewport::default();
-            let mut cache = render::MarkdownCache::new();
-            let rows = view.paint(w, h, &state, &options, &mut cache, 0);
-            let top = render::body_top(w, h);
-            let edge = crate::frame_selection_limit(w, rail_width);
-            for (index, metric) in receipt.rows.iter().enumerate() {
-                let row = &rows[top + index].text;
-                assert_eq!(row.chars().skip(edge).collect::<String>().trim(), metric, "{w}x{h}: {row}");
-            }
-            assert_eq!(view.page, 6);
-            assert_eq!(rows.len(), h);
-            assert!(rows[top + view.page + toasts.len()].text.contains("( NIB: done )"));
-            assert!(rows[h - 8].text.contains("Draft"));
-            assert!(rows[h - 1].text.trim_start().starts_with("idle"));
-            let from = MousePoint::new(6, top + 4);
-            let into_rail = MousePoint::new(w - 1, top + 4);
-            assert_eq!(selected_text(&rows, from, into_rail, edge).trim(), "row-050");
-            if toast {
-                let y = top + 6;
-                let targets = render::PaintedOverlays::from_frame(w, &rows, &toasts);
-                assert!(rows[y].text.contains("Fixture notice"));
-                assert_eq!(targets.toast_hit(y, w - 3), Some("saved"));
-                assert_eq!(targets.toast_hit(y - 1, w - 3), None);
-                assert_eq!(targets.toast_hit(y + 1, w - 3), None);
-            }
-        }
-    }
-}
 
 #[test]
 fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
-    use crate::{pet::PetPlacement, rail, render, ChatViewport};
+    use crate::{pet::PetPlacement, render, ChatViewport};
     const NOTICE: &str = "Selection sent to terminal clipboard.";
     let mut state = state_with_rows(50);
     state.status = "idle".into();
@@ -14737,20 +16584,30 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
     state.pet_placement = PetPlacement::Off;
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         for (w, h, count) in [(104, 22, 5), (99, 22, 5), (104, 25, 7)] {
-            let text = (1..=count).map(|i| format!("Draft row {i}")).collect::<Vec<_>>().join("\n");
+            let text = (1..=count)
+                .map(|i| format!("Draft row {i}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             let draft = composer_at(&text, text.len());
             assert_eq!(composer_draft_rows(&draft.text, w, h), count);
             assert_eq!(render::body_budget_with_bands_and_draft(w, h, 0, count), 1);
-            let rail_width = if w >= 100 { 28 } else { 0 };
-            let empty_rail = rail::ChatRail::default();
             let mut view = ChatViewport::default();
             let mut cache = render::MarkdownCache::new();
             let mut options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
-                notice: None, toast_rows: &[], rail: (rail_width > 0).then_some(&empty_rail),
-                rail_width, pet_card_open: false, chat_base_visible: true, search: None,
-                search_hits: None, editing: false, dismissed_run_error_seq: None,
-                motion_frame: 0, run_elapsed_secs: None,
+                symbols,
+                scroll: 0,
+                composer: Some(&draft),
+                theme: crate::theme::UiTheme::default(),
+                notice: None,
+                toast_rows: &[],
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             };
             view.paint(w, h, &state, &options, &mut cache, 0);
             view.offset = 1;
@@ -14761,7 +16618,11 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
             let top = render::body_top(w, h);
             assert_eq!((view.page, view.offset), (1, 1));
             assert_eq!(after.len(), h);
-            assert_eq!(after[h - 1].text.trim(), NOTICE, "{w}x{h}: clipped copy notice without pet");
+            assert_eq!(
+                after[h - 1].text.trim(),
+                NOTICE,
+                "{w}x{h}: clipped copy notice without pet"
+            );
             assert_eq!(after[top].source, Some(50));
             assert_eq!(after[top].text, before[top].text);
             assert_eq!(after[top].spans, before[top].spans);
@@ -14771,8 +16632,10 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
             }
             options.notice = None;
             let restored = view.paint(w, h, &state, &options, &mut cache, 0);
-            assert_eq!(restored.iter().map(|r| &r.text).collect::<Vec<_>>(),
-                before.iter().map(|r| &r.text).collect::<Vec<_>>());
+            assert_eq!(
+                restored.iter().map(|r| &r.text).collect::<Vec<_>>(),
+                before.iter().map(|r| &r.text).collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -14780,7 +16643,7 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
 #[test]
 fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
     use crate::mouse_selection::{selected_text, MousePoint};
-    use crate::{pet::PetPlacement, rail, render, ChatViewport};
+    use crate::{pet::PetPlacement, render, ChatViewport};
 
     const NOTICE: &str = "Selection sent to terminal clipboard.";
     let mut state = state_with_rows(50);
@@ -14790,23 +16653,37 @@ fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
     state.pet_placement = PetPlacement::Auto;
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         for (w, h, count, before_budget) in [(104, 22, 5, 1), (104, 25, 7, 1), (72, 24, 5, 2)] {
-            let text = (1..=count).map(|i| format!("Draft row {i}")).collect::<Vec<_>>().join("\n");
+            let text = (1..=count)
+                .map(|i| format!("Draft row {i}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             let draft = composer_at(&text, text.len());
             assert_eq!(composer_draft_rows(&draft.text, w, h), count);
-            assert_eq!(render::body_budget_with_bands_and_draft(w, h, 0, count), before_budget);
-            assert_eq!(render::body_budget_with_bands_and_draft(w, h, 1, count), before_budget - 1);
-            let rail_width = if w >= 100 { 28 } else { 0 };
-            // The operational column is still reserved even when it has too
-            // little space to display a settled receipt.
-            let empty_rail = rail::ChatRail::default();
+            assert_eq!(
+                render::body_budget_with_bands_and_draft(w, h, 0, count),
+                before_budget
+            );
+            assert_eq!(
+                render::body_budget_with_bands_and_draft(w, h, 1, count),
+                before_budget - 1
+            );
             let mut view = ChatViewport::default();
             let mut cache = render::MarkdownCache::new();
             let mut options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
-                notice: None, toast_rows: &[], rail: (rail_width > 0).then_some(&empty_rail),
-                rail_width, pet_card_open: false, chat_base_visible: true, search: None,
-                search_hits: None, editing: false, dismissed_run_error_seq: None,
-                motion_frame: 0, run_elapsed_secs: None,
+                symbols,
+                scroll: 0,
+                composer: Some(&draft),
+                theme: crate::theme::UiTheme::default(),
+                notice: None,
+                toast_rows: &[],
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             };
             view.paint(w, h, &state, &options, &mut cache, 0);
             view.offset = 1;
@@ -14820,304 +16697,59 @@ fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
             assert_eq!(after[top].source, Some(50));
             assert_eq!(after[top].text, before[top].text);
             assert_eq!(after[top].spans, before[top].spans);
-            let edge = crate::frame_selection_limit(w, rail_width);
+            let edge = crate::frame_selection_limit(w);
             let from = MousePoint::new(6, top);
-            let into_rail = MousePoint::new(w - 1, top);
-            assert_eq!(selected_text(&after, from, into_rail, edge).trim(), "row-050");
-            assert_eq!(after[h - 1].text.trim(), NOTICE, "{w}x{h}: clipped copy notice");
-            assert_eq!(after[h - 2].text, before[h - 1].text, "{w}x{h}: status or history moved");
+            let into_edge = MousePoint::new(w - 1, top);
+            assert_eq!(
+                selected_text(&after, from, into_edge, edge).trim(),
+                "row-050"
+            );
+            assert_eq!(
+                after[h - 1].text.trim(),
+                NOTICE,
+                "{w}x{h}: clipped copy notice"
+            );
+            assert_eq!(
+                after[h - 2].text,
+                before[h - 1].text,
+                "{w}x{h}: status or history moved"
+            );
             let box_at = h - count - 4;
-            assert!(after[box_at].text.contains(if symbols.ascii { "# done" } else { "▦ done" }));
+            assert!(after[box_at]
+                .text
+                .contains(if symbols.ascii { "# done" } else { "▦ done" }));
             for i in 1..=count {
                 assert!(after[box_at + i].text.contains(&format!("Draft row {i}")));
             }
             assert_eq!(
-                after.iter().filter(|row| row.text.contains("( NIB: done )")).count(),
+                after
+                    .iter()
+                    .filter(|row| row.text.contains("( NIB: done )"))
+                    .count(),
                 usize::from(before_budget == 2),
             );
             options.notice = None;
             let restored = view.paint(w, h, &state, &options, &mut cache, 0);
-            assert_eq!(restored.iter().map(|r| &r.text).collect::<Vec<_>>(),
-                before.iter().map(|r| &r.text).collect::<Vec<_>>());
-        }
-    }
-}
-
-#[test]
-fn singleton_child_state_fits_the_painted_rail_not_the_pre_bubble_budget() {
-    use crate::{pet::PetPlacement, rail, render, ChatViewport};
-
-    let mut state = state_with_rows(50);
-    state.status = "idle".into();
-    state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
-    let draft = composer_at("aa\nbb\ncc\ndd\nee", 7);
-    let task = rail::TodoItem {
-        text: "Refit curve".into(), done: false, status: Some(rail::TodoStatus::InProgress),
-    };
-    let child = rail::RailSubagent {
-        id: "c1".into(), title: Some("Survey".into()), model: Some("demo".into()),
-        ..Default::default()
-    };
-    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        // With the same five-row allocation, a visible bubble leaves four
-        // real rows, while a quiet pet leaves all five. Neither spends the
-        // composer separator or changes the page to make room.
-        for (w, h, pet, page, status) in [
-            (104, 27, true, 4, "cancelled"), (104, 27, false, 5, "cancelled"),
-            (100, 28, true, 5, "cancelled"), (100, 29, true, 6, "cancelled"),
-            (100, 26, false, 4, "unknown"), (104, 28, true, 5, "unknown"),
-            (104, 27, true, 4, "error"), (104, 28, true, 5, "running"),
-        ] {
-            state.pet_enabled = pet;
-            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
-            let width = ((w - 4) * 28usize / 100).clamp(24, 34);
-            let height = render::body_budget_with_bands_and_draft(w, h, 0, 5);
-            let entry = rail::RailSubagent { status: Some(status.into()), ..child.clone() };
-            let panel = rail::chat_rail_lines(&rail::ChatRailInput {
-                todos: std::slice::from_ref(&task), subagents: &[entry], run_summary: None,
-                width, height, now_ms: None, indicator: None,
-            }, symbols);
-            let options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&draft), theme: crate::theme::UiTheme::default(),
-                notice: None, toast_rows: &[], rail: Some(&panel), rail_width: width,
-                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
-            };
-            let mut view = ChatViewport::default();
-            let mut cache = render::MarkdownCache::new();
-            let rows = view.paint(w, h, &state, &options, &mut cache, 0);
-            let top = render::body_top(w, h);
-            let edge = crate::frame_selection_limit(w, width);
-            let right: Vec<_> = rows[top..top + page].iter().map(|r| {
-                let segment = r.text.chars().skip(edge).collect::<String>();
-                // A full-width block divider has no spare cell for a gutter.
-                segment.strip_prefix(' ').unwrap_or(&segment).trim_end().to_owned()
-            }).collect();
-            assert_eq!(view.page, page);
-            assert_eq!(rows.len(), h);
-            assert_eq!(rows[top + page].text.contains("( NIB: done )"), pet);
-            assert!(rows[h - 8].text.contains("Draft"));
-            assert!(rows[h - 1].text.trim_start().starts_with("idle"));
-            assert!(right[0].starts_with("TODO 0/1"));
-            assert_eq!(right[1], "[~] Refit curve");
-            let word = if status == "error" { "failed" } else { status };
-            let title = "▸ Survey · demo";
-            match page {
-                4 => {
-                    let sep = if symbols.ascii { "-" } else { "·" };
-                    assert_eq!(right[2], format!("SUBAGENTS 1 {sep} {word}"), "{right:?}");
-                    assert_eq!(right[3], title);
-                }
-                5 => assert_eq!(&right[2..], &["SUBAGENTS 1", title, &format!("  {word}")]),
-                _ => assert_eq!(right, panel.rows),
-            }
-        }
-    }
-}
-
-#[test]
-fn receipt_rail_keeps_complete_todos_beside_joined_emoji() {
-    use crate::{rail, render};
-    const W: usize = 100;
-    const H: usize = 44;
-    let mut state = state_with_rows(13);
-    state.status = "idle".into();
-    state.pet_enabled = false;
-    for (i, event) in state.transcript.iter_mut().take(12).enumerate() {
-        event.kind = "user".into();
-        event.text = format!("Check 👩‍🔬👩‍🔬 column {i}");
-    }
-    state.transcript.last_mut().unwrap().text = "Ready".into();
-    let task = rail::TodoItem {
-        text: "xxxxxxxxxxxxxxxxxxxZ".into(), done: false,
-        status: Some(rail::TodoStatus::Pending),
-    };
-    let tasks = vec![task; 8];
-    let child = rail::RailSubagent {
-        id: "c1".into(), title: Some("Survey".into()), model: Some("demo".into()),
-        ..Default::default()
-    };
-    let summary = rail::RunSummary {
-        outcome: Some(rail::RunOutcome::Done), tokens: Some(128), ..Default::default()
-    };
-    let theme = crate::theme::UiTheme::default();
-    let panel = rail::chat_rail_lines(&rail::ChatRailInput {
-        todos: &tasks, subagents: &[child], run_summary: Some(&summary),
-        width: 26, height: render::body_budget(W, H), now_ms: None, indicator: None,
-    }, &UNICODE_SYMBOLS);
-    assert!(panel.has_receipt);
-    let label = "[ ] xxxxxxxxxxxxxxxxxxxZ";
-    assert_eq!(panel.rows.iter().filter(|row| row.as_str() == label).count(), 8);
-    let options = FrameOptions {
-        symbols: &UNICODE_SYMBOLS, scroll: 0, composer: None, theme, notice: None, toast_rows: &[],
-        rail: Some(&panel), rail_width: 26, pet_card_open: false, chat_base_visible: true,
-        search: None, search_hits: None, editing: false, dismissed_run_error_seq: None,
-        motion_frame: 0, run_elapsed_secs: None,
-    };
-    let rows = frame_lines(W, H, &state, &options);
-    let mut term = Terminal::new(TestBackend::new(W as u16, H as u16)).unwrap();
-    term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
-    let buf = term.backend().buffer();
-    let painted: Vec<String> = (0..H as u16).map(|y| {
-        (0..W as u16).map(|x| buf[(x, y)].symbol()).collect()
-    }).collect();
-    assert_eq!(painted.iter().filter(|row| row.contains(label)).count(), 8,
-        "paint must keep every TODO's final letter beside joined emoji");
-    assert!(painted.iter().any(|row| row.matches("👩‍🔬").count() == 2));
-}
-
-#[test]
-fn fitted_run_labels_have_space_after_a_full_transcript_row() {
-    use crate::{rail, render};
-    const H: usize = 40;
-    const FULL_TOKENS: u64 = 9_999_999_999_999_999_999;
-    let mut state = state_with_rows(1);
-    state.status = "idle".into();
-    state.pet_enabled = false;
-    state.transcript[0].kind = "user".into();
-    state.transcript[0].text = format!("row01{}", "a".repeat(75));
-    for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        for (w, rail_width, edge, tokens) in [
-            (100usize, 26usize, 70usize, 128),
-            (104, 28, 72, 128),
-            (100, 26, 70, FULL_TOKENS),
-            (104, 28, 72, FULL_TOKENS),
-        ] {
-            let summary = rail::RunSummary {
-                outcome: Some(rail::RunOutcome::Done),
-                ms: Some(22_000), tokens: Some(tokens), tools: Some(2), files: Some(1),
-                tests: Some(true),
-            };
-            let panel = rail::chat_rail_lines(&rail::ChatRailInput {
-                todos: &[], subagents: &[], run_summary: Some(&summary),
-                width: rail_width, height: render::body_budget(w, H), now_ms: None,
-                indicator: None,
-            }, symbols);
-            assert!(panel.has_receipt);
-            let theme = crate::theme::UiTheme::default();
-            let opts = FrameOptions {
-                symbols, scroll: 0, composer: None, theme, notice: None, toast_rows: &[],
-                rail: Some(&panel), rail_width, pet_card_open: false, chat_base_visible: true,
-                search: None, search_hits: None, editing: false, dismissed_run_error_seq: None,
-                motion_frame: 0, run_elapsed_secs: None,
-            };
-            let rows = frame_lines(w, H, &state, &opts);
-            let mut term = Terminal::new(TestBackend::new(w as u16, H as u16)).unwrap();
-            term.draw(|frame| draw_lines(frame, &rows, theme, None)).unwrap();
-            let buf = term.backend().buffer();
-            let top = render::body_top(w, H) as u16;
-            let edge = edge as u16;
-            assert_eq!(buf[(edge - 1, top)].symbol(), "a", "transcript keeps its final cell");
-            assert_eq!(buf[(edge, top)].symbol(), " ", "{w}: a receipt must not touch the text");
-            assert!(buf[(edge + 1, top)].modifier.contains(Modifier::BOLD));
-            let full = "tokens 9999999999999999999";
-            let expected = ["RUN done", "time 22s", if tokens == 128 { "tokens 128" } else { full },
-                "tools 2", "files 1", "tests passed"];
-            for (i, label) in expected.iter().enumerate() {
-                let painted: String = (edge..w as u16)
-                    .map(|x| buf[(x, top + i as u16)].symbol()).collect();
-                let prefix = if w == 100 && i == 2 && tokens == FULL_TOKENS { "" } else { " " };
-                assert_eq!(painted.trim_end(), format!("{prefix}{label}"), "{w}: row {i}");
-            }
-            // No rail means no gutter and no sacrificed transcript cell.
-            let plain = frame_lines(w, H, &state, &FrameOptions { rail: None, rail_width: 0, ..opts });
-            assert!(plain[top as usize].text.contains(&state.transcript[0].text));
-            assert!(!plain.iter().any(|row| row.text.contains("RUN done")));
-        }
-    }
-}
-
-#[test]
-fn chat_rail_tiles_right_of_narrowed_transcript() {
-    let state = state_with_rows(8);
-    let rail_rows: Vec<String> = (0..20)
-        .map(|index| {
-            if index == 0 {
-                "TODO 2/5".to_string()
-            } else {
-                format!("rail row {index}")
-            }
-        })
-        .collect();
-    let rail = crate::rail::ChatRail { rows: rail_rows, ..Default::default() };
-    let rail_width = 24usize;
-    let options = FrameOptions {
-        symbols: &UNICODE_SYMBOLS,
-        scroll: 0,
-        composer: None,
-        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
-        notice: None,
-        toast_rows: &[],
-        rail: Some(&rail),
-        rail_width,
-        pet_card_open: false,
-        chat_base_visible: true,
-        search: None,
-        search_hits: None,
-        editing: false,
-        dismissed_run_error_seq: None,
-        motion_frame: 0,
-        run_elapsed_secs: None,
-    };
-    let rows = frame_lines(120, 24, &state, &options);
-    assert_eq!(rows.len(), 24);
-    for row in &rows {
-        assert_eq!(visible_len(&row.text), 120, "exact width: {:?}", row.text);
-    }
-    // The rail content paints in the fixed right column: the heading row
-    // carries the gauge word and body rows carry their text, all inside the
-    // zone the transcript text width already paid for.
-    let heading_row = rows
-        .iter()
-        .find(|row| row.text.contains("TODO 2/5"))
-        .expect("the rail heading paints");
-    let body_width = crate::render::transcript_width(120).saturating_sub(rail_width);
-    let zone_start = 2 + body_width;
-    let position = heading_row
-        .text
-        .find("TODO 2/5")
-        .expect("the heading text is present");
-    // Row-local coordinates: the gutter is two cells, then the narrowed
-    // transcript zone, then the rail. Whether the outer margin is part of
-    // the painted row or not, the heading must start at or after the zone
-    // start, and never inside the transcript text area.
-    assert!(
-        position >= zone_start,
-        "rail starts at {position}, zone starts at {zone_start}: {:?}",
-        heading_row.text
-    );
-    // Transcript text and rail text never overlap: a row carrying both has
-    // the rail strictly after the transcript content.
-    for row in &rows {
-        if let (Some(text_at), Some(rail_at)) = (row.text.find("row-001"), row.text.find("rail row")) {
-            assert!(
-                rail_at > text_at + "row-001".len(),
-                "overlap: {:?}",
-                row.text
+            assert_eq!(
+                restored.iter().map(|r| &r.text).collect::<Vec<_>>(),
+                before.iter().map(|r| &r.text).collect::<Vec<_>>()
             );
         }
     }
-    // The status rail stops at the same text edge as a full-width message.
-    for row in &rows {
-        if row.text.contains("rail row") {
-            assert!(row.text.ends_with("    "), "status rail escaped the panel: {:?}", row.text);
-        }
-    }
 }
 
 #[test]
-fn chat_rail_absent_keeps_full_transcript_width() {
-    // The zero-width rail is the exact pre-rail geometry: transcript rows
-    // wrap for the full pane and no tiling compositing runs at all.
+fn transcript_owns_full_width_without_a_chat_rail() {
+    // The right-edge rail is gone: transcript rows wrap for the full pane and
+    // every frame row stays inside the terminal at every width.
     let state = state_with_rows(8);
-    let rows = frame_of(&state, 120, 24, 0);
-    for row in &rows {
-        assert_eq!(visible_len(row), 120, "exact width: {:?}", row);
+    for width in [40usize, 80, 100, 120, 160] {
+        let rows = frame_of(&state, width, 24, 0);
+        for row in &rows {
+            assert_eq!(visible_len(row), width, "exact width at {width}: {:?}", row);
+        }
+        assert!(rows.iter().all(|row| !row.contains("rail row")));
     }
-    assert!(
-        rows.iter().all(|row| !row.contains("rail row")),
-        "no rail content without rail rows"
-    );
 }
 
 #[test]
@@ -15184,7 +16816,8 @@ fn pet_card_closed_paints_no_card() {
     state.pet_enabled = true;
     let rows = frame_rows_of_with_card(&state, 120, 24, false);
     assert!(
-        rows.iter().all(|row| !row.text.contains("NIB  Alt+Shift+N close")),
+        rows.iter()
+            .all(|row| !row.text.contains("NIB  Alt+Shift+N close")),
         "no card without the toggle"
     );
 }
@@ -15206,14 +16839,12 @@ fn frame_rows_of_with_card(
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
             pet_card_open,
             chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
-        dismissed_run_error_seq: None,
+            dismissed_run_error_seq: None,
             motion_frame: 0,
             run_elapsed_secs: None,
         },
@@ -15234,7 +16865,12 @@ fn settings_row_hit_matches_the_painted_panel() {
         .expect("the reviewer row rides the fixture");
     let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false);
     let (content, row_lines) = crate::slash::settings_panel_projection(
-        &state, None, "", (columns, rows), &UNICODE_SYMBOLS, theme,
+        &state,
+        None,
+        "",
+        (columns, rows),
+        &UNICODE_SYMBOLS,
+        theme,
     );
     let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
     crate::render::overlay_settings_panel(
@@ -15279,7 +16915,8 @@ fn settings_row_hit_matches_the_painted_panel() {
         "the description line selects the same row"
     );
     // The section header above the rows is never selectable.
-    let header_row = frame.iter()
+    let header_row = frame
+        .iter()
         .position(|row| row.text.contains("run limits"))
         .expect("the section heading paints");
     assert_eq!(
@@ -15325,7 +16962,12 @@ fn settings_row_hit_follows_the_scroll() {
         .expect("the reviewer row rides the fixture");
     let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::default(), false);
     let (content, row_lines) = crate::slash::settings_panel_projection(
-        &state, None, "", (columns, rows), &UNICODE_SYMBOLS, theme,
+        &state,
+        None,
+        "",
+        (columns, rows),
+        &UNICODE_SYMBOLS,
+        theme,
     );
     for scroll in [0usize, 1, 2] {
         let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(columns)); rows];
@@ -15338,8 +16980,14 @@ fn settings_row_hit_follows_the_scroll() {
             &UNICODE_SYMBOLS,
             theme,
         );
-        let painted = frame.iter().position(|row| row.text.contains("Reviewer modell"));
-        assert_eq!(painted.is_some(), scroll > 0, "the viewport actually changed");
+        let painted = frame
+            .iter()
+            .position(|row| row.text.contains("Reviewer modell"));
+        assert_eq!(
+            painted.is_some(),
+            scroll > 0,
+            "the viewport actually changed"
+        );
         if let Some(painted_row) = painted {
             assert_eq!(
                 crate::render::settings_row_hit(
@@ -15424,10 +17072,15 @@ fn motion_respects_the_launch_override_independently_of_color() {
             .map(|&(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
         let lookup = |key: &str| {
-            env.iter().find(|(name, _)| name == key).map(|(_, v)| v.clone())
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, v)| v.clone())
         };
         let entries = crate::slash::config_entries_from(&lookup, "/fixture", false, false);
-        let (_, value, _) = entries.iter().find(|(name, _, _)| name == "tui-motion").unwrap();
+        let (_, value, _) = entries
+            .iter()
+            .find(|(name, _, _)| name == "tui-motion")
+            .unwrap();
         assert_eq!(crate::motion::enabled_from_env(&env), expected, "{pairs:?}");
         assert_eq!(value, if expected { "on" } else { "off" }, "{pairs:?}");
     };
@@ -15507,7 +17160,8 @@ fn status_strip_progress_bar_for_active_run() {
         shown: 1,
     };
     let state = direct_runs_state(Some(panel));
-    let (strip, _) = crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let (strip, _) =
+        crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
     let bar_cells = strip
         .chars()
         .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
@@ -15525,9 +17179,13 @@ fn status_strip_indeterminate_bar_when_progress_unmeasured() {
         shown: 1,
     };
     let state = direct_runs_state(Some(panel));
-    let (strip, _) = crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let (strip, _) =
+        crate::render::status_strip_targeted(&state, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
     let dots = strip.chars().filter(|ch| *ch == '\u{b7}').count();
-    assert!(dots >= 6, "indeterminate rest cells ride the strip: {strip}");
+    assert!(
+        dots >= 6,
+        "indeterminate rest cells ride the strip: {strip}"
+    );
 }
 
 #[test]
@@ -15542,7 +17200,8 @@ fn status_strip_no_bar_when_waiting_or_without_run() {
     };
     let mut waiting = state_with_holds(&["bash"]);
     waiting.runs_panel = Some(panel.clone());
-    let (strip_waiting, _) = crate::render::status_strip_targeted(&waiting, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
+    let (strip_waiting, _) =
+        crate::render::status_strip_targeted(&waiting, &crate::render::UNICODE_SYMBOLS, 0, Some(3));
     let bar_cells = strip_waiting
         .chars()
         .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
@@ -15550,12 +17209,16 @@ fn status_strip_no_bar_when_waiting_or_without_run() {
     assert!(bar_cells < 12, "no bar while waiting: {strip_waiting}");
 
     let idle = fixture_state();
-    let (strip_idle, _) = crate::render::status_strip_targeted(&idle, &crate::render::UNICODE_SYMBOLS, 0, None);
+    let (strip_idle, _) =
+        crate::render::status_strip_targeted(&idle, &crate::render::UNICODE_SYMBOLS, 0, None);
     let idle_cells = strip_idle
         .chars()
         .filter(|ch| ['\u{2588}', '\u{2593}', '\u{2591}'].contains(ch))
         .count();
-    assert!(idle_cells < 12, "no bar without a matching run row: {strip_idle}");
+    assert!(
+        idle_cells < 12,
+        "no bar without a matching run row: {strip_idle}"
+    );
 }
 
 fn state_with_error_tail(text: &str) -> ClientState {
@@ -15610,7 +17273,10 @@ fn compact_alerts_reserve_the_action_before_fitting_the_detail() {
         let review = waiting[rows - 2].trim();
         assert!(review.contains("Approval 1/1 notes.save"), "{review}");
         assert!(review.ends_with("Shift+A review"), "{review}");
-        assert!(!waiting[rows - 1].contains("Esc"), "no stop while awaiting approval");
+        assert!(
+            !waiting[rows - 1].contains("Esc"),
+            "no stop while awaiting approval"
+        );
 
         let failed = frame_of(&failure, 40, rows, 0);
         let error = failed[rows - 2].trim();
@@ -15628,7 +17294,10 @@ fn compact_alerts_reserve_the_action_before_fitting_the_detail() {
     assert!(frame[10].contains("Approval 2/2 日報") && frame[10].contains('…'));
     assert!(frame[10].trim_end().ends_with("Shift+A review"));
     assert_eq!(visible_len(&frame[10]), 40);
-    assert!(frame[11].contains("Esc stop"), "running still supports stop");
+    assert!(
+        frame[11].contains("Esc stop"),
+        "running still supports stop"
+    );
 
     let wide = frame_of(&approval, 80, 12, 0);
     assert!(wide[10].contains("a approve") && wide[10].contains("d deny"));
@@ -15668,10 +17337,8 @@ fn dismissed_error_rail_returns_to_draft() {
             theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
             notice: None,
             toast_rows: &[],
-            rail: None,
-            rail_width: 0,
             pet_card_open: false,
-        chat_base_visible: true,
+            chat_base_visible: true,
             search: None,
             search_hits: None,
             editing: false,
@@ -15680,8 +17347,15 @@ fn dismissed_error_rail_returns_to_draft() {
             run_elapsed_secs: None,
         },
     );
-    let text = rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
-    assert!(!text.contains("Esc dismiss"), "dismissed rail leaves: {text}");
+    let text = rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !text.contains("Esc dismiss"),
+        "dismissed rail leaves: {text}"
+    );
 }
 
 #[test]
@@ -15689,13 +17363,22 @@ fn diff_preview_write_numbers_gutter_like_typescript() {
     // A whole-file write records its own line positions, exactly the
     // TypeScript toolDiffPreviewRows: the gutter carries `+NN │ ` numbered
     // from added_start_line, never a bare sign.
-    let rows = crate::render::diff_preview_rows("a.rs", "", "fn main() {}\nfn helper() {}", Some(1), 8, 900);
+    let rows = crate::render::diff_preview_rows(
+        "a.rs",
+        "",
+        "fn main() {}\nfn helper() {}",
+        Some(1),
+        8,
+        900,
+    );
     assert!(
-        rows.iter().any(|row| row.contains("+01 \u{2502} fn main() {}")),
+        rows.iter()
+            .any(|row| row.contains("+01 \u{2502} fn main() {}")),
         "numbered first row: {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("+02 \u{2502} fn helper() {}")),
+        rows.iter()
+            .any(|row| row.contains("+02 \u{2502} fn helper() {}")),
         "numbered second row: {rows:?}"
     );
 }
@@ -15723,14 +17406,8 @@ fn diff_preview_edit_stays_unnumbered() {
 fn diff_preview_redacts_secrets_before_rendering() {
     // A key=value secret inside a diff line redacts exactly like the
     // TypeScript redactToolDetail: the fragment never reaches the terminal.
-    let rows = crate::render::diff_preview_rows(
-        "a.rs",
-        "",
-        "token=sk-abcdefghijklmnop",
-        Some(1),
-        8,
-        900,
-    );
+    let rows =
+        crate::render::diff_preview_rows("a.rs", "", "token=sk-abcdefghijklmnop", Some(1), 8, 900);
     let joined = rows.join("\n");
     assert!(
         !joined.contains("sk-abcdefghijklmnop"),
@@ -15743,7 +17420,10 @@ fn diff_preview_redacts_secrets_before_rendering() {
 fn diff_preview_reports_omitted_characters() {
     // Over-budget diffs name both the hidden lines and the omitted
     // characters, exactly the two TypeScript tail rows.
-    let long: String = (0..20).map(|i| format!("line {i} with some text")).collect::<Vec<_>>().join("\n");
+    let long: String = (0..20)
+        .map(|i| format!("line {i} with some text"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let rows = crate::render::diff_preview_rows("a.rs", "", &long, Some(1), 4, 60);
     let joined = rows.join("\n");
     assert!(joined.contains("more lines"), "hidden lines row: {joined}");
@@ -15821,7 +17501,10 @@ fn read_preview_overflow_omits_invalid_line_numbers() {
     let rows = tool_block_body(&row, &pairing, true);
     assert!(!rows.is_empty(), "{rows:?}");
     assert!(!rows[0].contains(" of "), "{rows:?}");
-    assert!(rows.iter().any(|line| line.contains("\u{2502} b")), "{rows:?}");
+    assert!(
+        rows.iter().any(|line| line.contains("\u{2502} b")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -15831,7 +17514,9 @@ fn preview_helpers_survive_extreme_line_metadata() {
     // helper itself must not panic on an extreme value.
     let diff = diff_preview_rows("f.txt", "", "a\nb", Some(u64::MAX), 40, 180);
     assert_eq!(
-        diff.iter().filter(|row| row.contains("18446744073709551615")).count(),
+        diff.iter()
+            .filter(|row| row.contains("18446744073709551615"))
+            .count(),
         1,
         "{diff:?}"
     );
@@ -15848,7 +17533,10 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
     const W: usize = 72;
     const H: usize = 24;
     let mut state = ClientState::new();
-    apply_line(&mut state, &snapshot_envelope("sess-1", None).replace("running", "idle"));
+    apply_line(
+        &mut state,
+        &snapshot_envelope("sess-1", None).replace("running", "idle"),
+    );
     for event in [
         json!({"seq":1,"kind":"user","runId":"r1","text":"Stellar spectra",
                "at":"2026-01-01T00:00:00.000Z"}),
@@ -15857,9 +17545,13 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
         json!({"seq":3,"kind":"assistant","runId":"r1","text":"done",
                "at":"2026-01-01T00:00:02.000Z","type":"run.status","payload":{"status":"completed"}}),
     ] {
-        apply_line(&mut state, &json!({"version":1,"event":{
-            "type":"transcript.appended","sessionId":"sess-1","event":event
-        }}).to_string());
+        apply_line(
+            &mut state,
+            &json!({"version":1,"event":{
+                "type":"transcript.appended","sessionId":"sess-1","event":event
+            }})
+            .to_string(),
+        );
     }
     let composer = composer_at("/", 1);
     let suggestions = crate::slash::suggestions("/");
@@ -15869,66 +17561,146 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
     let mut mismatches = Vec::new();
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         let toasts = toast::toast_stack_rows(
-            &stack, W, 200, None, toast::ToastGlyphs::from_symbols(symbols), symbols,
+            &stack,
+            W,
+            200,
+            None,
+            toast::ToastGlyphs::from_symbols(symbols),
+            symbols,
         );
         for pet in [false, true] {
             state.pet_enabled = pet;
-            state.pet_placement = if pet { PetPlacement::Auto } else { PetPlacement::Off };
+            state.pet_placement = if pet {
+                PetPlacement::Auto
+            } else {
+                PetPlacement::Off
+            };
             let options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&composer), theme,
-                notice: None, toast_rows: &toasts, rail: None, rail_width: 0,
-                pet_card_open: false, chat_base_visible: true, search: None, search_hits: None,
-                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                symbols,
+                scroll: 0,
+                composer: Some(&composer),
+                theme,
+                notice: None,
+                toast_rows: &toasts,
+                pet_card_open: false,
+                chat_base_visible: true,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             };
             let mut cache = render::MarkdownCache::new();
             let mut rows = render::frame_lines_cached(W, H, &state, &options, &mut cache);
-            let y = rows.iter().position(|row| row.text.contains("Fixture notice")).unwrap();
-            assert_eq!(rows.iter().any(|row| row.text.contains("( NIB: done )")), pet);
+            let y = rows
+                .iter()
+                .position(|row| row.text.contains("Fixture notice"))
+                .unwrap();
+            assert_eq!(
+                rows.iter().any(|row| row.text.contains("( NIB: done )")),
+                pet
+            );
             let draft = composer_draft_rows(&composer.text, W, H);
             render::overlay_slash_menu(
-                &mut rows, W, H, toasts.len(), draft, &suggestions, 0, symbols, theme,
+                &mut rows,
+                W,
+                H,
+                toasts.len(),
+                draft,
+                &suggestions,
+                0,
+                symbols,
+                theme,
             );
             let mut term = Terminal::new(TestBackend::new(W as u16, H as u16)).unwrap();
-            term.draw(|frame| draw_lines(frame, &rows, theme, Some(H - 1))).unwrap();
+            term.draw(|frame| draw_lines(frame, &rows, theme, Some(H - 1)))
+                .unwrap();
             let buf = term.backend().buffer();
-            let painted: Vec<String> = (0..H).map(|row| {
-                (0..W).map(|x| buf[(x as u16, row as u16)].symbol()).collect()
-            }).collect();
-            assert!(painted[..y].iter().any(|s| s.contains(suggestions[0].0)), "{painted:?}");
-            assert!(painted[y + 1..].iter().any(|s| s.contains("Enter run")), "{painted:?}");
+            let painted: Vec<String> = (0..H)
+                .map(|row| {
+                    (0..W)
+                        .map(|x| buf[(x as u16, row as u16)].symbol())
+                        .collect()
+                })
+                .collect();
+            assert!(
+                painted[..y].iter().any(|s| s.contains(suggestions[0].0)),
+                "{painted:?}"
+            );
+            assert!(
+                painted[y + 1..].iter().any(|s| s.contains("Enter run")),
+                "{painted:?}"
+            );
             if !painted[y].contains("Fixture notice") {
-                mismatches.push(format!("pet={pet}: toast overwritten at row {}: {:?}", y+1, painted[y]));
+                mismatches.push(format!(
+                    "pet={pet}: toast overwritten at row {}: {:?}",
+                    y + 1,
+                    painted[y]
+                ));
             }
             let targets = render::PaintedOverlays::from_frame(W, &rows, &toasts);
             assert!(targets.slash_visible);
-            for (row, x, want) in [(y, 21, None), (y, 22, Some("saved")), (y, 69, Some("saved")),
-                                    (y, 70, None), (y, 71, None), (y+1, 69, None)] {
+            for (row, x, want) in [
+                (y, 21, None),
+                (y, 22, Some("saved")),
+                (y, 69, Some("saved")),
+                (y, 70, None),
+                (y, 71, None),
+                (y + 1, 69, None),
+            ] {
                 let found = targets.toast_hit(row, x);
                 if found != want {
-                    mismatches.push(format!("pet={pet}: ({},{}) hit {found:?}, expected {want:?}", x+1, row+1));
+                    mismatches.push(format!(
+                        "pet={pet}: ({},{}) hit {found:?}, expected {want:?}",
+                        x + 1,
+                        row + 1
+                    ));
                 }
             }
 
             // A replacement row must not inherit the old hit target even
             // if it happens to contain identical text.
             rows[y] = render::FrameRow::plain(rows[y].text.clone());
-            assert_eq!(render::PaintedOverlays::from_frame(W, &rows, &toasts).toast_hit(y, 22), None);
+            assert_eq!(
+                render::PaintedOverlays::from_frame(W, &rows, &toasts).toast_hit(y, 22),
+                None
+            );
 
             // With a notice and NIB only one transcript row remains. No
             // suggestion may paint or consume keys in that case.
-            let cramped = FrameOptions { notice: Some("Background update"), ..options };
+            let cramped = FrameOptions {
+                notice: Some("Background update"),
+                ..options
+            };
             let mut rows = render::frame_lines_cached(W, H, &state, &cramped, &mut cache);
             render::overlay_slash_menu(
-                &mut rows, W, H, toasts.len() + 1, draft, &suggestions, 0, symbols, theme,
+                &mut rows,
+                W,
+                H,
+                toasts.len() + 1,
+                draft,
+                &suggestions,
+                0,
+                symbols,
+                theme,
             );
             let targets = render::PaintedOverlays::from_frame(W, &rows, &toasts);
             assert_eq!(targets.slash_visible, !pet);
             if pet {
-                assert!(rows.iter().any(|r| r.text.contains("Type a command"))
-                    && !rows.iter().any(|r| r.text.contains("Enter run") || r.text.contains("Enter send")),
-                    "hidden completion must not suggest submission");
+                assert!(
+                    rows.iter().any(|r| r.text.contains("Type a command"))
+                        && !rows
+                            .iter()
+                            .any(|r| r.text.contains("Enter run") || r.text.contains("Enter send")),
+                    "hidden completion must not suggest submission"
+                );
             }
-            assert_eq!(rows.iter().any(|r| r.text.contains("Tab complete")), !pet, "Tab hint must track the visible menu");
+            assert_eq!(
+                rows.iter().any(|r| r.text.contains("Tab complete")),
+                !pet,
+                "Tab hint must track the visible menu"
+            );
             assert_eq!(rows.iter().any(|r| r.text.contains(suggestions[0].0)), !pet);
             assert!(rows.iter().any(|r| r.text.contains("Fixture notice")));
         }
@@ -15947,21 +17719,44 @@ fn slash_suggestions_fit_below_the_nib_signal_card_without_overwriting_it() {
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
         for (w, h, expect_menu) in [(72, 24, false), (104, 40, true)] {
             let options = FrameOptions {
-                symbols, scroll: 0, composer: Some(&composer), theme,
-                notice: Some("NIB signal"), toast_rows: &[], rail: None, rail_width: 0,
-                pet_card_open: true, chat_base_visible: false, search: None, search_hits: None,
-                editing: false, dismissed_run_error_seq: None, motion_frame: 0, run_elapsed_secs: None,
+                symbols,
+                scroll: 0,
+                composer: Some(&composer),
+                theme,
+                notice: Some("NIB signal"),
+                toast_rows: &[],
+                pet_card_open: true,
+                chat_base_visible: false,
+                search: None,
+                search_hits: None,
+                editing: false,
+                dismissed_run_error_seq: None,
+                motion_frame: 0,
+                run_elapsed_secs: None,
             };
             let mut rows = frame_lines(w, h, &state, &options);
-            let title = rows.iter().position(|row| row.text.contains("NIB  Alt+Shift+N close")).unwrap();
-            let card: Vec<_> = rows[title..title + 3].iter().map(|r| r.text.clone()).collect();
+            let title = rows
+                .iter()
+                .position(|row| row.text.contains("NIB  Alt+Shift+N close"))
+                .unwrap();
+            let card: Vec<_> = rows[title..title + 3]
+                .iter()
+                .map(|r| r.text.clone())
+                .collect();
             let draft = composer_draft_rows(&composer.text, w, h);
-            render::overlay_slash_menu(
-                &mut rows, w, h, 1, draft, &suggestions, 0, symbols, theme,
+            render::overlay_slash_menu(&mut rows, w, h, 1, draft, &suggestions, 0, symbols, theme);
+            assert_eq!(
+                rows[title..title + 3]
+                    .iter()
+                    .map(|r| r.text.clone())
+                    .collect::<Vec<_>>(),
+                card
             );
-            assert_eq!(rows[title..title + 3].iter().map(|r| r.text.clone()).collect::<Vec<_>>(), card);
             let targets = render::PaintedOverlays::from_frame(w, &rows, &[]);
-            assert_eq!(targets.slash_visible, expect_menu, "{w}x{h}: slash ownership under card");
+            assert_eq!(
+                targets.slash_visible, expect_menu,
+                "{w}x{h}: slash ownership under card"
+            );
             assert_eq!(rows.iter().any(|r| r.text.contains("/new ")), expect_menu);
         }
     }
@@ -15980,16 +17775,35 @@ fn compact_confirmation_never_leaves_a_hidden_or_clipped_decision() {
         ] {
             let mut rows = vec![crate::render::FrameRow::plain("background".repeat(12)); height];
             crate::render::overlay_compact_panel(
-                &mut rows, columns, height, label, false, symbols, crate::theme::UiTheme::default(),
+                &mut rows,
+                columns,
+                height,
+                label,
+                false,
+                symbols,
+                crate::theme::UiTheme::default(),
             );
-            let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+            let text = rows
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             let info = format!("{columns}x{height}: {text:?}");
             assert_eq!(text.contains("y compact"), full, "{info}");
-            assert!(!text.contains("background") && !text.contains("more rows"), "{info}");
+            assert!(
+                !text.contains("background") && !text.contains("more rows"),
+                "{info}"
+            );
             if full {
-                assert!(text.contains("remain") && text.contains("provider"), "{info}");
+                assert!(
+                    text.contains("remain") && text.contains("provider"),
+                    "{info}"
+                );
             } else {
-                assert!(text.contains("Esc cancel") && text.contains("paused"), "{info}");
+                assert!(
+                    text.contains("Esc cancel") && text.contains("paused"),
+                    "{info}"
+                );
             }
         }
     }
@@ -16006,14 +17820,30 @@ fn compact_pause_and_pending_keep_honest_tiny_terminal_hints() {
                 }
                 let mut rows = vec![crate::render::FrameRow::plain("background".into()); height];
                 assert!(!crate::render::overlay_compact_panel(
-                    &mut rows, columns, height, "Stellar spectra", in_flight, symbols, theme,
+                    &mut rows,
+                    columns,
+                    height,
+                    "Stellar spectra",
+                    in_flight,
+                    symbols,
+                    theme,
                 ));
                 assert!(rows.iter().all(|row| visible_len(&row.text) == columns));
-                let text = rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>().join("\n");
-                assert!(!text.contains("background") && !text.contains("y compact"), "{text}");
+                let text = rows
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    !text.contains("background") && !text.contains("y compact"),
+                    "{text}"
+                );
                 assert_eq!(text.contains("Esc"), !in_flight && columns >= 3, "{text}");
                 if in_flight && columns >= 10 {
-                    assert!(text.contains("Pending") || text.contains("Waiting"), "{text}");
+                    assert!(
+                        text.contains("Pending") || text.contains("Waiting"),
+                        "{text}"
+                    );
                 }
             }
         }

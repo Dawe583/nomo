@@ -497,11 +497,18 @@ test(
         const verifier = fileURLToPath(
           new URL("./verify-installed-tui.py", import.meta.url),
         );
-        const tui = spawnSync("python3", [verifier, installedBin], {
-          cwd: sandbox,
-          encoding: "utf8",
-          timeout: 60_000,
-        });
+        // The packed CLI carries dist/ only, with no Rust payload: run the
+        // explicit TypeScript frontend and report it as JS-only, never as a
+        // native installation receipt.
+        const tui = spawnSync(
+          "python3",
+          [verifier, "--js-only", installedBin],
+          {
+            cwd: sandbox,
+            encoding: "utf8",
+            timeout: 60_000,
+          },
+        );
         assert.ifError(tui.error);
         assert.equal(
           tui.status,
@@ -510,7 +517,7 @@ test(
         );
         assert.match(
           tui.stdout,
-          /PASS: installed launcher renders the TUI and restores the terminal/,
+          /PASS: installed JS-only launcher renders the TypeScript TUI and restores the terminal/,
         );
       }
     } finally {

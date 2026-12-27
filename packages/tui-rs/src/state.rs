@@ -15,9 +15,9 @@
 use crate::protocol::{
     ServerEvent, WireApproval, WireContextPanel, WireDocumentsPanel, WireHealthPanel,
     WireLearnedPanel, WireLedgerChain, WireMemoryPanel, WirePaletteCommand, WirePolicyPanel,
-    WireProjectOffer,
-    WireProjectsPanel, WireProviderCatalog, WireRunsPanel, WireSession, WireSessionCreateInput,
-    WireSettingsPanel, WireSnapshot, WireToolsPanel, WireUsage, WireUsagePanel,
+    WireProjectOffer, WireProjectsPanel, WireProviderCatalog, WireRunsPanel, WireSession,
+    WireSessionCreateInput, WireSettingsPanel, WireSnapshot, WireToolsPanel, WireUsage,
+    WireUsagePanel,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -221,7 +221,6 @@ pub fn retain_payload(
         (None, true)
     }
 }
-
 
 /// Client-local TUI mode, mirroring the TS `TuiMode` union. Accept mode is
 /// presentation only in TS: it shortens the edit-key surface but never
@@ -576,7 +575,11 @@ impl ClientState {
                     if self.reasoning_text.trim().is_empty() {
                         self.reasoning_seq = event.seq;
                     }
-                    append_bounded(&mut self.reasoning_text, &event.text, REASONING_RETENTION_CAP);
+                    append_bounded(
+                        &mut self.reasoning_text,
+                        &event.text,
+                        REASONING_RETENTION_CAP,
+                    );
                     self.reasoning_open = true;
                     return false;
                 }
@@ -585,7 +588,11 @@ impl ClientState {
                     // after, so the block closes before the streamed answer
                     // accumulates. The fragment itself is transient.
                     self.flush_reasoning();
-                    append_bounded(&mut self.partial_answer, &event.text, REASONING_RETENTION_CAP);
+                    append_bounded(
+                        &mut self.partial_answer,
+                        &event.text,
+                        REASONING_RETENTION_CAP,
+                    );
                     return false;
                 }
                 if event.kind == "assistant" {
@@ -742,7 +749,6 @@ impl ClientState {
             self.transcript.drain(..drop);
         }
     }
-
 
     /// Retain one run-receipt event (`run.status` or `usage`), deduped by
     /// seq and capped from the front exactly like the transcript itself.

@@ -1,0 +1,59 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" width="1000" height="316" viewBox="0 0 1000 316" fill="#ecfaff">
+<title>Postgres simulation | Both deletes pause for review</title>
+<defs>
+ <style>
+#still:target{--motion:none}
+#still:target *{animation:none!important}
+ text{font:20px Menlo,Consolas,monospace}
+ .label{font-size:16px;letter-spacing:2px;fill:#9eb8ce}
+ .count{font:bold 39px Arial,sans-serif}
+ @media (prefers-reduced-motion:no-preference){
+  .signal{animation:var(--motion,review) 8s linear infinite}
+  .gate{animation:var(--motion,gate) 8s ease-in-out infinite}
+  .result{animation:var(--motion,result) 8s ease-in-out infinite}
+  .second{--delay:-4s}
+  .signal,.gate,.result{animation-delay:var(--delay,0s)}
+ }
+ @keyframes review{0%,5%{stroke-dashoffset:40}30%,55%{stroke-dashoffset:-137}80%,100%{stroke-dashoffset:-335}}
+ @keyframes gate{0%,20%,65%,100%{opacity:.45}30%,55%{opacity:1}}
+ @keyframes result{0%,64%,100%{opacity:.78}76%,94%{opacity:1}}
+ </style>
+ <pattern id="stripes" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+  <rect width="3" height="8" fill="#ffc580" opacity=".3"/>
+ </pattern>
+ <g id="track">
+  <path d="M338 0H636" stroke="#30455b" stroke-width="2"/>
+  <circle cx="338" r="5" fill="#87e9ff"/>
+  <path d="M338 0H636" stroke="#bafcff" stroke-width="4" stroke-dasharray="24 420" class="signal"/>
+  <g class="gate">
+   <rect x="434" y="-25" width="108" height="50" rx="6" fill="#31251f" stroke="#ffcb8c"/>
+   <rect x="434" y="-25" width="108" height="50" rx="6" fill="url(#stripes)"/>
+  </g>
+  <text x="488" y="7" text-anchor="middle" fill="#ffda98">HOLD</text>
+ </g>
+</defs>
+<rect width="1000" height="316" fill="#08111e" rx="18"/>
+<path d="M0 64H1000M28 190H972" stroke="#21344a"/>
+<text x="32" y="39" fill="#85fff1">❯ postgres.row.delete</text>
+<text x="966" y="38" text-anchor="end" class="label">SIMULATION / DEV</text>
+<g transform="translate(0 128)">
+ <text x="32" class="count">41,883 <tspan class="label">ROWS</tspan></text>
+ <text x="33" y="34" fill="#b4cfe4">status = 'draft'</text>
+ <use href="#track"/>
+ <g class="result" fill="#ff8c7d">
+  <path d="M656 -21l18 18m0 -18L656 -3" stroke="#ff8c7d" stroke-width="4"/>
+  <text x="690" y="-5" style="font-weight:bold">DENIED</text>
+ </g>
+ <text x="654" y="30">Orders unchanged</text>
+</g>
+<g transform="translate(0 250)" class="second">
+ <text x="32" class="count">2 <tspan class="label">ROWS</tspan></text>
+ <text x="33" y="34" fill="#b4cfe4">id in (17, 23)</text>
+ <use href="#track"/>
+ <g class="result" fill="#77ffdc">
+  <path d="M655 -13l7 8 15 -17" fill="none" stroke="#77ffdc" stroke-width="4"/>
+  <text x="690" y="-5" style="font-weight:bold">APPROVED</text>
+ </g>
+ <text x="654" y="30">2 rows deleted</text>
+</g>
+</svg>

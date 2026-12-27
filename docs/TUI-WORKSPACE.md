@@ -181,11 +181,12 @@ Vizuální vlna r48 (fixture/PTY, bez živého providera) ověřila:
   sloupcích, širší terminály postupně dostávají `m models`, `A approvals`,
   `/ search`, `o sessions`/`Ctrl+O activity` a scroll klávesy; řádek je
   context-sensitive (běh, pending schválení, composer, hledání);
-- `/theme` dosáhne všech šesti TS palet (`default`, `paper`, `dark`,
-  `high-contrast`, `solarized-light`, `solarized-dark`) a symbol presetů
-  `unicode`/`ascii` v Rust klientovi; `classic` a `nerd` zůstávají TS presety,
-  které Rust klient odmítne. Barva je foreground-only a nikdy nenatírá pozadí
-  terminálu;
+- `/theme` dosáhne všech osmi palet v Rust klientovi: šesti TS palet
+  (`default`, `paper`, `dark`, `high-contrast`, `solarized-light`,
+  `solarized-dark`) a dvou palet `omp` a `prime` inspirovaných tématy
+  upstream projektů OMP a Prime Agent; symbol presety zůstávají
+  `unicode`/`ascii`; `classic` a `nerd` zůstávají TS presety, které Rust
+  klient odmítne. Barva je foreground-only a nikdy nenatírá pozadí terminálu;
 - non-TTY, `TERM=dumb` nebo `CI` je odmítnuto exit 2 před alternativní
   obrazovkou, raw modem, mouse capture i barvou, stejně jako TS caps gate;
 - bare `/` otevře filtrovanou nabídku příkazů; Enter spustí vybraný příkaz, Tab
@@ -213,6 +214,21 @@ Pod 24 sloupců nebo 8 řádků kreslí nápověda kompaktní indikátor `? help
 `Esc`, zmrazí skrytý posun klávesnicí i kolečkem a po zvětšení obnoví původní
 pozici; Escape vrátí neodeslaný draft. Ověřeno crate testy (735 passed) a
 produkčním PTY driverem `r153_154_155_verify.py` (110/110).
+
+Vlna wave3 (2026-12-21): pravý chat rail je z Rust klienta odstraněn úplně.
+Transkript používá plnou šířku těla v každé velikosti terminálu, výběr myší
+má stejnou hranici a z rail modulu zůstaly jen pomocné funkce pro čištění a
+redakci výstupu nástrojů, které volá renderer. Palety `omp` a `prime` se
+volí přes `/theme` jako ostatní témata a respektují uloženou výchozí paletu
+i proměnnou `NOMO_TUI_THEME`. Nový příkaz `/preset LEVEL` nastaví všech 28
+numerických limitů na hodnoty úrovně `low`, `medium`, `high`, `xhigh`,
+`max` nebo `absolute` přes existující `settings.patch`; holé `/preset`
+ohlásí úroveň, které se řádky na wire právě rovnají, jinak `custom`, a bez
+panelu na wire poctivě `unknown`. Hodnoty tabulek v klientovi zrcadlí
+`HARNESS_PRESETS` ve workbenchi a server zůstává validační autorita, takže
+odchýlená hodnota je odmítnuta jménem, ne tiše upravena. Ověřeno crate testy
+(691 passed) a testy workbench, API a webu; PTY baterie v této vlně neběžela,
+takže vizuální chování na živém terminálu touto změnou dokázané není.
 
 Limity této evidence: vizuální a compact PTY cesty prošly pod default Node 24
 bez transform shimu. Isolated approval PTY smoke (throwaway `/tmp` skript

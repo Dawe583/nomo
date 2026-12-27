@@ -1,6 +1,4 @@
 //! Mouse text selection: port of `packages/cli/src/tui/mouse-selection.ts`
-//! plus the selection lifecycle of the TS workspace-runner mouse handler
-//! (`workspace-runner.ts` onMouse, lines 3055-3141).
 //!
 //! Pure module, no IO. Three pieces:
 //!
@@ -53,51 +51,96 @@ impl MousePoint {
     }
 }
 
-/// The geometry the renderer publishes for the frame it just drew, a direct
-/// port of the TS `MouseSelectionBounds`. Every field is optional: a frame
-/// without a rail keeps the full terminal width. One-based columns/rows
-/// exactly as TS (SGR mouse reports are one-based; points are zero-based).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct MouseSelectionBounds {
-    /// Visible transcript cells per row. The rail is painted right of them.
-    pub text_width: Option<usize>,
-    /// One-based column of the first rail cell, when a rail is painted.
-    pub rail_start: Option<usize>,
-    /// One-based first row of the rail band.
-    pub rail_top: Option<usize>,
-    /// Rows the rail band paints below `rail_top`.
-    pub rail_rows: Option<usize>,
+/// The drag state machine: press anchors, drag extends, release either clears
+/// a motionless click or keeps a visible selection whose text the caller copies.
+/// A motionless click clears the selection and copies nothing; a moved drag
+/// keeps the highlight painted and hands the caller the endpoints to extract
+/// and copy. Shift+press selects through interactive hit targets, so callers
+/// route those here too.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseSelection {
+    /// The visible selection, present while dragging and after a moved
+    /// release until the next press or explicit `clear`.
+    pub active: Option<(MousePoint, MousePoint)>,
+    pub dragging: bool,
 }
 
-/// True when a zero-based screen point lands on the rail. The rail carries
-/// status, never conversation text, so a click there must not open a
-/// selection: the highlight would repaint a column the transcript never
-/// owned. Direct port of the TS `railOwnsPoint`.
-pub fn rail_owns_point(bounds: &MouseSelectionBounds, point: MousePoint) -> bool {
-    let (Some(rail_start), Some(rail_top)) = (bounds.rail_start, bounds.rail_top) else {
-        return false;
-    };
-    let rail_rows = bounds.rail_rows.unwrap_or(0);
-    if rail_rows < 1 {
-        return false;
+/// What a release resolved to, mirroring the TS `moved` branch exactly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Release {
+    /// The pointer never moved off its press cell: selection cleared, copy
+    /// nothing.
+    Cleared,
+    /// A real drag finished: the selection stays painted and the caller
+    /// extracts these endpoints (already including the release point) and
+    /// copies non-empty text.
+    Copy {
+        anchor: MousePoint,
+        focus: MousePoint,
+    },
+    /// No drag was in progress; nothing happened.
+    Idle,
+}
+
+impl MouseSelection {
+    /// Press on passive text: anchor and focus at the point, drag starts.
+    /// The caller checks hit-target ownership first - this struct is the
+    /// passive-text branch only. Shift+press selects through interactive
+    /// hit targets, so callers route those here too.
+    pub fn press(&mut self, point: MousePoint) {
+        self.active = Some((point, point));
+        self.dragging = true;
     }
-    // SGR mouse reports are one-based; `point` is zero-based.
-    let column = point.x + 1;
-    let row = point.y + 1;
-    column >= rail_start && row >= rail_top && row < rail_top + rail_rows
-}
 
-/// The widest selectable cell count. The rail column is the exclusive end of
-/// everything a selection may cover: copying stops at the transcript edge so
-/// a drag ending on the rail never pastes status text into the prompt.
-pub fn mouse_selection_limit(columns: usize, bounds: &MouseSelectionBounds) -> usize {
-    let width = columns.max(1);
-    match bounds.rail_start {
-        None => width,
-        Some(rail_start) => width.min(rail_start.saturating_sub(1)).max(1),
+    /// Motion while dragging extends the focus. Motion without a drag is a
+    /// no-op (TS routes it to row hover instead).
+    pub fn drag(&mut self, point: MousePoint) {
+        if self.dragging {
+            if let Some((anchor, _)) = self.active {
+                self.active = Some((anchor, point));
+            }
+        }
+    }
+
+    /// Button release, exactly the TS non-pressed branch.
+    pub fn release(&mut self, point: MousePoint) -> Release {
+        if !self.dragging {
+            return Release::Idle;
+        }
+        self.dragging = false;
+        let Some((anchor, _)) = self.active else {
+            return Release::Idle;
+        };
+        let moved = anchor.x != point.x || anchor.y != point.y;
+        if !moved {
+            self.active = None;
+            return Release::Cleared;
+        }
+        // TS sets focus to the release point verbatim and keeps the
+        // selection painted.
+        let focus = point;
+        self.active = Some((anchor, focus));
+        Release::Copy { anchor, focus }
+    }
+
+    /// Drop the selection without copying on an interactive click.
+    pub fn clear(&mut self) {
+        self.active = None;
+        self.dragging = false;
+    }
+
+    /// The current endpoints clamped and ordered, for highlight painting.
+    /// The `limit` is the terminal width in cells: with no rail column
+    /// left, the frame edge is the only bound a selection needs.
+    pub fn endpoints(&self, limit: usize) -> Option<(MousePoint, MousePoint)> {
+        self.active.map(|(anchor, focus)| {
+            let width = limit.max(1);
+            ordered(clamp_x(anchor, width), clamp_x(focus, width))
+        })
     }
 }
 
+/// Clamp a point's x coordinate to the terminal width.
 fn clamp_x(point: MousePoint, width: usize) -> MousePoint {
     MousePoint {
         x: point.x.min(width.saturating_sub(1)),
@@ -115,29 +158,6 @@ fn ordered(anchor: MousePoint, focus: MousePoint) -> (MousePoint, MousePoint) {
     }
 }
 
-/// The selected inclusive cell interval of one row, or None when the row is
-/// outside the selection. First and last rows carry the endpoints; every
-/// row between them selects the full width. Direct port of the TS
-/// `rowRange`.
-pub fn row_range(
-    row: usize,
-    start: MousePoint,
-    end: MousePoint,
-    width: usize,
-) -> Option<(usize, usize)> {
-    if row < start.y || row > end.y {
-        return None;
-    }
-    Some((
-        if row == start.y { start.x } else { 0 },
-        if row == end.y {
-            end.x
-        } else {
-            width.saturating_sub(1)
-        },
-    ))
-}
-
 /// Clamped, reading-ordered endpoints of one selection, exactly like the TS
 /// entry points (`clampX` then `ordered`).
 fn normalized_endpoints(
@@ -149,42 +169,10 @@ fn normalized_endpoints(
     ordered(clamp_x(anchor, width), clamp_x(focus, width))
 }
 
-/// Walk one row's characters, calling `visit(byte_start, byte_end, column,
-/// cells, selected)` for each. Zero-width characters ride the preceding
-/// cell, exactly the TS rule: selected iff the cell before them is inside
-/// the interval. Wide characters are selected when any of their cells
-/// overlaps the interval, and are always taken whole - a selection never
-/// corrupts a wide glyph.
-fn scan_row_cells(
-    text: &str,
-    from: usize,
-    to: usize,
-    mut visit: impl FnMut(usize, usize, usize, usize, bool),
-) {
-    let mut column = 0usize;
-    let mut byte = 0usize;
-    for ch in text.chars() {
-        let cells = char_cells(ch);
-        let selected = if cells == 0 {
-            column > 0 && column - 1 >= from && column - 1 <= to
-        } else {
-            column <= to && column + cells - 1 >= from
-        };
-        let end = byte + ch.len_utf8();
-        visit(byte, end, column, cells, selected);
-        column += cells;
-        byte = end;
-    }
-}
-
-/// Extract selected visible cells from painted frame rows, one output line
-/// per screen row in reading order joined with `\n`. Direct port of the TS
-/// `selectedMouseText`: trailing padding is part of the frame and copies
-/// with the selection, rows outside the vertical span contribute nothing,
-/// and rows past the end of the frame are simply absent. `limit` clamps
-/// both endpoints horizontally before normalization (pass
-/// `mouse_selection_limit` so a drag ending on the rail copies no status
-/// text).
+/// Extraction: `selected_text` reads visible cells out of painted frame rows
+/// in reading order, one output line per screen row joined with `\n`, trailing
+/// padding included, never splitting a wide glyph. `limit` clamps both endpoints
+/// horizontally before normalization (pass the terminal width).
 pub fn selected_text(
     rows: &[FrameRow],
     anchor: MousePoint,
@@ -201,11 +189,16 @@ pub fn selected_text(
             continue;
         };
         let mut text = String::new();
-        scan_row_cells(&rows[y].text, from, to, |byte_start, byte_end, _, _, sel| {
-            if sel {
-                text.push_str(&rows[y].text[byte_start..byte_end]);
-            }
-        });
+        scan_row_cells(
+            &rows[y].text,
+            from,
+            to,
+            |byte_start, byte_end, _, _, sel| {
+                if sel {
+                    text.push_str(&rows[y].text[byte_start..byte_end]);
+                }
+            },
+        );
         selected.push(text);
         y += 1;
     }
@@ -264,9 +257,8 @@ pub fn apply_reverse_highlight(row: &mut FrameRow, from: usize, to: usize) {
     }
     boundaries.sort_unstable();
     boundaries.dedup();
-    let highlighted = |start: usize, end: usize| {
-        ranges.iter().any(|(hs, he)| start >= *hs && end <= *he)
-    };
+    let highlighted =
+        |start: usize, end: usize| ranges.iter().any(|(hs, he)| start >= *hs && end <= *he);
     let mut spans: Vec<(usize, usize, RatatuiStyle)> = Vec::new();
     for pair in boundaries.windows(2) {
         let (start, end) = (pair[0], pair[1]);
@@ -300,106 +292,10 @@ pub fn apply_reverse_highlight(row: &mut FrameRow, from: usize, to: usize) {
     row.spans = spans;
 }
 
-/// The drag lifecycle, a direct port of the TS workspace-runner pair
-/// `mouseSelection` + `selectionDragging`. A press anchors a one-cell
-/// selection and starts the drag; drag events move the focus; release ends
-/// the drag - a motionless click clears the selection and copies nothing,
-/// a moved drag keeps the highlight painted (TS never clears it on release)
-/// and hands the caller the endpoints to extract and copy.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MouseSelection {
-    /// The visible selection, present while dragging and after a moved
-    /// release until the next press or explicit `clear`.
-    pub active: Option<(MousePoint, MousePoint)>,
-    pub dragging: bool,
-}
-
-/// What a release resolved to, mirroring the TS `moved` branch exactly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Release {
-    /// The pointer never moved off its press cell: selection cleared, copy
-    /// nothing.
-    Cleared,
-    /// A real drag finished: the selection stays painted and the caller
-    /// extracts these endpoints (already including the release point) and
-    /// copies non-empty text.
-    Copy {
-        anchor: MousePoint,
-        focus: MousePoint,
-    },
-    /// No drag was in progress; nothing happened.
-    Idle,
-}
-
-impl MouseSelection {
-    /// Press on passive text: anchor and focus at the point, drag starts.
-    /// The caller checks rail and hit-target ownership first, exactly
-    /// like TS - this struct is the passive-text branch only. Shift+press
-    /// selects through interactive hit targets, so callers route those here
-    /// too.
-    pub fn press(&mut self, point: MousePoint) {
-        self.active = Some((point, point));
-        self.dragging = true;
-    }
-
-    /// Motion while dragging extends the focus. Motion without a drag is a
-    /// no-op (TS routes it to row hover instead).
-    pub fn drag(&mut self, point: MousePoint) {
-        if self.dragging {
-            if let Some((anchor, _)) = self.active {
-                self.active = Some((anchor, point));
-            }
-        }
-    }
-
-    /// Button release, exactly the TS non-pressed branch.
-    pub fn release(&mut self, point: MousePoint) -> Release {
-        if !self.dragging {
-            return Release::Idle;
-        }
-        self.dragging = false;
-        let Some((anchor, _)) = self.active else {
-            return Release::Idle;
-        };
-        let moved = anchor.x != point.x || anchor.y != point.y;
-        if !moved {
-            self.active = None;
-            return Release::Cleared;
-        }
-        // TS sets focus to the release point verbatim and keeps the
-        // selection painted.
-        let focus = point;
-        self.active = Some((anchor, focus));
-        Release::Copy { anchor, focus }
-    }
-
-    /// Drop the selection without copying on an interactive click.
-    pub fn clear(&mut self) {
-        self.active = None;
-        self.dragging = false;
-    }
-
-    /// The current endpoints clamped and ordered, for highlight painting.
-    pub fn endpoints(&self, limit: usize) -> Option<(MousePoint, MousePoint)> {
-        self.active
-            .map(|(anchor, focus)| normalized_endpoints(anchor, focus, limit))
-    }
-}
-
-/// The TS composer word classes exactly: `isWordChar` is `[A-Za-z0-9]`,
-/// `isPunctuationChar` is printable ASCII punctuation.
-fn is_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric()
-}
-
-fn is_punctuation_char(ch: char) -> bool {
-    ch.is_ascii_punctuation()
-}
-
 /// Double-click word expansion over one row: the maximal run of the hit
-/// character's own class (word chars or punctuation) around `cell`,
-/// returned as inclusive cell columns. Whitespace and zero-width characters
-/// never expand. Returns None when the point lands outside the row's text.
+/// character's own class (word chars or punctuation) around `cell`, returned
+/// as inclusive cell columns. Whitespace and zero-width characters never
+/// expand. Returns None when the point lands outside the row's text.
 ///
 /// NOTE: additive capability - the TS mouse handler defines no word
 /// selection (its double-click activates interactive rows); the classes
@@ -434,8 +330,7 @@ pub fn word_cell_range(row_text: &str, cell: usize) -> Option<(usize, usize)> {
         first -= 1;
     }
     let mut last = hit;
-    while last + 1 < entries.len() && matches(entries[last + 1].ch) && entries[last + 1].cells > 0
-    {
+    while last + 1 < entries.len() && matches(entries[last + 1].ch) && entries[last + 1].cells > 0 {
         last += 1;
     }
     Some((entries[first].column, entries[last].column))
@@ -453,11 +348,73 @@ pub fn word_selection_at(
     let row = rows.get(point.y)?;
     let clamped = clamp_x(point, limit.max(1));
     let (from, to) = word_cell_range(&row.text, clamped.x)?;
+    Some((MousePoint::new(from, point.y), MousePoint::new(to, point.y)))
+}
+
+/// The TS composer word classes exactly: `isWordChar` is `[A-Za-z0-9]`,
+/// `isPunctuationChar` is printable ASCII punctuation.
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+}
+
+fn is_punctuation_char(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+}
+
+/// Walk one row's characters, calling `visit(byte_start, byte_end, column,
+/// cells, selected)` for each. Zero-width characters ride the preceding
+/// cell, exactly the TS rule: selected iff the cell before them is inside
+/// the interval. Wide characters are selected when any of their cells
+/// overlaps the interval, and are always taken whole - a selection never
+/// corrupts a wide glyph.
+fn scan_row_cells(
+    text: &str,
+    from: usize,
+    to: usize,
+    mut visit: impl FnMut(usize, usize, usize, usize, bool),
+) {
+    let mut column = 0usize;
+    let mut byte = 0usize;
+    for ch in text.chars() {
+        let cells = char_cells(ch);
+        let selected = if cells == 0 {
+            column > 0 && column - 1 >= from && column - 1 <= to
+        } else {
+            column <= to && column + cells - 1 >= from
+        };
+        let end = byte + ch.len_utf8();
+        visit(byte, end, column, cells, selected);
+        column += cells;
+        byte = end;
+    }
+}
+
+/// The selected inclusive cell interval of one row, or None when the row is
+/// outside the selection. First and last rows carry the endpoints; every
+/// row between them selects the full width. Direct port of the TS
+/// `rowRange`.
+pub fn row_range(
+    row: usize,
+    start: MousePoint,
+    end: MousePoint,
+    width: usize,
+) -> Option<(usize, usize)> {
+    if row < start.y || row > end.y {
+        return None;
+    }
     Some((
-        MousePoint::new(from, point.y),
-        MousePoint::new(to, point.y),
+        if row == start.y { start.x } else { 0 },
+        if row == end.y {
+            end.x
+        } else {
+            width.saturating_sub(1)
+        },
     ))
 }
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -512,7 +469,7 @@ mod tests {
         // TS frame is padded and extraction never trims.
         let frame = rows(&["abcde     ", "fghi      ", "j         "]);
         let text = selected_text(&frame, MousePoint::new(2, 0), MousePoint::new(3, 2), 10);
-        // First row: cells 2..=9 -> "cde" plus its five padding spaces;
+        // First row: cells 2..=9 -> "cde" plus five padding spaces;
         // middle row full width; last row cells 0..=3 -> "j" plus three.
         assert_eq!(text, "cde     \nfghi      \nj   ");
     }
@@ -531,8 +488,7 @@ mod tests {
 
     #[test]
     fn endpoints_clamp_to_the_limit() {
-        // Mirror of the TS rail test: a drag ending past the limit reads
-        // only up to the last in-limit cell.
+        // A drag ending past the limit reads only up to the last in-limit cell.
         let frame = rows(&["abcdefghij"]);
         let text = selected_text(&frame, MousePoint::new(0, 0), MousePoint::new(9, 0), 5);
         assert_eq!(text, "abcde");
@@ -548,7 +504,7 @@ mod tests {
             selected_text(&frame, MousePoint::new(1, 0), MousePoint::new(1, 0), 10),
             "\u{4e2d}"
         );
-        // Selecting cell 2 copies only the narrow glyph there.
+        // Selecting only cell 2 copies only the narrow glyph there.
         assert_eq!(
             selected_text(&frame, MousePoint::new(2, 0), MousePoint::new(2, 0), 10),
             "a"
@@ -565,7 +521,6 @@ mod tests {
             "\u{4e2d}a"
         );
     }
-
 
     #[test]
     fn zero_width_combining_marks_ride_their_base_cell() {
@@ -713,25 +668,5 @@ mod tests {
         assert!(empty.spans.is_empty());
         apply_reverse_highlight(&mut row, 5, 2);
         assert_eq!(row.spans.len(), 1);
-    }
-
-    #[test]
-    fn status_rail_ownership() {
-        let bounds = MouseSelectionBounds {
-            rail_start: Some(100),
-            rail_top: Some(5),
-            rail_rows: Some(10),
-            ..Default::default()
-        };
-        // Zero-based point (99, 5) is one-based (100, 6): inside the rail.
-        assert!(rail_owns_point(&bounds, MousePoint::new(99, 5)));
-        assert!(!rail_owns_point(&bounds, MousePoint::new(98, 5)));
-        assert!(!rail_owns_point(&bounds, MousePoint::new(99, 3)));
-        assert!(!rail_owns_point(&bounds, MousePoint::new(99, 14)));
-        // No rail painted: nothing owns the point.
-        let bare = MouseSelectionBounds::default();
-        assert!(!rail_owns_point(&bare, MousePoint::new(99, 5)));
-        assert_eq!(mouse_selection_limit(120, &bare), 120);
-        assert_eq!(mouse_selection_limit(120, &bounds), 99);
     }
 }

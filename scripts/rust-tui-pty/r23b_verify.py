@@ -14,6 +14,7 @@ changed value and changed:true marking, an out-of-range patch rejects naming
 the registry bounds with NO state mutation, /settings key value writes
 directly, Esc cancels mutate nothing, q rc 0, restore sequence.
 """
+
 import fcntl
 import os
 import pty
@@ -38,6 +39,7 @@ ROOT = module.ROOT
 FIXTURE_PATH = module.FIXTURE_PATH
 
 failures = []
+
 
 def check(label, condition, detail=""):
     if condition:
@@ -71,8 +73,15 @@ class ForkTui:
             "NVIDIA_API_KEY": "local-fixture-credential",
         }
         env["NOMO_TUI_RS_BIN"] = module.require_rust_binary()
-        argv = ["node", "--import", str(module.FIXTURE_PATH),
-                "packages/cli/bin/nomo.mjs", "tui", "--frontend", "rust"]
+        argv = [
+            "node",
+            "--import",
+            str(module.FIXTURE_PATH),
+            "packages/cli/bin/nomo.mjs",
+            "tui",
+            "--frontend",
+            "rust",
+        ]
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(str(ROOT))
@@ -187,7 +196,11 @@ try:
     check("panel opens with the header", "HARNESS SETTINGS" in text, text[-800:])
     check("maxTurns row visible", "Turns per run" in text, text[-800:])
     check("default maxTurns 20 rides", "20" in text, text[-800:])
-    check("defaults carry no changed marking", "changed" not in text)
+    check(
+        "defaults carry no changed marking",
+        not any(badge in text for badge in ("*changed", "\u00b7changed", " changed")),
+        tui.text()[-800:],
+    )
     # The footer guidance rows sit at the panel bottom, past the scroll fold
     # at this viewport. PageDown toward the bottom and verify they render.
     deadline = time.monotonic() + 10
@@ -293,7 +306,11 @@ try:
     while time.monotonic() < deadline:
         text = tui.text()
         maxturns_lines = [line for line in text.splitlines() if "Turns per run" in line]
-        if maxturns_lines and "10" in maxturns_lines[0] and "changed" in maxturns_lines[0]:
+        if (
+            maxturns_lines
+            and "10" in maxturns_lines[0]
+            and "changed" in maxturns_lines[0]
+        ):
             echoed = True
             break
         tui.pump(0.4)
@@ -317,7 +334,9 @@ try:
         if "settings patch refused" in tui.text():
             break
     text = tui.text()
-    check("the rejection notice surfaces", "settings patch refused" in text, text[-400:])
+    check(
+        "the rejection notice surfaces", "settings patch refused" in text, text[-400:]
+    )
     check(
         "the rejection names the registry bounds",
         "must be between 1 and 20" in text,
@@ -326,7 +345,9 @@ try:
     maxturns_lines = [line for line in text.splitlines() if "Turns per run" in line]
     check(
         "the refused patch mutates nothing, 10 stands",
-        bool(maxturns_lines) and "10" in maxturns_lines[0] and "12" not in maxturns_lines[0],
+        bool(maxturns_lines)
+        and "10" in maxturns_lines[0]
+        and "12" not in maxturns_lines[0],
         maxturns_lines[0][:120] if maxturns_lines else text[-400:],
     )
 
@@ -371,7 +392,11 @@ try:
         if "unknown setting nopeKey" in tui.text():
             break
     text = tui.text()
-    check("unknown keys name themselves honestly", "unknown setting nopeKey" in text, text[-400:])
+    check(
+        "unknown keys name themselves honestly",
+        "unknown setting nopeKey" in text,
+        text[-400:],
+    )
 
     # Non-numeric input for a numeric row rejects client-side. The composer
     # closes on submit, so i reopens it.
@@ -385,7 +410,9 @@ try:
         if "not a number" in tui.text():
             break
     text = tui.text()
-    check("non-numeric input never reaches the wire", "not a number" in text, text[-400:])
+    check(
+        "non-numeric input never reaches the wire", "not a number" in text, text[-400:]
+    )
 
     # Esc closes the panel.
     tui.send("\x1b")
@@ -405,7 +432,11 @@ try:
             exit_rc = polled
             break
         tui.pump(0.2)
-    check("q exits the client", exit_rc is not None, "still running" if exit_rc is None else "")
+    check(
+        "q exits the client",
+        exit_rc is not None,
+        "still running" if exit_rc is None else "",
+    )
     if exit_rc is not None:
         check("exit code 0", exit_rc == 0, "rc=%s" % exit_rc)
         # restore sequence: the final bytes carry the alternate-screen exit

@@ -199,7 +199,8 @@
 //! Environment:
 //!   NOMO_TUI_SYMBOLS=ascii   ASCII glyphs (default unicode)
 //!   NOMO_TUI_THEME=<name>    color palette (default, paper, dark,
-//!                            high-contrast, solarized-light, solarized-dark)
+//!                            high-contrast, solarized-light, solarized-dark,
+//!                            omp, prime)
 //!   NOMO_TUI_COLOR=0         no foreground color, wins over every other flag
 //!   NO_COLOR                 no foreground color unless FORCE_COLOR is set
 //!                            (role emphasis degrades to bold/dim modifiers)
@@ -209,8 +210,8 @@ mod clipboard;
 mod draft_store;
 mod icons;
 mod markdown;
-pub mod mouse_selection;
 mod motion;
+pub mod mouse_selection;
 mod pet;
 mod protocol;
 pub mod rail;
@@ -219,17 +220,16 @@ mod search;
 mod share;
 mod slash;
 mod state;
-mod theme;
-pub mod toast;
 #[cfg(test)]
 mod tests;
+mod theme;
+pub mod toast;
 
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton,
-        MouseEventKind,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -251,10 +251,9 @@ use render::{
     anchored_scroll, body_budget_with_bands_and_draft, draw_lines, help_rows, history_active,
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
-    overlay_palette_panel, overlay_project_panel, overlay_settings_edit,
-    overlay_retry_panel, overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer,
-    FrameOptions, PalettePanel, UndoConfirmation,
-    overlay_revoke_panel, RevokeConfirmation,
+    overlay_palette_panel, overlay_project_panel, overlay_retry_panel, overlay_revoke_panel,
+    overlay_settings_edit, overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer,
+    FrameOptions, PalettePanel, RevokeConfirmation, UndoConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -306,7 +305,8 @@ impl PromptHistory {
                 || !app.transcript.iter().any(|row| {
                     row.kind == "user"
                         && (row.text == *prompt
-                            || row.text.strip_prefix(slash::PLAN_PROMPT_PREFIX) == Some(prompt.as_str()))
+                            || row.text.strip_prefix(slash::PLAN_PROMPT_PREFIX)
+                                == Some(prompt.as_str()))
                 })
             {
                 return false;
@@ -585,6 +585,41 @@ fn emit_settings_patch(
     }
 }
 
+/// Emit one preset intent: the level name alone, through the same
+/// settings.patch the panel edits ride. The server owns the values, expands
+/// the level, and refuses an unknown one by name.
+fn emit_preset_patch(
+    out: &mut impl Write,
+    pending: &mut std::collections::HashSet<String>,
+    level: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    if !slash::HARNESS_PRESET_LEVELS.contains(&level) {
+        return Ok(Some(format!(
+            "/preset {level}: unknown level. Known: {}",
+            slash::HARNESS_PRESET_LEVELS.join(", ")
+        )));
+    }
+    let mut patch = serde_json::Map::new();
+    patch.insert(
+        "preset".to_string(),
+        serde_json::Value::String(level.to_string()),
+    );
+    let key_out = next_idempotency_key();
+    let line = settings_patch_intent(&patch, &key_out);
+    match line {
+        Some(line) => {
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            pending.insert(key_out);
+            Ok(None)
+        }
+        None => Ok(Some(
+            "the patch intent would not validate, nothing sent".to_string(),
+        )),
+    }
+}
+
 /// Emit one export intent. The server writes host-side with the TS
 /// discipline; the client only ever displays the reported path.
 fn emit_export(
@@ -599,7 +634,13 @@ fn emit_export(
         return Ok(Some("an export is already in flight".to_string()));
     }
     let key_out = next_idempotency_key();
-    match session_export_intent(kind, session_id, document_path, confirmed_share_digest, &key_out) {
+    match session_export_intent(
+        kind,
+        session_id,
+        document_path,
+        confirmed_share_digest,
+        &key_out,
+    ) {
         Some(line) => {
             out.write_all(line.as_bytes())?;
             out.write_all(b"\n")?;
@@ -708,7 +749,12 @@ fn request_stop(
     };
     // Keep the entire first sentence if the caveat would be cut mid-word.
     let room = width.saturating_sub(1 + 2 * render::chat_panel_margin_x(width));
-    Ok(if notice.len() <= room { notice } else { "Stop requested." }.to_string())
+    Ok(if notice.len() <= room {
+        notice
+    } else {
+        "Stop requested."
+    }
+    .to_string())
 }
 
 /// Wrapped line contribution of rows appended at the tail. Assistant rows
@@ -761,9 +807,9 @@ fn take_utf16_units(text: &str, max: usize) -> String {
 /// closed, otherwise the wrapped+capped count the frame assembly uses, so
 /// scroll math and paint never disagree while a draft grows.
 fn draft_rows_for(composer: &Option<Composer>, columns: usize, rows: usize) -> usize {
-    composer
-        .as_ref()
-        .map_or(1, |buffer| render::composer_draft_rows(&buffer.text, columns, rows))
+    composer.as_ref().map_or(1, |buffer| {
+        render::composer_draft_rows(&buffer.text, columns, rows)
+    })
 }
 
 /// The key the open composer's text belongs to in the draft store, exactly
@@ -832,43 +878,52 @@ impl ChatViewport {
         growth: usize,
     ) -> Vec<render::FrameRow> {
         self.visible = options.chat_base_visible;
-        render::frame_lines_impl(columns, rows, app, options, Some(cache), |lines, page, offset| {
-            // An overlay can hide NIB and temporarily fit the entire
-            // transcript. Do not let a covered frame put a reader at End.
-            let max = lines.len().saturating_sub(page);
-            if !self.visible && offset > 0 {
-                self.offset = anchored_scroll(0, growth, offset, usize::MAX);
-                self.max_scroll = lines.len().saturating_sub(self.page);
-                // Preview a resize behind the overlay without consuming
-                // the source anchor, even when every row currently fits.
-                return self.anchor.as_ref()
-                    .and_then(|a| a.restore(lines, max))
-                    .unwrap_or(self.offset);
-            }
-            let resized = self.anchor.take().and_then(|a| a.restore(lines, max));
-            let position = if let Some(seq) = self.search.take() {
-                // A new match notice changes the available height itself.
-                line_index_of_seq(lines, seq)
-                    .map(|line| search::scroll_to_line(lines.len(), page, line))
-                    .unwrap_or(0)
-            } else if let Some(restored) = resized {
-                // The projected rows already include any simultaneous append.
-                restored
-            } else {
-                // Preserve the first visible row across band/draft changes.
-                // Offset zero must always follow the tail.
-                let at = anchored_scroll(0, growth, offset, lines.len());
-                if at == 0 {
-                    0
-                } else {
-                    (at + self.page).saturating_sub(page).min(max)
+        render::frame_lines_impl(
+            columns,
+            rows,
+            app,
+            options,
+            Some(cache),
+            |lines, page, offset| {
+                // An overlay can hide NIB and temporarily fit the entire
+                // transcript. Do not let a covered frame put a reader at End.
+                let max = lines.len().saturating_sub(page);
+                if !self.visible && offset > 0 {
+                    self.offset = anchored_scroll(0, growth, offset, usize::MAX);
+                    self.max_scroll = lines.len().saturating_sub(self.page);
+                    // Preview a resize behind the overlay without consuming
+                    // the source anchor, even when every row currently fits.
+                    return self
+                        .anchor
+                        .as_ref()
+                        .and_then(|a| a.restore(lines, max))
+                        .unwrap_or(self.offset);
                 }
-            };
-            self.max_scroll = max;
-            self.page = page;
-            self.offset = position;
-            position
-        })
+                let resized = self.anchor.take().and_then(|a| a.restore(lines, max));
+                let position = if let Some(seq) = self.search.take() {
+                    // A new match notice changes the available height itself.
+                    line_index_of_seq(lines, seq)
+                        .map(|line| search::scroll_to_line(lines.len(), page, line))
+                        .unwrap_or(0)
+                } else if let Some(restored) = resized {
+                    // The projected rows already include any simultaneous append.
+                    restored
+                } else {
+                    // Preserve the first visible row across band/draft changes.
+                    // Offset zero must always follow the tail.
+                    let at = anchored_scroll(0, growth, offset, lines.len());
+                    if at == 0 {
+                        0
+                    } else {
+                        (at + self.page).saturating_sub(page).min(max)
+                    }
+                };
+                self.max_scroll = max;
+                self.page = page;
+                self.offset = position;
+                position
+            },
+        )
     }
 }
 
@@ -1067,8 +1122,7 @@ fn dispatch_session_branch(
                 *branch_pending = Some((key, true));
             }
             None => {
-                *notice =
-                    Some("the branch intent would not validate, nothing sent".to_string());
+                *notice = Some("the branch intent would not validate, nothing sent".to_string());
             }
         }
     }
@@ -1087,12 +1141,7 @@ fn activate_settings_row(
     if let Some(row) = rows.get(index) {
         let mut buffer = Composer::new();
         buffer.set(&row.value);
-        *settings_edit = Some((
-            row.key.clone(),
-            row.label.clone(),
-            row.numeric,
-            buffer,
-        ));
+        *settings_edit = Some((row.key.clone(), row.label.clone(), row.numeric, buffer));
     }
 }
 
@@ -1119,15 +1168,10 @@ fn retry_shortcut(
     dispatch_session_branch(app, None, notice, branch_pending, protocol_out)
 }
 
-/// Selection uses screen cells, not the inner wrapping width. Only a
-/// visible status column shortens it; rail_start is one-based.
-fn frame_selection_limit(columns: usize, rail_width: usize) -> usize {
-    use crate::mouse_selection::{mouse_selection_limit, MouseSelectionBounds};
-    let rail_start = (rail_width > 0).then(|| {
-        let body = render::transcript_width(columns).saturating_sub(rail_width).max(1);
-        render::chat_panel_margin_x(columns) + 2 + body + 1
-    });
-    mouse_selection_limit(columns, &MouseSelectionBounds { rail_start, ..Default::default() })
+/// Selection uses screen cells, not the inner wrapping width. The right-edge
+/// rail is gone, so the full terminal width is selectable.
+fn frame_selection_limit(columns: usize) -> usize {
+    columns.max(1)
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -1705,7 +1749,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // actual source before either the text or bands change.
                     if !updated {
                         reader_before_drain = viewport.capture(
-                            &app, body_width, &symbols, ui_theme, &mut markdown_cache,
+                            &app,
+                            body_width,
+                            &symbols,
+                            ui_theme,
+                            &mut markdown_cache,
                         );
                     }
                     // Undo wire events are consumed by the mutation flow
@@ -1719,14 +1767,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // A replacement may reuse a sequence for different content.
                             // Keep just the reader's source, never the whole transcript.
                             if !transcript_replaced {
-                                snapshot_reader_row = reader_before_drain.as_ref().and_then(|anchor| {
-                                    let seq = match *anchor {
-                                        ResizeAnchor::Message { seq, .. } | ResizeAnchor::Before(seq) => seq,
-                                    };
-                                    app.transcript.iter()
-                                        .find(|row| row.seq == seq && !row.payload_capped)
-                                        .cloned()
-                                });
+                                snapshot_reader_row =
+                                    reader_before_drain.as_ref().and_then(|anchor| {
+                                        let seq = match *anchor {
+                                            ResizeAnchor::Message { seq, .. }
+                                            | ResizeAnchor::Before(seq) => seq,
+                                        };
+                                        app.transcript
+                                            .iter()
+                                            .find(|row| row.seq == seq && !row.payload_capped)
+                                            .cloned()
+                                    });
                             }
                             transcript_replaced = true;
                         }
@@ -1948,7 +1999,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 Some(ShareStep::Refuse(message)) => {
                                     share_state = None;
-                                    announce!(notice, toasts, "share", crate::toast::ToastKind::Danger, message);
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "share",
+                                        crate::toast::ToastKind::Danger,
+                                        message
+                                    );
                                 }
                                 None => {}
                             }
@@ -2052,9 +2109,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     toasts,
                                     "model-select",
                                     crate::toast::ToastKind::Success,
-                                    format!(
-                                        "this conversation now uses model {model_id}"
-                                    )
+                                    format!("this conversation now uses model {model_id}")
                                 );
                             }
                             if revoke_pending.as_deref() == Some(key.as_str()) {
@@ -2103,7 +2158,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 export_pending = None;
                                 if matches!(
                                     share_state.as_ref().map(|state| &state.phase),
-                                    Some(SharePhase::Confirm { in_flight: true, .. })
+                                    Some(SharePhase::Confirm {
+                                        in_flight: true,
+                                        ..
+                                    })
                                 ) {
                                     share_state = None;
                                 }
@@ -2183,20 +2241,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 undo_overlay = None;
                                 recovery_overlay = None;
                                 undo_accept_key = None;
-                                announce!(notice, toasts, "undo", crate::toast::ToastKind::Danger, format!("undo refused: {message}"));
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "undo",
+                                    crate::toast::ToastKind::Danger,
+                                    format!("undo refused: {message}")
+                                );
                             }
                             if let Some(key) = idempotency_key.as_deref() {
                                 prompt_history.resolve_creation(key, None);
                                 if settings_patches_pending.remove(key) {
                                     // The validation message is the server
                                     // truth, bounds and key names included.
-                                    announce!(notice, toasts, "settings-patch", crate::toast::ToastKind::Danger, format!("settings patch refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "settings-patch",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("settings patch refused: {message}")
+                                    );
                                 }
                                 if model_select_pending.remove(key).is_some() {
                                     // The server owns the refusal reason
                                     // verbatim: settle state, provider
                                     // identity or catalog membership.
-                                    announce!(notice, toasts, "model-select", crate::toast::ToastKind::Danger, message.clone());
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "model-select",
+                                        crate::toast::ToastKind::Danger,
+                                        message.clone()
+                                    );
                                 }
                                 if revoke_pending.as_deref() == Some(key) {
                                     revoke_pending = None;
@@ -2204,41 +2280,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // The server owns the refusal reason
                                     // verbatim: unknown agent, already
                                     // revoked or a mutation-path absence.
-                                    announce!(notice, toasts, "revoke", crate::toast::ToastKind::Danger, message.clone());
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "revoke",
+                                        crate::toast::ToastKind::Danger,
+                                        message.clone()
+                                    );
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
                                     let what = match kind {
                                         SessionPatchKind::Rename => "rename",
                                         SessionPatchKind::Archive => "archive",
                                     };
-                                    announce!(notice, toasts, format!("session-{what}"), crate::toast::ToastKind::Danger, format!("{what} refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        format!("session-{what}"),
+                                        crate::toast::ToastKind::Danger,
+                                        format!("{what} refused: {message}")
+                                    );
                                 }
                                 if edit_pending.as_deref() == Some(key) {
                                     edit_pending = None;
-                                    announce!(notice, toasts, "saved", crate::toast::ToastKind::Danger, format!("edit refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "saved",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("edit refused: {message}")
+                                    );
                                 } else if branch_pending
                                     .as_ref()
                                     .is_some_and(|(pending, _)| pending == key)
                                 {
                                     branch_pending = None;
                                     retry_overlay = None;
-                                    announce!(notice, toasts, "branch", crate::toast::ToastKind::Danger, format!("branch refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "branch",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("branch refused: {message}")
+                                    );
                                 } else if let Some(_job) = recovery_pending.remove(key) {
                                     if let Some(overlay) = recovery_overlay.as_mut() {
                                         overlay.in_flight = false;
                                     }
-                                    announce!(notice, toasts, "recovery", crate::toast::ToastKind::Danger, format!("recovery refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "recovery",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("recovery refused: {message}")
+                                    );
                                 }
                                 if export_pending.as_deref() == Some(key) {
                                     export_pending = None;
                                     export_last_result = None;
                                     if matches!(
                                         share_state.as_ref().map(|state| &state.phase),
-                                        Some(SharePhase::Confirm { in_flight: true, .. })
+                                        Some(SharePhase::Confirm {
+                                            in_flight: true,
+                                            ..
+                                        })
                                     ) {
                                         share_state = None;
                                     }
-                                    announce!(notice, toasts, "export", crate::toast::ToastKind::Danger, format!("export refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "export",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("export refused: {message}")
+                                    );
                                 }
                                 if compact_overlay
                                     .as_ref()
@@ -2248,53 +2363,91 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     // Drift or refusal, the confirmation
                                     // closes; the operator must re-check.
                                     compact_overlay = None;
-                                    announce!(notice, toasts, "compact", crate::toast::ToastKind::Danger, format!("compact refused: {message}"));
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "compact",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("compact refused: {message}")
+                                    );
                                 }
-                if idempotency_key.is_none() && diff_pending.is_some() {
-                    // Keyless refusal correlation: documents.diff
-                    // is the only keyless intent this client emits
-                    // that the server can refuse, so a keyless
-                    // rejection while a diff is in flight is the
-                    // diff's refusal. The honest end of the loading
-                    // row is the server's own wording, never a
-                    // fabricated empty review.
-                    diff_pending = None;
-                    if let Some(viewer) = diff_viewer.as_mut() {
-                        viewer.view = None;
-                    }
-                    announce!(notice, toasts, "diff", crate::toast::ToastKind::Danger, format!("diff refused: {message}"));
-                } else if idempotency_key.is_none()
-                    && matches!(
-                        share_state.as_ref().map(|state| &state.phase),
-                        Some(SharePhase::Paging { .. })
-                    )
-                {
-                    // Same keyless correlation for share paging: a failed
-                    // page is an honest refusal, never a partial transcript
-                    // presented as complete.
-                    share_state = None;
-                    announce!(notice, toasts, "share", crate::toast::ToastKind::Danger, format!("share cancelled: transcript paging refused: {message}"));
-                }
+                                if idempotency_key.is_none() && diff_pending.is_some() {
+                                    // Keyless refusal correlation: documents.diff
+                                    // is the only keyless intent this client emits
+                                    // that the server can refuse, so a keyless
+                                    // rejection while a diff is in flight is the
+                                    // diff's refusal. The honest end of the loading
+                                    // row is the server's own wording, never a
+                                    // fabricated empty review.
+                                    diff_pending = None;
+                                    if let Some(viewer) = diff_viewer.as_mut() {
+                                        viewer.view = None;
+                                    }
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "diff",
+                                        crate::toast::ToastKind::Danger,
+                                        format!("diff refused: {message}")
+                                    );
+                                } else if idempotency_key.is_none()
+                                    && matches!(
+                                        share_state.as_ref().map(|state| &state.phase),
+                                        Some(SharePhase::Paging { .. })
+                                    )
+                                {
+                                    // Same keyless correlation for share paging: a failed
+                                    // page is an honest refusal, never a partial transcript
+                                    // presented as complete.
+                                    share_state = None;
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "share",
+                                        crate::toast::ToastKind::Danger,
+                                        format!(
+                                            "share cancelled: transcript paging refused: {message}"
+                                        )
+                                    );
+                                }
                             }
                         }
                         _ => {}
                     }
                     if std::env::var_os("NOMO_TUI_WIRE_LOG").is_some() {
-                        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var_os("NOMO_TUI_WIRE_LOG").unwrap()) {
+                        if let Ok(mut log) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(std::env::var_os("NOMO_TUI_WIRE_LOG").unwrap())
+                        {
                             use std::io::Write as _;
                             let name = match &event {
                                 crate::protocol::ServerEvent::Snapshot(_) => "Snapshot",
-                                crate::protocol::ServerEvent::TranscriptAppended{..} => "TranscriptAppended",
+                                crate::protocol::ServerEvent::TranscriptAppended { .. } => {
+                                    "TranscriptAppended"
+                                }
                                 crate::protocol::ServerEvent::SessionUpdated(_) => "SessionUpdated",
                                 crate::protocol::ServerEvent::IntentAccepted(_) => "IntentAccepted",
                                 _ => "other",
                             };
-                            let detail = if let crate::protocol::ServerEvent::Snapshot(snap) = &event {
-                                format!(" status={} sessions={} seqs={}",
-                                    snap.session.as_ref().map(|x| x.status.as_str()).unwrap_or("none"),
-                                    snap.sessions.iter().map(|x| x.status.as_str()).collect::<Vec<_>>().join(","),
-                                    snap.transcript.as_ref().map(|x| x.latest_seq).unwrap_or(0))
-                            } else { String::new() };
+                            let detail =
+                                if let crate::protocol::ServerEvent::Snapshot(snap) = &event {
+                                    format!(
+                                        " status={} sessions={} seqs={}",
+                                        snap.session
+                                            .as_ref()
+                                            .map(|x| x.status.as_str())
+                                            .unwrap_or("none"),
+                                        snap.sessions
+                                            .iter()
+                                            .map(|x| x.status.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(","),
+                                        snap.transcript.as_ref().map(|x| x.latest_seq).unwrap_or(0)
+                                    )
+                                } else {
+                                    String::new()
+                                };
                             let _ = writeln!(log, "{name}{detail}");
                         }
                     }
@@ -2474,11 +2627,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 buffer.history_index = None;
                 if editing.is_none() {
                     let key = draft_key_for(&app);
-                    let restored = draft_store
-                        .drafts()
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_default();
+                    let restored = draft_store.drafts().get(&key).cloned().unwrap_or_default();
                     buffer.set(&restored);
                     composer_draft_key = key;
                 }
@@ -2562,7 +2711,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                     }
                     "usage" if app.usage_panel.is_some() => usage_panel_scroll = Some(0),
-                    "usage" => detail_panel = Some(("usage".to_string(), slash::usage_lines(&app), 0)),
+                    "usage" => {
+                        detail_panel = Some(("usage".to_string(), slash::usage_lines(&app), 0))
+                    }
                     "help" => help_scroll = Some(0),
                     _ => return Err("unsupported initial TUI view".into()),
                 }
@@ -2577,53 +2728,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // chatOverlays accounting. One number feeds the frame budget, the
         // scroll math, and the slash menu budget.
         let band_rows = usize::from(notice.is_some()) + toast_rows.len();
-        // Chat rail composition, exactly the TypeScript workspace ordering:
-        // scan the inputs once per iteration, derive width and rows from the
-        // same scan, and hand both to the frame so wrapping, scroll math and
-        // paint can never disagree about how wide the transcript pane is.
-        // The rail is requested only when the terminal itself clears the
-        // size gate and at least one block has something to say.
-        let rail_todos = crate::rail::todos_from_transcript(&app.transcript);
-        let rail_subagents = crate::rail::child_subagents(&app.sessions, &app.session_id);
-        let rail_summary = if app.run_events.is_empty() {
-            None
-        } else {
-            let latest_run_id = app
-                .run_events
-                .iter()
-                .rev()
-                .find_map(|event| event.run_id.as_deref());
-            latest_run_id.and_then(|run_id| {
-                let mut scan: Vec<crate::rail::RailEvent> =
-                    Vec::with_capacity(app.transcript.len() + app.run_events.len());
-                scan.extend(app.transcript.iter().map(crate::rail::RailEvent::from));
-                scan.extend(app.run_events.iter().map(crate::rail::RailEvent::from));
-                // Both inputs arrive seq-sorted; the receipt timing reads the
-                // window ends, so the merged scan orders by the wire clock.
-                scan.sort_by(|left, right| left.at.cmp(right.at));
-                crate::rail::run_summary_from_events(&scan, Some(run_id))
-            })
-        };
-        let rail_requested = size.0 as usize >= crate::rail::CHAT_RAIL_MIN_WIDTH
-            && size.1 as usize >= crate::rail::CHAT_RAIL_MIN_HEIGHT
-            && (!rail_todos.is_empty() || !rail_subagents.is_empty() || rail_summary.is_some());
-        let rail_width = if rail_requested {
-            // Exactly the TypeScript chatRailWidth: 28% of the margin-free
-            // chat width, clamped into the readable 24..34 cell band.
-            let inner = (size.0 as usize)
-                .saturating_sub(2 * render::chat_panel_margin_x(size.0 as usize))
-                .max(1);
-            ((inner as f64 * 0.28).floor() as usize).clamp(24, 34)
-        } else {
-            0
-        };
-        // A status-only event can toggle the rail and rewrap the reader's
-        // page without adding a transcript row. A pending resize wins; End
-        // follows the tail because capture returns no anchor there.
+        // The right-edge chat rail is gone: the transcript owns the full
+        // body width at every terminal size, so wrapping, scroll math and
+        // paint share one width with no rail-dependent reflow branch.
         let prior_width = body_width;
-        body_width = render::transcript_width(size.0 as usize).saturating_sub(rail_width).max(1);
-        let reflow = body_width != prior_width && (!transcript_replaced
-            || snapshot_reader_row.is_some_and(|row| app.transcript.contains(&row)));
+        body_width = render::transcript_width(size.0 as usize).max(1);
+        let reflow = body_width != prior_width
+            && (!transcript_replaced
+                || snapshot_reader_row.is_some_and(|row| app.transcript.contains(&row)));
         let appended = !tail_rows.is_empty() && !transcript_replaced;
         if !session_changed && viewport.anchor.is_none() && (reflow || appended) {
             viewport.anchor = reader_before_drain;
@@ -2643,7 +2755,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Derive after the snapshot drain so even the first paint after
             // a switch can only advertise the incoming session's own draft.
             let session = app.has_active_session().then_some(app.session_id.as_str());
-            app.has_prompt_draft = composer.is_none() && !draft_store.get_or_empty(session).is_empty();
+            app.has_prompt_draft =
+                composer.is_none() && !draft_store.get_or_empty(session).is_empty();
             // Exactly the TypeScript chatBaseVisible: every
             // frame-replacing overlay hides the chat base, so the pet
             // never docks or perches under one. The composer and the
@@ -2678,44 +2791,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || recovery_overlay.is_some()
                 || revoke_overlay.is_some()
                 || pet_card_open);
-            let rail = (rail_width > 0).then(|| {
-                let (columns, rows) = (size.0 as usize, size.1 as usize);
-                let draft_rows = draft_rows_for(&composer, columns, rows);
-                let height = render::body_budget_with_bands_and_draft(
-                    columns, rows, band_rows, draft_rows,
-                );
-                let indicator = crate::motion::running_indicator(
-                    crate::motion::Motion::new(motion_frame, true, false), &symbols,
-                );
-                // Keep the compact fallback out of overlays, slash completion
-                // and onboarding. The composer, transient bands and live rail
-                // continue to own their original space.
-                let brand_rows = if chat_base_visible
-                    && band_rows == 0
-                    && app.status == "idle"
-                    && draft_rows >= 5
-                    && editing.is_none()
-                    && search_input.is_none()
-                    && composer.as_ref().is_some_and(|draft| !draft.text.trim_start().starts_with('/'))
-                {
-                    render::brand_extra_rows(columns, rows)
-                } else {
-                    0
-                };
-                crate::rail::chat_rail_with_receipt_budget(
-                    &crate::rail::ChatRailInput {
-                        todos: &rail_todos,
-                        subagents: &rail_subagents,
-                        run_summary: rail_summary.as_ref(),
-                        width: rail_width,
-                        height,
-                        now_ms: Some(now_millis() as i64),
-                        indicator: Some(indicator.as_str()),
-                    },
-                    &symbols,
-                    brand_rows,
-                )
-            });
             let mut lines = viewport.paint(
                 size.0 as usize,
                 size.1 as usize,
@@ -2727,8 +2802,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     theme: ui_theme,
                     notice: notice.as_deref(),
                     toast_rows: &toast_rows,
-                    rail: rail.as_ref(),
-                    rail_width,
                     pet_card_open,
                     chat_base_visible,
                     search: search_input.as_ref(),
@@ -2945,33 +3018,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // TS detail pane; a run row that left the wire panel mid-
                 // inspect renders the honest absence instead of stale facts.
                 let inner_width = 72usize.min((size.0 as usize).saturating_sub(6));
-                let content = match runs_inspect.as_deref() {
-                    Some(run_id) => {
-                        match app
-                            .runs_panel
-                            .as_ref()
-                            .and_then(|panel| panel.rows.iter().find(|row| row.run_id == run_id))
-                        {
-                            Some(run) => slash::run_inspector_lines(&app, run, inner_width),
-                            None => vec![
-                                "RUN".to_string(),
-                                String::new(),
-                                "This run left the wire runs panel.".to_string(),
-                                "Esc returns to the runs list.".to_string(),
-                            ],
+                let content =
+                    match runs_inspect.as_deref() {
+                        Some(run_id) => {
+                            match app.runs_panel.as_ref().and_then(|panel| {
+                                panel.rows.iter().find(|row| row.run_id == run_id)
+                            }) {
+                                Some(run) => slash::run_inspector_lines(&app, run, inner_width),
+                                None => vec![
+                                    "RUN".to_string(),
+                                    String::new(),
+                                    "This run left the wire runs panel.".to_string(),
+                                    "Esc returns to the runs list.".to_string(),
+                                ],
+                            }
                         }
-                    }
-                    None => {
-                        let effective = app
-                            .runs_panel
-                            .as_ref()
-                            .filter(|panel| !panel.rows.is_empty())
-                            .map(|panel| {
-                                runs_selected.unwrap_or(0).min(panel.rows.len() - 1)
-                            });
-                        slash::runs_panel_lines_selected(&app, ascii, effective)
-                    }
-                };
+                        None => {
+                            let effective = app
+                                .runs_panel
+                                .as_ref()
+                                .filter(|panel| !panel.rows.is_empty())
+                                .map(|panel| runs_selected.unwrap_or(0).min(panel.rows.len() - 1));
+                            slash::runs_panel_lines_selected(&app, ascii, effective)
+                        }
+                    };
                 render::overlay_runs_panel(
                     &mut lines,
                     size.0 as usize,
@@ -3108,7 +3178,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Some(settings_selected.unwrap_or(0).min(count - 1))
                 };
                 let (mut content, starts) = slash::settings_panel_projection(
-                    &app, effective, &settings_query, (size.0 as usize, size.1 as usize), &symbols,
+                    &app,
+                    effective,
+                    &settings_query,
+                    (size.0 as usize, size.1 as usize),
+                    &symbols,
                     ui_theme,
                 );
                 if follow_setting {
@@ -3127,7 +3201,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     follow_setting = false;
                 }
-                settings_at = settings_at.min(render::settings_max_scroll(size.1 as usize, content.len()));
+                settings_at =
+                    settings_at.min(render::settings_max_scroll(size.1 as usize, content.len()));
                 settings_panel_scroll = Some(settings_at);
                 render::settings_adjustment_legend(
                     &mut content,
@@ -3325,24 +3400,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || revoke_overlay.is_some()
                 || project_panel_open
                 || retry_overlay.is_some();
-            let compact_ready = !compact_takeover && compact_overlay.as_ref().is_some_and(|state| {
-                overlay_compact_panel(
-                    &mut lines,
-                    size.0 as usize,
-                    size.1 as usize,
-                    &state.label,
-                    state.in_flight,
-                    &symbols,
-                    ui_theme,
-                )
-            });
+            let compact_ready = !compact_takeover
+                && compact_overlay.as_ref().is_some_and(|state| {
+                    overlay_compact_panel(
+                        &mut lines,
+                        size.0 as usize,
+                        size.1 as usize,
+                        &state.label,
+                        state.in_flight,
+                        &symbols,
+                        ui_theme,
+                    )
+                });
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
             // post-paint pass. Span splitting inside apply_reverse_highlight
             // keeps the row model overlap-free for draw_lines.
             // Pin the same bound as the rows that copy-on-release will read.
-            selection_limit = frame_selection_limit(size.0 as usize, rail_width);
+            selection_limit = frame_selection_limit(size.0 as usize);
             if let Some((select_start, select_end)) = selection.endpoints(selection_limit) {
                 for row_index in select_start.y..=select_end.y {
                     if let Some(row) = lines.get_mut(row_index) {
@@ -3383,9 +3459,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            painted_overlays = render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
+            painted_overlays =
+                render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
-            let frame = terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
+            let frame =
+                terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
             let frame_matches = (frame.area.width, frame.area.height) == size;
             compact_yielding = compact_takeover && frame_matches;
             let front_ready = frame_matches && decision_count == 1 && decision_complete;
@@ -3393,8 +3471,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Retain the overlap guard until the other decision exits, even
                 // after discarding the unsent Compact that first established it.
                 compact_overlap = other_decision_exists
-                    && (compact_overlap || compact_overlay.is_some() || compact_result_overlay.is_some());
-                if compact_yielding && compact_overlay.as_ref().is_some_and(|state| !state.in_flight) {
+                    && (compact_overlap
+                        || compact_overlay.is_some()
+                        || compact_result_overlay.is_some());
+                if compact_yielding
+                    && compact_overlay
+                        .as_ref()
+                        .is_some_and(|state| !state.in_flight)
+                {
                     // A sent request still owns its lock, but an unsent review
                     // never silently restores when the visible decision closes.
                     compact_overlay = None;
@@ -3404,10 +3488,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // newly painted review (for example one write of /compact, Enter, y).
             // Crossterm's Unix tty reader skips its parser queue on a zero
             // timeout, so give the first review a small positive poll window.
-            let review_buffered_input = compact_ready && frame_matches
-                && !compact_review_painted && event::poll(Duration::from_millis(8))?;
-            let front_buffered_input = compact_overlap && front_ready
-                && !compact_front_complete && event::poll(Duration::from_millis(8))?;
+            let review_buffered_input = compact_ready
+                && frame_matches
+                && !compact_review_painted
+                && event::poll(Duration::from_millis(8))?;
+            let front_buffered_input = compact_overlap
+                && front_ready
+                && !compact_front_complete
+                && event::poll(Duration::from_millis(8))?;
             compact_review_painted = compact_ready && frame_matches && !review_buffered_input;
             compact_front_complete = compact_overlap && front_ready && !front_buffered_input;
             redraw = review_buffered_input || front_buffered_input;
@@ -3469,9 +3557,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // overlay capture and dispatch identical; Shift still selects text.
         let input = event::read()?;
         let focus_prompt = prompt_row.is_some_and(|row| match &input {
-            Event::Key(key) => key.code == KeyCode::Tab
-                && key.kind == KeyEventKind::Press
-                && key.modifiers.is_empty(),
+            Event::Key(key) => {
+                key.code == KeyCode::Tab
+                    && key.kind == KeyEventKind::Press
+                    && key.modifiers.is_empty()
+            }
             Event::Mouse(mouse) => {
                 let margin = render::chat_panel_margin_x(size.0 as usize);
                 mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -3502,7 +3592,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if !app.connected {
                         initial_view = None;
                     }
-                    if let Some(id) = painted_overlays.toast_hit(mouse.row as usize, mouse.column as usize) {
+                    if let Some(id) =
+                        painted_overlays.toast_hit(mouse.row as usize, mouse.column as usize)
+                    {
                         toasts.dismiss(id);
                         redraw = true;
                         continue;
@@ -3541,17 +3633,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let double = last_settings_click
                                     .map(|(at_index, at)| {
                                         at_index == index
-                                            && now.duration_since(at)
-                                                <= Duration::from_millis(450)
+                                            && now.duration_since(at) <= Duration::from_millis(450)
                                     })
                                     .unwrap_or(false);
                                 last_settings_click =
                                     if double { None } else { Some((index, now)) };
                                 if double && settings_edit.is_none() {
-                                    let rows = slash::settings_row_infos_filtered(
-                                        &app,
-                                        &settings_query,
-                                    );
+                                    let rows =
+                                        slash::settings_row_infos_filtered(&app, &settings_query);
                                     activate_settings_row(&rows, index, &mut settings_edit);
                                 }
                                 redraw = true;
@@ -3709,8 +3798,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     MouseEventKind::Up(MouseButton::Left) => {
-                        if let crate::mouse_selection::Release::Copy { anchor, focus } =
-                            selection.release(crate::mouse_selection::MousePoint::new(
+                        if let crate::mouse_selection::Release::Copy { anchor, focus } = selection
+                            .release(crate::mouse_selection::MousePoint::new(
                                 mouse.column as usize,
                                 mouse.row as usize,
                             ))
@@ -3861,7 +3950,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && !key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(
                         key.code,
-                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('k') | KeyCode::Char('K')
+                        KeyCode::Char('n')
+                            | KeyCode::Char('N')
+                            | KeyCode::Char('k')
+                            | KeyCode::Char('K')
                     )
                 {
                     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -3973,77 +4065,79 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // to the normal handling, which is how /diff-next is
                         // typed through the composer while the review is open.
                     } else {
-                    match action {
-                        DiffKey::Close => {
-                            diff_viewer = None;
-                            diff_pending = None;
-                        }
-                        DiffKey::Move(delta) => {
-                            if let Some(viewer) = diff_viewer.as_mut() {
-                                if let Some(view) = viewer.view.as_mut() {
-                                    render::move_hunk(view, delta);
-                                    // The scroll follows the cursor: the
-                                    // cursor hunk's header row stays inside
-                                    // the visible window. Hunk header rows
-                                    // are the sum of each hunk's row count
-                                    // in both unified and split bodies,
-                                    // matching render_diff_panel geometry.
-                                    let header_row: usize = view
-                                        .hunks
-                                        .iter()
-                                        .take(view.cursor)
-                                        .map(|hunk| hunk.rows.len())
-                                        .sum();
-                                    let visible = (size.1 as usize).saturating_sub(11).max(1);
-                                    if header_row < view.scroll {
-                                        view.scroll = header_row;
-                                    } else if header_row >= view.scroll + visible {
-                                        view.scroll = header_row + 1 - visible;
+                        match action {
+                            DiffKey::Close => {
+                                diff_viewer = None;
+                                diff_pending = None;
+                            }
+                            DiffKey::Move(delta) => {
+                                if let Some(viewer) = diff_viewer.as_mut() {
+                                    if let Some(view) = viewer.view.as_mut() {
+                                        render::move_hunk(view, delta);
+                                        // The scroll follows the cursor: the
+                                        // cursor hunk's header row stays inside
+                                        // the visible window. Hunk header rows
+                                        // are the sum of each hunk's row count
+                                        // in both unified and split bodies,
+                                        // matching render_diff_panel geometry.
+                                        let header_row: usize = view
+                                            .hunks
+                                            .iter()
+                                            .take(view.cursor)
+                                            .map(|hunk| hunk.rows.len())
+                                            .sum();
+                                        let visible = (size.1 as usize).saturating_sub(11).max(1);
+                                        if header_row < view.scroll {
+                                            view.scroll = header_row;
+                                        } else if header_row >= view.scroll + visible {
+                                            view.scroll = header_row + 1 - visible;
+                                        }
                                     }
                                 }
                             }
-                        }
-                        DiffKey::Toggle => {
-                            if let Some(viewer) = diff_viewer.as_mut() {
-                                if let Some(view) = viewer.view.as_mut() {
-                                    let cursor = view.cursor;
-                                    render::toggle_hunk(view, cursor);
+                            DiffKey::Toggle => {
+                                if let Some(viewer) = diff_viewer.as_mut() {
+                                    if let Some(view) = viewer.view.as_mut() {
+                                        let cursor = view.cursor;
+                                        render::toggle_hunk(view, cursor);
+                                    }
                                 }
                             }
-                        }
-                        DiffKey::All => {
-                            if let Some(viewer) = diff_viewer.as_mut() {
-                                if let Some(view) = viewer.view.as_mut() {
-                                    render::set_all_hunks(view);
+                            DiffKey::All => {
+                                if let Some(viewer) = diff_viewer.as_mut() {
+                                    if let Some(view) = viewer.view.as_mut() {
+                                        render::set_all_hunks(view);
+                                    }
                                 }
                             }
-                        }
-                        DiffKey::SideUnified => {
-                            if let Some(viewer) = diff_viewer.as_mut() {
-                                if let Some(view) = viewer.view.as_mut() {
-                                    view.side = render::DiffSide::Unified;
+                            DiffKey::SideUnified => {
+                                if let Some(viewer) = diff_viewer.as_mut() {
+                                    if let Some(view) = viewer.view.as_mut() {
+                                        view.side = render::DiffSide::Unified;
+                                    }
                                 }
                             }
-                        }
-                        DiffKey::SideSplit => {
-                            if let Some(viewer) = diff_viewer.as_mut() {
-                                if let Some(view) = viewer.view.as_mut() {
-                                    view.side = render::DiffSide::Split;
+                            DiffKey::SideSplit => {
+                                if let Some(viewer) = diff_viewer.as_mut() {
+                                    if let Some(view) = viewer.view.as_mut() {
+                                        view.side = render::DiffSide::Split;
+                                    }
                                 }
                             }
+                            DiffKey::Ignored => {}
                         }
-                        DiffKey::Ignored => {}
-                    }
-                    redraw = true;
-                    continue;
+                        redraw = true;
+                        continue;
                     }
                 }
                 // During a Compact takeover, Escape always reaches the visible
                 // decision. Never newly authorize a clipped (or multiple
                 // stacked) review, even on a later key after Compact is gone.
-                if compact_overlap && (compact_yielding || compact_overlay.is_none())
+                if compact_overlap
+                    && (compact_yielding || compact_overlay.is_none())
                     && key.code == KeyCode::Char('y')
-                    && (!compact_front_complete || !key.modifiers.is_empty()
+                    && (!compact_front_complete
+                        || !key.modifiers.is_empty()
                         || !compact_can_confirm_at(size)?)
                 {
                     redraw = true;
@@ -4075,9 +4169,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             ) {
                                 Some(line) => {
                                     emit(&mut protocol_out, Some(line))?;
-                                    notice = Some(
-                                        "retry submitted to the new branch".to_string(),
-                                    );
+                                    notice = Some("retry submitted to the new branch".to_string());
                                 }
                                 None => {
                                     notice = Some(
@@ -4089,9 +4181,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         RetryKey::Cancel => {
                             retry_overlay = None;
-                            notice = Some(
-                                "retry declined, the branch stays".to_string(),
-                            );
+                            notice = Some("retry declined, the branch stays".to_string());
                         }
                         RetryKey::Ignored => {}
                     }
@@ -4115,8 +4205,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             _ if overlay.in_flight => CompactKey::Ignored,
                             KeyCode::Char('y') if !key.modifiers.is_empty() => CompactKey::Ignored,
                             KeyCode::Char('y')
-                                if compact_review_painted
-                                    && compact_can_confirm_at(size)? =>
+                                if compact_review_painted && compact_can_confirm_at(size)? =>
                             {
                                 CompactKey::Confirm
                             }
@@ -4152,7 +4241,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         CompactKey::ReviewAgain => {
                             compact_overlay = None;
-                            notice = Some("compact cancelled: input changed; reopen to review".to_string());
+                            notice = Some(
+                                "compact cancelled: input changed; reopen to review".to_string(),
+                            );
                         }
                         CompactKey::Cancel => {
                             compact_overlay = None;
@@ -4276,9 +4367,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             {
                                 ShareKey::Confirm
                             }
-                            (SharePhase::Confirm { in_flight, .. }, KeyCode::Esc)
-                                if !in_flight =>
-                            {
+                            (SharePhase::Confirm { in_flight, .. }, KeyCode::Esc) if !in_flight => {
                                 ShareKey::Cancel
                             }
                             (SharePhase::Confirm { in_flight, .. }, KeyCode::Char('n'))
@@ -4358,10 +4447,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         RevokeKey::Confirm => {
                             let overlay = revoke_overlay.as_mut().expect("checked");
                             let key_out = next_idempotency_key();
-                            let line = crate::protocol::agent_revoke_intent(
-                                &overlay.agent_id,
-                                &key_out,
-                            );
+                            let line =
+                                crate::protocol::agent_revoke_intent(&overlay.agent_id, &key_out);
                             match line {
                                 Some(line) => {
                                     overlay.in_flight = true;
@@ -4640,12 +4727,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 SettingsKey::FilterCursor(1)
                             }
                         }
-                        KeyCode::Char(ch)
-                            if !control
-                                && !alt
-                                && ch != ' '
-                                && !ch.is_control() =>
-                        {
+                        KeyCode::Char(ch) if !control && !alt && ch != ' ' && !ch.is_control() => {
                             SettingsKey::FilterInsert(ch)
                         }
                         KeyCode::Up => SettingsKey::Select(-1),
@@ -4665,8 +4747,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let row_count = slash::settings_row_infos_filtered(&app, &settings_query).len();
                     follow_setting = matches!(
                         &action,
-                        SettingsKey::Select(_) | SettingsKey::SelectPage(_)
-                            | SettingsKey::SelectEdge(_) | SettingsKey::GroupJump(_)
+                        SettingsKey::Select(_)
+                            | SettingsKey::SelectPage(_)
+                            | SettingsKey::SelectEdge(_)
+                            | SettingsKey::GroupJump(_)
                     );
                     match action {
                         SettingsKey::Close => {
@@ -4699,8 +4783,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 while !settings_query.is_char_boundary(end) {
                                     end += 1;
                                 }
-                                settings_query
-                                    .replace_range(settings_query_cursor..end, "");
+                                settings_query.replace_range(settings_query_cursor..end, "");
                             }
                             settings_selected = None;
                             if let Some(at) = settings_panel_scroll.as_mut() {
@@ -4736,18 +4819,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // TypeScript group cycling: forward lands on the
                             // first selection row, backward on the first row.
                             if row_count > 0 {
-                                let numeric_visible = slash::settings_visible_indexes(
-                                    &app,
-                                    &settings_query,
-                                )
-                                .iter()
-                                .filter(|index| {
-                                    app.settings_panel
-                                        .as_ref()
-                                        .map(|panel| **index < panel.numeric.len())
-                                        .unwrap_or(false)
-                                })
-                                .count();
+                                let numeric_visible =
+                                    slash::settings_visible_indexes(&app, &settings_query)
+                                        .iter()
+                                        .filter(|index| {
+                                            app.settings_panel
+                                                .as_ref()
+                                                .map(|panel| **index < panel.numeric.len())
+                                                .unwrap_or(false)
+                                        })
+                                        .count();
                                 let current = settings_selected.unwrap_or(0).min(row_count - 1);
                                 let next = if direction > 0 {
                                     if current < numeric_visible {
@@ -4818,10 +4899,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         row.numeric,
                                         buffer,
                                     ));
-                                } else if let Some(numeric_row) = app
-                                    .settings_panel
-                                    .as_ref()
-                                    .and_then(|panel| {
+                                } else if let Some(numeric_row) =
+                                    app.settings_panel.as_ref().and_then(|panel| {
                                         panel.numeric.iter().find(|n| n.key == row.key)
                                     })
                                 {
@@ -4842,8 +4921,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         } else {
                                             1.0
                                         };
-                                        let next = (numeric_row.value
-                                            + direction as f64 * step)
+                                        let next = (numeric_row.value + direction as f64 * step)
                                             .max(numeric_row.min)
                                             .min(numeric_row.max);
                                         let text = if next.fract() == 0.0 {
@@ -4879,7 +4957,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             } else {
                                 let effective = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let rows = slash::settings_row_infos_filtered(&app, &settings_query);
+                                let rows =
+                                    slash::settings_row_infos_filtered(&app, &settings_query);
                                 activate_settings_row(&rows, effective, &mut settings_edit);
                             }
                         }
@@ -5072,8 +5151,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 // first content row must sit inside the visible
                                 // window. The overlay chrome is the usage-panel
                                 // shape, whose visible window is rows_count - 8.
-                                let (_, operation_lines) =
-                                    slash::documents_panel_render(&app, documents_selected, &symbols);
+                                let (_, operation_lines) = slash::documents_panel_render(
+                                    &app,
+                                    documents_selected,
+                                    &symbols,
+                                );
                                 if let Some(start) = operation_lines.get(next) {
                                     let visible = (size.1 as usize).saturating_sub(8).max(1);
                                     let at = documents_panel_scroll.as_mut().expect("checked");
@@ -5219,7 +5301,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::PageDown => {
                             let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
-                            let rows = slash::runs_panel_lines_selected(&app, ascii, runs_selected).len();
+                            let rows =
+                                slash::runs_panel_lines_selected(&app, ascii, runs_selected).len();
                             *at = (*at + 8).min(rows.saturating_sub(1));
                         }
                         _ => {}
@@ -5485,18 +5568,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         detail_panel = None;
                     } else if let Some((title, content, detail_scroll)) = detail_panel.as_mut() {
                         let (start, page, last) = if title == "status" {
-                            let layout = render::StatusDetail::new(size.0 as usize, size.1 as usize, content, &symbols);
+                            let layout = render::StatusDetail::new(
+                                size.0 as usize,
+                                size.1 as usize,
+                                content,
+                                &symbols,
+                            );
                             let last = layout.last_start();
                             ((*detail_scroll).min(last), layout.page_rows, last)
                         } else {
-                            let page = body_budget_with_bands_and_draft(size.0 as usize, size.1 as usize, band_rows, draft_rows_for(&composer, size.0 as usize, size.1 as usize)).max(4);
+                            let page = body_budget_with_bands_and_draft(
+                                size.0 as usize,
+                                size.1 as usize,
+                                band_rows,
+                                draft_rows_for(&composer, size.0 as usize, size.1 as usize),
+                            )
+                            .max(4);
                             (*detail_scroll, page, content.len().saturating_sub(1))
                         };
                         match key.code {
                             KeyCode::Up => *detail_scroll = start.saturating_sub(1),
                             KeyCode::Down => *detail_scroll = start.saturating_add(1).min(last),
                             KeyCode::PageUp => *detail_scroll = start.saturating_sub(page),
-                            KeyCode::PageDown => *detail_scroll = start.saturating_add(page).min(last),
+                            KeyCode::PageDown => {
+                                *detail_scroll = start.saturating_add(page).min(last)
+                            }
                             _ => {}
                         }
                     }
@@ -5546,9 +5642,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             render::PickerPane::Models => panel.move_down(&filtered),
                         },
                         KeyCode::Home => match panel.focused {
-                            render::PickerPane::Providers => {
-                                panel.select_provider(0, &providers)
-                            }
+                            render::PickerPane::Providers => panel.select_provider(0, &providers),
                             render::PickerPane::Models => panel.move_home(&filtered),
                         },
                         KeyCode::End => match panel.focused {
@@ -5562,35 +5656,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             render::PickerPane::Providers => {
                                 let page = providers.len().min(8);
                                 if !providers.is_empty() {
-                                    let next =
-                                        panel.provider.saturating_sub(page.max(1));
+                                    let next = panel.provider.saturating_sub(page.max(1));
                                     panel.select_provider(next, &providers);
                                 }
                             }
-                            render::PickerPane::Models => {
-                                panel.move_page(-1, &filtered, 8)
-                            }
+                            render::PickerPane::Models => panel.move_page(-1, &filtered, 8),
                         },
                         KeyCode::PageDown => match panel.focused {
                             render::PickerPane::Providers => {
                                 let page = providers.len().min(8);
                                 if !providers.is_empty() {
-                                    let next = (panel.provider + page.max(1))
-                                        .min(providers.len() - 1);
+                                    let next =
+                                        (panel.provider + page.max(1)).min(providers.len() - 1);
                                     panel.select_provider(next, &providers);
                                 }
                             }
-                            render::PickerPane::Models => {
-                                panel.move_page(1, &filtered, 8)
-                            }
+                            render::PickerPane::Models => panel.move_page(1, &filtered, 8),
                         },
                         // Symmetric pane switching: Left always lands on
                         // providers, Right always lands on models.
                         KeyCode::Left => panel.focused = render::PickerPane::Providers,
                         KeyCode::Right => panel.focused = render::PickerPane::Models,
-                        KeyCode::Backspace
-                            if panel.focused == render::PickerPane::Models =>
-                        {
+                        KeyCode::Backspace if panel.focused == render::PickerPane::Models => {
                             panel.backspace()
                         }
                         KeyCode::Enter => match panel.focused {
@@ -5633,8 +5720,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         emit(&mut protocol_out, line)?;
                                     } else {
                                         app.pending_model = Some(id.clone());
-                                        notice =
-                                            Some(format!("next sessions will use model {id}"));
+                                        notice = Some(format!("next sessions will use model {id}"));
                                     }
                                     model_picker = None;
                                 }
@@ -5896,7 +5982,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 None => {}
                             }
                         }
-                        KeyCode::Char('g') if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                        KeyCode::Char('g')
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) =>
+                        {
                             // g folds the section under the cursor only when
                             // the cursor is on a heading, exactly TS
                             // toggleSessionGroup; on a conversation row g is
@@ -5944,8 +6035,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         KeyCode::Char(ch)
-                            if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
-                                && !ch.is_control() =>
+                            if matches!(
+                                key.modifiers,
+                                KeyModifiers::NONE | KeyModifiers::SHIFT
+                            ) && !ch.is_control() =>
                         {
                             // Type-to-filter exactly like the TS sessions
                             // tab: every other printable character narrows
@@ -6052,7 +6145,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // Every other composer key breaks the direction chain;
                     // every key except Alt+Y invalidates the yank-pop range.
                     let kill_key = (key.modifiers.contains(KeyModifiers::CONTROL)
-                        && matches!(key.code, KeyCode::Char('w') | KeyCode::Char('u') | KeyCode::Char('k')))
+                        && matches!(
+                            key.code,
+                            KeyCode::Char('w') | KeyCode::Char('u') | KeyCode::Char('k')
+                        ))
                         || (key.modifiers.contains(KeyModifiers::ALT)
                             && matches!(key.code, KeyCode::Char('d')));
                     if !kill_key {
@@ -6082,19 +6178,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             suggestion_selection = 0;
                         }
                         KeyCode::Esc => {
-                        // The failed run's rail names Escape, so Escape is
-                        // what dismisses it - exactly the TypeScript runner:
-                        // the key keeps its normal meaning and the dismissal
-                        // only removes the rail's call to action.
-                        if let Some(failed) = render::failed_run_rail_row(
-                            &app,
-                            dismissed_run_error
-                                .as_ref()
-                                .filter(|(session, _)| session == &app.session_id)
-                                .map(|(_, seq)| *seq),
-                        ) {
-                            dismissed_run_error = Some((app.session_id.clone(), failed.seq));
-                        }
+                            // The failed run's rail names Escape, so Escape is
+                            // what dismisses it - exactly the TypeScript runner:
+                            // the key keeps its normal meaning and the dismissal
+                            // only removes the rail's call to action.
+                            if let Some(failed) = render::failed_run_rail_row(
+                                &app,
+                                dismissed_run_error
+                                    .as_ref()
+                                    .filter(|(session, _)| session == &app.session_id)
+                                    .map(|(_, seq)| *seq),
+                            ) {
+                                dismissed_run_error = Some((app.session_id.clone(), failed.seq));
+                            }
 
                             if editing.is_some() {
                                 editing = None;
@@ -6145,9 +6241,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         KeyCode::Enter
-                            if key
-                                .modifiers
-                                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                            if key.modifiers.intersects(
+                                KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+                            ) =>
                         {
                             let before = buffer.text.len();
                             buffer.insert_char('\n');
@@ -6185,7 +6281,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // Don't send it just because the suggestions no longer
                         // fit. Esc on a visible menu still opts into literal input.
                         KeyCode::Enter
-                            if !menu_open && !suggestions_dismissed && buffer.text.trim() == "/" =>
+                            if !menu_open
+                                && !suggestions_dismissed
+                                && buffer.text.trim() == "/" =>
                         {
                             notice = Some("Type a command after /.".to_string());
                         }
@@ -6209,7 +6307,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // A refused follow-up is not a submission. Keep the
                             // original editor (including cursor and whitespace)
                             // and its saved draft, just as Ctrl+Q does.
-                            let keep_draft = queue_full && !prompt.is_empty() && !prompt.starts_with('/');
+                            let keep_draft =
+                                queue_full && !prompt.is_empty() && !prompt.starts_with('/');
                             if !keep_draft {
                                 composer = None;
                             }
@@ -6270,10 +6369,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             // The armed fresh-start flag routes
                                             // this prompt to session.create even
                                             // while a session is active.
-                                            let submit_to_active = app.has_active_session()
-                                                && !fresh_start_armed;
+                                            let submit_to_active =
+                                                app.has_active_session() && !fresh_start_armed;
                                             let line = if submit_to_active {
-                                                prompt_submit_intent(&app.session_id, &outgoing, &key)
+                                                prompt_submit_intent(
+                                                    &app.session_id,
+                                                    &outgoing,
+                                                    &key,
+                                                )
                                             } else {
                                                 session_create_intent(
                                                     &outgoing,
@@ -6286,7 +6389,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             match line {
                                                 Some(_) => {
                                                     let owner = if submit_to_active {
-                                                        HistoryOwner::Session(app.session_id.clone())
+                                                        HistoryOwner::Session(
+                                                            app.session_id.clone(),
+                                                        )
                                                     } else {
                                                         HistoryOwner::Creating {
                                                             key,
@@ -6341,7 +6446,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                     }
                                     SlashAction::StopRun => {
-                                        notice = Some(request_stop(&mut protocol_out, &app, size.0)?);
+                                        notice =
+                                            Some(request_stop(&mut protocol_out, &app, size.0)?);
                                     }
                                     SlashAction::ScrollBottom => {
                                         viewport.offset = 0;
@@ -6448,7 +6554,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // TS exactly: /expand sets expanded
                                         // in one direction only, Ctrl+O is
                                         // the cycle; no collapse command.
-                                        app.activity_mode = crate::state::ToolActivityMode::Expanded;
+                                        app.activity_mode =
+                                            crate::state::ToolActivityMode::Expanded;
                                         notice = Some("Agent activity: expanded.".to_string());
                                     }
                                     SlashAction::SearchTranscript { query } => {
@@ -6546,18 +6653,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         palette_panel = None;
                                     }
                                     SlashAction::ThemeCommand { argument } => {
-                                        let current = if symbols.ascii { "ascii" } else { "unicode" };
+                                        let current =
+                                            if symbols.ascii { "ascii" } else { "unicode" };
                                         match slash::theme_command(
                                             argument.as_deref(),
                                             current,
                                             ui_theme.name.id(),
                                         ) {
                                             slash::ThemeOutcome::Detail(rows) => {
-                                                detail_panel = Some((
-                                                    "theme".to_string(),
-                                                    rows,
-                                                    0,
-                                                ));
+                                                detail_panel = Some(("theme".to_string(), rows, 0));
                                                 browser = None;
                                                 approvals_panel = None;
                                                 help_scroll = None;
@@ -6573,8 +6677,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 notice: note,
                                             } => {
                                                 if let Some(color) = color {
-                                                    if let Some(theme) = theme::ColorTheme::parse(color) {
-                                                        ui_theme = theme::UiTheme::new(theme, ui_theme.color);
+                                                    if let Some(theme) =
+                                                        theme::ColorTheme::parse(color)
+                                                    {
+                                                        ui_theme = theme::UiTheme::new(
+                                                            theme,
+                                                            ui_theme.color,
+                                                        );
                                                     }
                                                 }
                                                 if let Some(preset) = preset {
@@ -6636,15 +6745,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // never the draft. Every real choice is
                                         // remembered for this workspace; bare
                                         // or unknown input only reports.
-                                        let choice = argument
-                                            .as_deref()
-                                            .unwrap_or("")
-                                            .to_lowercase();
+                                        let choice =
+                                            argument.as_deref().unwrap_or("").to_lowercase();
                                         match choice.as_str() {
                                             "on" | "auto" => {
                                                 app.pet_enabled = true;
                                                 app.pet_placement = crate::pet::PetPlacement::Auto;
-                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                pet_preference_write(
+                                                    app.pet_enabled,
+                                                    app.pet_placement,
+                                                );
                                                 notice = Some(
                                                     "Pet is on. Alt+N hides it again.".to_string(),
                                                 );
@@ -6652,7 +6762,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             "off" => {
                                                 app.pet_enabled = false;
                                                 app.pet_placement = crate::pet::PetPlacement::Off;
-                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                pet_preference_write(
+                                                    app.pet_enabled,
+                                                    app.pet_placement,
+                                                );
                                                 notice = Some(
                                                     "Pet is off. Alt+N shows it again.".to_string(),
                                                 );
@@ -6664,7 +6777,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 } else {
                                                     crate::pet::PetPlacement::Perch
                                                 };
-                                                pet_preference_write(app.pet_enabled, app.pet_placement);
+                                                pet_preference_write(
+                                                    app.pet_enabled,
+                                                    app.pet_placement,
+                                                );
                                                 notice = Some(
                                                     if choice == "dock" {
                                                         "Pet docks on the composer rail when the terminal has room."
@@ -7009,7 +7125,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 .to_string(),
                                         );
                                     }
-                                    action @ SlashAction::OpenDiff | action @ SlashAction::DiffNext => {
+                                    action @ SlashAction::OpenDiff
+                                    | action @ SlashAction::DiffNext => {
                                         // The diff review mirrors the TS
                                         // workspace.ts /diff + /diff-next
                                         // exactly: the open-operation list
@@ -7026,128 +7143,130 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         if app.session_id.is_empty() {
                                             notice = Some("Select a conversation.".to_string());
                                         } else {
-                                        let open: Vec<(String, String, String)> = app
-                                            .documents_panel
-                                            .as_ref()
-                                            .map(|panel| {
-                                                state::open_operations(&panel.operations)
-                                                    .iter()
-                                                    .map(|operation| {
-                                                        (
-                                                            operation.id.clone(),
-                                                            operation.path.clone(),
-                                                            operation.kind.clone(),
-                                                        )
-                                                    })
-                                                    .collect()
-                                            })
-                                            .unwrap_or_default();
-                                        if open.is_empty() && is_next {
-                                            // TS verbatim: diff-next with
-                                            // nothing outstanding is the
-                                            // thrown error text.
-                                            notice = Some(
-                                                "No outstanding changes to step through."
-                                                    .to_string(),
-                                            );
-                                        } else if open.is_empty() {
-                                            browser = None;
-                                            approvals_panel = None;
-                                            help_scroll = None;
-                                            usage_panel_scroll = None;
-                                            ledger_panel_scroll = None;
-                                            runs_panel_scroll = None;
-                                            health_panel_scroll = None;
-                                            tools_panel_scroll = None;
-                                            palette_panel = None;
-                                            detail_panel = None;
-                                            model_picker = None;
-                                            project_panel_open = false;
-                                            documents_panel_scroll = None;
-                                            diff_pending = None;
-                                            diff_viewer = Some(DiffViewer {
-                                                index: 0,
-                                                id: String::new(),
-                                                path: String::new(),
-                                                kind: String::new(),
-                                                view: None,
-                                                empty: true,
-                                            });
-                                        } else {
-                                            let count = open.len();
-                                            let index = if is_next {
-                                                // TS verbatim: diffIndex
-                                                // starts at 0 when no diff was
-                                                // open, then advances modulo
-                                                // the open list. The rust index
-                                                // carries in the viewer.
-                                                let current = diff_viewer
-                                                    .as_ref()
-                                                    .map(|viewer| viewer.index)
-                                                    .unwrap_or(0);
-                                                (current + 1) % count
+                                            let open: Vec<(String, String, String)> = app
+                                                .documents_panel
+                                                .as_ref()
+                                                .map(|panel| {
+                                                    state::open_operations(&panel.operations)
+                                                        .iter()
+                                                        .map(|operation| {
+                                                            (
+                                                                operation.id.clone(),
+                                                                operation.path.clone(),
+                                                                operation.kind.clone(),
+                                                            )
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            if open.is_empty() && is_next {
+                                                // TS verbatim: diff-next with
+                                                // nothing outstanding is the
+                                                // thrown error text.
+                                                notice = Some(
+                                                    "No outstanding changes to step through."
+                                                        .to_string(),
+                                                );
+                                            } else if open.is_empty() {
+                                                browser = None;
+                                                approvals_panel = None;
+                                                help_scroll = None;
+                                                usage_panel_scroll = None;
+                                                ledger_panel_scroll = None;
+                                                runs_panel_scroll = None;
+                                                health_panel_scroll = None;
+                                                tools_panel_scroll = None;
+                                                palette_panel = None;
+                                                detail_panel = None;
+                                                model_picker = None;
+                                                project_panel_open = false;
+                                                documents_panel_scroll = None;
+                                                diff_pending = None;
+                                                diff_viewer = Some(DiffViewer {
+                                                    index: 0,
+                                                    id: String::new(),
+                                                    path: String::new(),
+                                                    kind: String::new(),
+                                                    view: None,
+                                                    empty: true,
+                                                });
                                             } else {
-                                                0
-                                            };
-                                            browser = None;
-                                            approvals_panel = None;
-                                            help_scroll = None;
-                                            usage_panel_scroll = None;
-                                            ledger_panel_scroll = None;
-                                            runs_panel_scroll = None;
-                                            health_panel_scroll = None;
-                                            tools_panel_scroll = None;
-                                            palette_panel = None;
-                                            detail_panel = None;
-                                            model_picker = None;
-                                            project_panel_open = false;
-                                            documents_panel_scroll = None;
-                                            let (id, path, kind) = open[index].clone();
-                                            // A different operation is a
-                                            // different document: cursor and
-                                            // staged flags never carry over
-                                            // (TS resets diffView). The lazy
-                                            // payload re-queries per operation.
-                                            diff_pending = Some(id.clone());
-                                            diff_viewer = Some(DiffViewer {
-                                                index,
-                                                id: id.clone(),
-                                                path,
-                                                kind,
-                                                view: None,
-                                                empty: false,
-                                            });
-                                            match crate::protocol::documents_diff_intent(&id) {
-                                                Some(line) => {
-                                                    if let Err(error) =
-                                                        protocol_out.write_all(line.as_bytes())
-                                                    {
-                                                        return Err(error.into());
+                                                let count = open.len();
+                                                let index = if is_next {
+                                                    // TS verbatim: diffIndex
+                                                    // starts at 0 when no diff was
+                                                    // open, then advances modulo
+                                                    // the open list. The rust index
+                                                    // carries in the viewer.
+                                                    let current = diff_viewer
+                                                        .as_ref()
+                                                        .map(|viewer| viewer.index)
+                                                        .unwrap_or(0);
+                                                    (current + 1) % count
+                                                } else {
+                                                    0
+                                                };
+                                                browser = None;
+                                                approvals_panel = None;
+                                                help_scroll = None;
+                                                usage_panel_scroll = None;
+                                                ledger_panel_scroll = None;
+                                                runs_panel_scroll = None;
+                                                health_panel_scroll = None;
+                                                tools_panel_scroll = None;
+                                                palette_panel = None;
+                                                detail_panel = None;
+                                                model_picker = None;
+                                                project_panel_open = false;
+                                                documents_panel_scroll = None;
+                                                let (id, path, kind) = open[index].clone();
+                                                // A different operation is a
+                                                // different document: cursor and
+                                                // staged flags never carry over
+                                                // (TS resets diffView). The lazy
+                                                // payload re-queries per operation.
+                                                diff_pending = Some(id.clone());
+                                                diff_viewer = Some(DiffViewer {
+                                                    index,
+                                                    id: id.clone(),
+                                                    path,
+                                                    kind,
+                                                    view: None,
+                                                    empty: false,
+                                                });
+                                                match crate::protocol::documents_diff_intent(&id) {
+                                                    Some(line) => {
+                                                        if let Err(error) =
+                                                            protocol_out.write_all(line.as_bytes())
+                                                        {
+                                                            return Err(error.into());
+                                                        }
+                                                        if let Err(error) =
+                                                            protocol_out.write_all(b"\n")
+                                                        {
+                                                            return Err(error.into());
+                                                        }
+                                                        if let Err(error) = protocol_out.flush() {
+                                                            return Err(error.into());
+                                                        }
                                                     }
-                                                    if let Err(error) = protocol_out.write_all(b"\n") {
-                                                        return Err(error.into());
-                                                    }
-                                                    if let Err(error) = protocol_out.flush() {
-                                                        return Err(error.into());
+                                                    None => {
+                                                        diff_pending = None;
+                                                        notice = Some(
+                                                            "the diff intent would not validate"
+                                                                .to_string(),
+                                                        );
                                                     }
                                                 }
-                                                None => {
-                                                    diff_pending = None;
-                                                    notice = Some(
-                                                        "the diff intent would not validate"
-                                                            .to_string(),
-                                                    );
+                                                if is_next {
+                                                    // TS parity notice, index 1-based.
+                                                    notice = Some(format!(
+                                                        "Diff {} of {}.",
+                                                        index + 1,
+                                                        count
+                                                    ));
                                                 }
                                             }
-                                            if is_next {
-                                                // TS parity notice, index 1-based.
-                                                notice = Some(format!(
-                                                    "Diff {} of {}.",
-                                                    index + 1,
-                                                    count
-                                                ));
-                                            }
-                                        }
                                         }
                                     }
                                     SlashAction::OpenSettings => {
@@ -7229,6 +7348,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             }
                                         }
                                     }
+                                    SlashAction::ApplyPreset { level } => match level {
+                                        Some(level) => {
+                                            match emit_preset_patch(
+                                                &mut protocol_out,
+                                                &mut settings_patches_pending,
+                                                &level,
+                                            ) {
+                                                Ok(Some(problem)) => notice = Some(problem),
+                                                Ok(None) => {
+                                                    notice = Some(format!(
+                                                        "preset {level} sent: all numeric limits"
+                                                    ))
+                                                }
+                                                Err(error) => return Err(error),
+                                            }
+                                        }
+                                        None => {
+                                            let current = slash::current_preset_name(&app);
+                                            let glyph =
+                                                crate::icons::preset_icon(&current, &symbols);
+                                            let section =
+                                                crate::icons::section_icon("presets", &symbols);
+                                            notice = Some(format!(
+                                                    "{section} preset {glyph} {current}: levels {}; /preset LEVEL applies all numeric limits",
+                                                    slash::HARNESS_PRESET_LEVELS.join(", ")
+                                                ));
+                                        }
+                                    },
                                     SlashAction::RenameSession { title } => {
                                         // The active session is the only
                                         // honest target, TS parity. The
@@ -7368,9 +7515,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice = Some("Select a conversation.".to_string());
                                         } else if share_state.is_some() {
-                                            notice = Some(
-                                                "a share preview is already open".to_string(),
-                                            );
+                                            notice =
+                                                Some("a share preview is already open".to_string());
                                         } else if app.paging_in_flight.is_some() {
                                             notice = Some(
                                                 "transcript paging is in flight, try again in a moment"
@@ -7417,9 +7563,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             notice =
                                                 Some("no active session to compact".to_string());
                                         } else if diff_viewer.is_some() {
-                                            notice = Some("Close Diff before reviewing compaction.".to_string());
+                                            notice = Some(
+                                                "Close Diff before reviewing compaction."
+                                                    .to_string(),
+                                            );
                                         } else if pet_card_open {
-                                            notice = Some("Close the NIB card before reviewing compaction.".to_string());
+                                            notice = Some(
+                                                "Close the NIB card before reviewing compaction."
+                                                    .to_string(),
+                                            );
                                         } else if compact_overlay.is_some() {
                                             notice = Some(
                                                 "a compact confirmation is already open"
@@ -7971,7 +8123,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // composer would never reach here. Nothing queued is
                         // the TS no-op: the key is consumed, nothing changes.
                         KeyCode::Up
-                            if key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT)
+                            if key
+                                .modifiers
+                                .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT)
                                 && !key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
                             if let Some(queued) = queued_prompt.take() {
@@ -7992,9 +8146,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Up
                             if (buffer.text.is_empty() || nav_active)
-                                && !key
-                                    .modifiers
-                                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                                && !key.modifiers.intersects(
+                                    KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+                                ) =>
                         {
                             if !history.is_empty() {
                                 history_up(buffer, &history);
@@ -8004,9 +8158,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Down
                             if nav_active
-                                && !key
-                                    .modifiers
-                                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+                                && !key.modifiers.intersects(
+                                    KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::CONTROL,
+                                ) =>
                         {
                             if buffer.history_index.is_some() {
                                 history_down(buffer, &history);
@@ -8129,8 +8283,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 buffer.cursor = 0;
                                 suggestions_dismissed = false;
                                 suggestion_selection = 0;
-                                notice =
-                                    Some("Stashed. Ctrl+S restores the prompt.".to_string());
+                                notice = Some("Stashed. Ctrl+S restores the prompt.".to_string());
                             } else if let Some((text, cursor)) = stash.take() {
                                 buffer.insert_str(&text);
                                 buffer.cursor = cursor.min(buffer.text.len());
@@ -8139,9 +8292,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 notice = Some("Restored the stashed prompt.".to_string());
                             } else {
                                 // TS verbatim.
-                                notice = Some(
-                                    "Nothing stashed. Type first, then Ctrl+S.".to_string(),
-                                );
+                                notice =
+                                    Some("Nothing stashed. Type first, then Ctrl+S.".to_string());
                             }
                         }
                         KeyCode::Char('r')
@@ -8160,8 +8312,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             buffer.insert_str("/find ");
                             suggestions_dismissed = false;
                             suggestion_selection = 0;
-                            notice =
-                                Some("Type search text and press Enter.".to_string());
+                            notice = Some("Type search text and press Enter.".to_string());
                         }
                         KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             // The workspace-level repaint, exactly the
@@ -8376,9 +8527,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // repaints, the second inside 2 s arms a fresh
                         // start like typing /clear.
                         let now = std::time::Instant::now();
-                        if last_ctrl_l.is_some_and(|at| {
-                            now.duration_since(at) <= Duration::from_millis(2000)
-                        }) {
+                        if last_ctrl_l
+                            .is_some_and(|at| now.duration_since(at) <= Duration::from_millis(2000))
+                        {
                             last_ctrl_l = None;
                             match slash::interpret("/clear", &app, fresh_start_armed) {
                                 SlashAction::ArmFreshStart(text) => {
@@ -8425,9 +8576,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // input exits on the second press within 800 ms,
                         // exactly the TypeScript quit shortcut.
                         let now = std::time::Instant::now();
-                        let double = last_ctrl_d.is_some_and(|at| {
-                            now.duration_since(at) <= Duration::from_millis(800)
-                        });
+                        let double = last_ctrl_d
+                            .is_some_and(|at| now.duration_since(at) <= Duration::from_millis(800));
                         if double {
                             break;
                         }
@@ -8519,11 +8669,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // the inserted text.
                         let key = draft_key_for(&app);
                         let mut buffer = Composer::new();
-                        let restored = draft_store
-                            .drafts()
-                            .get(&key)
-                            .cloned()
-                            .unwrap_or_default();
+                        let restored = draft_store.drafts().get(&key).cloned().unwrap_or_default();
                         if !restored.is_empty() {
                             buffer.insert_str(&restored);
                         }
@@ -8620,24 +8766,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     // into the uppercase char and report ALT alone.
                     KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::ALT) => {
                         let mode = app.toggle_plan_mode();
-                        notice = Some(match mode {
-                            crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
-                            crate::state::Mode::Accept => slash::ACCEPT_RESTORED_NOTICE,
-                            crate::state::Mode::Normal => slash::NORMAL_MODE_NOTICE,
-                        }
-                        .to_string());
+                        notice = Some(
+                            match mode {
+                                crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
+                                crate::state::Mode::Accept => slash::ACCEPT_RESTORED_NOTICE,
+                                crate::state::Mode::Normal => slash::NORMAL_MODE_NOTICE,
+                            }
+                            .to_string(),
+                        );
                         redraw = true;
                     }
                     // Shift+Tab cycles normal -> accept -> plan exactly like
                     // the TS binding (workspace.ts:16304).
                     KeyCode::BackTab => {
                         let mode = app.cycle_mode();
-                        notice = Some(match mode {
-                            crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
-                            crate::state::Mode::Accept => slash::ACCEPT_MODE_NOTICE,
-                            crate::state::Mode::Normal => slash::NORMAL_MODE_CYCLE_NOTICE,
-                        }
-                        .to_string());
+                        notice = Some(
+                            match mode {
+                                crate::state::Mode::Plan => slash::PLAN_MODE_NOTICE,
+                                crate::state::Mode::Accept => slash::ACCEPT_MODE_NOTICE,
+                                crate::state::Mode::Normal => slash::NORMAL_MODE_CYCLE_NOTICE,
+                            }
+                            .to_string(),
+                        );
                         redraw = true;
                     }
                     KeyCode::Char('P') => {
@@ -8957,7 +9107,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::PageUp => {
-                        viewport.offset = (viewport.offset + viewport.page).min(viewport.max_scroll);
+                        viewport.offset =
+                            (viewport.offset + viewport.page).min(viewport.max_scroll);
                         redraw = true;
                     }
                     KeyCode::PageDown => {
@@ -9014,9 +9165,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Capture at the old, rail-adjusted width. The next frame
                 // resolves the new rail and body budget before clamping.
                 if viewport.anchor.is_none() {
-                    viewport.anchor = viewport.capture(
-                        &app, body_width, &symbols, ui_theme, &mut markdown_cache,
-                    );
+                    viewport.anchor =
+                        viewport.capture(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
                 }
                 size = (columns, rows);
                 follow_setting = true;

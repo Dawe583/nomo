@@ -139,6 +139,40 @@ test("snapshot separates metadata, transcript, provider state and terminal capab
   assert.equal(snapshot.approvals[0]?.tool, "shell.exec");
 });
 
+test("settings preset is optional and bounded on the wire", () => {
+  const snapshot = tuiSnapshot({
+    session: view,
+    provider: {
+      providerId: "fixture-provider",
+      status: "ready",
+      model: "fixture/model",
+    },
+    settings: {
+      numeric: [],
+      text: [],
+      preset: "medium",
+    },
+  });
+  const message = serializeTuiProtocolMessage({ type: "snapshot", snapshot });
+  const parsed = parseTuiProtocolMessage(message);
+  assert.equal(parsed.event.type, "snapshot");
+  if (parsed.event.type !== "snapshot") return;
+  assert.equal(parsed.event.snapshot.settings?.preset, "medium");
+
+  // An older server omits the field entirely: the payload still parses.
+  const legacy = JSON.parse(message);
+  delete legacy.event.snapshot.settings.preset;
+  const legacyParsed = parseTuiProtocolMessage(JSON.stringify(legacy));
+  assert.equal(legacyParsed.event.type, "snapshot");
+  if (legacyParsed.event.type !== "snapshot") return;
+  assert.equal(legacyParsed.event.snapshot.settings?.preset, undefined);
+
+  // An empty preset is not a level and is refused rather than printed.
+  const empty = JSON.parse(message);
+  empty.event.snapshot.settings.preset = "";
+  assert.throws(() => parseTuiProtocolMessage(JSON.stringify(empty)), /preset/);
+});
+
 test("workbench snapshots adapt views and normalize approvals without client state", () => {
   const approvalInput = {
     holdId: "session-1:hold-1",
@@ -208,7 +242,6 @@ test("render state carries client context beside server-owned workbench state", 
   assert.equal("activeView" in render.workbench, false);
 });
 
-
 test("protocol messages round trip as one validated NDJSON object", () => {
   const snapshot = tuiSnapshot({
     session: view,
@@ -225,11 +258,20 @@ test("protocol messages round trip as one validated NDJSON object", () => {
 test("protocol messages fail closed for malformed JSON, versions and wire shape", () => {
   assert.throws(() => parseTuiProtocolMessage("{"), /malformed JSON/u);
   assert.throws(
-    () => parseTuiProtocolMessage(JSON.stringify({ version: 2, event: { type: "diagnostic", message: "x" } })),
+    () =>
+      parseTuiProtocolMessage(
+        JSON.stringify({
+          version: 2,
+          event: { type: "diagnostic", message: "x" },
+        }),
+      ),
     /version must be 1/u,
   );
   assert.throws(
-    () => parseTuiProtocolMessage(JSON.stringify({ version: 1, event: { type: "unknown" } })),
+    () =>
+      parseTuiProtocolMessage(
+        JSON.stringify({ version: 1, event: { type: "unknown" } }),
+      ),
     /unknown event type/u,
   );
   assert.throws(
@@ -240,14 +282,18 @@ test("protocol messages fail closed for malformed JSON, versions and wire shape"
           event: {
             type: "transcript.appended",
             sessionId: "session-1",
-            event: { seq: 0, at: "2026-01-01T00:00:00.000Z", kind: "assistant", text: "bad" },
+            event: {
+              seq: 0,
+              at: "2026-01-01T00:00:00.000Z",
+              kind: "assistant",
+              text: "bad",
+            },
           },
         }),
       ),
     /event\.event\.seq/u,
   );
 });
-
 
 test("client intent messages round trip as versioned NDJSON objects", () => {
   const intent = {
@@ -261,12 +307,22 @@ test("client intent messages round trip as versioned NDJSON objects", () => {
     version: TUI_PROTOCOL_VERSION,
     intent,
   });
-  assert.deepEqual(parseTuiClientMessage(serializeTuiClientMessage({ type: "view.select", view: "help" })).intent, {
-    type: "view.select",
-    view: "help",
-  });
   assert.deepEqual(
-    parseTuiClientMessage(serializeTuiClientMessage({ type: "session.select", sessionId: "session-1" })).intent,
+    parseTuiClientMessage(
+      serializeTuiClientMessage({ type: "view.select", view: "help" }),
+    ).intent,
+    {
+      type: "view.select",
+      view: "help",
+    },
+  );
+  assert.deepEqual(
+    parseTuiClientMessage(
+      serializeTuiClientMessage({
+        type: "session.select",
+        sessionId: "session-1",
+      }),
+    ).intent,
     { type: "session.select", sessionId: "session-1" },
   );
 });
@@ -274,11 +330,27 @@ test("client intent messages round trip as versioned NDJSON objects", () => {
 test("client intent messages fail closed for malformed envelopes and intents", () => {
   assert.throws(() => parseTuiClientMessage("{"), /malformed JSON/u);
   assert.throws(
-    () => parseTuiClientMessage(JSON.stringify({ version: 2, intent: { type: "view.select", view: "help" } })),
+    () =>
+      parseTuiClientMessage(
+        JSON.stringify({
+          version: 2,
+          intent: { type: "view.select", view: "help" },
+        }),
+      ),
     /version must be 1/u,
   );
   assert.throws(
-    () => parseTuiClientMessage(JSON.stringify({ version: 1, intent: { type: "session.create", prompt: "x", idempotencyKey: "bad key" } })),
+    () =>
+      parseTuiClientMessage(
+        JSON.stringify({
+          version: 1,
+          intent: {
+            type: "session.create",
+            prompt: "x",
+            idempotencyKey: "bad key",
+          },
+        }),
+      ),
     /idempotencyKey/u,
   );
 });
