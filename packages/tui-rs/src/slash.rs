@@ -2935,6 +2935,7 @@ pub fn current_preset_name(state: &ClientState) -> String {
 /// fuzzy scorer's input over the section, label, key and description, and
 /// an empty or whitespace query matches everything. Selection indexes in
 /// the filtered index space follow this vector's order.
+#[cfg(test)]
 pub fn settings_visible_indexes(state: &ClientState, query: &str) -> Vec<usize> {
     let Some(panel) = state.settings_panel.as_ref() else {
         return Vec::new();
@@ -2966,6 +2967,7 @@ pub fn settings_visible_indexes(state: &ClientState, query: &str) -> Vec<usize> 
 /// The filtered row infos in the selection's index space, exactly the
 /// TypeScript ordering where every navigation index addresses the filtered
 /// controls vector, never the unfiltered backing list.
+#[cfg(test)]
 pub fn settings_row_infos_filtered(state: &ClientState, query: &str) -> Vec<SettingsRowInfo> {
     let all = settings_row_infos(state);
     settings_visible_indexes(state, query)
@@ -3019,6 +3021,7 @@ fn settings_model_id(value: &str, width: usize, symbols: &crate::render::Symbols
 /// Preserve project-specific conditions when the whole wire explanation
 /// will not fit alongside the numeric facts. A different wire explanation
 /// is a different contract; never attach a cached hint to it by key alone.
+#[cfg(test)]
 fn settings_help_excerpt(
     row: &crate::protocol::WireSettingsNumericRow,
     width: usize,
@@ -3066,6 +3069,7 @@ fn settings_help_excerpt(
 
 /// Build one primary settings row from independent semantic spans; no
 /// renderer needs to infer a value or a badge from display text.
+#[cfg(test)]
 fn settings_primary_row(
     marker: char,
     glyph: Option<&str>,
@@ -3100,6 +3104,7 @@ fn settings_primary_row(
 
 /// Display the configured value with the unit the retry delay uses. The
 /// editor, defaults and bounds keep the raw integer.
+#[cfg(test)]
 fn settings_display_value(key: &str, value: f64) -> String {
     let text = format_number(value);
     if key == "retryBaseDelayMs" {
@@ -3109,6 +3114,7 @@ fn settings_display_value(key: &str, value: f64) -> String {
     }
 }
 
+#[cfg(test)]
 fn settings_type_glyph(key: &str, symbols: &crate::render::Symbols) -> &'static str {
     let (unicode, ascii) = match key {
         "maxRunTimeoutMs"
@@ -3132,6 +3138,7 @@ fn settings_type_glyph(key: &str, symbols: &crate::render::Symbols) -> &'static 
 /// The first and last rows stay pinned. Each filtered setting occupies
 /// exactly two body lines for both presets, so hit testing never depends on
 /// label length or the selected value.
+#[cfg(test)]
 pub(crate) fn settings_panel_projection(
     state: &ClientState,
     selected: Option<usize>,
@@ -3399,6 +3406,7 @@ pub(crate) fn settings_panel_projection(
 }
 
 /// The plain projection uses the same fixed row indexes as the live view.
+#[cfg(test)]
 pub fn settings_panel_view(
     state: &ClientState,
     selected: Option<usize>,
@@ -3411,6 +3419,7 @@ pub fn settings_panel_view(
     (rows.into_iter().map(|row| row.text).collect(), starts)
 }
 
+#[cfg(test)]
 fn settings_escape(query: &str) -> &'static str {
     if query.is_empty() {
         "Esc close"
@@ -3419,6 +3428,7 @@ fn settings_escape(query: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn settings_footer(
     (columns, rows): (usize, usize),
     query: &str,
@@ -3448,6 +3458,7 @@ pub(crate) fn settings_footer(
 }
 
 /// The plain projection uses the same fixed row indexes as the live view.
+#[cfg(test)]
 pub fn settings_panel_render(
     state: &ClientState,
     selected: Option<usize>,
@@ -3463,6 +3474,7 @@ pub fn settings_panel_render(
 }
 
 /// Content rows without selection tracking, the plain surface.
+#[cfg(test)]
 pub fn settings_panel_lines(state: &ClientState, query: &str) -> Vec<String> {
     settings_panel_render(state, None, query).0
 }

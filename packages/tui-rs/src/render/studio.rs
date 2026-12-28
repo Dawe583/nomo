@@ -38,52 +38,175 @@ fn push(row: &mut FrameRow, text: &str, style: Style) {
     }
 }
 
-// A single continuous outline replaces the old block lettering and dot mesh.
-pub(super) fn banner(width: usize, s: &Symbols, theme: UiTheme, tick: u64) -> Vec<FrameRow> {
+pub(super) fn border(theme: UiTheme) -> Style {
+    if theme.color && theme.name == ColorTheme::Default {
+        Style::default().fg(Color::Rgb(105, 139, 173))
+    } else {
+        theme.style(Tone::Border)
+    }
+}
+
+pub(super) fn edge(width: usize, top: bool, s: &Symbols, theme: UiTheme, _tick: u64) -> FrameRow {
     let g = border_glyphs(s);
-    let mut rows = Vec::new();
-    for y in 0..6 {
+    let (a, b) = if top {
+        (g.top_left, g.top_right)
+    } else {
+        (g.bottom_left, g.bottom_right)
+    };
+    let mut row = FrameRow::plain(format!(
+        "{a}{}{b}",
+        g.horizontal.to_string().repeat(width.saturating_sub(2))
+    ));
+    paint_whole(&mut row, border(theme));
+    row
+}
+
+// Join a recessed rail to its sides using the existing padding cells.
+// Only touch trusted frame rows, never draft or transcript content.
+pub(crate) fn round(rows: &mut [FrameRow], s: &Symbols, theme: UiTheme) {
+    if s.ascii || rows.len() < 4 {
+        return;
+    }
+    let n = rows.len();
+    for (rail, side, top) in [(0, 1, true), (n - 1, n - 2, false)] {
+        let r = &rows[rail].text;
+        let v = &rows[side].text;
+        if !v.starts_with("│ ")
+            || !v.ends_with(" │")
+            || !r.starts_with(if top { "╭─" } else { "╰─" })
+            || !r.ends_with(if top { "─╮" } else { "─╯" })
+        {
+            continue;
+        }
+        let (a, b, c, d) = if top {
+            (" ╭", "╮ ", "╭╯", "╰╮")
+        } else {
+            (" ╰", "╯ ", "╰╮", "╭╯")
+        };
+        let edge = format!("{a}{}{b}", &r[6..r.len() - 6]);
+        let mut line = FrameRow::plain(String::new());
+        push(&mut line, c, border(theme));
+        let end = v.len() - 4;
+        line.text.push_str(&v[4..end]);
+        for &(from, to, style) in &rows[side].spans {
+            let lo = from.max(4);
+            let hi = to.min(end);
+            if lo < hi {
+                line.spans.push((lo + 2, hi + 2, style));
+            }
+        }
+        push(&mut line, d, border(theme));
+        rows[side].text = line.text;
+        rows[side].spans = line.spans;
+        rows[rail].text = edge;
+        rows[rail].spans.clear();
+        paint_whole(&mut rows[rail], border(theme));
+    }
+}
+
+// Two orbiting ribbons, rasterized into 12 × 4 terminal cells.
+fn orbit(tick: u64) -> [String; 4] {
+    let mut pixels = [[0u32; 12]; 4];
+    for i in 0..96 {
+        let t = i as f32 * std::f32::consts::TAU / 96.;
+        let angle = (tick % 64) as f32 * std::f32::consts::TAU / 64.;
+        for tilt in [-1., 1.] {
+            let x = (11.5 + 11. * t.cos()).round() as usize;
+            let y = (7.5 + 4. * t.sin() + tilt * (2. + angle.cos()) * t.cos()).round() as usize;
+            pixels[y / 4][x / 2] |= 1 << [[0, 1, 2, 6], [3, 4, 5, 7]][x % 2][y % 4];
+        }
+    }
+    pixels.map(|row| {
+        row.map(|dots| char::from_u32(0x2800 + dots).unwrap())
+            .into_iter()
+            .collect()
+    })
+}
+
+fn pulse(tick: u64) -> String {
+    let bars = ['▁', '▂', '▃', '▅', '▇', '▅', '▃', '▂'];
+    (0..11)
+        .map(|i| bars[(i + 8 - (tick % 8) as usize) % 8])
+        .collect()
+}
+
+pub(super) fn banner(
+    width: usize,
+    s: &Symbols,
+    theme: UiTheme,
+    tick: u64,
+    state: &ClientState,
+) -> Vec<FrameRow> {
+    let g = border_glyphs(s);
+    let mut rows = vec![edge(width, true, s, theme, tick)];
+    let sessions = state.sessions.len().to_string();
+    let holds = state.pending_approvals().len().to_string();
+    let events = state.transcript.len().to_string();
+    let lanes = [
+        ("NOMO", "Workspace"),
+        (&sessions[..], "Sessions"),
+        (&events[..], "In view"),
+        (&holds[..], "Pending"),
+    ];
+    let logo = orbit(tick);
+    let span = (width - 2) / lanes.len();
+    for y in 0..4 {
         let mut row = FrameRow::plain(String::new());
-        if y == 0 || y == 5 {
-            let (left, right) = if y == 0 {
-                (g.top_left, g.top_right)
-            } else {
-                (g.bottom_left, g.bottom_right)
+        push(&mut row, &g.vertical.to_string(), border(theme));
+        for (i, (value, label)) in lanes.iter().enumerate() {
+            let w = if i == 3 { width - 2 - 3 * span } else { span };
+            let text = match y {
+                1 => *value,
+                2 => *label,
+                _ => "",
             };
-            push(&mut row, &left.to_string(), tint(theme, 0.));
-            for x in 0..width - 2 {
-                let t = x as f32 / (width - 2) as f32;
-                let wave = (t * std::f32::consts::TAU - tick as f32 * 0.16).sin();
+            let hot = if i == 0 {
+                theme.style(Tone::Accent)
+            } else {
+                tint(theme, i as f32 / 3.)
+            };
+            let style = if y == 1 && theme.color {
+                hot.add_modifier(Modifier::BOLD)
+            } else {
+                theme.style(Tone::Muted)
+            };
+            if i > 0 {
                 push(
                     &mut row,
-                    &g.horizontal.to_string(),
-                    tint(theme, t * 0.8 + 0.1 + wave * 0.1),
+                    if y == 1 || y == 2 {
+                        if s.ascii {
+                            "|"
+                        } else {
+                            "│"
+                        }
+                    } else {
+                        " "
+                    },
+                    border(theme),
                 );
             }
-            push(&mut row, &right.to_string(), tint(theme, 1.));
-        } else {
-            push(&mut row, &g.vertical.to_string(), tint(theme, 0.));
-            let (left, right) = match y {
-                2 => ("NOMO", "Chat"),
-                3 => ("Workspace", "Ctrl+P  Commands"),
-                _ => ("", ""),
-            };
-            push(&mut row, "  ", Style::default());
-            push(
-                &mut row,
-                &pad(left, width - 6 - right.len(), s),
-                if y == 2 {
-                    theme.styled(Tone::Accent, Modifier::BOLD)
+            let mut room = w - usize::from(i > 0);
+            if i == 0 && !s.ascii && room >= 26 {
+                push(&mut row, "  ", style);
+                push(&mut row, &logo[y], hot);
+                room -= 14;
+            }
+            let icon = if !s.ascii && y == 1 && room >= 12 {
+                if crate::preferences::nerd() {
+                    ["", "  ", "  ", "  "][i]
                 } else {
-                    theme.style(Tone::Muted)
-                },
-            );
-            push(&mut row, right, theme.style(Tone::Fg));
-            push(&mut row, "  ", Style::default());
-            push(&mut row, &g.vertical.to_string(), tint(theme, 1.));
+                    ["", "◫  ", "≋  ", "◇  "][i]
+                }
+            } else {
+                ""
+            };
+            push(&mut row, &pad(&format!("  {icon}{text}"), room, s), style);
         }
+        push(&mut row, &g.vertical.to_string(), border(theme));
         rows.push(row);
     }
+    rows.push(edge(width, false, s, theme, tick));
+    round(&mut rows, s, theme);
     rows
 }
 
@@ -107,59 +230,110 @@ pub(super) fn launch(body: &mut [FrameRow], width: usize, theme: UiTheme, s: &Sy
         return;
     }
     let count = if width >= 54 { 3 } else { 2 };
-    let slot = (width / count).min(36);
-    let offset = (width - count * slot) / 2;
-    let n = body.len().saturating_sub(1).min(LINKS.len() / count);
-    let tile = slot >= 22 && body.len() >= 3 * n;
-    let stride = if tile { 3 } else { 1 };
-    let start = (body.len() - n * stride) / 2;
+    let slot = (width - 1) / count;
+    let offset = (width - count * slot - 1) / 2;
+    let n = body.len().saturating_sub(2).min(LINKS.len() / count);
+    let split = body.len() >= 2 * n + 1;
+    let height = if split { 2 * n + 1 } else { n + 2 };
+    let start = (body.len() - height) / 2;
     let g = border_glyphs(s);
-    for (index, line) in body[start..start + n * stride].iter_mut().enumerate() {
-        let r = index / stride;
-        let mut row = FrameRow::plain(" ".repeat(offset));
+    if start >= 2 && width >= 40 && !s.ascii {
+        let wave = pulse(tick);
+        let head = format!("{wave}   QUICK ACCESS   {wave}");
+        body[start - 2] = styled_segments(&[
+            (
+                &" ".repeat(width.saturating_sub(visible_len(&head)) / 2),
+                Style::default(),
+            ),
+            (&wave, tint(theme, 0.)),
+            ("   QUICK ACCESS   ", theme.styled(Tone::Fg, Modifier::BOLD)),
+            (&wave, tint(theme, 0.65)),
+        ]);
+    }
+    for (y, line) in body[start..start + height].iter_mut().enumerate() {
+        let mut row = FrameRow::plain(String::new());
+        let top = y == 0;
+        let bottom = y + 1 == height;
+        let rule = top || bottom || (split && y % 2 == 0);
+        let r = if split { y / 2 } else { y.saturating_sub(1) };
         for col in 0..count {
-            let at = r * count + col;
-            let (key, title) = LINKS[at];
-            let hot = tint(theme, col as f32 / count as f32 + r as f32 * 0.08);
-            let edge = theme.style(Tone::Rule);
-            if tile && index % 3 != 1 {
-                let (l, h) = if index % 3 == 0 {
-                    (g.top_left, g.top_right)
-                } else {
-                    (g.bottom_left, g.bottom_right)
+            let hot = tint(theme, col as f32 / 3. + y as f32 / height as f32 * 0.29);
+            if rule {
+                let junction = match (top, bottom, col == 0) {
+                    (true, _, true) => g.top_left,
+                    (true, _, false) => g.top_tee,
+                    (_, true, true) => g.bottom_left,
+                    (_, true, false) => g.bottom_tee,
+                    (_, _, true) => g.left_tee,
+                    _ => g.cross,
                 };
-                push(&mut row, &l.to_string(), hot);
-                if index % 3 == 0 {
-                    let head = ((tick / 2 + at as u64 * 3) % (slot - 6) as u64) as usize;
-                    let rule = g.horizontal.to_string();
-                    push(&mut row, &rule.repeat(head), edge);
-                    push(&mut row, if s.ascii { "==" } else { "━━" }, hot);
-                    push(&mut row, &rule.repeat(slot - 6 - head), edge);
-                } else {
-                    push(&mut row, &g.horizontal.to_string().repeat(slot - 4), edge);
-                }
-                push(&mut row, &format!("{h}  "), edge);
-                continue;
-            }
-            if tile {
-                push(&mut row, &format!("{} ", g.vertical), edge);
-            }
-            let style = if theme.color {
-                hot.add_modifier(Modifier::BOLD)
+                push(&mut row, &junction.to_string(), border(theme));
+                push(
+                    &mut row,
+                    &g.horizontal.to_string().repeat(slot - 1),
+                    border(theme),
+                );
             } else {
-                hot
-            };
-            push(&mut row, &format!("[{key}] "), style);
-            let label_width = slot - if tile { 11 } else { 7 };
-            push(&mut row, &pad(title, label_width, s), theme.style(Tone::Fg));
-            push(&mut row, if s.ascii { ">" } else { "›" }, hot);
-            if tile {
-                push(&mut row, &format!(" {}", g.vertical), edge);
+                let idx = r * count + col;
+                let (key, title) = LINKS[idx];
+                let icon = if crate::preferences::nerd() {
+                    ["", "", "", "", "", "", "", "", "", "", "", ""][idx]
+                } else {
+                    ["◫", "◈", "⚙", "✣", "▷", "▤", "◇", "≡", "▥", "◎", "◌", "◆"][idx]
+                };
+                push(&mut row, &g.vertical.to_string(), border(theme));
+                let prefix = if !s.ascii && slot >= 19 {
+                    format!("  {icon}  ")
+                } else {
+                    " ".into()
+                };
+                let suffix = if s.ascii {
+                    format!(" {key} > ")
+                } else {
+                    format!(" {key} › ")
+                };
+                let available = slot - 1 - visible_len(&prefix) - visible_len(&suffix);
+                let flash = tick != 0 && (tick % 36) as usize / 3 == idx;
+                push(
+                    &mut row,
+                    &prefix,
+                    if flash {
+                        theme.style(Tone::Accent)
+                    } else {
+                        hot
+                    },
+                );
+                push(
+                    &mut row,
+                    &pad(title, available, s),
+                    theme.styled(Tone::Fg, Modifier::BOLD),
+                );
+                push(&mut row, &suffix, hot);
             }
-            row.text.push_str("  ");
         }
-        row.overlay_role = OverlayRole::Launch(r, count, slot, offset);
+        let end = if top {
+            g.top_right
+        } else if bottom {
+            g.bottom_right
+        } else if rule {
+            g.right_tee
+        } else {
+            g.vertical
+        };
+        push(&mut row, &end.to_string(), border(theme));
+        if !rule {
+            row.overlay_role = OverlayRole::Launch(r, count, slot, offset + 1);
+        }
         *line = row;
+    }
+    let grid = &mut body[start..start + height];
+    round(grid, s, theme);
+    for line in grid {
+        line.text.insert_str(0, &" ".repeat(offset));
+        for (a, b, _) in &mut line.spans {
+            *a += offset;
+            *b += offset;
+        }
     }
 }
 
@@ -167,92 +341,58 @@ pub(super) fn link(index: usize) -> char {
     LINKS[index].0
 }
 
-// Meter units are explicit editor coordinates, never a token estimate.
-pub(super) fn draft_bar(
+pub(super) fn caption(
     width: usize,
-    buffer: &Composer,
+    label: &str,
+    buffer: Option<&Composer>,
     s: &Symbols,
     theme: UiTheme,
+    style: Style,
     tick: u64,
 ) -> FrameRow {
-    let before = &buffer.text[..buffer.text.floor_char_boundary(buffer.cursor)];
-    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
-    let col = visible_len(before.rsplit('\n').next().unwrap_or("")) + 1;
-    let mode = if buffer.text.trim_start().starts_with('/') {
-        "COMMAND"
-    } else {
-        "PROMPT"
-    };
-    let short = format!(" Ln {line}  Col {col} ");
-    let long = format!(
-        " {mode}  /  {} chars  /  Ln {line}  Col {col} ",
-        buffer.text.chars().count()
-    );
-    let label = if long.len() + 17 <= width {
-        long
-    } else if short.len() + 5 <= width {
-        short
+    let chrome = PanelChrome::new(width - 2, s, theme);
+    let mut stats = String::new();
+    if let Some(buffer) = buffer {
+        let before = &buffer.text[..buffer.text.floor_char_boundary(buffer.cursor)];
+        let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+        let col = visible_len(before.rsplit('\n').next().unwrap_or("")) + 1;
+        let mode = if buffer.text.trim_start().starts_with('/') {
+            "COMMAND"
+        } else {
+            "PROMPT"
+        };
+        let chars = buffer.text.chars().count();
+        for candidate in [
+            format!("{mode}   {chars} chars   Ln {line}  Col {col}"),
+            format!("Ln {line}  Col {col}"),
+        ] {
+            if visible_len(label) + candidate.len() + 6 <= width {
+                stats = candidate;
+                break;
+            }
+        }
+    }
+    let room = width - 4 - stats.len();
+    let signal = if !s.ascii && room >= visible_len(label) + 14 {
+        format!("{}   ", pulse(tick))
     } else {
         String::new()
     };
-    let g = border_glyphs(s);
-    let mut row = FrameRow::plain(String::new());
-    push(
-        &mut row,
-        &g.bottom_left.to_string(),
-        theme.style(Tone::Accent),
-    );
-    let n = width - label.len() - 3;
-    for x in 0..n {
-        let shape = g.horizontal;
-        let phase = (x as f32 / n as f32 * 0.72
-            + 0.14
-            + 0.14 * (tick as f32 * 0.42 - x as f32 * 0.2).sin())
-        .clamp(0., 1.);
-        push(&mut row, &shape.to_string(), tint(theme, phase));
-    }
-    push(&mut row, &label, theme.style(Tone::Info));
-    push(
-        &mut row,
-        &format!("{}{}", g.horizontal, g.bottom_right),
-        theme.style(Tone::Accent),
-    );
-    row
-}
-
-pub(super) fn signature(
-    row: &mut FrameRow,
-    fill: usize,
-    theme: UiTheme,
-    s: &Symbols,
-    _title: &str,
-) {
-    if fill < 13 {
-        return;
-    }
-    let g = border_glyphs(s);
-    let start = row.text.len() - g.top_right.len_utf8() - 11 * g.horizontal.len_utf8();
-    row.text.truncate(start);
-    for (_, end, _) in &mut row.spans {
-        *end = (*end).min(start);
-    }
-    let glyphs = if s.ascii {
-        "--------"
+    let logo = if s.ascii || room < visible_len(label) + visible_len(&signal) + 4 {
+        ""
+    } else if crate::preferences::nerd() {
+        "   "
     } else {
-        "────────"
+        "❯   "
     };
-    for (i, c) in glyphs.chars().enumerate() {
-        push(row, &c.to_string(), tint(theme, i as f32 / 7.));
-    }
-    push(
-        row,
-        &format!(
-            "{}{}",
-            g.horizontal.to_string().repeat(11 - visible_len(glyphs)),
-            g.top_right
-        ),
-        theme.style(Tone::Border),
-    );
+    let left = pad(label, room - visible_len(&signal) - visible_len(logo), s);
+    chrome.row_styled(&[
+        (" ", Style::default()),
+        (logo, style),
+        (&signal, tint(theme, 0.)),
+        (&left, style),
+        (&stats, tint(theme, 0.42)),
+    ])
 }
 
 pub(super) fn section(chrome: &PanelChrome, label: &str) -> FrameRow {
@@ -268,47 +408,6 @@ pub(super) fn section(chrome: &PanelChrome, label: &str) -> FrameRow {
     let dash = if chrome.symbols.ascii { "-" } else { "┄" };
     push(&mut inner, &dash.repeat(n), chrome.theme.style(Tone::Rule));
     chrome.wrap_inner(inner)
-}
-
-// Only borders emitted by the panel compositor can opt into this pass.
-// Never infer controls from user text or cover a mouse selection.
-pub(crate) fn light_edges(rows: &mut [FrameRow], theme: UiTheme, s: &Symbols, tick: u64) {
-    if !theme.color {
-        return;
-    }
-    let bytes = border_glyphs(s).horizontal.len_utf8();
-    for row in rows {
-        let OverlayRole::PanelEdge(base, n) = row.overlay_role else {
-            continue;
-        };
-        if n < 12
-            || row
-                .spans
-                .iter()
-                .any(|(_, _, style)| style.add_modifier.contains(Modifier::REVERSED))
-        {
-            continue;
-        }
-        let a = base + bytes;
-        let b = a + n * bytes;
-        if b + bytes > row.text.len() {
-            continue;
-        }
-        row.spans.clear();
-        let border = theme.style(Tone::Border);
-        paint_range(row, base, a, border);
-        let head = (tick % 36) as usize * n / 36;
-        for i in 0..n {
-            let distance = (i + n - head) % n;
-            let style = if distance < 9 {
-                tint(theme, distance as f32 / 8.)
-            } else {
-                border
-            };
-            paint_range(row, a + i * bytes, a + (i + 1) * bytes, style);
-        }
-        paint_range(row, b, b + bytes, border);
-    }
 }
 
 // Keep the status strip and notice band available. The frame is cleared

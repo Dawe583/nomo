@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 mod studio;
 use crate::state::ClientState;
 use crate::theme::{Tone, UiTheme};
-pub(crate) use studio::{light_edges, page};
+pub(crate) use studio::{page, round};
 
 // ---------------------------------------------------------------------------
 // Symbols
@@ -1065,7 +1065,6 @@ enum OverlayRole {
     Toast(usize),
     Launch(usize, usize, usize, usize),
     Session(usize, usize, usize),
-    PanelEdge(usize, usize),
     Slash,
 }
 
@@ -1790,7 +1789,7 @@ impl PaintedOverlays {
                         let x = margin + 2 + offset + i * slot;
                         result
                             .shortcuts
-                            .push((y, x..x + slot - 2, studio::link(r * count + i)));
+                            .push((y, x..x + slot - 1, studio::link(r * count + i)));
                     }
                 }
                 OverlayRole::Slash => result.slash_visible = true,
@@ -3737,8 +3736,9 @@ fn composer_box_rows(
     content_rows: &[Vec<(String, Style)>],
     symbols: &Symbols,
     motion_frame: u64,
-    streaming: bool,
-    accent_style: Style,
+    theme: UiTheme,
+    buffer: Option<&Composer>,
+    caption: bool,
 ) -> Vec<FrameRow> {
     let glyphs = border_glyphs(symbols);
     let v = glyphs.vertical;
@@ -3793,25 +3793,23 @@ fn composer_box_rows(
             rail_label = candidate;
         }
     }
-    let fill_cells = columns.saturating_sub(head_cells + visible_len(&rail_label) + 1 + 1);
-    let fill = if fill_cells == 0 {
-        String::new()
+    let rail = if caption {
+        studio::caption(
+            columns,
+            &rail_label,
+            buffer,
+            symbols,
+            theme,
+            rail_style,
+            motion_frame,
+        )
     } else {
-        format!(" {}", h.to_string().repeat(fill_cells))
+        studio::edge(columns, true, symbols, theme, motion_frame)
     };
-    let mut rail = FrameRow::plain(format!("{head}{rail_label}{fill}{}", glyphs.top_right));
-    let label_end = head.len() + label.len().min(rail_label.len());
-    let emphasis = if rail_style == Style::default() {
-        rail_style
-    } else {
-        rail_style.add_modifier(Modifier::BOLD)
-    };
-    paint_range(&mut rail, 0, label_end, emphasis);
-    let end = rail.text.len();
-    paint_range(&mut rail, label_end, end, rail_style);
 
     // Content row: `| content...padding |`. Border glyphs ride the rail tone;
     // interior segments keep their own styles, clipped at the fitted length.
+    let rail_style = studio::border(theme);
     let prefix = format!("{v} ");
     let mut rows_out: Vec<FrameRow> = Vec::new();
     for content in content_rows {
@@ -3855,55 +3853,7 @@ fn composer_box_rows(
         rows_out.push(row);
     }
 
-    // Bottom rail: `+-----------+`.
-    let mut bottom = FrameRow::plain(format!(
-        "{}{}{}",
-        glyphs.bottom_left,
-        h.to_string().repeat(columns.saturating_sub(2)),
-        glyphs.bottom_right
-    ));
-    paint_whole(&mut bottom, rail_style);
-    if streaming {
-        // One lit cell travels the bottom rail while the answer streams,
-        // exactly the TypeScript composerBottomRail: the cell steps once per
-        // COMPOSER_STREAM_FRAMES (8) motion ticks, and the lit position swaps
-        // the glyph itself (`=` in ascii, heavy horizontal otherwise) so the
-        // rail reads as live even without color. Reduced motion holds the
-        // cell at the first position, matching the TS reduced-motion rule,
-        // because the harness freezes the frame counter at zero anyway.
-        let span = columns.saturating_sub(2);
-        if span > 0 {
-            let horizontal = h.to_string();
-            let lit = if symbols.ascii {
-                "=".to_string()
-            } else {
-                "\u{2501}".to_string()
-            };
-            let step = motion_frame as usize / 8;
-            let lit_index = step % span;
-            let mut cells: Vec<String> = vec![horizontal.clone(); span];
-            cells[lit_index] = lit.clone();
-            bottom.text = format!(
-                "{}{}{}",
-                glyphs.bottom_left,
-                cells.concat(),
-                glyphs.bottom_right
-            );
-            // The horizontal glyphs are all the same byte width within one
-            // preset, so the lit cell's byte range is a direct multiple.
-            let glyph_bytes = horizontal.len();
-            let start_byte = glyphs.bottom_left.len_utf8() + lit_index * glyph_bytes;
-            bottom.spans.clear();
-            // The painter emits each styled slice. Overlapping the whole
-            // rail with the accent would print a second glyph after the corner.
-            let end_byte = start_byte + lit.len();
-            let end = bottom.text.len();
-            paint_range(&mut bottom, 0, start_byte, rail_style);
-            paint_range(&mut bottom, start_byte, end_byte, accent_style);
-            paint_range(&mut bottom, end_byte, end, rail_style);
-        }
-    }
-
+    let bottom = studio::edge(columns, false, symbols, theme, motion_frame);
     let mut out_rows = vec![rail];
     out_rows.append(&mut rows_out);
     out_rows.push(bottom);
@@ -4012,7 +3962,9 @@ pub(crate) fn frame_lines_impl(
     let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
     // The wordmark shares the original six-row budget with mouse and scroll geometry.
     if brand_rows != 0 {
-        for mut tile_row in studio::banner(columns, symbols, options.theme, options.motion_frame) {
+        for mut tile_row in
+            studio::banner(columns, symbols, options.theme, options.motion_frame, state)
+        {
             tile_row = pad_rich(&tile_row, columns, symbols);
             out.push(tile_row);
         }
@@ -4192,7 +4144,17 @@ pub(crate) fn frame_lines_impl(
         } else {
             styled_segments(&actions[..4])
         };
-        let label = styled_segments(&[("  ", text), (title, heading)]);
+        let label = styled_segments(&[
+            (
+                if symbols.ascii || columns < 32 {
+                    "  "
+                } else {
+                    "  ✦  "
+                },
+                key,
+            ),
+            (title, heading),
+        ]);
         if activity_rows(rows) == 3 {
             out.push(FrameRow::plain(" ".repeat(columns)));
         }
@@ -4505,21 +4467,11 @@ pub(crate) fn frame_lines_impl(
     // the bubble left after tool protection.
     let bubble_replaces_separator =
         !pet_bubble_rows.is_empty() && budget + pet_bubble_rows.len() == base_budget + 1;
-    if !yield_notice_chrome
+    let separator_available = !yield_notice_chrome
         && !band_replaces_separator(rows, band_rows)
-        && !bubble_replaces_separator
-    {
-        let rule = border_glyphs(symbols).horizontal;
-        let mut separator = FrameRow::plain(pad(
-            &format!(" {}", rule.to_string().repeat(columns.saturating_sub(2))),
-            columns,
-            symbols,
-        ));
-        paint_whole(&mut separator, options.theme.style(Tone::Rule));
-        if composer.is_some() && !run_active(state) && pending.is_empty() {
-            separator = FrameRow::plain(" ".repeat(columns));
-        }
-        out.push(separator);
+        && !bubble_replaces_separator;
+    if separator_available {
+        out.push(FrameRow::plain(" ".repeat(columns)));
     }
 
     // Footer rows.
@@ -4596,7 +4548,13 @@ pub(crate) fn frame_lines_impl(
             None,
         ),
         (Some(buffer), None) => (
-            "Draft",
+            if symbols.ascii || columns < 58 {
+                "Draft"
+            } else if slash_draft {
+                "Command  ·"
+            } else {
+                "Compose  ·"
+            },
             draft_hint.as_str(),
             // The rail chrome follows the TypeScript composerRailTone
             // ordering even while the draft owns the content rows: an
@@ -4750,7 +4708,30 @@ pub(crate) fn frame_lines_impl(
                         }
                     })
                     .collect();
-                if line_text == caret_glyph.to_string()
+                if buffer.text.is_empty()
+                    && line_text.is_empty()
+                    && row_index + 1 == height
+                    && height >= 3
+                    && text_width >= 58
+                    && !symbols.ascii
+                    && !options.editing
+                {
+                    let labels = if crate::preferences::nerd() {
+                        ["", "", ""]
+                    } else {
+                        ["⌘", "⌨", "↵"]
+                    };
+                    let mut tools = Vec::new();
+                    for (glyph, name) in labels.into_iter().zip([
+                        " /  Commands     ",
+                        " Ctrl+P  Palette     ",
+                        " Enter  Send",
+                    ]) {
+                        tools.push((format!(" {glyph}"), options.theme.style(Tone::Info)));
+                        tools.push((name.into(), options.theme.style(Tone::Muted)));
+                    }
+                    content_rows.push(tools);
+                } else if line_text == caret_glyph.to_string()
                     && buffer.text.is_empty()
                     && text_width >= 34
                     && !options.editing
@@ -4758,7 +4739,11 @@ pub(crate) fn frame_lines_impl(
                     content_rows.push(vec![
                         (line_text, options.theme.style(Tone::Accent)),
                         (
-                            "  Write a message or type /".into(),
+                            if symbols.ascii || text_width < 52 {
+                                "  Write a message or type /".into()
+                            } else {
+                                "  Ask NOMO anything…".into()
+                            },
                             options.theme.style(Tone::Muted),
                         ),
                     ]);
@@ -4834,35 +4819,39 @@ pub(crate) fn frame_lines_impl(
         } else {
             String::new()
         };
+        let caption = boxed && separator_available;
+        if caption {
+            *out.last_mut().expect("composer separator") =
+                studio::edge(columns, true, symbols, options.theme, options.motion_frame);
+        }
+        let frame_start = out.len() - usize::from(caption);
         out.extend(composer_box_rows(
             columns,
             label,
-            if resting { &content_text } else { hint },
+            if resting {
+                &content_text
+            } else if composer.is_some_and(|b| b.text.is_empty())
+                && !options.editing
+                && !run_active(state)
+                && draft_rows >= 3
+                && columns >= 62
+                && !symbols.ascii
+                && hint == draft_hint.as_str()
+            {
+                "Ctrl+J new line"
+            } else {
+                hint
+            },
             &dock_caption,
             options.theme.style(rail_tone),
             &content_rows,
             symbols,
             options.motion_frame,
-            run_active(state),
-            options.theme.style(Tone::Accent),
+            options.theme,
+            composer,
+            caption,
         ));
-        if let Some(buffer) = composer.filter(|_| {
-            boxed
-                && options.search.is_none()
-                && !run_active(state)
-                && pending.is_empty()
-                && failed_row.is_none()
-        }) {
-            if let Some(bottom) = out.last_mut() {
-                *bottom = studio::draft_bar(
-                    columns,
-                    buffer,
-                    symbols,
-                    options.theme,
-                    options.motion_frame,
-                );
-            }
-        }
+        studio::round(&mut out[frame_start..], symbols, options.theme);
     } else if resting {
         let segments: Vec<_> = content_rows[0]
             .iter()
@@ -5168,7 +5157,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
             KeyHelp { context: "global", keys: "u", action: "token activity panel, provider-reported usage records" },
     KeyHelp { context: "global", keys: "l", action: "ledger evidence panel, workspace verification chains (l or Esc closes)" },
     KeyHelp { context: "global", keys: "D", action: "documents panel, managed documents and operations (D or Esc closes)" },
-    KeyHelp { context: "global", keys: "S", action: "harness settings panel, run limits and selections (Esc closes; typing filters)" },
+    KeyHelp { context: "global", keys: "S", action: "settings, profiles and appearance (type to filter)" },
     KeyHelp { context: "global", keys: "Ctrl+O", action: "cycle compact, details and expanded agent activity" },
     KeyHelp { context: "global", keys: "Ctrl+Shift+O", action: "hide or show tool rows in the transcript" },
     KeyHelp { context: "global", keys: "Alt+P", action: "choose a model for the current conversation, provider stays fixed" },
@@ -5198,11 +5187,11 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "search", keys: "Enter", action: "run the query, jump to the oldest match" },
     KeyHelp { context: "search", keys: "n / N", action: "next newer / previous older match" },
     KeyHelp { context: "search", keys: "Esc", action: "clear the search" },
-    KeyHelp { context: "settings", keys: "printable", action: "edit the fuzzy filter query (Ctrl+U/A clears, Esc clears then closes)" },
-    KeyHelp { context: "settings", keys: "Up/Down / Ctrl+P/N / Home/End / PgUp/PgDn", action: "move the row cursor, scroll follows" },
-    KeyHelp { context: "settings", keys: "Enter / Space", action: "edit the selected row value" },
-    KeyHelp { context: "settings", keys: "Left/Right", action: "adjust a numeric row within its wire bounds" },
-    KeyHelp { context: "settings", keys: "Ctrl+Left/Right", action: "filter cursor, or jump row groups when the filter is empty" },
+    KeyHelp { context: "settings", keys: "printable", action: "edit the fuzzy filter query (Ctrl+U clears, Esc clears then closes)" },
+    KeyHelp { context: "settings", keys: "Up/Down / Tab / Home/End / PgUp/PgDn", action: "move the row cursor, scroll follows" },
+    KeyHelp { context: "settings", keys: "Enter / Space", action: "open choices or confirm selection" },
+    KeyHelp { context: "settings", keys: "Left/Right", action: "go back or browse choices" },
+    KeyHelp { context: "settings", keys: "Esc", action: "clear filter, return or close" },
     KeyHelp { context: "composer", keys: "Enter", action: "submit (prompt.submit / session.create, fresh idempotency key)" },
     KeyHelp { context: "composer", keys: "Tab", action: "complete the selected slash command suggestion" },
     KeyHelp { context: "composer", keys: "Ctrl+S", action: "save the document being edited; otherwise stash the draft (again restores)" },
@@ -5891,65 +5880,15 @@ impl<'a> PanelChrome<'a> {
     }
 
     fn border_style(&self) -> Style {
-        if self.theme.color && self.theme.name == crate::theme::ColorTheme::Default {
-            Style::default().fg(ratatui::style::Color::Rgb(67, 99, 127))
-        } else {
-            self.theme.style(Tone::Border)
-        }
+        studio::border(self.theme)
     }
-
-    /// Top border with an icon and title: `╭─ icon title ─────╮`.
-    pub fn top(&self, icon: &str, title: &str) -> FrameRow {
-        let g = self.glyphs();
-        let rule = g.horizontal.to_string();
-        let label = if title.is_empty() {
-            String::new()
-        } else if icon.is_empty() {
-            format!(" {title} ")
-        } else {
-            format!(" {icon} {title} ")
-        };
-        let mut row = FrameRow::plain(String::new());
-        row.text.push(g.top_left);
-        row.text.push(g.horizontal);
-        let label_start = row.text.len();
-        let room = self.inner_width.saturating_sub(1);
-        let fitted = fit(&label, room, self.symbols);
-        row.text.push_str(&fitted);
-        let label_end = row.text.len();
-        let fill = room.saturating_sub(visible_len(&fitted));
-        row.text.push_str(&rule.repeat(fill));
-        row.text.push(g.top_right);
-        let border = self.border_style();
-        if border != Style::default() {
-            row.spans.push((0, label_start, border));
-            if !fitted.trim().is_empty() {
-                row.spans.push((
-                    label_start,
-                    label_end,
-                    self.theme.styled(Tone::Accent, Modifier::BOLD),
-                ));
-            }
-            row.spans.push((label_end, row.text.len(), border));
-        }
-        studio::signature(&mut row, fill, self.theme, self.symbols, title);
-        row
+    pub fn top(&self, _icon: &str, _title: &str) -> FrameRow {
+        studio::edge(self.inner_width + 2, true, self.symbols, self.theme, 0)
     }
 
     /// Bottom border: `╰────╯`.
     pub fn bottom(&self) -> FrameRow {
-        let g = self.glyphs();
-        let mut row = FrameRow::plain(format!(
-            "{}{}{}",
-            g.bottom_left,
-            g.horizontal.to_string().repeat(self.inner_width),
-            g.bottom_right
-        ));
-        let style = self.border_style();
-        if style != Style::default() {
-            row.spans.push((0, row.text.len(), style));
-        }
-        row
+        studio::edge(self.inner_width + 2, false, self.symbols, self.theme, 0)
     }
 
     /// Full-width divider: `├────┤`.
@@ -6123,13 +6062,60 @@ fn render_panel_with_coverage(
         content.push(chrome.plain(" ... more rows", Tone::Muted));
     }
     let mut lines: Vec<FrameRow> = Vec::with_capacity(content.len() + 2);
+    let icon = if !chrome.symbols.ascii && crate::preferences::nerd() {
+        match title {
+            "SESSIONS" => "",
+            "MODELS" => "",
+            "TOOLS" => "",
+            "APPROVALS" => "",
+            "RUNS" => "",
+            "DOCUMENTS" => "",
+            "HELP" => "",
+            "USAGE" => "",
+            "LEDGER" => "",
+            _ => icon,
+        }
+    } else {
+        icon
+    };
+    let title_row = chrome.row_styled(&[
+        ("  ", Style::default()),
+        (icon, chrome.theme.style(Tone::Info)),
+        ("  ", Style::default()),
+        (title, chrome.theme.styled(Tone::Accent, Modifier::BOLD)),
+    ]);
+    let extra = rows_count >= content.len() + 4;
     lines.push(chrome.top(icon, title));
+    if extra {
+        lines.push(title_row);
+    } else if let Some(i) = content
+        .iter()
+        .take(3)
+        .position(|row| row.text.starts_with(chrome.glyphs().left_tee))
+    {
+        content.remove(i);
+        content.insert(0, title_row);
+    } else if rows_count > content.len() + 2 {
+        lines.push(title_row);
+    } else if let Some(i) = content.iter().position(|row| {
+        row.text
+            .trim_matches(chrome.glyphs().vertical)
+            .trim()
+            .is_empty()
+    }) {
+        content[i] = title_row;
+    }
+    // When every cell is needed for a compact decision, preserve the
+    // decision text and both edges. Only the decorative heading yields.
     lines.extend(content);
-    let mut bottom = chrome.bottom();
-    bottom.overlay_role = OverlayRole::PanelEdge(0, chrome.inner_width);
-    lines.push(bottom);
+    lines.push(chrome.bottom());
+    studio::round(&mut lines, chrome.symbols, chrome.theme);
     let total = lines.len();
-    let top = rows_count.saturating_sub(total) / 2;
+    let top = if extra {
+        (rows_count - total - 1) / 2
+    } else {
+        rows_count.saturating_sub(total) / 2
+    };
     splice_panel_styled(
         frame,
         columns,
@@ -6223,9 +6209,6 @@ pub fn splice_panel_styled(
         let base = left_padded.len();
         let panel = pad_rich(panel_line, panel_width, symbols);
         let mut row = FrameRow::plain(String::new());
-        if let OverlayRole::PanelEdge(_, n) = panel.overlay_role {
-            row.overlay_role = OverlayRole::PanelEdge(base, n);
-        }
         if let OverlayRole::Session(index, ..) = panel.overlay_role {
             row.overlay_role = OverlayRole::Session(index, left_pad + 1, right_start - 1);
         }
@@ -7070,6 +7053,7 @@ pub fn overlay_project_panel(
 // input is the shared Composer, never a parallel line editor.
 
 /// Content rows for the settings edit overlay. Pure for testing.
+#[cfg(test)]
 pub fn settings_edit_lines(
     label: &str,
     key: &str,
@@ -7099,6 +7083,7 @@ pub fn settings_edit_lines(
 
 /// Keep the setting's identity, active value and real controls together.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn overlay_settings_edit(
     frame: &mut [FrameRow],
     columns: usize,
@@ -8997,19 +8982,23 @@ pub(crate) fn overlay_settings_pause(
 }
 
 /// Shared by the projector, panel chrome and mouse hit testing.
+#[cfg(test)]
 pub(crate) fn settings_width(columns: usize) -> usize {
     96usize.min(columns.saturating_sub(6))
 }
 
+#[cfg(test)]
 pub(crate) fn settings_body_rows(rows: usize) -> usize {
     // Two borders, filter, footer, two dividers and the live status strip.
     rows.saturating_sub(7).max(1)
 }
 
+#[cfg(test)]
 pub(crate) fn settings_max_scroll(rows: usize, content_len: usize) -> usize {
     content_len.saturating_sub(2 + settings_body_rows(rows))
 }
 
+#[cfg(test)]
 fn settings_body_start(
     rows: usize,
     content_len: usize,
@@ -9027,6 +9016,7 @@ fn settings_body_start(
 
 /// Advertise direct adjustment only while the adjustable row's label is
 /// painted. Wheel scrolling can leave the keyboard selection off-screen.
+#[cfg(test)]
 pub(crate) fn settings_adjustment_legend(
     content: &mut [FrameRow],
     row_lines: &[usize],
@@ -9049,6 +9039,7 @@ pub(crate) fn settings_adjustment_legend(
 
 /// A setting always owns a label and a hanging detail. The pinned filter,
 /// dividers and footer never activate a setting.
+#[cfg(test)]
 pub fn settings_row_hit(
     columns: usize,
     rows_count: usize,
@@ -9084,6 +9075,7 @@ fn clear_picker_page(frame: &mut [FrameRow], columns: usize, rows_count: usize) 
     }
 }
 
+#[cfg(test)]
 pub fn overlay_settings_panel(
     frame: &mut [FrameRow],
     columns: usize,

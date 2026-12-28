@@ -60,11 +60,9 @@
 //!                   operation, and the confirmation overlay's y applies it
 //!                  , the server re-verifies the preview digest before
 //!                   anything mutates
-//!   S               settings panel, harness run limits and selections with
-//!                   a j/k row cursor; e opens the edit prompt pre-filled
-//!                   with the current value, Enter sends settings.patch.
-//!                   Workbench-scoped, survives session switches. Uppercase
-//!                   because lowercase s stops the active run
+//!   S               searchable settings and choice lists. Enter confirms,
+//!                   Esc returns. Profiles and review models are shared,
+//!                   appearance changes apply to this client only.
 //!   /               search the retained transcript window; Enter runs it,
 //!                   n/N jump next/previous match, Esc clears; hit rows get a
 //!                   gutter marker glyph
@@ -213,6 +211,7 @@ mod markdown;
 mod motion;
 pub mod mouse_selection;
 mod pet;
+mod preferences;
 mod protocol;
 pub mod rail;
 mod render;
@@ -252,8 +251,8 @@ use render::{
     history_down, history_up, line_index_of_seq, overlay_approvals_panel, overlay_compact_panel,
     overlay_compact_result, overlay_detail_panel, overlay_help_panel, overlay_model_panel,
     overlay_palette_panel, overlay_project_panel, overlay_retry_panel, overlay_revoke_panel,
-    overlay_settings_edit, overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer,
-    FrameOptions, PalettePanel, RevokeConfirmation, UndoConfirmation,
+    overlay_undo_panel, symbols_from_env, ApprovalsPanel, Composer, FrameOptions, PalettePanel,
+    RevokeConfirmation, UndoConfirmation,
 };
 use slash::SlashAction;
 use state::ClientState;
@@ -1129,22 +1128,6 @@ fn dispatch_session_branch(
     Ok(())
 }
 
-/// Activate a settings row exactly like the TypeScript `activateSetting`:
-/// the edit overlay opens pre-filled with the row's current value, the
-/// shared composer, never a parallel input. Used by Enter/Space in the
-/// panel and by the mouse double-click, so both paths can never diverge.
-fn activate_settings_row(
-    rows: &[slash::SettingsRowInfo],
-    index: usize,
-    settings_edit: &mut Option<(String, String, bool, Composer)>,
-) {
-    if let Some(row) = rows.get(index) {
-        let mut buffer = Composer::new();
-        buffer.set(&row.value);
-        *settings_edit = Some((row.key.clone(), row.label.clone(), row.numeric, buffer));
-    }
-}
-
 /// The F5/Alt+R retry shortcut guards, exactly the TypeScript ordering:
 /// nothing-to-retry first, the active-run refusal second, then the same
 /// /retry dispatch the slash command rides.
@@ -1454,29 +1437,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The settings panel is workbench-scoped: harness limits govern every
     // run regardless of the projected session, so a session change neither
     // closes it nor resets its scroll. `S` opens (lowercase s stops the
-    // active run), Esc or `S` closes.
-    let mut settings_panel_scroll: Option<usize> = None;
-    // Wheel input can scroll freely. Navigation and resize reveal the
-    // selected pair during the next paint without a second projection.
-    let mut follow_setting = true;
-    // The unified settings row cursor: numeric limits first, then
-    // selections, the order settings_row_infos returns. j/k move it with
-    // scroll-follow, e opens the edit prompt; scroll keys still scroll.
-    // Workbench-scoped like the panel itself: no session-change reset.
-    let mut settings_selected: Option<usize> = None;
-    // The settings filter query and its cursor, exactly the TypeScript
-    // settingsQuery surface: printable keys edit the filter, Esc clears it
-    // before the panel itself closes. Workbench-scoped like the selection.
-    let mut settings_query = String::new();
-    let mut settings_query_cursor: usize = 0;
-    // The double-click ladder for the settings panel exactly like the
-    // TypeScript runner: a click selects, a second click on the same row
-    // inside 450 ms applies exactly once.
+    // active run), Esc closes.
+    let mut settings_open = false;
+    let mut menu = preferences::Menu::default();
     let mut last_settings_click: Option<(usize, std::time::Instant)> = None;
-    // The settings edit prompt: (row key, label, numeric flag, composer).
-    // The composer is pre-filled with the current value, the shared line
-    // editor, never a parallel input.
-    let mut settings_edit: Option<(String, String, bool, Composer)> = None;
     // In-flight settings.patch idempotency keys: the rejection notice is
     // correlated through them. A set rather than a single slot because
     // /settings can send while an edit prompt patch is already away.
@@ -1572,7 +1536,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Motion frame counter and run-clock origin: the tick loop advances the
     // frame only while a run is active, so idle sessions never repaint and
     // the braille spinner/dots freeze exactly where the run stopped.
-    let motion_enabled = motion::enabled_from_env(&env);
+    let mut motion_enabled = motion::enabled_from_env(&env);
     let mut motion_frame: u64 = 0;
     // Spend a finite number of redraws on entry and keyboard navigation.
     let mut intro_ticks = if motion_enabled { 32u8 } else { 0 };
@@ -2561,13 +2525,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || projects_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
                 || diff_viewer.is_some()
-                || settings_panel_scroll.is_some()
+                || settings_open
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || search_input.is_some()
                 || composer.is_some()
                 || undo_overlay.is_some()
-                || settings_edit.is_some()
                 || compact_overlay.is_some()
                 || compact_result_overlay.is_some()
                 || retry_overlay.is_some();
@@ -2735,8 +2698,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             viewport.anchor = reader_before_drain;
         }
 
-        let settings_paused = (settings_panel_scroll.is_some() || settings_edit.is_some())
-            && !render::settings_fit(size.0 as usize, size.1 as usize);
+        let settings_paused =
+            settings_open && !render::settings_fit(size.0 as usize, size.1 as usize);
         if redraw || updated {
             let mut decision_count = 0;
             let mut decision_complete = false;
@@ -2769,11 +2732,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || projects_panel_scroll.is_some()
                 || documents_panel_scroll.is_some()
                 || diff_viewer.is_some()
-                || settings_panel_scroll.is_some()
+                || settings_open
                 || palette_panel.is_some()
                 || detail_panel.is_some()
                 || undo_overlay.is_some()
-                || settings_edit.is_some()
                 || compact_overlay.is_some()
                 || compact_result_overlay.is_some()
                 || retry_overlay.is_some()
@@ -3208,58 +3170,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(mut settings_at) = settings_panel_scroll.filter(|_| !settings_paused) {
-                let settings_rows = slash::settings_row_infos_filtered(&app, &settings_query);
-                let count = settings_rows.len();
-                let effective = if count == 0 {
-                    None
-                } else {
-                    Some(settings_selected.unwrap_or(0).min(count - 1))
-                };
-                let (mut content, starts) = slash::settings_panel_projection(
-                    &app,
-                    effective,
-                    &settings_query,
-                    (size.0 as usize, size.1 as usize),
-                    &symbols,
-                    ui_theme,
-                );
-                if follow_setting {
-                    // The pinned filter is not part of the scroll offset.
-                    let visible = render::settings_body_rows(size.1 as usize);
-                    if let Some(&line) = effective.and_then(|index| starts.get(index)) {
-                        let label = line - 1;
-                        let end = label + visible.min(2);
-                        if end <= visible {
-                            settings_at = 0;
-                        } else if label < settings_at {
-                            settings_at = label;
-                        } else if end > settings_at + visible {
-                            settings_at = end - visible;
-                        }
-                    }
-                    follow_setting = false;
-                }
-                settings_at =
-                    settings_at.min(render::settings_max_scroll(size.1 as usize, content.len()));
-                settings_panel_scroll = Some(settings_at);
-                render::settings_adjustment_legend(
-                    &mut content,
-                    &starts,
-                    (size.0 as usize, size.1 as usize),
-                    settings_at,
-                    effective.filter(|&index| settings_rows[index].adjustable),
-                    &settings_query,
-                    &symbols,
-                );
-                render::overlay_settings_panel(
+            if settings_open && !settings_paused {
+                menu.paint(
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    (&content, &starts),
-                    settings_at,
-                    &symbols,
-                    ui_theme,
+                    &preferences::View {
+                        app: &app,
+                        theme: ui_theme,
+                        motion: motion_enabled,
+                        symbols: &symbols,
+                    },
+                    motion_frame,
                 );
             }
             if let Some(help_at) = help_scroll {
@@ -3292,20 +3214,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &mut lines,
                     size.0 as usize,
                     size.1 as usize,
-                    settings_edit.is_some(),
-                    !settings_query.is_empty(),
-                    &symbols,
-                    ui_theme,
-                );
-            } else if let Some((row_key, label, numeric, buffer)) = settings_edit.as_ref() {
-                overlay_settings_edit(
-                    &mut lines,
-                    size.0 as usize,
-                    size.1 as usize,
-                    label,
-                    row_key,
-                    *numeric,
-                    buffer,
+                    menu.editing(),
+                    menu.filtering(),
                     &symbols,
                     ui_theme,
                 );
@@ -3451,7 +3361,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ui_theme,
                     )
                 });
-            render::light_edges(&mut lines, ui_theme, &symbols, motion_frame);
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
@@ -3625,6 +3534,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let input = match input {
             Event::Mouse(mouse)
+                if settings_open && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+            {
+                if settings_paused {
+                    continue;
+                }
+                let Some(index) = menu.click(mouse.column as usize, mouse.row as usize) else {
+                    continue;
+                };
+                let now = std::time::Instant::now();
+                let double = last_settings_click.is_some_and(|(i, at)| {
+                    i == index && now.duration_since(at) <= Duration::from_millis(450)
+                });
+                last_settings_click = Some((index, now));
+                if !double {
+                    redraw = true;
+                    continue;
+                }
+                Event::Key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            }
+            Event::Mouse(mouse)
                 if (direct || prompt_row.is_some())
                     && app.connected
                     && !app.has_active_session()
@@ -3724,45 +3653,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        // The settings panel answers clicks before the
-                        // passive fallback, exactly the TypeScript
-                        // hit-target ordering: a click selects the row,
-                        // a second click on the same row inside 450 ms
-                        // applies exactly once, like Enter.
-                        if settings_panel_scroll.is_some() {
-                            let (content, row_lines) = slash::settings_panel_render(
-                                &app,
-                                settings_selected,
-                                &settings_query,
-                            );
-                            if let Some(index) = render::settings_row_hit(
-                                size.0 as usize,
-                                size.1 as usize,
-                                content.len(),
-                                settings_panel_scroll.unwrap_or(0),
-                                &row_lines,
-                                mouse.row as usize,
-                                mouse.column as usize,
-                            ) {
-                                settings_selected = Some(index);
-                                let now = std::time::Instant::now();
-                                let double = last_settings_click
-                                    .map(|(at_index, at)| {
-                                        at_index == index
-                                            && now.duration_since(at) <= Duration::from_millis(450)
-                                    })
-                                    .unwrap_or(false);
-                                last_settings_click =
-                                    if double { None } else { Some((index, now)) };
-                                if double && settings_edit.is_none() {
-                                    let rows =
-                                        slash::settings_row_infos_filtered(&app, &settings_query);
-                                    activate_settings_row(&rows, index, &mut settings_edit);
-                                }
-                                redraw = true;
-                                continue;
-                            }
-                        }
                         // Clickable strip chips first, exactly the TypeScript
                         // hit-target ordering where an interactive target
                         // wins over the passive text fallback. The strip row
@@ -3781,7 +3671,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             || usage_panel_scroll.is_some()
                             || ledger_panel_scroll.is_some()
                             || documents_panel_scroll.is_some()
-                            || settings_panel_scroll.is_some()
+                            || settings_open
                             || todos_panel_scroll.is_some()
                             || runs_panel_scroll.is_some()
                             || health_panel_scroll.is_some()
@@ -3986,15 +3876,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 documents_panel_scroll = Some((at + 3).min(max_scroll));
                             }
-                        } else if let Some(at) = settings_panel_scroll {
-                            let max_scroll = {
-                                let rows = slash::settings_panel_lines(&app, &settings_query).len();
-                                render::settings_max_scroll(size.1 as usize, rows)
-                            };
-                            if up {
-                                settings_panel_scroll = Some(at.saturating_sub(3));
-                            } else {
-                                settings_panel_scroll = Some((at + 3).min(max_scroll));
+                        } else if settings_open {
+                            if !settings_paused {
+                                menu.key(
+                                    event::KeyEvent::new(
+                                        if up { KeyCode::Up } else { KeyCode::Down },
+                                        KeyModifiers::NONE,
+                                    ),
+                                    &preferences::View {
+                                        app: &app,
+                                        theme: ui_theme,
+                                        motion: motion_enabled,
+                                        symbols: &symbols,
+                                    },
+                                );
                             }
                         } else if let Some(at) = help_scroll {
                             help_scroll = Some(render::help_scrolled(
@@ -4699,379 +4594,63 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                // The settings panel captures every key while it is open.
-                // Workbench-scoped: no session-change reset.
-                // The settings edit prompt captures every key while it is open: it
-                // is a Composer, the shared line editor, same mechanics as the
-                // prompt composer. Enter emits the patch and closes, Esc cancels.
-                if settings_edit.is_some() {
-                    enum EditKey {
-                        Apply,
-                        Cancel,
-                        Ignored,
-                    }
-                    let action = match key.code {
-                        KeyCode::Enter => EditKey::Apply,
-                        KeyCode::Esc => EditKey::Cancel,
-                        KeyCode::Backspace => {
-                            settings_edit.as_mut().expect("checked").3.backspace();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Delete => {
-                            settings_edit.as_mut().expect("checked").3.delete();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Left => {
-                            settings_edit.as_mut().expect("checked").3.left();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Right => {
-                            settings_edit.as_mut().expect("checked").3.right();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Home => {
-                            settings_edit.as_mut().expect("checked").3.cursor = 0;
-                            EditKey::Ignored
-                        }
-                        KeyCode::End => {
-                            let buffer = &mut settings_edit.as_mut().expect("checked").3;
-                            buffer.cursor = buffer.text.len();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            settings_edit.as_mut().expect("checked").3.clear();
-                            EditKey::Ignored
-                        }
-                        KeyCode::Char(ch)
-                            if matches!(
-                                key.modifiers,
-                                KeyModifiers::NONE | KeyModifiers::SHIFT
-                            ) =>
-                        {
-                            settings_edit.as_mut().expect("checked").3.insert_char(ch);
-                            EditKey::Ignored
-                        }
-                        _ => EditKey::Ignored,
-                    };
+                if settings_open {
+                    last_settings_click = None;
+                    let action = menu.key(
+                        key,
+                        &preferences::View {
+                            app: &app,
+                            theme: ui_theme,
+                            motion: motion_enabled,
+                            symbols: &symbols,
+                        },
+                    );
+                    use preferences::{Action, Field};
                     match action {
-                        EditKey::Apply => {
-                            let (row_key, _label, numeric, buffer) =
-                                settings_edit.take().expect("checked");
-                            if numeric && buffer.text.trim().is_empty() {
-                                notice =
-                                    Some("empty input is not a number, nothing sent".to_string());
-                            } else {
-                                match emit_settings_patch(
-                                    &mut protocol_out,
-                                    &mut settings_patches_pending,
-                                    &row_key,
-                                    numeric,
-                                    buffer.text.trim(),
-                                ) {
-                                    Ok(Some(problem)) => notice = Some(problem),
-                                    Ok(None) => {
-                                        notice = Some(format!("settings patch sent for {row_key}"))
-                                    }
+                        Action::Close => settings_open = false,
+                        Action::Stay => {}
+                        Action::Apply(field, value) => match field {
+                            Field::Theme => {
+                                if let Some(name) = theme::ColorTheme::parse(&value) {
+                                    ui_theme = theme::UiTheme::new(name, ui_theme.color);
+                                }
+                            }
+                            Field::Motion => {
+                                motion_enabled = value == "On";
+                                motion_frame = 0;
+                            }
+                            Field::Icons => {
+                                preferences::set_nerd(value == "Nerd Font");
+                                symbols = if value == "ASCII" {
+                                    render::ASCII_SYMBOLS
+                                } else {
+                                    render::UNICODE_SYMBOLS
+                                };
+                            }
+                            Field::Profile | Field::Reviewer => {
+                                let result = if field == Field::Profile {
+                                    emit_preset_patch(
+                                        &mut protocol_out,
+                                        &mut settings_patches_pending,
+                                        &value,
+                                    )
+                                } else {
+                                    emit_settings_patch(
+                                        &mut protocol_out,
+                                        &mut settings_patches_pending,
+                                        "refinementModel",
+                                        false,
+                                        &value,
+                                    )
+                                };
+                                match result {
+                                    Ok(problem) => notice = problem,
                                     Err(error) => return Err(error),
                                 }
                             }
-                        }
-                        EditKey::Cancel => {
-                            settings_edit = None;
-                            notice = Some("edit cancelled, nothing sent".to_string());
-                        }
-                        EditKey::Ignored => {}
+                        },
                     }
-                    redraw = true;
-                    continue;
-                }
-                if settings_panel_scroll.is_some() {
-                    // The TypeScript settings surface exactly: printable keys
-                    // edit the filter query, never the selection, so the rust
-                    // stopgap j/k/e bindings are gone - Up/Down (or Ctrl+N/P)
-                    // move the selection, Enter or Space activate the row,
-                    // Left/Right adjust it, and Esc clears the filter before
-                    // it closes the panel.
-                    enum SettingsKey {
-                        Close,
-                        ClearFilter,
-                        FilterBackspace(bool),
-                        FilterCursor(isize),
-                        FilterInsert(char),
-                        GroupJump(isize),
-                        Select(isize),
-                        SelectPage(isize),
-                        SelectEdge(bool),
-                        Adjust(isize),
-                        Edit,
-                        Ignored,
-                    }
-                    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-                    let alt = key.modifiers.contains(KeyModifiers::ALT);
-                    let action = match key.code {
-                        KeyCode::Esc => {
-                            if settings_query.is_empty() {
-                                SettingsKey::Close
-                            } else {
-                                SettingsKey::ClearFilter
-                            }
-                        }
-                        KeyCode::Char('u') | KeyCode::Char('a') if control => {
-                            SettingsKey::ClearFilter
-                        }
-                        KeyCode::Backspace => SettingsKey::FilterBackspace(true),
-                        KeyCode::Delete => SettingsKey::FilterBackspace(false),
-                        KeyCode::Left if control => {
-                            if settings_query.is_empty() {
-                                SettingsKey::GroupJump(-1)
-                            } else {
-                                SettingsKey::FilterCursor(-1)
-                            }
-                        }
-                        KeyCode::Right if control => {
-                            if settings_query.is_empty() {
-                                SettingsKey::GroupJump(1)
-                            } else {
-                                SettingsKey::FilterCursor(1)
-                            }
-                        }
-                        KeyCode::Char(ch) if !control && !alt && ch != ' ' && !ch.is_control() => {
-                            SettingsKey::FilterInsert(ch)
-                        }
-                        KeyCode::Up => SettingsKey::Select(-1),
-                        KeyCode::Char('p') if control => SettingsKey::Select(-1),
-                        KeyCode::Down => SettingsKey::Select(1),
-                        KeyCode::Char('n') if control => SettingsKey::Select(1),
-                        KeyCode::Home => SettingsKey::SelectEdge(true),
-                        KeyCode::End => SettingsKey::SelectEdge(false),
-                        KeyCode::PageUp => SettingsKey::SelectPage(-1),
-                        KeyCode::PageDown => SettingsKey::SelectPage(1),
-                        KeyCode::Left => SettingsKey::Adjust(-1),
-                        KeyCode::Right => SettingsKey::Adjust(1),
-                        KeyCode::Enter | KeyCode::Char(' ') => SettingsKey::Edit,
-                        _ => SettingsKey::Ignored,
-                    };
 
-                    let row_count = slash::settings_row_infos_filtered(&app, &settings_query).len();
-                    follow_setting = matches!(
-                        &action,
-                        SettingsKey::Select(_)
-                            | SettingsKey::SelectPage(_)
-                            | SettingsKey::SelectEdge(_)
-                            | SettingsKey::GroupJump(_)
-                    );
-                    match action {
-                        SettingsKey::Close => {
-                            settings_panel_scroll = None;
-                            settings_selected = None;
-                        }
-                        SettingsKey::ClearFilter => {
-                            // TS exactly: clearing the query resets the
-                            // selection and the scroll with it.
-                            settings_query.clear();
-                            settings_query_cursor = 0;
-                            settings_selected = None;
-                            if let Some(at) = settings_panel_scroll.as_mut() {
-                                *at = 0;
-                            }
-                            notice = Some("Settings filter cleared.".to_string());
-                        }
-                        SettingsKey::FilterBackspace(backspace) => {
-                            // Byte-safe editing at the query cursor, exactly
-                            // the TypeScript splice semantics.
-                            if backspace && settings_query_cursor > 0 {
-                                let mut boundary = settings_query_cursor - 1;
-                                while !settings_query.is_char_boundary(boundary) {
-                                    boundary -= 1;
-                                }
-                                settings_query.replace_range(boundary..settings_query_cursor, "");
-                                settings_query_cursor = boundary;
-                            } else if !backspace && settings_query_cursor < settings_query.len() {
-                                let mut end = settings_query_cursor + 1;
-                                while !settings_query.is_char_boundary(end) {
-                                    end += 1;
-                                }
-                                settings_query.replace_range(settings_query_cursor..end, "");
-                            }
-                            settings_selected = None;
-                            if let Some(at) = settings_panel_scroll.as_mut() {
-                                *at = 0;
-                            }
-                        }
-                        SettingsKey::FilterCursor(delta) => {
-                            if delta < 0 {
-                                let mut next = settings_query_cursor.saturating_sub(1);
-                                while !settings_query.is_char_boundary(next) {
-                                    next -= 1;
-                                }
-                                settings_query_cursor = next;
-                            } else if settings_query_cursor < settings_query.len() {
-                                let mut next = settings_query_cursor + 1;
-                                while !settings_query.is_char_boundary(next) {
-                                    next += 1;
-                                }
-                                settings_query_cursor = next;
-                            }
-                        }
-                        SettingsKey::FilterInsert(ch) => {
-                            settings_query.insert(settings_query_cursor, ch);
-                            settings_query_cursor += ch.len_utf8();
-                            settings_selected = None;
-                            if let Some(at) = settings_panel_scroll.as_mut() {
-                                *at = 0;
-                            }
-                        }
-                        SettingsKey::GroupJump(direction) => {
-                            // The two-section rust surface jumps between the
-                            // run limits and the selections exactly like the
-                            // TypeScript group cycling: forward lands on the
-                            // first selection row, backward on the first row.
-                            if row_count > 0 {
-                                let numeric_visible =
-                                    slash::settings_visible_indexes(&app, &settings_query)
-                                        .iter()
-                                        .filter(|index| {
-                                            app.settings_panel
-                                                .as_ref()
-                                                .map(|panel| **index < panel.numeric.len())
-                                                .unwrap_or(false)
-                                        })
-                                        .count();
-                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let next = if direction > 0 {
-                                    if current < numeric_visible {
-                                        numeric_visible.min(row_count - 1)
-                                    } else {
-                                        0
-                                    }
-                                } else if current >= numeric_visible {
-                                    numeric_visible.saturating_sub(1).min(row_count - 1)
-                                } else {
-                                    row_count - 1
-                                };
-                                settings_selected = Some(next);
-                            }
-                        }
-                        SettingsKey::Select(delta) => {
-                            if row_count > 0 {
-                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let next = if delta < 0 {
-                                    current.saturating_sub((-delta) as usize)
-                                } else {
-                                    (current + delta as usize).min(row_count - 1)
-                                };
-                                settings_selected = Some(next);
-                            }
-                        }
-                        SettingsKey::SelectPage(direction) => {
-                            // PgUp/PgDn page the SELECTION, exactly the
-                            // TypeScript `selectSetting(Math.min/max ± page)`
-                            // with the same 8-row page the scrolling used.
-                            if row_count > 0 {
-                                let current = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let next = if direction < 0 {
-                                    current.saturating_sub(8)
-                                } else {
-                                    (current + 8).min(row_count - 1)
-                                };
-                                settings_selected = Some(next);
-                            }
-                        }
-                        SettingsKey::SelectEdge(first) => {
-                            if row_count > 0 {
-                                let next = if first { 0 } else { row_count - 1 };
-                                settings_selected = Some(next);
-                            }
-                        }
-                        SettingsKey::Adjust(direction) => {
-                            // The TypeScript adjustSetting exactly: numeric rows
-                            // step inside their bounds by the span-tiered step
-                            // (1000/100/10/1), a fixed row says so, and a text
-                            // row opens its editor instead. The patch rides the
-                            // same wire intent the edit overlay applies with.
-                            let rows = slash::settings_row_infos_filtered(&app, &settings_query);
-                            if row_count == 0 {
-                                notice = Some(
-                                    "no settings rows to adjust, the wire carries no settings"
-                                        .to_string(),
-                                );
-                            } else if let Some(row) =
-                                rows.get(settings_selected.unwrap_or(0).min(row_count - 1))
-                            {
-                                if !row.numeric {
-                                    let mut buffer = Composer::new();
-                                    buffer.set(&row.value);
-                                    settings_edit = Some((
-                                        row.key.clone(),
-                                        row.label.clone(),
-                                        row.numeric,
-                                        buffer,
-                                    ));
-                                } else if let Some(numeric_row) =
-                                    app.settings_panel.as_ref().and_then(|panel| {
-                                        panel.numeric.iter().find(|n| n.key == row.key)
-                                    })
-                                {
-                                    if numeric_row.min == numeric_row.max {
-                                        // TS verbatim.
-                                        notice = Some(format!(
-                                            "{} is fixed at {} by the active run contract.",
-                                            row.label, row.value
-                                        ));
-                                    } else {
-                                        let span = numeric_row.max - numeric_row.min;
-                                        let step = if span >= 100_000.0 {
-                                            1_000.0
-                                        } else if span >= 10_000.0 {
-                                            100.0
-                                        } else if span >= 1_000.0 {
-                                            10.0
-                                        } else {
-                                            1.0
-                                        };
-                                        let next = (numeric_row.value + direction as f64 * step)
-                                            .max(numeric_row.min)
-                                            .min(numeric_row.max);
-                                        let text = if next.fract() == 0.0 {
-                                            format!("{}", next as i64)
-                                        } else {
-                                            format!("{next}")
-                                        };
-                                        match emit_settings_patch(
-                                            &mut protocol_out,
-                                            &mut settings_patches_pending,
-                                            &row.key,
-                                            true,
-                                            &text,
-                                        ) {
-                                            Ok(Some(problem)) => notice = Some(problem),
-                                            Ok(None) => {
-                                                notice = Some(format!(
-                                                    "settings patch sent for {}",
-                                                    row.key
-                                                ))
-                                            }
-                                            Err(error) => return Err(error),
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        SettingsKey::Edit => {
-                            if row_count == 0 {
-                                notice = Some(
-                                    "no settings rows to edit, the wire carries no settings"
-                                        .to_string(),
-                                );
-                            } else {
-                                let effective = settings_selected.unwrap_or(0).min(row_count - 1);
-                                let rows =
-                                    slash::settings_row_infos_filtered(&app, &settings_query);
-                                activate_settings_row(&rows, effective, &mut settings_edit);
-                            }
-                        }
-                        SettingsKey::Ignored => {}
-                    }
                     redraw = true;
                     continue;
                 }
@@ -7392,7 +6971,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                         model_picker = None;
                                         project_panel_open = false;
-                                        settings_panel_scroll = Some(0);
+                                        settings_open = true;
                                     }
                                     SlashAction::PatchSettings { key, raw } => {
                                         // TS parity: a direct patch without
@@ -8976,7 +8555,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         tools_panel_scroll = None;
-                        settings_panel_scroll = Some(0);
+                        settings_open = true;
                         redraw = true;
                     }
                     KeyCode::Char('R') => {
@@ -9038,7 +8617,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = None;
-                        settings_panel_scroll = None;
+                        settings_open = false;
                         tools_filter = None;
                         tools_selected = None;
                         tools_expanded = None;
@@ -9062,7 +8641,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = None;
-                        settings_panel_scroll = None;
+                        settings_open = false;
                         tools_panel_scroll = None;
                         context_panel_scroll = None;
                         policy_panel_scroll = None;
@@ -9086,7 +8665,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = None;
-                        settings_panel_scroll = None;
+                        settings_open = false;
                         tools_panel_scroll = None;
                         memory_panel_scroll = None;
                         policy_panel_scroll = None;
@@ -9111,7 +8690,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = None;
-                        settings_panel_scroll = None;
+                        settings_open = false;
                         tools_panel_scroll = None;
                         memory_panel_scroll = None;
                         context_panel_scroll = None;
@@ -9136,7 +8715,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         project_panel_open = false;
                         model_picker = None;
                         documents_panel_scroll = None;
-                        settings_panel_scroll = None;
+                        settings_open = false;
                         tools_panel_scroll = None;
                         memory_panel_scroll = None;
                         context_panel_scroll = None;
@@ -9261,7 +8840,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         viewport.capture(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
                 }
                 size = (columns, rows);
-                follow_setting = true;
+
                 redraw = true;
             }
             _ => {}

@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-27T21:25:56.398Z",
+ "updatedAt": "2026-12-28T17:02:51.975Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -11735,6 +11735,89 @@
     "cargo test --locked --offline: 689 passed, 3 failed on hint widths. Corrected the navigation labels and help padding. Repeat: 692 passed, 0 failed.",
     "cargo build --release --locked --offline passed with unused pet code warnings. Installed launcher PTY with release override passed terminal restoration. 90x26 direct iqoS entry, Ctrl+J, navigation and settings round trip preserved both lines. 80x24 bracketed paste and slash completion opened settings. No live model or hosted tests.",
     "git diff --check and graph validation passed. Local integration and remote SHA confirmation follow in the release handoff."
+   ]
+  },
+  {
+   "id": "continuous-flow",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "flow-composer-main"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    ".nomo/work-state.json"
+   ],
+   "acceptance": [
+    "Continuous perimeter around composer and joined launch controls, preserved click geometry"
+   ],
+   "verifier": [
+    "cargo build --offline --locked --release",
+    "manual PTY",
+    "git diff --check"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "Offline locked release build passed, 9 warnings. Local launcher binary cmp matched.",
+    "PTY 80x24 home and 120x38 home, typing, Settings. Launch hit ranges inspected in source only. git diff --check and patch applicability passed."
+   ]
+  },
+  {
+   "id": "solid-flow",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "continuous-flow"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs"
+   ],
+   "acceptance": [
+    "Solid borders, interior motion, graphic controls and local preview"
+   ],
+   "verifier": [
+    "cargo build --offline --locked --release",
+    "manual PTY",
+    "git diff --check"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "Offline locked release build passed, 9 warnings. Local launcher binary cmp matched.",
+    "PTY 80x24 motion off, 120x38 home, typing, Settings. Animated capture from local launcher, patch applicability passed."
+   ]
+  },
+  {
+   "id": "studio-preferences",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "solid-flow"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/slash.rs"
+   ],
+   "acceptance": [
+    "Choice-based settings, icons, rounded framing, composer, merge and push main"
+   ],
+   "verifier": [
+    "cargo build --offline --locked --release",
+    "manual PTY",
+    "git diff --check"
+   ],
+   "stopCondition": "One repair per failed check, stop on conflicts or uncertain push",
+   "evidence": [
+    "Offline locked release build passed, ten warnings. rustfmt check passed.",
+    "PTY 120x38 Nerd Font, profile and theme choices, 80x24 filter and motion Off. Repaired compact viewport height and verified settings and profile at 30x8.",
+    "User authorized main push for active work only. Historical branches excluded. Release evidence via git refs."
    ]
   }
  ]
