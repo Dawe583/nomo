@@ -31,6 +31,8 @@ import {
   sep,
 } from "node:path";
 import { dataDir } from "../../ledger/src/paths.ts";
+import { projectLocator } from "./project-suggestion.ts";
+import { shareRedactSecrets } from "./share-redaction.ts";
 import { canonicalProjectRoot } from "./project-sandbox.ts";
 
 export const PROJECT_WORKSPACE_LIMITS = {
@@ -418,6 +420,137 @@ export async function projectWorkspaceDiff(
   });
 }
 
+/** Search the approved manifest only. Reuse its filters and reader instead
+ * of trusting a path supplied in a prompt, or scanning the original checkout. */
+export async function locateProjectEdit(workspace: ProjectWorkspace, task: string, signal: AbortSignal) {
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    const root = await lstat(current.source);
+    if (!root.isDirectory() || root.isSymbolicLink())
+      throw new Error("Project workspace source is invalid.");
+    const search = projectLocator(task);
+    const files=current.manifest.files.filter(f =>
+      f.size <= 512*1024 && isAllowedProjectWorkspacePath(f.path) &&
+      !/[\x00-\x1f\x7f]/.test(f.path) &&
+      !/(^|\/)(?:\.|vendor\/|third.party\/|generated\/)|(?:\.min|\.generated|\.bundle)\.|lock\.(json|ya?ml)$|(?:^|\/)(?:credentials|secrets?|tokens?|passwords?|auth)\./i.test(f.path) &&
+      /\.(?:[mc]?[jt]sx?|rs|py|rb|php|go|kt|java|swift|scala|[ch](?:pp)?|cs|css|scss|vue|svelte|html?|sh|sql|md|json|ya?ml|toml)$/i.test(f.path)
+    );
+    const query=task.toLowerCase();
+    const priority=(path:string)=>query.includes(path.toLowerCase().split("/").at(-1)!) ? 0
+      : /(^|\/)(?:src|lib|app|cli)\//.test(path) ? 1
+      : /(?:\.test\.|\.spec\.|^test|^docs)/.test(path) ? 3 : 2;
+    files.sort((a,b)=>priority(a.path)-priority(b.path));
+    let bytes=0;
+    for (const entry of files.slice(0,2000)) {
+      signal.throwIfAborted();
+      bytes+=entry.size;
+      if (bytes>16*1024*1024) break;
+      const file=await readRegularProjectFile(current.source,entry.path,root.dev);
+      if (!file || hash(file.bytes)!==entry.sha256 || file.bytes.includes(0)) continue;
+      if (!Buffer.from(file.bytes.toString("utf8")).equals(file.bytes)) continue;
+      search.add(entry.path,file.bytes.toString("utf8"));
+    }
+    const hit=search.best();
+    if (!hit) return undefined;
+    if ([hit.path,hit.before,hit.statement,hit.after].some(line=>shareRedactSecrets(line)!==line))
+      throw new Error("Sensitive excerpt withheld. Narrow the request to another part of the project.");
+    return hit;
+  });
+}
+
+/** Preview an operator-selected replacement without writing. Only the exact
+ * confirmed diff may enter the filtered copy. The normal audited apply still
+ * verifies the original, creates its backup and commits the source write. */
+export async function stageProjectLines(
+  workspace: ProjectWorkspace,
+  path: string,
+  start: number,
+  end: number,
+  replacement: string,
+  confirmedDigest?: string,
+): Promise<{ digest: string; diff: string }> {
+  if (
+    !isAllowedProjectWorkspacePath(path) ||
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 1 ||
+    end < start
+  )
+    throw new Error("Use /stage path:first-last with positive line numbers.");
+  if (
+    !replacement.trim() ||
+    Buffer.byteLength(replacement) > 16384 ||
+    replacement.includes("\0")
+  )
+    throw new Error("Expected a text replacement up to 16 KiB.");
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    const baseline = current.manifest.files.find((item) => item.path === path);
+    if (!baseline)
+      throw new Error("Choose an existing file in the confirmed project.");
+    const root = await lstat(current.source);
+    if (!root.isDirectory() || root.isSymbolicLink())
+      throw new Error("Project workspace source is invalid.");
+    const file = await readRegularProjectFile(current.source, path, root.dev);
+    if (!file || hash(file.bytes) !== baseline.sha256)
+      throw new ProjectWorkspaceConflictError(
+        "File already has edits. Review with /changes.",
+      );
+    const original = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(file.bytes);
+    if (original.includes("\0")) throw new Error("Choose a text file.");
+    const newline = original.includes("\r\n") ? "\r\n" : "\n";
+    const lines = original.split(newline);
+    if (end > lines.length - Number(original.endsWith(newline)))
+      throw new Error("Line range is outside the file.");
+    // A one-line answer often loses leading spaces in a Markdown fence.
+    // Keep the existing indent in that case, visible in the reviewed diff.
+    const indent = start === end && !/[\r\n]/.test(replacement) && !/^[ \t]/.test(replacement)
+      ? lines[start - 1]!.match(/^[ \t]*/)?.[0] ?? ""
+      : "";
+    lines.splice(start - 1, end - start + 1, indent + replacement.replace(/\r?\n/g, newline));
+    const bytes = Buffer.from(lines.join(newline));
+    if (bytes.equals(file.bytes))
+      throw new Error("The proposed replacement is identical.");
+    assertProjectWorkspaceLimits(
+      current.manifest.fileCount,
+      bytes.length,
+      current.manifest.totalBytes - file.bytes.length + bytes.length,
+    );
+    const diff = unifiedProjectDiff(path, file.bytes, bytes, 32768);
+    const digest = changeDigest(
+      current.rootDigest,
+      path,
+      "update",
+      baseline.sha256,
+      hash(bytes),
+    );
+    if (confirmedDigest === undefined) return { digest, diff };
+    if (digest !== confirmedDigest)
+      throw new ProjectWorkspaceConflictError(
+        "Proposal changed. Review again.",
+      );
+    const originalFile = await readOriginalProjectFile(current.root, path);
+    if (!originalFile || hash(originalFile.bytes) !== baseline.sha256)
+      throw new ProjectWorkspaceConflictError(
+        "Original project file changed after review.",
+      );
+    const target = join(current.source, path);
+    const tmp = join(
+      current.source,
+      ".nomo-" + randomBytes(16).toString("hex") + ".tmp",
+    );
+    try {
+      await writePrivateBytes(tmp, bytes);
+      await chmod(tmp, file.mode);
+      await rename(tmp, target);
+      return { digest, diff };
+    } finally {
+      await rm(tmp, { force: true });
+    }
+  });
+}
+
 export async function applyProjectWorkspaceChange(
   workspace: ProjectWorkspace,
   path: string,
@@ -548,6 +681,20 @@ async function ensureProjectParentDirectories(root: string, path: string): Promi
   }
 }
 
+function changeDigest(
+  rootDigest: string,
+  path: string,
+  operation: ProjectWorkspaceChange["operation"],
+  beforeHash: string | null,
+  afterHash: string | null,
+) {
+  return hash(
+    Buffer.from(
+      JSON.stringify({ rootDigest, path, operation, beforeHash, afterHash }),
+    ),
+  );
+}
+
 async function collectProjectWorkspaceStatus(
   workspace: ProjectWorkspace,
 ): Promise<ProjectWorkspaceStatus> {
@@ -599,13 +746,7 @@ async function collectProjectWorkspaceStatus(
     beforeHash: string | null,
     afterHash: string | null,
   ) => {
-    const digest = hash(Buffer.from(JSON.stringify({
-      rootDigest: workspace.rootDigest,
-      path,
-      operation,
-      beforeHash,
-      afterHash,
-    })));
+    const digest = changeDigest(workspace.rootDigest, path, operation, beforeHash, afterHash);
     changes.push({ path, operation, beforeHash, afterHash, digest });
   };
   for (const [path, original] of baseline) {

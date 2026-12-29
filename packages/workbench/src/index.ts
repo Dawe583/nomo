@@ -197,10 +197,13 @@ import {
   ProjectWorkspaceLimitError,
   projectWorkspaceDiff,
   projectWorkspaceLedgerName,
+  locateProjectEdit,
+  stageProjectLines,
   projectWorkspaceStatus,
   withProjectWorkspaceLock,
   type ProjectWorkspace,
 } from "./project-workspace.ts";
+import { editRequest, type ProjectExcerpt } from "./project-suggestion.ts";
 import type { ProjectSkillSnapshot } from "./project-skills.ts";
 import {
   devKeyProvider,
@@ -870,6 +873,9 @@ type Session = {
     readonly digest: string;
   }[];
   projectBinding?: ProjectAccess;
+  // Bound to a live, operator-confirmed project and run, never restored.
+  editPreview?: {runId:string; target?:ProjectExcerpt};
+  linkedEdits?: {runId:string; target: ProjectExcerpt};
   config?: ProviderSessionIdentity;
   controller: AbortController;
   provider?: ProviderClient;
@@ -878,6 +884,9 @@ type Session = {
   evalAttribution?: EvalCaseAttribution;
 };
 type AgentRunnerOptions = {
+  /** Operator-selected text-only mode for models without reliable tool calls. */
+  readonly noTools?: boolean;
+  readonly localEditPort?: number | undefined;
   readonly agentRunners?: readonly AgentRunner[];
 };
 type PreparedAgentRun = {
@@ -1452,6 +1461,8 @@ export class ProjectWorkspaceEvidenceError extends Error {
 }
 
 export class Workbench {
+  private readonly noTools: boolean;
+  private readonly localEditPort: number | undefined;
   private readonly env: Readonly<NodeJS.ProcessEnv>;
   private readonly permissionMode: PermissionMode;
   private provider: ProviderClient | undefined;
@@ -1665,6 +1676,8 @@ export class Workbench {
     options: AgentRunnerOptions = {},
     providerDependencies: ProviderAdapterDependencies = {},
   ) {
+    this.noTools = options.noTools === true;
+    this.localEditPort = options.localEditPort;
     this.providerDependencies = providerDependencies;
     for (const runner of options.agentRunners ?? []) {
       const id = runner.describe().id;
@@ -3071,6 +3084,74 @@ export class Workbench {
         binding.workspace,
         path,
         PROJECT_SANDBOX_LIMITS.outputBytes,
+      );
+    });
+  }
+  takeProjectPreview(id: string) {
+    const session = this.sessions.get(id);
+    if (!session?.editPreview || session.view.status !== "idle") return;
+    const { runId, target } = session.editPreview;
+    delete session.editPreview;
+    if (!session.projectBinding || this.projectAccess !== session.projectBinding || runId !== session.view.runId) return;
+    if (target?.related?.length) session.linkedEdits={runId,target};
+    return {runId,target};
+  }
+  async stageProjectAnswer(
+    sessionId: string,
+    path: string,
+    first: number,
+    last: number,
+    confirmedDigest?: string,
+  ) {
+    this.assertNormalMutation("stage project answer");
+    const binding = this.projectAccess;
+    const session = this.sessions.get(sessionId);
+    if (!binding || session?.projectBinding !== binding)
+      throw new Error("Start a conversation in the confirmed project first.");
+    return this.runProjectOperationSerial(async () => {
+      if (
+        this.projectAccess !== binding ||
+        session.projectBinding !== binding ||
+        session.view.status !== "idle"
+      )
+        throw new Error("Wait for a complete answer in the confirmed project.");
+      const answer = session.view.events.slice().reverse().find(
+          (e) =>
+            e.runId === session.view.runId &&
+            e.kind === "assistant" &&
+            e.type === "message.completed",
+        );
+      if (!answer?.text || answer.text.length > 65536) throw new Error("Ask for one short fenced replacement block.");
+      const blocks = [
+        ...answer.text.matchAll(
+          /^```[^\n`]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm,
+        ),
+      ];
+      if (blocks.length !== 1)
+        throw new Error(
+          "Ask for exactly one fenced code block with the replacement lines.",
+        );
+      let replacement = blocks[0]![1]!;
+      const linked = session.linkedEdits;
+      if (linked && linked.runId === session.view.runId) {
+        const primary = linked.target;
+        if (replacement.trim() !== primary.expected?.trim())
+          throw new Error("The model changed more than the requested phrase. Review stopped.");
+        if (path === primary.path && first === primary.first && last === primary.last) {
+          replacement=primary.expected;
+        } else {
+          const peer = primary.related?.find(entry=>entry.path === path && entry.first === first && entry.last === last);
+          if (!peer) throw new Error("This range is outside the proposed changes.");
+          replacement=peer.replacement;
+        }
+      }
+      return stageProjectLines(
+        binding.workspace,
+        path,
+        first,
+        last,
+        replacement,
+        confirmedDigest,
       );
     });
   }
@@ -4884,7 +4965,14 @@ export class Workbench {
         continuationCount: 0,
         runTokenCount: 0,
       },
-      messages: [{ role: "system", content: systemInstruction }],
+      messages: [
+        {
+          role: "system",
+          content: this.noTools
+            ? systemInstruction + "\nTools are disabled for this chat. Reply directly in text. Use exactly one fenced code block for a proposed replacement. The operator selects its target and reviews the diff."
+            : systemInstruction,
+        },
+      ],
       agentProfile: selectedProfile
         ? structuredClone(selectedProfile)
         : undefined,
@@ -5688,6 +5776,7 @@ export class Workbench {
       throw new PermissionModeBlockedError(this.permissionMode, action);
   }
   private toolAllowedInMode(tool: McpTool) {
+    if (this.noTools) return false;
     return (
       this.permissionMode === "normal" ||
       (!tool.connectorId &&
@@ -11397,6 +11486,8 @@ export class Workbench {
       );
   }
   private async run(session: Session): Promise<void> {
+    delete session.editPreview;
+    delete session.linkedEdits;
     const provider = session.provider;
     // A run that outruns its ceiling is stopped here rather than left to the
     // provider's own per-request timeout, which bounds one request and not the
@@ -11468,9 +11559,11 @@ export class Workbench {
         );
       session.proxyGrantReadyRunId = session.view.runId;
       const listed = {
-        tools: (session.tools ?? [...workspaceTools]).filter((tool) =>
-          gatedWorkspaceToolEnabled(tool.name, this.harness),
-        ),
+        tools: this.noTools
+          ? []
+          : (session.tools ?? [...workspaceTools]).filter((tool) =>
+              gatedWorkspaceToolEnabled(tool.name, this.harness),
+            ),
       };
       const mapping = new Map<string, (typeof listed.tools)[number]>();
       // Providers can return the configured registry ID from the tool description.
@@ -11765,7 +11858,30 @@ export class Workbench {
             }
           }
         }
-        this.checkContextBudget(session, tools);
+        // Excerpts are transient provider input, not new user messages.
+        // Match both the pinned endpoint and the actual session provider so
+        // switching providers or replaying a remote session cannot leak code.
+        const binding=session.projectBinding;
+        const user=session.messages.map(m=>m.role).lastIndexOf("user");
+        const task=session.messages[user]?.content;
+        let target:ProjectExcerpt|undefined;
+        let request=session;
+        const editing=turn===0 && this.localEditPort && this.noTools && binding &&
+          this.projectAccess===binding && typeof task==="string" && !session.view.parentId &&
+          !session.agentProfile && !session.evalAttribution && !session.queuedImages;
+        if(editing && binding && typeof task==="string") {
+          if(provider!==this.provider || session.config?.baseUrl!=="http://127.0.0.1:"+this.localEditPort+"/v1")
+            throw new Error("Start a fresh session with the confirmed local provider.");
+          target=await locateProjectEdit(binding.workspace,task,signal);
+          signal.throwIfAborted();
+          if(this.projectAccess!==binding || provider!==this.provider)
+            throw new Error("Project or provider changed during search.");
+          if (!target)
+            throw new Error("No matching source found. Mention a symbol, a flag or an exact phrase from the project.");
+          request = { ...session, messages: editRequest(task, target) };
+          this.event(session, "tool", "Reviewing " + target.path + ":" + target.first, {}, "project.located");
+        }
+        this.checkContextBudget(request, tools);
         // The record a tool call produces has to name what asked for it, and
         // the conversation is the only part of that which is not derivable
         // from the record itself. One digest for the turn, not one per tool
@@ -11774,11 +11890,11 @@ export class Workbench {
         session.requestDigest = await conversationRequestDigest(
           previous,
           session.view.model,
-          session.messages.slice(hashed),
+          request.messages.slice(hashed),
           tools,
         );
         previous = session.requestDigest;
-        hashed = session.messages.length;
+        hashed = request.messages.length;
         if (session.messages.length >= 200)
           throw new Error(
             "Session context limit reached. Start a new session.",
@@ -11904,7 +12020,7 @@ export class Workbench {
         const reply = await Promise.race([
           provider.complete(
             session.view.model,
-            session.messages,
+            request.messages,
             tools,
             signal,
             (text) => {
@@ -12014,6 +12130,8 @@ export class Workbench {
             `Provider exceeded the ${this.harness.maxToolCallsPerTurn}-tool batch limit.`,
           );
         if (!reply.message.tool_calls?.length) {
+          if(editing && session.view.runId && this.projectAccess===binding && reply.message.content)
+            session.editPreview={runId:session.view.runId,...(target?{target}:{})};
           session.view = { ...session.view, status: "idle" };
           this.persist();
           return;
