@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T00:15:51.802Z",
+ "updatedAt": "2026-12-29T20:16:12.920Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12036,6 +12036,33 @@
    "evidence": [
     "Offline release build and 696/696 Rust tests passed with default concurrency and two threads. Initial draft store contention hit the 50 ms lock timeout once. No lock changes.",
     "PTY smoke with empty local workspace and simulated four-chain snapshot, detail reason, back and report. Keyboard and hit tests at five sizes. Fleet and proxy unchanged."
+   ]
+  },
+  {
+   "id": "studio-pages",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "ledger-studio"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/ledger.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/slash.rs"
+   ],
+   "acceptance": [
+    "Responsive live summaries across panels, protected decisions and navigation"
+   ],
+   "verifier": [
+    "Rust tests, release build and PTY"
+   ],
+   "stopCondition": "Local UI only, one targeted repair per failure",
+   "evidence": [
+    "cargo test --locked --offline: 699 passed, 0 failed. Release build passed. PTY 112x34: 18 surfaces captured, fixture ledger detail/back/report passed. git diff --check clean."
    ]
   }
  ]
