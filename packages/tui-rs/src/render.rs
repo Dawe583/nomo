@@ -1789,9 +1789,8 @@ impl PaintedOverlays {
                             PALETTE_SHORTCUT,
                         ));
                     }
-                    for ((key, _), (start, end)) in studio::TABS
-                        .iter()
-                        .zip(studio::tab_layout(right - margin))
+                    for ((key, _), (start, end)) in
+                        studio::TABS.iter().zip(studio::tab_layout(right - margin))
                     {
                         result
                             .shortcuts
@@ -1896,14 +1895,11 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     let inner = terminal_columns.saturating_sub(2 * chat_panel_margin_x(terminal_columns));
     let text_width = inner.saturating_sub(4).max(1);
     let n = wrap_draft_lines(draft, text_width).len().max(1);
-    // Grow one row at a time and leave one transcript row visible.
-    let available = rows
-        .saturating_sub(body_top(terminal_columns, rows) + 5)
-        .max(1);
-    let minimum = if rows <= 26 { 1 } else { 3 };
-    n.max(minimum)
-        .min(composer_pixel_limit_rows().max(1))
-        .min(available)
+    // Keep an odd viewport so the cursor can be centered at either end.
+    let available = rows.saturating_sub(body_top(terminal_columns, rows) + 8);
+    let limit = available.min(composer_pixel_limit_rows()).max(1);
+    let odd_limit = limit - usize::from(limit % 2 == 0);
+    (n.max(3) | 1).min(odd_limit)
 }
 
 /// The band-count form: every overlay-band row (the notice band plus each
@@ -4260,7 +4256,6 @@ pub(crate) fn frame_lines_impl(
         && options
             .notice
             .is_some_and(|notice| !notice.trim().is_empty())
-        && options.toast_rows.is_empty()
         && options.chat_base_visible
         && !options.pet_card_open
         && options.search.is_none()
@@ -4276,7 +4271,12 @@ pub(crate) fn frame_lines_impl(
                 && pending.is_empty()
                 && composer_chrome_rows(rows) == 3
                 && columns >= 8))
-        && body_budget_with_bands_and_draft(terminal_columns, rows, 0, draft_rows) == 1;
+        && body_budget_with_bands_and_draft(
+            terminal_columns,
+            rows,
+            options.toast_rows.len(),
+            draft_rows,
+        ) == 1;
     if !yield_notice_chrome {
         for bubble in &pet_bubble_rows {
             let mut row = FrameRow::plain(pad(bubble, columns, symbols));
@@ -4370,7 +4370,7 @@ pub(crate) fn frame_lines_impl(
             None,
         ),
         (Some(buffer), None) => (
-            if symbols.ascii || columns < 58 {
+            if symbols.ascii || columns < 58 || run_active(state) {
                 "Draft"
             } else if slash_draft {
                 "Command  ·"
@@ -4785,11 +4785,31 @@ pub(crate) fn frame_lines_impl(
         crate::pet::PetLayoutKind::Hidden => {}
     }
 
+    if rows < 12
+        && composer.is_some()
+        && options.search.is_none()
+        && !options.editing
+        && !slash_draft
+        && pending.is_empty()
+    {
+        let action = if running_escape {
+            "Esc stop"
+        } else {
+            "Esc close"
+        };
+        if first_prompt && body_top(terminal_columns, rows) < out.len() {
+            out[body_top(terminal_columns, rows)] = FrameRow::plain("Your first prompt".into());
+        }
+        out[hint_index] = FrameRow::plain(pad(action, columns, symbols));
+    }
     let mut frame: Vec<FrameRow> = (0..margin_y)
         .map(|_| FrameRow::plain(" ".repeat(terminal_columns)))
         .collect();
     frame.extend(out.into_iter().map(|line| {
         let mut line = pad_rich(&line, columns, symbols);
+        if !options.theme.color && line.source.is_none() {
+            line.spans.clear();
+        }
         inset_row(&mut line, margin_x);
         line
     }));
@@ -5910,7 +5930,7 @@ fn render_panel_with_coverage(
     let title_row = chrome.row_styled(&[
         ("  ", Style::default()),
         (icon, chrome.theme.style(Tone::Info)),
-        ("  ", Style::default()),
+        (" ", Style::default()),
         (title, chrome.theme.styled(Tone::Accent, Modifier::BOLD)),
     ]);
     let extra = rows_count >= content.len() + 4;
@@ -5924,7 +5944,7 @@ fn render_panel_with_coverage(
     {
         content.remove(i);
         content.insert(0, title_row);
-    } else if rows_count > content.len() + 2 {
+    } else if rows_count > content.len() + 2 && title != "commands" {
         lines.push(title_row);
     } else if let Some(i) = content.iter().position(|row| {
         row.text
@@ -6516,12 +6536,19 @@ pub fn overlay_palette_panel(
     };
     content.push(chrome.plain(controls, Tone::Info));
     let hint = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 2;
-    if let Some(row) = frame.get_mut(hint) {
+    if let Some(row) = frame
+        .get_mut(hint)
+        .filter(|row| row.text.contains("quit") || row.text.contains("prompt"))
+    {
         *row = FrameRow::plain(" ".repeat(columns));
     }
     // Same center as render_panel. The result cap leaves both controls
     // and both borders in the frame even at the 24 x 8 minimum.
-    let query_at = rows_count.saturating_sub(content.len() + 2) / 2 + 1;
+    let query_at = if rows_count >= content.len() + 4 {
+        (rows_count - content.len() - 4) / 2 + 2
+    } else {
+        rows_count.saturating_sub(content.len() + 2) / 2 + 1
+    };
     let query = frame
         .get(query_at)
         .map(|row| palette_query_row(&row.text, columns, &panel.filter, &chrome));
@@ -6706,7 +6733,10 @@ pub fn overlay_detail_panel(
             .paint(frame, columns, rows_count, scroll, symbols, theme);
         return;
     }
-    let project = matches!(title, "Project diff" | "Project changes" | "Apply to original?");
+    let project = matches!(
+        title,
+        "Project diff" | "Project changes" | "Apply to original?"
+    );
     let inner_width = (if project { 100usize } else { 56 }).min(columns.saturating_sub(6));
     let budget = rows_count.saturating_sub(8).max(1);
     // Top-anchored, clamped so an out-of-range scroll can never panic or
@@ -6719,11 +6749,18 @@ pub fn overlay_detail_panel(
         .skip(start)
         .take(budget)
         .map(|line| {
-            let tone = if !project { Tone::Fg }
-                else if line.starts_with("@@") || line.starts_with("+++ ") || line.starts_with("--- ") { Tone::Info }
-                else if line.starts_with('+') { Tone::Success }
-                else if line.starts_with('-') { Tone::Error }
-                else { Tone::Fg };
+            let tone = if !project {
+                Tone::Fg
+            } else if line.starts_with("@@") || line.starts_with("+++ ") || line.starts_with("--- ")
+            {
+                Tone::Info
+            } else if line.starts_with('+') {
+                Tone::Success
+            } else if line.starts_with('-') {
+                Tone::Error
+            } else {
+                Tone::Fg
+            };
             chrome.plain(&format!(" {line}"), tone)
         })
         .collect();
@@ -6817,7 +6854,9 @@ pub fn project_offer_lines(offer: &WireProjectOffer) -> Vec<String> {
     }
     if offer.sandbox == "local-review" {
         lines.push("Local edits · NOMO searches the filtered project for your request.".into());
-        lines.push("Matching code goes to the loopback model. Review the diff before writing.".into());
+        lines.push(
+            "Matching code goes to the loopback model. Review the diff before writing.".into(),
+        );
         lines.push("No shell or tools. Esc cancels the diff.".into());
         lines.push("y confirm · n refuse · Esc decide later".into());
         return lines;
@@ -9146,7 +9185,7 @@ pub fn overlay_documents_panel(
     };
     // Preserve the last row: it can carry a live status or refusal notice.
     clear_picker_page(frame, columns, rows_count - 1);
-    render_panel(frame, columns, rows_count, &chrome, glyph, title, rows);
+    render_panel(frame, columns, rows_count - 1, &chrome, glyph, title, rows);
 }
 
 /// Todos panel overlay (r41): identical chrome to the usage overlay, the
@@ -9492,7 +9531,7 @@ pub fn overlay_paged_panel(
             }
         })
         .collect();
-    if matches!(title, "runs" | "tools") && rows.len()+2 <= visible_rows {
+    if matches!(title, "runs" | "tools") && rows.len() + 2 <= visible_rows {
         rows.push(chrome.divider());
         rows.push(chrome.plain("  Esc  Back to chat", Tone::Info));
     } else {
@@ -10754,7 +10793,7 @@ pub fn overlay_browser_panel(
         // A fresh snapshot can move or remove the selected row while
         // inspecting it. Never offer "open" for the wrong conversation.
         if matches!(current, Some(BrowserRow::Entry(entry)) if entry.id == id) {
-            let body = session_inspector_lines(state, id, width, rows_count - 4, symbols);
+            let body = session_inspector_lines(state, id, width, rows_count - 5, symbols);
             for (index, line) in body.iter().enumerate() {
                 let style = if index == 0 {
                     theme.styled(Tone::Accent, Modifier::BOLD)

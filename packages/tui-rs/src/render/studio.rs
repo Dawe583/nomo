@@ -251,6 +251,24 @@ pub(super) fn header(
     } else {
         name.into()
     };
+    let (position, total) = state.session_position();
+    let label = if position > 0 && width >= 70 {
+        let model = display_model(state).unwrap_or_default();
+        let suffix = format!(" {position}/{total}");
+        let room =
+            width.saturating_sub(visible_len(&row.text) + visible_len(&right) + mode.len() + 6);
+        let mut text = format!(
+            "{}{}",
+            fit(&label, room.saturating_sub(suffix.len()), s),
+            suffix
+        );
+        if visible_len(&text) + visible_len(model) + 3 <= room {
+            text.push_str(&format!(" · {model}"));
+        }
+        text
+    } else {
+        label
+    };
     let mode = if width >= 56 || state.mode != crate::state::Mode::Normal {
         format!("{mode}   ")
     } else {
@@ -520,6 +538,20 @@ const LINKS: [(char, &str); 12] = [
 ];
 
 pub(super) fn launch(body: &mut [FrameRow], width: usize, opt: &FrameOptions, state: &ClientState) {
+    if width < 36 && width >= 20 && !body.is_empty() {
+        body[0] = FrameRow::plain("Start a conversation".into());
+        if body.len() >= 2 {
+            body[1] = FrameRow::plain(
+                if opt.composer.is_some() {
+                    "Ctrl+J New line   Esc Close"
+                } else {
+                    "Enter Chat   Ctrl+P Commands"
+                }
+                .into(),
+            );
+        }
+        return;
+    }
     if width < 36 || body.is_empty() {
         return;
     }
@@ -531,6 +563,11 @@ pub(super) fn launch(body: &mut [FrameRow], width: usize, opt: &FrameOptions, st
     let n = (LINKS.len() / count).min(body.len());
     let mut at = 0;
     let muted = t.style(Tone::Muted);
+    if body.len() < n + 6 || width < 52 || s.ascii {
+        body[0] = FrameRow::plain("Start a conversation".into());
+        at = 1;
+    }
+    let n = n.min(body.len().saturating_sub(at));
     if body.len() >= n + 6 && width >= 52 && !s.ascii {
         let glyph = orbit(tick);
         for (i, piece) in glyph.iter().enumerate() {
@@ -724,12 +761,12 @@ pub(super) fn toolbar(
     let chat = format!(" {} Chat   ", icon(s, "◆", "\u{eac7}"));
     let send = if width >= 65 {
         if s.ascii {
-            "Ctrl+J New line   Enter Send "
+            "Ctrl+J New line   Enter send "
         } else {
-            "Ctrl+J New line   Enter Send ↵ "
+            "Ctrl+J New line   Enter send ↵ "
         }
     } else {
-        "Enter Send "
+        "Enter send "
     };
     let room = width - 2 - visible_len(&chat) - visible_len(send);
     let model = display_model(state).unwrap_or("No model");

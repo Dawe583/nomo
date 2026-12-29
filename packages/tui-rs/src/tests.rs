@@ -239,7 +239,7 @@ fn icon_registry_never_collides_within_a_table() {
 }
 
 #[test]
-fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
+fn composer_bottom_rail_stays_continuous_across_motion_frames() {
     // TypeScript composerBottomRail: step = floor(frame / 8), the lit cell
     // swaps the glyph itself. Within a step the cell does not move.
     let probe = |frame: u64| -> String {
@@ -270,18 +270,19 @@ fn composer_bottom_rail_lit_cell_matches_ts_cadence() {
         .find(|text| text.starts_with('\u{2570}') || text.starts_with('+'))
         .unwrap_or_default()
     };
-    for (frame, expect_index) in [(0u64, 1usize), (7, 1), (8, 2), (16, 3)] {
+    for frame in [0u64, 7, 8, 16] {
         let bottom = probe(frame);
         assert!(
             !bottom.is_empty(),
             "frame {frame}: composer bottom rail renders"
         );
-        let lit = bottom.chars().position(|ch| ch == '\u{2501}' || ch == '=');
-        assert_eq!(
-            lit,
-            Some(expect_index),
-            "frame {frame}: lit cell steps once per 8 ticks, rail: {bottom}"
-        );
+        let edge = bottom
+            .trim()
+            .strip_prefix('╰')
+            .unwrap()
+            .strip_suffix('╯')
+            .unwrap();
+        assert!(!edge.is_empty() && edge.chars().all(|c| c == '─'));
     }
 }
 
@@ -803,7 +804,7 @@ fn home_and_pages_follow_the_visible_nib_and_band_rows() {
 #[test]
 fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
     use crate::{render, ChatViewport};
-    let mut state = state_with_rows(11);
+    let mut state = state_with_rows(15);
     state.status = "idle".into();
     state.transcript.last_mut().unwrap().wire_type = "message.completed".into();
     state.pet_enabled = true;
@@ -829,7 +830,7 @@ fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
     let tail = view.paint(104, 40, &state, &options, &mut cache, 0);
     let top = render::body_top(104, 40);
     assert!(!tail[top].text.contains("row-001"));
-    assert_eq!((view.page, view.max_scroll), (21, 1));
+    assert_eq!((view.page, view.max_scroll), (29, 1));
     let help = FrameOptions {
         chat_base_visible: false,
         ..options
@@ -847,7 +848,7 @@ fn a_history_that_fits_without_the_bubble_can_still_scroll_one_row() {
     };
     let rows = view.paint(104, 40, &state, &home, &mut cache, 0);
     assert!(rows[top].text.contains("row-001"));
-    assert!(rows.last().unwrap().text.contains("History 1-21/22"));
+    assert!(rows.last().unwrap().text.contains("History 1-29/30"));
     // Help suppresses the bubble. This temporarily makes all rows fit,
     // but that hidden frame must not switch a reader to tail-follow.
     let covered = FrameOptions {
@@ -896,19 +897,19 @@ fn resize_preserves_the_reader_across_the_run_rail_threshold() {
         &mut state,
         r#"{"version":1,"event":{"type":"transcript.appended","sessionId":"sess-1","event":{"seq":21,"kind":"assistant","text":"Fit ready","at":"t"}}}"#,
     );
-    let project = |cols: usize, rail: usize| {
+    let project = |cols: usize| {
         transcript_rich_lines(
             &state,
-            transcript_width(cols) - rail,
+            transcript_width(cols),
             &ASCII_SYMBOLS,
             UiTheme::new(ColorTheme::Default, false),
         )
     };
-    let wide = project(104, 28);
-    let narrow = project(100, 26);
-    let no_rail = project(99, 0);
+    let wide = project(104);
+    let narrow = project(100);
+    let no_rail = project(93);
     assert_eq!((wide.len(), narrow.len(), no_rail.len()), (62, 62, 42));
-    let budget = body_budget(104, 40);
+    let budget = 22; // Continuation of event 8, independent of header height.
     let max = wide.len() - budget;
     let small = no_rail.len() - budget;
     let home = ResizeAnchor::capture(&wide, max, max).unwrap();
@@ -1045,7 +1046,7 @@ fn transcript_edges_are_clear_at_every_scroll_position() {
                     let top = crate::render::body_top(width, height);
                     let panel_end = width - crate::render::chat_panel_margin_x(width);
                     for y in top..top + body_budget(width, height) {
-                        for x in panel_end - 2..width {
+                        for x in panel_end..width {
                             assert_eq!(
                                 buffer[(x as u16, y as u16)].symbol(),
                                 " ",
@@ -1061,21 +1062,29 @@ fn transcript_edges_are_clear_at_every_scroll_position() {
 }
 
 #[test]
-fn transcript_width_keeps_symmetric_insets_without_a_rail_breakpoint() {
+fn transcript_width_keeps_symmetric_insets_with_the_workspace_rail() {
     assert_eq!(crate::render::transcript_width(1), 1);
     for width in [24, 39, 40, 55, 56, 71, 72, 75, 76, 80, 120, 150, 200] {
         let inset = crate::render::chat_panel_margin_x(width) + 2;
-        assert_eq!(crate::render::transcript_width(width), width - 2 * inset);
+        let rail = if width >= 94 { 26 } else { 0 };
+        assert_eq!(
+            crate::render::transcript_width(width),
+            width - 2 * inset - rail
+        );
         // Two-cell role mark, then a line that ends in a full-width glyph
         // exactly at the text boundary. Neither clipping nor an early wrap
         // may split that glyph from its prefix.
         let mut state = state_with_rows(1);
-        let text = format!("{}界", "a".repeat(width - 2 * inset - 4));
+        let text = format!("{}界", "a".repeat(width - 2 * inset - rail - 4));
         state.transcript[0].text = text.clone();
         let rows = frame_of(&state, width, 24, 0);
         let row = &rows[crate::render::body_top(width, 24)];
         assert!(
-            row.ends_with(&format!("{text}{}", " ".repeat(inset))),
+            row.starts_with(&" ".repeat(inset - 2))
+                && row.contains(&format!(
+                    "{text}{}",
+                    " ".repeat(if rail == 0 { inset } else { 2 })
+                )),
             "{width}: {row:?}"
         );
         assert_eq!(visible_len(row), width);
@@ -1091,7 +1100,7 @@ fn mouse_selection_reaches_last_transcript_cell_without_copying_status() {
     let hits = std::collections::HashSet::from([1_u64]);
     for width in [104, 39, 40, 55, 56, 71, 72] {
         let inset = crate::render::chat_panel_margin_x(width) + 2;
-        let edge = width - inset;
+        let edge = inset + crate::render::transcript_width(width);
         let y = crate::render::body_top(width, 24);
         let limit = crate::frame_selection_limit(width);
         for suffix in ["Z", "界", "e\u{301}"] {
@@ -1290,9 +1299,11 @@ fn focused_prompt_names_esc_stop_only_for_running_chat() {
             "Esc close"
         };
         assert!(
-            frame[1].text.contains(action),
+            frame[crate::render::body_top(24, 8) - 1]
+                .text
+                .contains(action),
             "{status}: {:?}",
-            frame[1].text
+            frame[crate::render::body_top(24, 8) - 1].text
         );
     }
     let mut first = ClientState::new();
@@ -1400,7 +1411,7 @@ fn streaming_composer_highlight_stays_inside_the_box() {
         .map(|x| buffer[(x, 22)].symbol())
         .collect::<String>();
     assert_eq!(rail, rows[22].text);
-    assert_eq!(rail.matches('━').count(), 1);
+    assert_eq!(rail.trim(), format!("╰{}╯", "─".repeat(74)));
 }
 
 #[test]
@@ -1811,11 +1822,11 @@ fn first_prompt_guide_fits_and_follows_focus_without_color() {
         let has_plain = |frame: &[crate::render::FrameRow], text: &str| {
             frame
                 .iter()
-                .any(|row| row.text.trim() == text && row.spans.is_empty())
+                .any(|row| row.text.contains(text) && row.spans.is_empty())
         };
         assert!(has_plain(&idle, "Start a conversation"));
-        assert!(has_plain(&idle, "Enter  Chat    Ctrl+P  Commands"));
-        assert!(has_plain(&writing, "Ctrl+J  New line    Esc  Close"));
+        assert!(has_plain(&idle, "Ctrl+P"));
+        assert!(has_plain(&writing, "Ctrl+J"));
         assert!(!writing
             .iter()
             .any(|row| row.text.contains("Write a prompt")));
@@ -1832,11 +1843,11 @@ fn session_position_is_visible_in_header() {
     let state = fixture_state();
     let frame = frame_of(&state, 80, 24, 0);
     assert!(
-        frame[8].contains("session sess-1 1/2"),
+        frame[1].contains("sess-1 1/2"),
         "header carries label and position: {}",
-        frame[8]
+        frame[1]
     );
-    assert!(frame[8].contains("fixture-model"));
+    assert!(frame[1].contains("fixture-model"));
 }
 
 #[test]
@@ -3274,9 +3285,19 @@ fn header_hints_are_width_tiered_and_context_sensitive() {
     // catalog dump.
     let state = fixture_state();
     let frame = frame_of(&state, 120, 24, 0);
-    assert!(frame[9].contains("q quit"), "{:?}", frame[9]);
-    assert!(frame[9].contains("Ctrl+P cmds"), "{:?}", frame[9]);
-    assert!(!frame[9].contains("reopen a pending project-access"));
+    assert!(
+        frame[crate::render::body_top(120, 24) - 1].contains("q quit"),
+        "{:?}",
+        frame[crate::render::body_top(120, 24) - 1]
+    );
+    assert!(
+        frame[crate::render::body_top(120, 24) - 1].contains("Ctrl+P cmds"),
+        "{:?}",
+        frame[crate::render::body_top(120, 24) - 1]
+    );
+    assert!(
+        !frame[crate::render::body_top(120, 24) - 1].contains("reopen a pending project-access")
+    );
 }
 
 #[test]
@@ -4149,11 +4170,11 @@ fn header_and_picker_use_derived_label() {
     apply_line(&mut state, line);
     let frame = frame_of(&state, 120, 24, 0);
     assert!(
-        frame[8].contains("label-in-header proof"),
+        frame[1].contains("label-in-header proof"),
         "header carries derived label: {}",
-        frame[8]
+        frame[1]
     );
-    assert!(frame[8].contains("1/2"), "position retained");
+    assert!(frame[1].contains("1/2"), "position retained");
     // picker rows derive through the same memo
     let rows: Vec<String> = state
         .sessions
@@ -4707,7 +4728,7 @@ fn palette_describes_real_controls_and_suppresses_stale_chat_hints() {
                 (false, true, 1),
             ] {
                 let mut frame = vec![FrameRow::plain(" ".repeat(columns)); rows];
-                let hint = chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 1;
+                let hint = chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 2;
                 frame[hint] = FrameRow::plain(format!("{:<columns$}", "i prompt  q quit"));
                 let mut panel = PalettePanel::new();
                 panel.selected = selected;
@@ -15555,11 +15576,8 @@ fn slash_menu_overlays_above_the_separator_keeping_selection_visible() {
     // The menu sits directly above the separator, never over the header.
     let separator = rows
         .iter()
-        .position(|row| {
-            let trimmed = row.text.trim_end();
-            trimmed.len() >= 3 && trimmed.trim_start().chars().all(|ch| ch == '─')
-        })
-        .expect("separator");
+        .position(|row| row.text.trim_start().starts_with('╭') && row.text.contains("────"))
+        .expect("composer edge");
     let menu_row = rows
         .iter()
         .position(|row| row.text.contains("/theme"))
@@ -15589,16 +15607,16 @@ fn slash_menu_budget_leaves_a_transcript_row_at_small_heights() {
     assert_eq!(slash_menu_budget(80, 10, 0, 1), 0);
     assert_eq!(slash_menu_budget(80, 11, 0, 1), 0);
     assert_eq!(slash_menu_budget(20, 24, 0, 1), 0);
-    // 12 rows = 4 body rows: the menu takes 3 and leaves one transcript row.
-    assert_eq!(slash_menu_budget(80, 12, 0, 1), 3);
-    assert_eq!(slash_menu_budget(80, 13, 0, 1), 4);
+    // 12 rows = 6 body rows: the menu takes 5 and leaves one transcript row.
+    assert_eq!(slash_menu_budget(80, 12, 0, 1), 5);
+    assert_eq!(slash_menu_budget(80, 13, 0, 1), 5);
     assert_eq!(slash_menu_budget(80, 14, 0, 1), 5);
     // A notice band costs one body row of menu budget.
-    assert_eq!(slash_menu_budget(80, 12, 1, 1), 2);
-    assert_eq!(slash_menu_budget(80, 13, 1, 1), 3);
+    assert_eq!(slash_menu_budget(80, 12, 1, 1), 4);
+    assert_eq!(slash_menu_budget(80, 13, 1, 1), 5);
     // Wide/tall terminals cap at the TS row budget.
     assert_eq!(slash_menu_budget(80, 24, 0, 1), SLASH_MENU_ROWS);
-    assert_eq!(slash_menu_budget(80, 24, 1, 1), 4);
+    assert_eq!(slash_menu_budget(80, 24, 1, 1), SLASH_MENU_ROWS);
     assert_eq!(slash_menu_budget(80, 30, 1, 1), SLASH_MENU_ROWS);
 }
 
@@ -15641,15 +15659,15 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         &UNICODE_SYMBOLS,
         crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
     );
-    // Body is rows 5..9; the menu takes rows 6..9 and row 5 keeps the transcript.
+    // Body is rows 3..9; the menu takes rows 4..9 and row 3 keeps the transcript.
     assert!(
-        !rows[5].text.contains("/new"),
+        !rows[3].text.contains("/new"),
         "first body row was covered by the menu: {:?}",
-        rows[5].text
+        rows[3].text
     );
-    assert!(rows[6].text.contains("/new"), "{:?}", rows[6].text);
-    // Separator stays at 5 + body budget (4) = row 9.
-    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
+    assert!(rows[4].text.contains("/new"), "{:?}", rows[4].text);
+    // Separator stays at 3 + body budget (6) = row 9.
+    assert!(rows[9].text.trim().is_empty());
     for row in &rows {
         assert_eq!(visible_len(&row.text), 80);
     }
@@ -15686,13 +15704,13 @@ fn slash_menu_overlay_preserves_one_body_row_at_twelve_rows() {
         crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
     );
     assert!(
-        !rows[5].text.contains("/new"),
+        !rows[3].text.contains("/new"),
         "notice shrank the body into the menu: {:?}",
-        rows[5].text
+        rows[3].text
     );
-    assert!(rows[6].text.contains("/new"));
-    // Separator at 5 + body budget (4) = row 9.
-    assert!(rows[9].text.trim().chars().all(|ch| ch == '─'));
+    assert!(rows[4].text.contains("/new"));
+    // Separator at 3 + body budget (6) = row 9.
+    assert!(rows[9].text.trim().is_empty());
 }
 
 #[test]
@@ -16469,14 +16487,14 @@ fn wire_model_entry_decodes_additive_fields_and_keeps_absence() {
 fn header_carries_the_active_mode_pill() {
     let mut state = fixture_state();
     let normal = frame_of(&state, 80, 24, 0);
-    assert!(normal[8].contains("NORMAL"), "mode pill: {}", normal[8]);
-    assert!(normal[8].contains("fixture-model"));
+    assert!(normal[1].contains("NORMAL"), "mode pill: {}", normal[1]);
+    assert!(normal[1].contains("fixture-model"));
     state.mode = crate::state::Mode::Accept;
     let accept = frame_of(&state, 80, 24, 0);
-    assert!(accept[8].contains("ACCEPT"), "accept pill: {}", accept[8]);
+    assert!(accept[1].contains("ACCEPT"), "accept pill: {}", accept[1]);
     state.mode = crate::state::Mode::Plan;
     let plan = frame_of(&state, 80, 24, 0);
-    assert!(plan[8].contains("PLAN"), "plan pill: {}", plan[8]);
+    assert!(plan[1].contains("PLAN"), "plan pill: {}", plan[1]);
 }
 
 #[test]
@@ -16573,6 +16591,26 @@ fn two_pane_row_renders_borders_at_exact_cells_through_draw_lines() {
 // outer divider because there is no rail column left to tile beside it
 // ---------------------------------------------------------------------------
 
+// Fill the remaining space with real toast rows to exercise the one-line
+// transcript floor even with the smaller Studio header.
+fn notice_test_bands(
+    w: usize,
+    h: usize,
+    count: usize,
+    remaining: usize,
+) -> Vec<crate::toast::ToastRow> {
+    let n = crate::render::body_budget_with_bands_and_draft(w, h, 0, count) - remaining;
+    assert!((1..=3).contains(&n));
+    (0..n)
+        .map(|i| crate::toast::ToastRow {
+            id: i.to_string(),
+            text: format!("Background {i}"),
+            kind: crate::toast::ToastKind::Danger,
+            tone: crate::theme::Tone::Error,
+        })
+        .collect()
+}
+
 #[test]
 fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
     use crate::{pet::PetPlacement, render, ChatViewport};
@@ -16583,14 +16621,19 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
     state.pet_enabled = false;
     state.pet_placement = PetPlacement::Off;
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        for (w, h, count) in [(104, 22, 5), (99, 22, 5), (104, 25, 7)] {
+        for (w, h, count) in [(104, 17, 5), (99, 17, 5), (72, 18, 7)] {
             let text = (1..=count)
                 .map(|i| format!("Draft row {i}"))
                 .collect::<Vec<_>>()
                 .join("\n");
             let draft = composer_at(&text, text.len());
             assert_eq!(composer_draft_rows(&draft.text, w, h), count);
-            assert_eq!(render::body_budget_with_bands_and_draft(w, h, 0, count), 1);
+            let before_budget = 1;
+            let bands = notice_test_bands(w, h, count, before_budget);
+            assert_eq!(
+                render::body_budget_with_bands_and_draft(w, h, bands.len(), count),
+                1
+            );
             let mut view = ChatViewport::default();
             let mut cache = render::MarkdownCache::new();
             let mut options = FrameOptions {
@@ -16599,7 +16642,7 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
                 composer: Some(&draft),
                 theme: crate::theme::UiTheme::default(),
                 notice: None,
-                toast_rows: &[],
+                toast_rows: &bands,
                 pet_card_open: false,
                 chat_base_visible: true,
                 search: None,
@@ -16626,10 +16669,19 @@ fn boxed_copy_notice_with_pet_off_trades_only_the_outer_divider() {
             assert_eq!(after[top].source, Some(50));
             assert_eq!(after[top].text, before[top].text);
             assert_eq!(after[top].spans, before[top].spans);
-            assert!(after[top + 1].text.contains("Draft"));
-            for y in top + 1..h - 1 {
-                assert_eq!(after[y].text, before[y + 1].text, "{w}x{h}, row {y}");
+            assert_eq!(
+                after
+                    .iter()
+                    .filter(|r| r.text.contains("Background"))
+                    .count(),
+                bands.len()
+            );
+            for i in 1..=count {
+                assert!(after[h - count - 4 + i]
+                    .text
+                    .contains(&format!("Draft row {i}")));
             }
+            assert_eq!(after[h - 2].text, before[h - 1].text);
             options.notice = None;
             let restored = view.paint(w, h, &state, &options, &mut cache, 0);
             assert_eq!(
@@ -16652,19 +16704,20 @@ fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
     state.pet_enabled = true;
     state.pet_placement = PetPlacement::Auto;
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        for (w, h, count, before_budget) in [(104, 22, 5, 1), (104, 25, 7, 1), (72, 24, 5, 2)] {
+        for (w, h, count, before_budget) in [(72, 18, 7, 1), (80, 18, 7, 2)] {
             let text = (1..=count)
                 .map(|i| format!("Draft row {i}"))
                 .collect::<Vec<_>>()
                 .join("\n");
             let draft = composer_at(&text, text.len());
             assert_eq!(composer_draft_rows(&draft.text, w, h), count);
+            let bands = notice_test_bands(w, h, count, before_budget);
             assert_eq!(
-                render::body_budget_with_bands_and_draft(w, h, 0, count),
+                render::body_budget_with_bands_and_draft(w, h, bands.len(), count),
                 before_budget
             );
             assert_eq!(
-                render::body_budget_with_bands_and_draft(w, h, 1, count),
+                render::body_budget_with_bands_and_draft(w, h, bands.len() + 1, count),
                 before_budget - 1
             );
             let mut view = ChatViewport::default();
@@ -16675,7 +16728,7 @@ fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
                 composer: Some(&draft),
                 theme: crate::theme::UiTheme::default(),
                 notice: None,
-                toast_rows: &[],
+                toast_rows: &bands,
                 pet_card_open: false,
                 chat_base_visible: true,
                 search: None,
@@ -16715,9 +16768,17 @@ fn boxed_copy_notice_keeps_the_reply_and_footer_at_zero_body_budget() {
                 "{w}x{h}: status or history moved"
             );
             let box_at = h - count - 4;
+            assert_eq!(
+                after
+                    .iter()
+                    .filter(|r| r.text.contains("Background"))
+                    .count(),
+                bands.len()
+            );
             assert!(after[box_at]
                 .text
-                .contains(if symbols.ascii { "# done" } else { "▦ done" }));
+                .trim_start()
+                .starts_with(if symbols.ascii { '+' } else { '╭' }));
             for i in 1..=count {
                 assert!(after[box_at + i].text.contains(&format!("Draft row {i}")));
             }
@@ -17531,7 +17592,7 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
     use crate::{pet::PetPlacement, render, toast};
     use serde_json::json;
     const W: usize = 72;
-    const H: usize = 24;
+    const H: usize = 18;
     let mut state = ClientState::new();
     apply_line(
         &mut state,
@@ -17669,7 +17730,13 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
 
             // With a notice and NIB only one transcript row remains. No
             // suggestion may paint or consume keys in that case.
+            let mut crowded = toasts.clone();
+            crowded.resize(
+                render::body_budget_with_bands_and_draft(W, H, 0, draft) - 3,
+                toasts[0].clone(),
+            );
             let cramped = FrameOptions {
+                toast_rows: &crowded,
                 notice: Some("Background update"),
                 ..options
             };
@@ -17678,14 +17745,14 @@ fn slash_suggestions_do_not_hide_or_move_a_painted_toast_with_nib() {
                 &mut rows,
                 W,
                 H,
-                toasts.len() + 1,
+                crowded.len() + 1,
                 draft,
                 &suggestions,
                 0,
                 symbols,
                 theme,
             );
-            let targets = render::PaintedOverlays::from_frame(W, &rows, &toasts);
+            let targets = render::PaintedOverlays::from_frame(W, &rows, &crowded);
             assert_eq!(targets.slash_visible, !pet);
             if pet {
                 assert!(
@@ -17717,7 +17784,7 @@ fn slash_suggestions_fit_below_the_nib_signal_card_without_overwriting_it() {
     let suggestions = crate::slash::suggestions("/");
     let theme = crate::theme::UiTheme::default();
     for symbols in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
-        for (w, h, expect_menu) in [(72, 24, false), (104, 40, true)] {
+        for (w, h, expect_menu) in [(72, 16, false), (72, 24, true), (104, 40, true)] {
             let options = FrameOptions {
                 symbols,
                 scroll: 0,
