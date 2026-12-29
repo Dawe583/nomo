@@ -52,6 +52,36 @@ node scripts/src/moment.mjs
 | Start the local web interface | `pnpm gui` |
 | Classify a recorded session | `node packages/cli/bin/nomo.mjs classify --transcript fixtures/session.jsonl --facts fixtures/facts.json` |
 
+### Review a local model edit in the Rust terminal
+
+Start an OpenAI-compatible server on the same machine and check that
+`http://127.0.0.1:8081/v1/models` lists the model you want first. From a Git
+checkout, run `nomo tui --local-port 8081 --project .`. NOMO uses the first
+local model and saves its provider in this workspace. Use a fresh
+`--data-dir` to keep your current default separate. No container is needed.
+In this mode model tools and shell access are disabled.
+
+1. Read the access prompt. Press **y** to allow a filtered project copy.
+2. Describe one change in chat, for example “Oprav návratový kód pro
+   --help, má být 0 místo 2.” NOMO ranks source lines and sends a small
+   excerpt to the loopback model. A tie requires a more specific request.
+3. Review the path, line and full diff. Press **Shift+A** then **Shift+Y**
+   to write that file, or **Esc** to stop. A changed original blocks the
+   write. Previously approved files stay applied.
+4. Check `git diff` and run the project's own tests.
+
+Search covers up to 2,000 eligible files, 512 KiB per file and 16 MiB
+total. It targets one statement in an unchanged file. For a literal rename
+across files, explicitly request both quoted strings and scope, e.g.
+“Replace "Old label" with "New label" everywhere”. Up to eight matching
+files can be reviewed individually. Reopen the project after edits to
+refresh your baseline. Use `/changes` to inspect the filtered copy.
+
+Click Chat, Sessions, Runs, Tools or Settings, or use **Alt+1** through
+**Alt+5** if your terminal sends Alt as Meta. Alternatively press **Esc**
+from the idle composer, then **o**, **R**, **T** or **S**. In Settings
+type to filter, move with arrows, press Enter to select and Esc to go back.
+
 <details>
 <summary><strong>Install the nomo command or link your checkout</strong></summary>
 
