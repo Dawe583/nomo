@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T20:16:12.920Z",
+ "updatedAt": "2026-12-29T21:03:40.644Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12063,6 +12063,31 @@
    "stopCondition": "Local UI only, one targeted repair per failure",
    "evidence": [
     "cargo test --locked --offline: 699 passed, 0 failed. Release build passed. PTY 112x34: 18 surfaces captured, fixture ledger detail/back/report passed. git diff --check clean."
+   ]
+  },
+  {
+   "id": "session-views",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "studio-pages"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Live timeline, workspace map and prompt capacity with responsive navigation. User requested main merge and push after verification."
+   ],
+   "verifier": [
+    "Rust tests, release build and PTY"
+   ],
+   "stopCondition": "Local UI only, one targeted repair per failure",
+   "evidence": [
+    "cargo test --locked --offline 700 passed, 0 failed. Release build passed. PTY at 112x34 with synthetic snapshot and appended event: 3 commands, follow, navigation, details, diff, capacity, ledger passed. ASCII and Unicode sizes 25x8 to 160x48 covered in Rust. Assigned nomo-motion worktree. Merge and push requested by user."
    ]
   }
  ]
