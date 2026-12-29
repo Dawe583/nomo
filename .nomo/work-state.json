@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T00:07:30.679Z",
+ "updatedAt": "2026-12-29T00:15:51.802Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12009,6 +12009,33 @@
    "stopCondition": "One targeted repair per check, no installations",
    "evidence": [
     "On main 5ccadd1e: Rust suite 695 passed, 0 failed, 0 ignored. Release built offline. CLI launcher PTY navigated five tabs. Node targeted tests 25/25, CLI and workbench typechecks passed. Loopback Qwen stopped. Remote publication verified separately after graph commit."
+   ]
+  },
+  {
+   "id": "ledger-studio",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "terminal-regressions"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/ledger.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Responsive ledger summaries, drill-down, keyboard and mouse controls and shared visual hierarchy"
+   ],
+   "verifier": [
+    "Rust tests, release build and PTY"
+   ],
+   "stopCondition": "Local UI only, one targeted repair per failure",
+   "evidence": [
+    "Offline release build and 696/696 Rust tests passed with default concurrency and two threads. Initial draft store contention hit the 50 ms lock timeout once. No lock changes.",
+    "PTY smoke with empty local workspace and simulated four-chain snapshot, detail reason, back and report. Keyboard and hit tests at five sizes. Fleet and proxy unchanged."
    ]
   }
  ]
