@@ -18007,3 +18007,66 @@ fn settings_multiword_filter_stays_on_the_list_until_enter() {
     menu.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &view);
     assert!(menu.editing());
 }
+
+#[test]
+fn studio_surfaces_respect_panel_content_status_and_terminal_width() {
+    use crate::render::{FrameRow, Surface::*};
+    let app = state_with_rows(6);
+    for surface in [
+        Sessions, Runs, Tools, Settings, Models, Memory, Policy, Context, Projects, Documents,
+        Usage, Health, Approvals, Commands, Help, Todos, Evidence, Diff, Detail,
+    ] {
+        for s in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            for w in [40, 48, 68, 80, 112, 160] {
+                let mut frame = vec![FrameRow::plain(" ".repeat(w)); 24];
+                for i in [5, 11, 18, 22, 23] {
+                    frame[i] = FrameRow::plain(format!("{:<w$}", "protected"));
+                }
+                surface.decorate(&mut frame, w, s, Default::default(), &app, 7);
+                for i in [5, 11, 18, 22, 23] {
+                    assert_eq!(frame[i].text.trim(), "protected");
+                }
+                assert!(frame.iter().all(|r| visible_len(&r.text) == w));
+                if w >= 48 {
+                    assert!(frame[0].text.contains("NOMO"));
+                }
+                if s.ascii {
+                    assert!(frame.iter().all(|r| r.text.is_ascii()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn studio_activity_is_based_on_the_current_transcript() {
+    use crate::render::{FrameRow, Surface};
+    let mut frame = vec![FrameRow::plain(" ".repeat(100)); 26];
+    frame[8] = FrameRow::plain("panel".into());
+    Surface::Sessions.decorate(
+        &mut frame,
+        100,
+        &UNICODE_SYMBOLS,
+        Default::default(),
+        &state_with_rows(4),
+        0,
+    );
+    assert!(frame.iter().any(|r| r.text.contains("Recent activity")));
+    assert!(frame.iter().any(|r| r.text.contains("Pinned")));
+    assert!(frame.iter().any(|r| r.text.contains("assistant")));
+}
+
+#[test]
+fn usage_first_sample_has_no_invented_trend_and_separate_chart_legend() {
+    let mut state = state_with_usage_records(&[Some(133.)]);
+    let record = &mut state.usage_panel.as_mut().unwrap().records[0];
+    record.input_tokens = Some(110.);
+    record.output_tokens = Some(23.);
+    record.model = Some("/local/models/qwen-small".into());
+    let rows = usage_panel_lines(&state, false);
+    assert!(rows.iter().any(|r| r.contains("qwen-small")));
+    assert!(!rows.iter().any(|r| r.contains("latest vs previous")));
+    let at = rows.iter().position(|r| r == "token mix").unwrap();
+    assert!(!rows[at+1].contains('\n'));
+    assert!(rows[at+2].contains("110") && rows[at+2].contains("23"));
+}

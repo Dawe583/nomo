@@ -871,27 +871,11 @@ pub(super) fn section(chrome: &PanelChrome, label: &str) -> FrameRow {
 
 // Keep the status strip and notice band available. The frame is cleared
 // before laying out any full page, so chat never leaks into side gutters.
-pub(crate) fn page(
-    frame: &mut [FrameRow],
-    columns: usize,
-    notice: bool,
-    theme: UiTheme,
-    s: &Symbols,
-    _tick: u64,
-) {
+pub(crate) fn page(frame: &mut [FrameRow], columns: usize, notice: bool) {
     let h = frame.len().saturating_sub(1 + usize::from(notice));
-    for (y, row) in frame[..h].iter_mut().enumerate() {
-        if matches!(row.overlay_role, OverlayRole::Toast(_)) {
-            continue;
-        }
-        *row = FrameRow::plain(" ".repeat(columns));
-        if y == 1 && h >= 16 && columns >= 58 {
-            let name = if s.ascii { "  ///  NOMO" } else { "  NOMO" };
-            *row = pad_rich(
-                &styled_segments(&[(name, theme.styled(Tone::Accent, Modifier::BOLD))]),
-                columns,
-                s,
-            );
+    for row in &mut frame[..h] {
+        if !matches!(row.overlay_role, OverlayRole::Toast(_)) {
+            *row = FrameRow::plain(" ".repeat(columns));
         }
     }
 }
@@ -986,6 +970,389 @@ pub(super) fn round_composer(rows: &mut [FrameRow], width: usize, s: &Symbols, t
             row.text.replace_range(..'│'.len_utf8(), l);
             rows[i] = FrameRow::plain(format!("{left}{line}{right}"));
             paint_whole(&mut rows[i], border(theme));
+        }
+    }
+}
+
+/// Optional studio band. It uses only free rows above the actual panel so
+/// selection coordinates, scroll budgets and confirmation text stay intact.
+#[derive(Clone, Copy)]
+pub(crate) enum Surface {
+    Sessions,
+    Runs,
+    Tools,
+    Settings,
+    Models,
+    Memory,
+    Policy,
+    Context,
+    Projects,
+    Documents,
+    Usage,
+    Health,
+    Approvals,
+    Commands,
+    Help,
+    Todos,
+    Evidence,
+    Diff,
+    Detail,
+}
+
+impl Surface {
+    fn identity(self) -> (&'static str, &'static str, &'static str) {
+        use Surface::*;
+        match self {
+            Sessions => ("◫", "Conversations", "Enter inspect"),
+            Runs => ("▶", "Run monitor", "j/k select   Enter inspect"),
+            Tools => ("✣", "Tool catalog", "j/k select   Enter schema"),
+            Settings => ("⚙", "Preferences", "Type to filter   Enter select"),
+            Models => ("◈", "Model catalog", "Tab switch pane"),
+            Memory => ("◉", "Memory", "Up/Down scroll"),
+            Policy => ("⚖", "Connector policy", "Up/Down scroll"),
+            Context => ("▣", "Context", "Up/Down scroll"),
+            Projects => ("▤", "Projects", "Up/Down scroll"),
+            Documents => ("▥", "Documents", "Esc back"),
+            Usage => ("◒", "Usage", "Up/Down scroll"),
+            Health => ("✚", "Diagnostics", "Up/Down scroll"),
+            Approvals => ("◇", "Review queue", "Esc back"),
+            Commands => ("⌘", "Commands", "Type to filter"),
+            Help => ("?", "Keyboard guide", "PgUp/PgDn scroll"),
+            Todos => ("✓", "Tasks", "Up/Down scroll"),
+            Evidence => ("◈", "Evidence", "Tab report"),
+            Diff => ("±", "Changes", "Esc back"),
+            Detail => ("▧", "Details", "Esc back"),
+        }
+    }
+
+    fn metrics(
+        self,
+        a: &ClientState,
+        t: UiTheme,
+        s: &Symbols,
+    ) -> Option<[(&'static str, String); 3]> {
+        use Surface::*;
+        let number = |n: Option<u64>| n.map(|n| n.to_string()).unwrap_or_else(|| "n/a".into());
+        Some(match self {
+            Sessions => [
+                ("Sessions", a.sessions.len().to_string()),
+                (
+                    "Pinned",
+                    a.sessions
+                        .iter()
+                        .filter(|r| r.pinned == Some(true))
+                        .count()
+                        .to_string(),
+                ),
+                (
+                    "Archived",
+                    a.sessions
+                        .iter()
+                        .filter(|r| r.archived == Some(true))
+                        .count()
+                        .to_string(),
+                ),
+            ],
+            Runs => {
+                let p = a.runs_panel.as_ref()?;
+                [
+                    ("Reported", p.total.to_string()),
+                    (
+                        "Running in view",
+                        p.rows
+                            .iter()
+                            .filter(|r| r.state == "running")
+                            .count()
+                            .to_string(),
+                    ),
+                    (
+                        "Reconcile in view",
+                        p.rows
+                            .iter()
+                            .filter(|r| r.reconcile_required)
+                            .count()
+                            .to_string(),
+                    ),
+                ]
+            }
+            Tools => {
+                let p = &a.tools_panel.as_ref()?.rows;
+                [
+                    ("Tools", p.len().to_string()),
+                    (
+                        "With schema",
+                        p.iter()
+                            .filter(|r| r.input_schema.is_some())
+                            .count()
+                            .to_string(),
+                    ),
+                    (
+                        "Undo captured",
+                        p.iter().filter(|r| r.captured_undo).count().to_string(),
+                    ),
+                ]
+            }
+            Memory => {
+                let p = a.memory_panel.as_ref()?;
+                [
+                    ("Conversations", p.conversations.to_string()),
+                    ("Events", p.events.to_string()),
+                    ("Documents", p.documents.to_string()),
+                ]
+            }
+            Context => {
+                let p = a.context_panel.as_ref()?;
+                [
+                    ("Transcript", p.transcript_messages.to_string()),
+                    ("In context", number(p.context_messages)),
+                    ("Token limit", number(p.context_limit_tokens)),
+                ]
+            }
+            Health => {
+                let p = &a.health_panel.as_ref()?.checks;
+                [
+                    ("Checks", p.len().to_string()),
+                    (
+                        "Warnings",
+                        p.iter().filter(|r| r.state == "warn").count().to_string(),
+                    ),
+                    (
+                        "Failures",
+                        p.iter().filter(|r| r.state == "fail").count().to_string(),
+                    ),
+                ]
+            }
+            Usage => {
+                let p = a.usage_panel.as_ref()?;
+                [
+                    ("Records", p.record_count.to_string()),
+                    (
+                        "Tokens",
+                        p.total_tokens
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "n/a".into()),
+                    ),
+                    (
+                        "Cost USD",
+                        p.total_cost
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "n/a".into()),
+                    ),
+                ]
+            }
+            Policy => {
+                let p = a.policy_panel.as_ref()?;
+                [
+                    ("Confirmed", p.confirmed.to_string()),
+                    ("Probed", p.probed.to_string()),
+                    ("Staged", p.staged.to_string()),
+                ]
+            }
+            Models => {
+                let p = a.model_catalog.as_ref()?;
+                [
+                    ("Providers", p.len().to_string()),
+                    (
+                        "Attached",
+                        p.iter().filter(|r| r.attached).count().to_string(),
+                    ),
+                    (
+                        "Models listed",
+                        p.iter().map(|r| r.models.len()).sum::<usize>().to_string(),
+                    ),
+                ]
+            }
+            Projects | Documents => {
+                let d = a.documents_panel.as_ref();
+                [
+                    (
+                        "Projects",
+                        number(a.projects_panel.as_ref().map(|p| p.total)),
+                    ),
+                    ("Files", number(d.map(|p| p.files.len() as u64))),
+                    ("Operations", number(d.map(|p| p.operations.len() as u64))),
+                ]
+            }
+            Settings => [
+                ("Profile", crate::slash::current_preset_name(a)),
+                ("Theme", t.name.id().into()),
+                (
+                    "Icons",
+                    if s.ascii {
+                        "ASCII"
+                    } else if crate::preferences::nerd() {
+                        "Nerd Font"
+                    } else {
+                        "Unicode"
+                    }
+                    .into(),
+                ),
+            ],
+            Help | Commands | Approvals | Todos | Detail | Diff => [
+                ("Sessions", a.sessions.len().to_string()),
+                ("Events in view", a.transcript.len().to_string()),
+                ("Pending approvals", a.pending_approvals().len().to_string()),
+            ],
+            Evidence => return None,
+        })
+    }
+
+    pub(crate) fn decorate(
+        self,
+        rows: &mut [FrameRow],
+        w: usize,
+        s: &Symbols,
+        t: UiTheme,
+        a: &ClientState,
+        tick: u64,
+    ) {
+        if w < 48 || rows.len() < 12 {
+            return;
+        }
+        let Some(y) = (0..2)
+            .find(|&y| matches!(rows[y].text.trim(), "NOMO" | "///  NOMO"))
+            .or_else(|| (0..2).find(|&y| rows[y].text.trim().is_empty()))
+        else {
+            return;
+        };
+        let (glyph, title, keys) = self.identity();
+        let mut band = FrameRow::plain("  ".into());
+        push(&mut band, "NOMO", strong(t, Tone::Accent));
+        push(
+            &mut band,
+            if s.ascii { "  /  " } else { "  ›  " },
+            t.style(Tone::Muted),
+        );
+        if !s.ascii {
+            push(&mut band, &format!("{glyph}  "), strong(t, Tone::Info));
+        }
+        push(&mut band, title, strong(t, Tone::Fg));
+        let room = w.saturating_sub(visible_len(&band.text) + keys.len() + 4);
+        if room > 2 {
+            let signal = if !s.ascii && room >= 20 {
+                format!("  {}  ", pulse(tick))
+            } else {
+                String::new()
+            };
+            push(&mut band, &signal, tint(t, 0.42));
+            push(
+                &mut band,
+                &" ".repeat(room.saturating_sub(visible_len(&signal)) + 2),
+                Style::default(),
+            );
+            push(&mut band, keys, t.style(Tone::Muted));
+        }
+        rows[y] = pad_rich(&band, w, s);
+        if w < 68 {
+            return;
+        }
+        // Preserve the last two rows for status and notices. Only draw an
+        // activity history when it fits with the legend and has real events.
+        let bottom = rows.len() - 2;
+        if matches!(
+            self,
+            Self::Usage
+                | Self::Context
+                | Self::Memory
+                | Self::Sessions
+                | Self::Runs
+                | Self::Tools
+                | Self::Todos
+        ) && !a.transcript.is_empty()
+            && w >= 76
+            && rows[bottom - 4..bottom]
+                .iter()
+                .all(|r| r.text.trim().is_empty())
+        {
+            let recent = &a.transcript[a.transcript.len().saturating_sub(w)..];
+            let marks = activity_strip_row(recent, w - 5, s.ascii);
+            let mut strip = FrameRow::plain("  ".into());
+            for ch in marks.chars() {
+                let tone = match ch {
+                    '×' | 'x' => Tone::Error,
+                    '◆' | '*' => Tone::Warning,
+                    '●' | '=' => Tone::Success,
+                    '▸' | '>' => Tone::Info,
+                    _ => Tone::Muted,
+                };
+                push(&mut strip, &ch.to_string(), t.style(tone));
+            }
+            rows[bottom - 3] = pad_rich(
+                &styled_segments(&[
+                    ("  Recent activity   ", strong(t, Tone::Info)),
+                    (&activity_summary_row(recent), t.style(Tone::Muted)),
+                ]),
+                w,
+                s,
+            );
+            rows[bottom - 2] = pad_rich(&strip, w, s);
+            rows[bottom - 1] = pad_rich(
+                &styled_segments(&[(
+                    &format!("  {}", activity_legend_row(s.ascii)),
+                    t.style(Tone::Muted),
+                )]),
+                w,
+                s,
+            );
+        }
+        let Some(data) = self.metrics(a, t, s) else {
+            return;
+        };
+        let start = 2;
+        let free = rows[start..]
+            .iter()
+            .take_while(|r| r.text.trim().is_empty())
+            .count();
+        if free == 0 {
+            return;
+        }
+        let mid = start + (free - 1) / 2;
+        let boxed = free >= 5 && w >= 86;
+        let mut card = FrameRow::plain("  ".into());
+        let width = (w - 4) / 3;
+        for (i, (label, value)) in data.iter().enumerate() {
+            let tone = match (*label, value.as_str()) {
+                (_, "n/a") => Tone::Muted,
+                ("Failures" | "Reconcile in view", n) if n != "0" => Tone::Error,
+                ("Pending approvals" | "Warnings", n) if n != "0" => Tone::Warning,
+                _ => Tone::Info,
+            };
+            if boxed {
+                let col = 2 + i * width;
+                let chrome = PanelChrome::new(width - 3, s, t);
+                let name = pad(label, (width - 6).saturating_sub(visible_len(value)), s);
+                let inner = chrome.row_styled(&[
+                    (" ", Style::default()),
+                    (&name, t.style(Tone::Muted)),
+                    (" ", Style::default()),
+                    (value, strong(t, tone)),
+                ]);
+                // Join complete styled cells, preserving the previous cards' color spans.
+                for (offset, part) in [chrome.top("", ""), inner, chrome.bottom()]
+                    .iter()
+                    .enumerate()
+                {
+                    let row = &mut rows[mid - 1 + offset];
+                    let left = pad_rich(row, col, s);
+                    *row = pad_rich(&join(left, part), w, s);
+                }
+                continue;
+            }
+            let space = width.saturating_sub(visible_len(value) + 4);
+            push(
+                &mut card,
+                if s.ascii { "| " } else { "▎ " },
+                tint(t, 0.15 + 0.35 * i as f32),
+            );
+            push(&mut card, &pad(label, space, s), t.style(Tone::Muted));
+            push(
+                &mut card,
+                &format!("{}  ", fit(value, width - 4, s)),
+                strong(t, tone),
+            );
+        }
+        if !boxed {
+            rows[mid] = pad_rich(&card, w, s);
         }
     }
 }

@@ -1213,7 +1213,7 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
             None,
             chart_symbols,
         );
-        rows.push(format!("  {mix}"));
+        rows.extend(mix.lines().map(|line|format!("  {line}")));
     }
     // Token-per-run sparkline (r41, mirroring TS workspace.ts:5491-5516):
     // the last 24 records, finite totals only exactly like the TS filter
@@ -1244,18 +1244,12 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
             compact_number(peak),
             compact_number(median_of(&totals))
         ));
-        let latest = totals[totals.len() - 1];
-        // TS mirrors this exactly: totals[len-2] ?? 0, so a single measured
-        // total compares against zero, documented rather than corrected.
-        let previous = totals
-            .len()
-            .checked_sub(2)
-            .map(|index| totals[index])
-            .unwrap_or(0.0);
-        rows.push(format!(
-            "latest vs previous  {}",
-            delta_label(latest, previous, " tok")
-        ));
+        if let [.., previous, latest] = totals.as_slice() {
+            rows.push(format!(
+                "latest vs previous  {}",
+                delta_label(*latest, *previous, " tok")
+            ));
+        }
     }
 
     // Context pressure as a gauge, but only against a declared ceiling,
@@ -1309,7 +1303,8 @@ pub fn usage_panel_lines(state: &ClientState, ascii: bool) -> Vec<String> {
         let cost = reported(record.cost)
             .map(cost_text)
             .unwrap_or_else(|| "n/a".to_string());
-        let model = record.model.clone().unwrap_or_else(|| "-".to_string());
+        let model = record.model.as_deref().unwrap_or("-");
+        let model = if model.starts_with('/') { model.rsplit('/').next().unwrap_or(model) } else { model };
         rows.push(format!(
             "{:<5}  {:<19.19}  {:>7}  {:>7}  {:>7}  {}",
             short_clock(&record.at),

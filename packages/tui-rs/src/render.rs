@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 mod studio;
 use crate::state::ClientState;
 use crate::theme::{Tone, UiTheme};
-pub(crate) use studio::{page, page_tabs, TABS};
+pub(crate) use studio::{page, page_tabs, Surface, TABS};
 
 // ---------------------------------------------------------------------------
 // Symbols
@@ -9375,7 +9375,7 @@ pub fn overlay_health_panel(
     if columns < 30 || rows_count < 8 {
         return;
     }
-    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let inner_width = 100usize.min(columns.saturating_sub(6));
     let visible_rows = rows_count.saturating_sub(8).max(1);
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let health_style = |lane: &str| -> Style {
@@ -9394,8 +9394,7 @@ pub fn overlay_health_panel(
     for index in 0..visible_rows {
         let global = start + index;
         let Some(row) = rows.get(global) else {
-            content.push(chrome.blank());
-            continue;
+            break;
         };
         if row.state.is_none()
             && matches!(
@@ -9426,13 +9425,13 @@ pub fn overlay_health_panel(
         let fitted = fit_rich(&row.text, &spans, inner_width, symbols);
         content.push(chrome.wrap_inner(fitted));
     }
-    let position = if rows.len() > visible_rows {
-        format!("{}/{}", (start + visible_rows).min(rows.len()), rows.len())
-    } else {
-        String::new()
-    };
-    if !position.is_empty() {
-        content.push(chrome.plain(&position, Tone::Muted));
+    if rows.len() > visible_rows {
+        content.push(studio::page_position(
+            &chrome,
+            start,
+            (start + visible_rows).min(rows.len()),
+            rows.len(),
+        ));
     }
     render_panel(
         frame,
@@ -9487,7 +9486,7 @@ pub fn overlay_paged_panel(
     if columns < 30 || rows_count < 8 {
         return;
     }
-    let inner_width = 72usize.min(columns.saturating_sub(6));
+    let inner_width = 100usize.min(columns.saturating_sub(6));
     let visible_rows = rows_count.saturating_sub(8).max(1);
     let chrome = PanelChrome::new(inner_width, symbols, theme);
     let max_scroll = content.len().saturating_sub(visible_rows);

@@ -2862,14 +2862,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 && compact_overlay.is_none()
                 && share_state.is_none()
             {
-                render::page(
-                    &mut lines,
-                    size.0 as usize,
-                    notice.is_some(),
-                    ui_theme,
-                    &symbols,
-                    motion_frame,
-                );
+                render::page(&mut lines, size.0 as usize, notice.is_some());
             }
             // Slash completion menu: shown while the composer holds a bare
             // `/command` draft, unless Esc/Tab dismissed it. Painted before
@@ -3062,7 +3055,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // The inspector replaces the list content exactly like the
                 // TS detail pane; a run row that left the wire panel mid-
                 // inspect renders the honest absence instead of stale facts.
-                let inner_width = 72usize.min((size.0 as usize).saturating_sub(6));
+                let inner_width = 100usize.min((size.0 as usize).saturating_sub(6));
                 let content =
                     match runs_inspect.as_deref() {
                         Some(run_id) => {
@@ -3414,6 +3407,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(active @ 1..=4) = workspace_page {
                 render::page_tabs(&mut lines,size.0 as usize,&symbols,ui_theme,active);
+            }
+            if !chat_base_visible && decision_count == 0 && !project_panel_open && compact_overlay.is_none()
+                && share_state.is_none() && !settings_paused && !pet_card_open {
+                use render::Surface;
+                let surface = if settings_open { Some(Surface::Settings) }
+                else if browser.is_some() { Some(Surface::Sessions) }
+                else if runs_panel_scroll.is_some() { Some(Surface::Runs) }
+                else if tools_panel_scroll.is_some() { Some(Surface::Tools) }
+                else if model_picker.is_some() { Some(Surface::Models) }
+                else if memory_panel_scroll.is_some() { Some(Surface::Memory) }
+                else if policy_panel_scroll.is_some() { Some(Surface::Policy) }
+                else if context_panel_scroll.is_some() { Some(Surface::Context) }
+                else if projects_panel_scroll.is_some() { Some(Surface::Projects) }
+                else if documents_panel_scroll.is_some() { Some(Surface::Documents) }
+                else if usage_panel_scroll.is_some() { Some(Surface::Usage) }
+                else if health_panel_scroll.is_some() { Some(Surface::Health) }
+                else if approvals_panel.is_some() { Some(Surface::Approvals) }
+                else if palette_panel.is_some() { Some(Surface::Commands) }
+                else if help_scroll.is_some() { Some(Surface::Help) }
+                else if todos_panel_scroll.is_some() { Some(Surface::Todos) }
+                else if ledger_panel.is_some() { Some(Surface::Evidence) }
+                else if diff_viewer.is_some() { Some(Surface::Diff) }
+                else if detail_panel.is_some() { Some(Surface::Detail) }
+                else { None };
+                if let Some(surface)=surface {
+                    surface.decorate(&mut lines,size.0 as usize,&symbols,ui_theme,&app,motion_frame);
+                }
             }
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
