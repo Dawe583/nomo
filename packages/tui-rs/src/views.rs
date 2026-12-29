@@ -48,7 +48,7 @@ fn timeline(app: &ClientState) -> Vec<Item<'_>> {
             event.run_id.as_deref(),
         ));
     }
-    events
+    let mut list: Vec<_> = events
         .into_iter()
         .map(|(seq, (kind, at, text, id))| {
             let tone = match kind.split('.').next().unwrap_or("") {
@@ -65,31 +65,62 @@ fn timeline(app: &ClientState) -> Vec<Item<'_>> {
                 .chars()
                 .take(8)
                 .collect::<String>();
-            Item {
-                id: seq.to_string(),
-                tone,
-                label: format!(
-                    "{seq:>4}  {time:8}  {kind:<19}  {}",
-                    clean(&text.chars().take(110).collect::<String>())
-                ),
-                details: Box::new(move |width| {
-                    let mut rows = vec![format!("#{seq}   {kind}   {at}")];
-                    rows.extend(text.lines().map(str::to_owned));
-                    if let Some(id) = id {
-                        rows.push(format!("Run  {id}"));
-                        if let Some(run) = app.runs_panel.as_ref().and_then(|p| {
-                            p.rows
-                                .iter()
-                                .find(|r| r.run_id == id && r.session_id == app.session_id)
-                        }) {
-                            rows.extend(crate::slash::run_inspector_lines(app, run, width));
+            (
+                parse_iso_ms(at),
+                Item {
+                    id: seq.to_string(),
+                    tone,
+                    label: format!(
+                        "{seq:>4}  {time:8}  {kind:<19}  {}",
+                        clean(&text.chars().take(110).collect::<String>())
+                    ),
+                    details: Box::new(move |width| {
+                        let mut rows = vec![format!("#{seq}   {kind}   {at}")];
+                        rows.extend(text.lines().map(str::to_owned));
+                        if let Some(id) = id {
+                            rows.push(format!("Run  {id}"));
+                            if let Some(run) = app.runs_panel.as_ref().and_then(|p| {
+                                p.rows
+                                    .iter()
+                                    .find(|r| r.run_id == id && r.session_id == app.session_id)
+                            }) {
+                                rows.extend(crate::slash::run_inspector_lines(app, run, width));
+                            }
                         }
-                    }
+                        rows
+                    }),
+                },
+            )
+        })
+        .collect();
+    for op in app.documents_panel.iter().flat_map(|d| &d.operations) {
+        let at = parse_iso_ms(&op.at);
+        let time = op
+            .at
+            .split_once('T')
+            .map_or("", |(_, v)| v)
+            .chars()
+            .take(8)
+            .collect::<String>();
+        list.push((
+            at,
+            Item {
+                id: format!("edit:{}", op.id),
+                tone: Tone::Warning,
+                label: format!("EDIT  {time:8}  {:<19}  {}", op.kind, clean(&op.path)),
+                details: Box::new(move |_| {
+                    let mut rows = vec![
+                        format!("{}   {}    {}", op.path, op.at, op.digest_short),
+                        "r  Review full change".into(),
+                    ];
+                    rows.extend(op.diff.iter().flatten().cloned());
                     rows
                 }),
-            }
-        })
-        .collect()
+            },
+        ));
+    }
+    list.sort_by_key(|(at, _)| at.unwrap_or(i64::MAX));
+    list.into_iter().map(|(_, item)| item).collect()
 }
 
 #[derive(Default)]
@@ -260,6 +291,46 @@ impl Explorer {
             max: 0,
             step: 1,
         }
+    }
+    pub fn locate(&mut self, id: String) {
+        self.follow = false;
+        self.selected = Some(format!("edit:{id}"));
+    }
+    pub fn selection(&self, app: &ClientState) -> Option<String> {
+        let id = self.selected.as_deref()?;
+        match self.page {
+            Page::Timeline => id.strip_prefix("edit:").map(str::to_owned),
+            Page::Map => app
+                .documents_panel
+                .as_ref()?
+                .operations
+                .iter()
+                .rev()
+                .find(|o| o.path == id)
+                .map(|o| o.id.clone()),
+            Page::Window => None,
+        }
+    }
+    pub fn event(&self, app: &ClientState) -> Option<String> {
+        if self.page != Page::Timeline {
+            return None;
+        }
+        let seq = self.selected.as_ref()?.parse::<u64>().ok()?;
+        if let Some(event) = app.run_events.iter().find(|r| r.seq == seq) {
+            return Some(format!(
+                "#{seq} {} {}\n{}",
+                clean(&event.kind),
+                clean(&event.at),
+                clean(&event.text)
+            ));
+        }
+        let row = app.transcript.iter().find(|r| r.seq == seq)?;
+        Some(format!(
+            "#{seq} {} {}\n{}",
+            clean(&row.kind),
+            clean(&row.at),
+            clean(&row.text)
+        ))
     }
     pub fn key(&mut self, key: KeyCode) -> bool {
         use KeyCode::*;
@@ -553,6 +624,17 @@ impl Explorer {
             ),
             Tone::Info,
         ));
+        if self.page != Page::Window {
+            let hint = if w < 54 {
+                " r Review  Enter  Esc"
+            } else if self.page == Page::Timeline {
+                " r Review   f pin/clear   Enter detail   Tab   Esc"
+            } else {
+                " r Review latest edit   Enter history   Tab views   Esc"
+            };
+            rows.pop();
+            rows.push(c.plain(hint, Tone::Info));
+        }
         rows.push(c.bottom());
         splice_panel_styled(
             frame,

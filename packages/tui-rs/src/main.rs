@@ -223,6 +223,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod review;
 mod views;
 pub mod toast;
 
@@ -281,7 +282,7 @@ fn project_review_rows(
     }
     if actionable {
         rows.extend(render::wrap_cells(
-            "A  Apply to original project   Esc  Cancel",
+            "c  Compose feedback   A  Apply to original project   Esc  Cancel",
             width,
             symbols,
         ));
@@ -1300,6 +1301,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
     // closes.
     let mut ledger_panel: Option<ledger::Ledger> = None;
+    let mut review = review::Review::default();
     let mut explorer: Option<views::Explorer> = None;
     // The runs panel is workspace-scoped like the ledger panel: runs
     // outlive any one session, so a session switch neither closes the
@@ -1775,7 +1777,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             transcript_replaced = true;
                         }
                         protocol::ServerEvent::DocumentContent(result) => {
-                            if document_read_pending.as_deref() == Some(result.path.as_str()) {
+                            if review.checking.as_deref() == Some(result.path.as_str()) {
+                                if let Some(content) = review.checked(result, &app) {
+                                    edit_confirmation = Some((result.path.clone(), result.content.clone(), content, result.revision.clone()));
+                                    review.open = false;
+                                    explorer = None;
+                                }
+                            } else if document_read_pending.as_deref() == Some(result.path.as_str()) {
                                 document_read_pending = None;
                                 if composer.is_some() && editing.is_none() {
                                     // The operator opened the prompt composer
@@ -1832,6 +1840,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // the viewer currently shows. A stale answer (the
                             // operator already stepped to another operation)
                             // is consumed without touching the current view.
+                            review.receive(result, &app);
                             if diff_pending.as_deref() == Some(result.operation_id.as_str()) {
                                 diff_pending = None;
                             }
@@ -2376,7 +2385,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         format!("compact refused: {message}")
                                     );
                                 }
-                                if idempotency_key.is_none() && diff_pending.is_some() {
+                                if idempotency_key.is_none() && (review.loading.is_some() || review.checking.is_some()) {
+                                    review.cancel_requests();
+                                    review.message = format!("Review failed: {message}");
+                                } else if idempotency_key.is_none() && diff_pending.is_some() {
                                     // Keyless refusal correlation: documents.diff
                                     // is the only keyless intent this client emits
                                     // that the server can refuse, so a keyless
@@ -2668,6 +2680,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // the context belongs to the focused session, so switching
             // closes it and drops its scroll. memory, policy and projects
             // are workspace-scoped and survive, mirroring runs/health.
+            review = review::Review::default();
+            if detail_panel.as_ref().is_some_and(|(title,_,_)| matches!(title.as_str(), "Project diff" | "Apply to original?")) {
+                detail_panel = None;
+                project_review_token = None;
+                project_review_message.clear();
+            }
             explorer = None;
             context_panel_scroll = None;
             // An undo confirmation belongs to one session workspace: a
@@ -3052,7 +3070,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(view) = explorer.as_mut() {
+            if review.open {
+                review.paint(&mut lines, size.0 as usize, &symbols, ui_theme, &app);
+            } else if let Some(view) = explorer.as_mut() {
                 view.paint(&mut lines, size.0 as usize, &symbols, ui_theme, &app);
             }
             if let Some(panel) = ledger_panel.as_mut() {
@@ -4862,6 +4882,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if editing.is_some()
                                 || edit_confirmation.is_some()
                                 || document_read_pending.is_some()
+                                || review.checking.is_some()
                             {
                                 notice = Some("an edit is already open".to_string());
                             } else {
@@ -5340,8 +5361,88 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
+                if review.open {
+                    use review::Action;
+                    match review.key(key.code, &app) {
+                        Action::Close => explorer = None,
+                        Action::Stay => {}
+                        Action::Fetch(id) => {
+                            if diff_pending.is_some() || document_read_pending.is_some() {
+                                review.message = "Wait for the previous document request.".into();
+                            } else if let Some(line) = protocol::documents_diff_intent(&id) {
+                                writeln!(protocol_out, "{line}")?;
+                                protocol_out.flush()?;
+                                review.loading = Some(id);
+                            } else {
+                                review.message = "Invalid operation ID".into();
+                            }
+                        }
+                        Action::Project => {
+                            project_review_token = None;
+                            emit(&mut protocol_out,protocol::project_review_intent(None))?;
+                            review.open = false;
+                            explorer = None;
+                        }
+                        Action::Undo(id) => {
+                            if undo_preview_pending.is_some() || edit_pending.is_some() {
+                                review.message = "Wait for the current edit or undo preview.".into();
+                            } else if let Some(line) = undo_preview_intent(&app.session_id, &id) {
+                                emit(&mut protocol_out, Some(line))?;
+                                undo_preview_pending = Some(id);
+                                review.open = false;
+                                explorer = None;
+                            } else {
+                                review.message = "Cannot load undo preview.".into();
+                            }
+                        }
+                        Action::Check(path) => {
+                            if document_read_pending.is_some() || edit_pending.is_some() || editing.is_some() {
+                                review.message = "Finish the current edit first.".into();
+                            } else if let Some(line) = protocol::document_read_intent(&app.session_id, &path) {
+                                writeln!(protocol_out, "{line}")?;
+                                protocol_out.flush()?;
+                                review.checking = Some(path);
+                            } else {
+                                review.message = "Cannot read this document.".into();
+                            }
+                        }
+                        Action::Timeline(id) => {
+                            let mut view = views::Explorer::new(views::Page::Timeline);
+                            view.locate(id);
+                            explorer = Some(view);
+                        }
+                        Action::Draft(context) => {
+                            composer_draft_key = draft_key_for(&app);
+                            let existing = draft_store.get_or_empty(Some(&composer_draft_key));
+                            match review::compose(&mut composer, existing, &context) {
+                                Ok(()) => {
+                                    review.open = false;
+                                    review.pinned = None;
+                                    explorer = None;
+                                    direct = false;
+                                    suggestions_dismissed = true;
+                                }
+                                Err(msg) => review.message = msg.into(),
+                            }
+                        }
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if let Some(view) = explorer.as_mut() {
-                    if key.code == KeyCode::Char('l') {
+                    if key.code == KeyCode::Char('r') {
+                        review.show(view.selection(&app));
+                    } else if key.code == KeyCode::Char('f') {
+                        review.pinned = view.event(&app);
+                        notice = Some(
+                            if review.pinned.is_some() {
+                                "Event pinned to review"
+                            } else {
+                                "Event cleared"
+                            }
+                            .into(),
+                        );
+                    } else if key.code == KeyCode::Char('l') {
                         explorer = None;
                         ledger_panel = Some(ledger::Ledger::default());
                     } else if view.key(key.code) {
@@ -5406,6 +5507,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Esc or Enter closes a read-only detail. For /status,
                 // page by its wrapped, painted rows, not Chat's budget.
                 if let Some((title, content, scroll)) = &detail_panel {
+                    if title == "Project diff"
+                        && key.code == KeyCode::Char('c')
+                        && project_review_token.is_some()
+                    {
+                        composer_draft_key = draft_key_for(&app);
+                        let existing = draft_store.get_or_empty(Some(&composer_draft_key));
+                        let draft = review::project_prompt(&project_review_message, review.pinned.as_deref());
+                        match review::compose(&mut composer, existing, &draft) {
+                            Ok(()) => {
+                                project_review_token = None;
+                                detail_panel = None;
+                                review.pinned = None;
+                                direct = false;
+                                suggestions_dismissed = true;
+                            }
+                            Err(msg) => notice = Some(msg.into()),
+                        }
+                        redraw = true;
+                        continue;
+                    }
                     if title == "Project diff"
                         && key.code == KeyCode::Char('A')
                         && project_review_token.is_some()
@@ -6726,6 +6847,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         usage_panel_scroll = None;
                                         palette_panel = None;
                                     }
+                                    SlashAction::ReviewChanges => {
+                                        palette_panel = None;
+                                        explorer = Some(views::Explorer::new(views::Page::Timeline));
+                                        review.show(None);
+                                    }
                                     SlashAction::Explore(page) => {
                                         palette_panel = None;
                                         explorer = Some(views::Explorer::new(page));
@@ -7554,7 +7680,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // the honest notice, never a guess.
                                         if app.session_id.is_empty() || !app.has_active_session() {
                                             notice = Some("no active session".to_string());
-                                        } else if editing.is_some() || edit_confirmation.is_some() {
+                                        } else if editing.is_some() || edit_confirmation.is_some() || review.checking.is_some() {
                                             notice = Some("an edit is already open".to_string());
                                         } else {
                                             let count = app
