@@ -223,6 +223,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod views;
 pub mod toast;
 
 use crossterm::{
@@ -1299,6 +1300,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
     // closes.
     let mut ledger_panel: Option<ledger::Ledger> = None;
+    let mut explorer: Option<views::Explorer> = None;
     // The runs panel is workspace-scoped like the ledger panel: runs
     // outlive any one session, so a session switch neither closes the
     // panel nor resets its scroll. `R` opens, Esc or `R` closes.
@@ -2561,6 +2563,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
+                || explorer.is_some()
                 || ledger_panel.is_some()
                 || runs_panel_scroll.is_some()
                 || health_panel_scroll.is_some()
@@ -2665,6 +2668,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // the context belongs to the focused session, so switching
             // closes it and drops its scroll. memory, policy and projects
             // are workspace-scoped and survive, mirroring runs/health.
+            explorer = None;
             context_panel_scroll = None;
             // An undo confirmation belongs to one session workspace: a
             // session change invalidates the confirmed transition, so the
@@ -2768,6 +2772,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
+                || explorer.is_some()
                 || ledger_panel.is_some()
                 || runs_panel_scroll.is_some()
                 || health_panel_scroll.is_some()
@@ -3046,6 +3051,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &symbols,
                     ui_theme,
                 );
+            }
+            if let Some(view) = explorer.as_mut() {
+                view.paint(&mut lines, size.0 as usize, &symbols, ui_theme, &app);
             }
             if let Some(panel) = ledger_panel.as_mut() {
                 panel.paint(&mut lines, size.0 as usize, &symbols, ui_theme, &app);
@@ -3400,7 +3408,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 });
             workspace_page = if settings_open {Some(4)} else if tools_panel_scroll.is_some() {Some(3)}
                 else if runs_panel_scroll.is_some() {Some(2)} else if browser.is_some() {Some(1)} else if nav_clicks {Some(0)} else {None};
-            if decision_count > 0 || compact_overlay.is_some() || diff_viewer.is_some() || detail_panel.is_some()
+            if explorer.is_some() || decision_count > 0 || compact_overlay.is_some() || diff_viewer.is_some() || detail_panel.is_some()
                 || approvals_panel.is_some() || palette_panel.is_some() || model_picker.is_some()
                 || share_state.is_some() || settings_paused || !app.pending_approvals().is_empty() {
                 workspace_page = None;
@@ -3820,6 +3828,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             || approvals_panel.is_some()
                             || help_scroll.is_some()
                             || usage_panel_scroll.is_some()
+                            || explorer.is_some()
                             || ledger_panel.is_some()
                             || documents_panel_scroll.is_some()
                             || settings_open
@@ -3925,6 +3934,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 approvals_panel = None;
                                 help_scroll = None;
                                 usage_panel_scroll = None;
+                                explorer = None;
                                 ledger_panel = None;
                                 palette_panel = None;
                                 detail_panel = None;
@@ -4005,6 +4015,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 usage_panel_scroll = Some((at + 3).min(max_scroll));
                             }
+                        } else if let Some(view) = explorer.as_mut() {
+                            view.key(if up { KeyCode::Up } else { KeyCode::Down });
                         } else if let Some(panel) = ledger_panel.as_mut() {
                             panel.key(if up { KeyCode::Up } else { KeyCode::Down }, &app);
                         } else if let Some(at) = documents_panel_scroll {
@@ -5324,6 +5336,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             *at = (*at + 8).min(rows.saturating_sub(1));
                         }
                         _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
+                if let Some(view) = explorer.as_mut() {
+                    if key.code == KeyCode::Char('l') {
+                        explorer = None;
+                        ledger_panel = Some(ledger::Ledger::default());
+                    } else if view.key(key.code) {
+                        explorer = None;
                     }
                     redraw = true;
                     continue;
@@ -6703,6 +6725,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         palette_panel = None;
+                                    }
+                                    SlashAction::Explore(page) => {
+                                        palette_panel = None;
+                                        explorer = Some(views::Explorer::new(page));
                                     }
                                     SlashAction::OpenLedger => {
                                         // Workspace evidence surface: the wire

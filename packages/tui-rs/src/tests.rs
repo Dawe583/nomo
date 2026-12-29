@@ -18070,3 +18070,55 @@ fn usage_first_sample_has_no_invented_trend_and_separate_chart_legend() {
     assert!(!rows[at+1].contains('\n'));
     assert!(rows[at+2].contains("110") && rows[at+2].contains("23"));
 }
+
+#[test]
+fn session_views_follow_pin_resize_and_handle_unknown_capacity() {
+    use crate::views::{Explorer, Page};
+    use crossterm::event::KeyCode;
+    let app = state_with_rows(30);
+    let mut view = Explorer::new(Page::Timeline);
+    let paint = |v: &mut Explorer, state: &ClientState, w: usize, h: usize, ascii: bool| {
+        let mut frame = vec![crate::render::FrameRow::plain(" ".repeat(w)); h];
+        let mut symbols = crate::render::symbols_from_env();
+        symbols.ascii = ascii;
+        v.paint(
+            &mut frame,
+            w,
+            &symbols,
+            crate::theme::UiTheme::default(),
+            state,
+        );
+        assert!(frame
+            .iter()
+            .all(|row| crate::render::visible_len(&row.text) <= w));
+        frame
+            .into_iter()
+            .map(|row| row.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(paint(&mut view, &app, 96, 24, false).contains("30/30"));
+    view.key(KeyCode::Up);
+    paint(&mut view, &app, 96, 24, false);
+    view.key(KeyCode::Enter);
+    let next = state_with_rows(32);
+    assert!(paint(&mut view, &next, 96, 24, false).contains("row-029"));
+    assert!(!view.key(KeyCode::Esc));
+    view.key(KeyCode::End);
+    assert!(paint(&mut view, &next, 96, 24, false).contains("32/32"));
+    view.key(KeyCode::Tab);
+    assert!(paint(&mut view, &next, 72, 17, true).contains("Project map"));
+    view.key(KeyCode::Tab);
+    let unknown = paint(&mut view, &next, 88, 22, false);
+    assert!(unknown.contains("Last prompt   ?"));
+    assert!(!unknown.contains("0.0%"));
+    for (w, h) in [(25, 8), (32, 11), (48, 16), (80, 24), (160, 48)] {
+        for ascii in [true, false] {
+            for _ in 0..3 {
+                view.key(KeyCode::Tab);
+                paint(&mut view, &next, w, h, ascii);
+            }
+        }
+    }
+    assert!(view.key(KeyCode::Esc));
+}

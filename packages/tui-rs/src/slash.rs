@@ -46,6 +46,7 @@ pub enum SlashAction {
     OpenUsage,
     /// Open the ledger evidence overlay.
     OpenLedger,
+    Explore(crate::views::Page),
     /// /learned, the server-mined learned-rules detail surface (r46): wire
     /// rows verbatim, honest absence when the server cannot mine.
     OpenLearned,
@@ -424,6 +425,9 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         "status" => SlashAction::OpenStatus,
         "config" => SlashAction::OpenConfig,
         "cost" | "usage" | "stats" => SlashAction::OpenUsage,
+        "timeline" => SlashAction::Explore(crate::views::Page::Timeline),
+        "map" => SlashAction::Explore(crate::views::Page::Map),
+        "window" => SlashAction::Explore(crate::views::Page::Window),
         "ledger" => SlashAction::OpenLedger,
         "runs" => SlashAction::OpenRuns,
         "health" => SlashAction::OpenHealth,
@@ -5201,6 +5205,9 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
         "/harness scores",
         "Harness scoring detail over the learned wire",
     ),
+    ("/timeline", "Inspect session events and runs"),
+    ("/map", "Browse reported project files and edits"),
+    ("/window", "Inspect prompt size and model capacity"),
     ("/ledger", "Signed workspace evidence chains"),
     ("/approvals", "Pending decisions"),
     ("/models", "Open the model picker"),
@@ -5331,6 +5338,9 @@ fn discovery_group_for(id: &str) -> &'static str {
                 "learned",
                 "harness",
                 "ledger",
+                "timeline",
+                "map",
+                "window",
                 "history",
                 "runs",
                 "find",
