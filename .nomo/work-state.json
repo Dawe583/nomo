@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T21:03:40.644Z",
+ "updatedAt": "2026-12-29T21:21:47.457Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12088,6 +12088,32 @@
    "stopCondition": "Local UI only, one targeted repair per failure",
    "evidence": [
     "cargo test --locked --offline 700 passed, 0 failed. Release build passed. PTY at 112x34 with synthetic snapshot and appended event: 3 commands, follow, navigation, details, diff, capacity, ledger passed. ASCII and Unicode sizes 25x8 to 160x48 covered in Rust. Assigned nomo-motion worktree. Merge and push requested by user."
+   ]
+  },
+  {
+   "id": "change-review",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "session-views"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/review.rs"
+   ],
+   "acceptance": [
+    "Review managed changes, select and revert hunks with revision guard, navigate Timeline and prepare composer draft. Merge main and push after verification."
+   ],
+   "verifier": [
+    "Cargo tests, PTY, release, graph check, git remote SHA"
+   ],
+   "stopCondition": "Session workspace only. One targeted repair after diagnosis. Fast-forward only on clean main.",
+   "evidence": [
+    "Assigned nomo-motion worktree. cargo test --locked --offline: 705 passed, zero failures. Release build OK. PTY synthetic wire fixtures at 112x34: /review, diff, two votes, stale rejection, confirmation and exact selective edit with expected revision, event pin, manual prompt submission. Project feedback fixture: /changes 1 to composer and submit, no project.apply. git diff --check clean. Main publication verified separately through git ls-remote."
    ]
   }
  ]
