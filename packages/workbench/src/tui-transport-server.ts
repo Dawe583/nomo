@@ -11,6 +11,7 @@ import { sha256Hex } from "../../ledger/src/sign.ts";
 import {
   HARNESS_SETTINGS,
   HARNESS_TEXT_SETTINGS,
+  expandHarnessPresetPatch,
   harnessPresetName,
   harnessSettingsView,
   harnessTextSettingsView,
@@ -131,6 +132,24 @@ export type TuiTransportWorkbench = {
   /** Project access confirmation. Structural rather than imported so the
    * skill snapshot type does not leak into the transport surface; the wire
    * only ever carries the display-safe offer derived from it. */
+  takeProjectPreview?(id:string): {runId:string; target?:import("./project-suggestion.ts").ProjectExcerpt | undefined} | undefined;
+  stageProjectAnswer?(
+    sessionId: string,
+    path: string,
+    first: number,
+    last: number,
+    confirmedDigest?: string,
+  ): Promise<{ diff: string; digest: string }>;
+  projectWorkspaceStatus?(): Promise<
+    import("./project-workspace.ts").ProjectWorkspaceStatus | null
+  >;
+  projectWorkspaceDiff?(
+    path: string,
+  ): Promise<{ digest: string; file: { diff: string; operation: string } }>;
+  applyProjectWorkspaceChange?(
+    path: string,
+    digest: string,
+  ): Promise<{ alreadyApplied: boolean }>;
   confirmProjectAccess(
     projectRoot: string,
     skills: readonly {
@@ -611,9 +630,23 @@ export function createTuiTransportServer(
     return views.at(-1)?.id;
   };
 
-  // The offer is exactly-once mutable server state: present until the
-  // operator decides, absent afterwards. Only the display-safe projection
-  // crosses the wire; the skill content never leaves this process.
+  // Only an operator reviewing a file gets a single-use token. Keep the
+  // actual path and digest server-side, outside model tools and session history.
+  type AutoReview = {
+    id:string;
+    runId:string;
+    remaining: readonly import("./project-suggestion.ts").ProjectSpan[];
+    count:number;
+  };
+  let reviewed:
+    | {
+        path: string;
+        digest: string;
+        token: string;
+        proposal?: { id: string; first: number; last: number; batch?:AutoReview };
+      }
+    | undefined;
+  // The offer is consumed once. Skill content stays in this process.
   let pendingOffer = options.projectOffer;
   const offerWire = () =>
     pendingOffer === undefined
@@ -3120,6 +3153,114 @@ export function createTuiTransportServer(
         emit({ type: "intent.accepted", idempotencyKey: intent.holdId });
         return;
       }
+      if (intent.type === "project.stage") {
+        reviewed = undefined;
+        const id = projectedSessionId();
+        if (!id || !app.stageProjectAnswer)
+          throw new Error("Ask for a replacement in this project first.");
+        const match = /^(.+):([1-9]\d*)(?:-([1-9]\d*))?$/.exec(intent.target);
+        if (!match) throw new Error("Use /stage path:first-last");
+        const path = match[1]!;
+        const first = Number(match[2]);
+        const last = Number(match[3] ?? match[2]);
+        const { diff, digest } = await app.stageProjectAnswer(
+          id,
+          path,
+          first,
+          last,
+        );
+        const message = "Model proposal: " + JSON.stringify(path) + "\n" + diff;
+        if (message.length > 65536)
+          throw new Error("Diff exceeds the review limit.");
+        reviewed = {
+          path,
+          digest,
+          token: randomUUID(),
+          proposal: { id, first, last },
+        };
+        emit({ type: "project.reviewed", message, token: reviewed.token });
+        return;
+      }
+      if (intent.type === "project.review") {
+        reviewed = undefined;
+        const status = await app.projectWorkspaceStatus?.();
+        if (!status)
+          throw new Error(
+            "Open nomo tui --project <path> and confirm access first.",
+          );
+        const changes = status.changes;
+        if (intent.index === undefined) {
+          const message = changes.length
+            ? [
+                "Review one file with /changes <number>.",
+                ...changes.map(
+                  (c, i) =>
+                    i + 1 + "  " + c.operation + "  " + JSON.stringify(c.path),
+                ),
+              ].join("\n")
+            : "No changes in the project copy.";
+          if (message.length > 65536)
+            throw new Error("Project change list exceeds the review limit.");
+          emit({ type: "project.reviewed", message });
+          return;
+        }
+        const change = changes[intent.index - 1];
+        if (!change || !app.projectWorkspaceDiff)
+          throw new Error("File not found. Refresh with /changes.");
+        const { file, digest } = await app.projectWorkspaceDiff(change.path);
+        if (digest !== change.digest)
+          throw new Error("Change is stale. Review again.");
+        const message =
+          file.operation +
+          "  " +
+          JSON.stringify(change.path) +
+          "\n" +
+          file.diff;
+        if (message.length > 65536)
+          throw new Error("Diff exceeds the review limit.");
+        reviewed = { path: change.path, digest, token: randomUUID() };
+        emit({ type: "project.reviewed", message, token: reviewed.token });
+        return;
+      }
+      if (intent.type === "project.apply") {
+        if (
+          !reviewed ||
+          reviewed.token !== intent.token ||
+          !app.applyProjectWorkspaceChange
+        )
+          throw new Error("Review the current change again before applying.");
+        const change = reviewed;
+        reviewed = undefined;
+        if (change.proposal) {
+          const { id, first, last } = change.proposal;
+          if (!app.stageProjectAnswer || id !== projectedSessionId())
+            throw new Error("Session changed. Review again.");
+          await app.stageProjectAnswer(
+            id,
+            change.path,
+            first,
+            last,
+            change.digest,
+          );
+        }
+        const result = await app.applyProjectWorkspaceChange(
+          change.path,
+          change.digest,
+        );
+        const batch=change.proposal?.batch;
+        if (batch?.remaining.length) {
+          await previewNext(batch,change.path);
+          return;
+        }
+        emit({
+          type: "project.reviewed",
+          message:
+            (result.alreadyApplied
+              ? "Already applied: "
+              : "Applied to original project: ") + JSON.stringify(change.path),
+        });
+        return;
+      }
       if (intent.type === "project.decide") {
         if (!pendingOffer)
           throw new Error(
@@ -3696,7 +3837,7 @@ export function createTuiTransportServer(
         // typed.
         const numericEntries: [string, number][] = [];
         const textEntries: [string, string][] = [];
-        for (const [key, value] of Object.entries(intent.patch)) {
+        for (const [key, value] of Object.entries(expandHarnessPresetPatch(intent.patch))) {
           if (key === "permissionMode")
             throw new Error(
               "permissionMode is server-controlled authority, not a preference, the wire is not a path around that",
@@ -3970,6 +4111,17 @@ export function createTuiTransportServer(
         );
       throw new Error(`unsupported intent`);
     } catch (error) {
+      if (
+        intent.type === "project.apply" ||
+        intent.type === "project.review" ||
+        intent.type === "project.stage"
+      ) {
+        emit({
+          type: "project.reviewed",
+          message: "Review stopped: " + bounded(error),
+        });
+        return;
+      }
       reject(
         error,
         "intent-execution-failed",
@@ -3978,7 +4130,42 @@ export function createTuiTransportServer(
     }
   };
 
-  const unsubscribe = app.subscribe(publish);
+  // Every diff gets its own approval. Cancelling discards the rest of the
+  // review. Nothing from a cancelled or hidden run can become a write.
+  async function previewNext(batch: AutoReview, applied?:string) {
+    const {id,runId,remaining,count}=batch;
+    const target=remaining[0];
+    const current=()=>!closed && id===projectedSessionId() && app.allViews().some(v=>v.id===id && v.runId===runId && v.status==="idle");
+    if (!target || !current() || !app.stageProjectAnswer) return;
+    const {path,first,last}=target;
+    const prefix=applied ? "Applied: "+JSON.stringify(applied)+"\n" : "";
+    try {
+      const {diff,digest}=await app.stageProjectAnswer(id,path,first,last);
+      if(!current())return;
+      const position=count>1 ? (count-remaining.length+1)+"/"+count+" · " : "";
+      const message=prefix+position+"Local model: "+JSON.stringify(path)+" · "+first+(first===last?"":"–"+last)+"\n"+diff;
+      if (message.length > 65536) throw new Error("Diff exceeds the review limit.");
+      reviewed={path,digest,token:randomUUID(),proposal:{id,first,last,batch:{...batch,remaining:remaining.slice(1)}}};
+      emit({type:"project.reviewed",message,token:reviewed.token});
+    } catch (error) {
+      if(current())emit({type:"project.reviewed",message:prefix+"No write proposed: "+bounded(error)});
+    }
+  }
+  const unsubscribe = app.subscribe(() => {
+    publish();
+    const id = projectedSessionId();
+    if (!id || closed || !app.stageProjectAnswer) return;
+    const preview=app.takeProjectPreview?.(id);
+    if (!preview) return;
+    reviewed=undefined;
+    if (!preview.target) {
+      emit({type:"project.reviewed",message:"No matching source found. Mention the behavior, a symbol or a literal from the project."});
+      return;
+    }
+    const {path,first,last,related}=preview.target;
+    const remaining = [{path,first,last},...(related??[]).map(({path,first,last})=>({path,first,last}))];
+    void previewNext({id,runId:preview.runId,remaining,count:remaining.length});
+  });
 
   const close = () => {
     if (closed) return;

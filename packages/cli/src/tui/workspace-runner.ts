@@ -1265,6 +1265,8 @@ export async function runWorkspaceTui(
     source: string | undefined,
     sessionId: string | undefined,
     projectPath: string | undefined,
+    localPort: number | undefined,
+    noTools = false,
     frontend: "ts" | "rust" = "rust",
     frontendExplicit = false;
   const skillIds: string[] = [];
@@ -1274,7 +1276,7 @@ export async function runWorkspaceTui(
     if (arg === "--once") once = true;
     else if (arg === "--help") {
       console.log(
-        `nomo tui [--once] [--frontend ts|rust] [--project PATH] [--skill ID ...] [--view ${WORKSPACE_TABS.join("|")}] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]\n  Default frontend is rust; --once, --import-provider and --view mcp run on the TypeScript frontend (use --frontend ts to pick it explicitly).`,
+        `nomo tui [--once] [--frontend ts|rust] [--local-port PORT] [--no-tools] [--project PATH] [--skill ID ...] [--view ${WORKSPACE_TABS.join("|")}] [--session ID] [--data-dir PATH] [--import-provider SOURCE-ID]\n  Default frontend is rust; --once, --import-provider and --view mcp run on the TypeScript frontend (use --frontend ts to pick it explicitly).`,
       );
       return 0;
     } else if (arg === "--frontend") {
@@ -1283,6 +1285,18 @@ export async function runWorkspaceTui(
         throw Error("--frontend requires ts or rust");
       frontend = value;
       frontendExplicit = true;
+    } else if (arg === "--no-tools") {
+      noTools = true;
+    } else if (arg === "--local-port") {
+      const port = argv[++i];
+      if (
+        !port ||
+        !/^[1-9]\d{0,4}$/.test(port) ||
+        Number(port) > 65535 ||
+        localPort !== undefined
+      )
+        throw Error("--local-port requires one port from 1 to 65535");
+      localPort = Number(port);
     } else if (arg === "--project" || arg === "--skill") {
       const value = argv[++i];
       if (!value || value.startsWith("--"))
@@ -1341,6 +1355,8 @@ export async function runWorkspaceTui(
     );
     frontend = "ts";
   }
+  if ((localPort || noTools) && frontend !== "rust")
+    throw Error("--local-port and --no-tools require interactive Rust TUI");
   if (frontend === "rust") {
     if (!interactive) {
       console.error(
@@ -1369,7 +1385,24 @@ export async function runWorkspaceTui(
         rustSandbox = `unavailable: ${error instanceof Error ? error.message : "unknown"}`;
       }
     }
-    const app = new Workbench(env);
+    const localEditPort = rustProjectRoot ? localPort : undefined;
+    if (localEditPort) rustSandbox = "local-review";
+    const app = new Workbench(env, fetch, { noTools: noTools || !!localEditPort, localEditPort });
+    if (localPort) {
+      try {
+        await app.configure({
+          baseUrl: "http://127.0.0.1:" + localPort + "/v1",
+          apiKey: "local-only",
+        });
+      } catch {
+        await app.shutdown();
+        throw Error(
+          "Could not connect to the local model. Check http://127.0.0.1:" +
+            localPort +
+            "/v1/models and start the server first.",
+        );
+      }
+    }
     // The id must exist before the client takes the terminal over: a typo
     // would otherwise open a blank surface with no signal why.
     if (

@@ -671,6 +671,11 @@ export type TuiServerEvent =
       readonly idempotencyKey?: string;
       readonly error: TuiProtocolError;
     }
+  | {
+      readonly type: "project.reviewed";
+      readonly message: string;
+      readonly token?: string;
+    }
   | { readonly type: "diagnostic"; readonly message: string }
   | {
       readonly type: "workspace.undo-preview-result";
@@ -753,6 +758,9 @@ export type TuiIntent =
       readonly by: string;
       readonly reason?: string;
     }
+  | { readonly type: "project.stage"; readonly target: string }
+  | { readonly type: "project.review"; readonly index?: number }
+  | { readonly type: "project.apply"; readonly token: string }
   | { readonly type: "palette.execute"; readonly command: string }
   | {
       readonly type: "project.decide";
@@ -1123,6 +1131,23 @@ export function parseTuiIntent(
       }),
     };
   }
+  if (value.type === "project.stage")
+    return { type: value.type, target: text(value.target, "target", 4100) };
+  if (value.type === "project.review") {
+    if (value.index === undefined) return { type: value.type };
+    if (
+      typeof value.index !== "number" ||
+      !Number.isSafeInteger(value.index) ||
+      value.index < 1
+    )
+      invalid("Expected /changes or /changes <file number>");
+    return { type: value.type, index: value.index };
+  }
+  if (value.type === "project.apply")
+    return {
+      type: value.type,
+      token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
+    };
   if (value.type === "project.decide") {
     if (value.decision !== "confirmed" && value.decision !== "refused")
       invalid("project.decide decision is not confirmed or refused");
@@ -2159,6 +2184,11 @@ function wireServerEvent(event: Record<string, unknown>): void {
     const error = wireRecord(event.error, "event.error");
     wireText(error.code, "event.error.code", 120);
     wireText(error.message, "event.error.message", 1000);
+    return;
+  }
+  if (type === "project.reviewed") {
+    wireText(event.message, "event.message", 65536);
+    if (event.token !== undefined) wireText(event.token, "event.token", 36);
     return;
   }
   if (type === "diagnostic") {

@@ -7077,3 +7077,24 @@ test("share exports without the confirmed digest never reach the server", async 
     "nothing was exported or created",
   );
 });
+
+test("settings.patch applies a standalone run profile and rejects mixed or unknown profiles atomically", async (t) => {
+  const { fixture } = await settingsFixture(t);
+  const peer = connect(fixture.app);
+  t.after(() => peer.close());
+  await waitFor(() => peer.envelopes.length >= 1, "the initial snapshot");
+  const applied = await patchOutcome(peer, { preset: "low" }, "profile-patch-low001");
+  assert.equal(applied.accepted, true, applied.message);
+  const saved = fixture.app.harnessSettings();
+  assert.equal(saved.maxTurns, 3);
+  assert.equal(saved.maxOutputTokens, 256);
+  const mixed = await patchOutcome(
+    peer,
+    { preset: "high", maxTurns: 8 },
+    "profile-patch-mixed1",
+  );
+  assert.equal(mixed.accepted, false);
+  const unknown = await patchOutcome(peer, { preset: "missing" }, "profile-patch-bad001");
+  assert.equal(unknown.accepted, false);
+  assert.deepEqual(fixture.app.harnessSettings(), saved);
+});
