@@ -864,7 +864,7 @@ pub(super) fn section(chrome: &PanelChrome, label: &str) -> FrameRow {
     let n = chrome
         .inner_width
         .saturating_sub(visible_len(&inner.text) + 1);
-    let dash = if chrome.symbols.ascii { "-" } else { "┄" };
+    let dash = if chrome.symbols.ascii { "-" } else { "─" };
     push(&mut inner, &dash.repeat(n), chrome.theme.style(Tone::Rule));
     chrome.wrap_inner(inner)
 }
@@ -907,6 +907,9 @@ pub(super) fn page_line(chrome: &PanelChrome, line: &str) -> FrameRow {
     for token in fitted.split_inclusive(' ') {
         let word = token.trim();
         let style = match word {
+            "verified" | "ready" | "connected" | "completed" => theme.style(Tone::Success),
+            "corrupt" | "failed" | "denied" | "error" => theme.style(Tone::Error),
+            "unverified" | "pending" | "queued" => theme.style(Tone::Warning),
             "(r0)" | "(R0)" => theme.style(Tone::R0),
             "(r1)" | "(R1)" => theme.style(Tone::R1),
             "(r2)" | "(R2)" => theme.style(Tone::R2),

@@ -6736,27 +6736,58 @@ fn ledger_panel_scroll_clamps_inside_overlay() {
         .map(|seq| ledger_record(seq, "verified", None))
         .collect();
     let state = direct_ledger_state(Some(vec![ledger_chain(59, 59, 0, 0, records, None)]));
-    let content = ledger_panel_lines(&state);
-    let frame = frame_of(&state, 90, 24, 0);
-    let mut rows: Vec<crate::render::FrameRow> = frame
-        .iter()
-        .map(|line| crate::render::FrameRow::plain(line.clone()))
-        .collect();
-    crate::render::overlay_ledger_panel(
-        &mut rows,
-        90,
-        24,
-        &content,
-        usize::MAX,
-        &UNICODE_SYMBOLS,
-        crate::theme::UiTheme::default(),
+    use crossterm::event::KeyCode;
+    let mut panel = crate::ledger::Ledger::default();
+    let mut rows = frame_rows_of(&state, 90, 24, 0);
+    panel.key(KeyCode::Enter, &state);
+    panel.paint(&mut rows, 90, &UNICODE_SYMBOLS, Default::default(), &state);
+    panel.key(KeyCode::End, &state);
+    panel.key(KeyCode::Down, &state);
+    panel.paint(&mut rows, 90, &UNICODE_SYMBOLS, Default::default(), &state);
+    assert!(rows.iter().any(|r| r.text.contains("#59   verified")));
+}
+
+#[test]
+fn ledger_dashboard_handles_empty_mixed_and_unresolved_chains() {
+    use crossterm::event::KeyCode;
+    let mut broken = ledger_chain(
+        1,
+        0,
+        0,
+        1,
+        vec![ledger_record(1, "unverified", Some("key missing"))],
+        Some("unavailable"),
     );
-    let text: String = rows
-        .iter()
-        .map(|row| row.text.clone())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.len() > 0, "panel renders without panic");
+    broken.workspace = "ws-b".into();
+    let state = direct_ledger_state(Some(vec![ledger_chain(2, 1, 1, 0, vec![], None), broken]));
+    for (w, h) in [(30, 10), (40, 16), (80, 24), (110, 84), (160, 40)] {
+        for s in [&ASCII_SYMBOLS, &UNICODE_SYMBOLS] {
+            let mut rows = frame_rows_of(&state, w, h, 0);
+            let mut panel = crate::ledger::Ledger::default();
+            let paint = |panel: &mut crate::ledger::Ledger,
+                         rows: &mut Vec<crate::render::FrameRow>| {
+                panel.paint(rows, w, s, Default::default(), &state);
+                assert!(rows.iter().all(|r| visible_len(&r.text) == w));
+            };
+            paint(&mut panel, &mut rows);
+            assert!(rows.iter().any(|r| r.text.contains("CORRUPT")));
+            panel.key(KeyCode::Down, &state);
+            paint(&mut panel, &mut rows);
+            let y = rows
+                .iter()
+                .position(|r| r.text.contains("KEY ERROR"))
+                .unwrap();
+            panel.click(w / 2, y, &state);
+            paint(&mut panel, &mut rows);
+            assert!(rows.iter().any(|r| r.text.contains("ws-b")));
+            assert!(!panel.key(KeyCode::Esc, &state));
+            panel.key(KeyCode::Tab, &state);
+            paint(&mut panel, &mut rows);
+            assert!(rows.iter().any(|r| r.text.contains("Verification")));
+            assert!(!panel.key(KeyCode::Esc, &state));
+            assert!(panel.key(KeyCode::Esc, &state));
+        }
+    }
 }
 
 #[test]

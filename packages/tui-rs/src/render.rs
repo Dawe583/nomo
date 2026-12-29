@@ -9212,30 +9212,6 @@ pub fn overlay_todos_panel(
     )
 }
 
-/// Ledger panel overlay: identical chrome to the usage overlay because both
-/// are scrollable evidence tables. `scroll` is clamped inside.
-pub fn overlay_ledger_panel(
-    frame: &mut [FrameRow],
-    columns: usize,
-    rows_count: usize,
-    content: &[String],
-    scroll: usize,
-    symbols: &Symbols,
-    theme: UiTheme,
-) {
-    overlay_paged_panel(
-        frame,
-        columns,
-        rows_count,
-        "ledger",
-        icon(symbols, "\u{26d3}", "L"),
-        content,
-        scroll,
-        symbols,
-        theme,
-    )
-}
-
 /// Runs panel overlay: identical chrome to the usage overlay, the runs
 /// surface is a scrollable evidence table too.
 pub fn overlay_runs_panel(
@@ -9531,9 +9507,9 @@ pub fn overlay_paged_panel(
             }
         })
         .collect();
-    if matches!(title, "runs" | "tools") && rows.len() + 2 <= visible_rows {
+    if rows.len() + 2 <= visible_rows {
         rows.push(chrome.divider());
-        rows.push(chrome.plain("  Esc  Back to chat", Tone::Info));
+        rows.push(studio::page_line(&chrome, " Esc  Back to chat"));
     } else {
         rows.resize(visible_rows, chrome.blank());
     }

@@ -207,6 +207,7 @@ mod charts;
 mod clipboard;
 mod draft_store;
 mod icons;
+mod ledger;
 mod markdown;
 mod motion;
 pub mod mouse_selection;
@@ -1297,7 +1298,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // chains outlive any one session, so a session switch neither closes it
     // nor resets its scroll, unlike the usage panel. `l` opens, Esc or `l`
     // closes.
-    let mut ledger_panel_scroll: Option<usize> = None;
+    let mut ledger_panel: Option<ledger::Ledger> = None;
     // The runs panel is workspace-scoped like the ledger panel: runs
     // outlive any one session, so a session switch neither closes the
     // panel nor resets its scroll. `R` opens, Esc or `R` closes.
@@ -2560,7 +2561,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
-                || ledger_panel_scroll.is_some()
+                || ledger_panel.is_some()
                 || runs_panel_scroll.is_some()
                 || health_panel_scroll.is_some()
                 || memory_panel_scroll.is_some()
@@ -2698,7 +2699,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "sessions" => browser = Some(slash::SessionBrowser::new(&app)),
                     "runs" => runs_panel_scroll = Some(0),
                     "documents" => documents_panel_scroll = Some(0),
-                    "ledger" => ledger_panel_scroll = Some(0),
+                    "ledger" => ledger_panel = Some(ledger::Ledger::default()),
                     "approvals" => approvals_panel = Some(ApprovalsPanel::new()),
                     "policy" => policy_panel_scroll = Some(0),
                     "tools" => tools_panel_scroll = Some(0),
@@ -2767,7 +2768,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || approvals_panel.is_some()
                 || help_scroll.is_some()
                 || usage_panel_scroll.is_some()
-                || ledger_panel_scroll.is_some()
+                || ledger_panel.is_some()
                 || runs_panel_scroll.is_some()
                 || health_panel_scroll.is_some()
                 || memory_panel_scroll.is_some()
@@ -3053,17 +3054,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ui_theme,
                 );
             }
-            if let Some(ledger_at) = ledger_panel_scroll {
-                let content = slash::ledger_panel_lines(&app);
-                render::overlay_ledger_panel(
-                    &mut lines,
-                    size.0 as usize,
-                    size.1 as usize,
-                    &content,
-                    ledger_at,
-                    &symbols,
-                    ui_theme,
-                );
+            if let Some(panel) = ledger_panel.as_mut() {
+                panel.paint(&mut lines, size.0 as usize, &symbols, ui_theme, &app);
             }
             if let Some(runs_at) = runs_panel_scroll {
                 let ascii = std::env::var("NOMO_TUI_SYMBOLS").as_deref() == Ok("ascii");
@@ -3633,6 +3625,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 direct = false;
             }
         }
+        if let (Some(panel), Event::Mouse(mouse)) = (ledger_panel.as_mut(), &input) {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                panel.click(mouse.column as usize, mouse.row as usize, &app);
+                redraw = true;
+                continue;
+            }
+        }
         let input = match input {
             Event::Mouse(mouse)
                 if settings_open && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
@@ -3801,7 +3800,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             || approvals_panel.is_some()
                             || help_scroll.is_some()
                             || usage_panel_scroll.is_some()
-                            || ledger_panel_scroll.is_some()
+                            || ledger_panel.is_some()
                             || documents_panel_scroll.is_some()
                             || settings_open
                             || todos_panel_scroll.is_some()
@@ -3906,7 +3905,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 approvals_panel = None;
                                 help_scroll = None;
                                 usage_panel_scroll = None;
-                                ledger_panel_scroll = None;
+                                ledger_panel = None;
                                 palette_panel = None;
                                 detail_panel = None;
                                 project_panel_open = false;
@@ -3986,17 +3985,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 usage_panel_scroll = Some((at + 3).min(max_scroll));
                             }
-                        } else if let Some(at) = ledger_panel_scroll {
-                            let max_scroll = {
-                                let rows = slash::ledger_panel_lines(&app).len();
-                                let visible = (size.1 as usize).saturating_sub(8).max(1);
-                                rows.saturating_sub(visible)
-                            };
-                            if up {
-                                ledger_panel_scroll = Some(at.saturating_sub(3));
-                            } else {
-                                ledger_panel_scroll = Some((at + 3).min(max_scroll));
-                            }
+                        } else if let Some(panel) = ledger_panel.as_mut() {
+                            panel.key(if up { KeyCode::Up } else { KeyCode::Down }, &app);
                         } else if let Some(at) = documents_panel_scroll {
                             let max_scroll = {
                                 let rows = slash::documents_panel_lines(&app).len();
@@ -5318,25 +5308,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     redraw = true;
                     continue;
                 }
-                if let Some(at) = ledger_panel_scroll.as_mut() {
-                    match key.code {
-                        KeyCode::Esc | KeyCode::Char('l') => ledger_panel_scroll = None,
-                        KeyCode::Up => {
-                            *at = at.saturating_sub(1);
-                        }
-                        KeyCode::Down => {
-                            let rows = slash::ledger_panel_lines(&app).len();
-                            *at = (*at + 1).min(rows.saturating_sub(1));
-                        }
-                        KeyCode::PageUp => {
-                            *at = at.saturating_sub(8);
-                        }
-                        KeyCode::PageDown => {
-                            let rows = slash::ledger_panel_lines(&app).len();
-                            *at = (*at + 8).min(rows.saturating_sub(1));
-                        }
-                        _ => {}
-                    }
+                if let Some(panel) = ledger_panel.as_mut() {
+                    if panel.key(key.code, &app) { ledger_panel = None; }
                     redraw = true;
                     continue;
                 }
@@ -6724,7 +6697,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                         model_picker = None;
                                         project_panel_open = false;
-                                        ledger_panel_scroll = Some(0);
+                                        ledger_panel = Some(ledger::Ledger::default());
                                     }
                                     SlashAction::OpenRuns => {
                                         // Workspace-scoped run states: the
@@ -6735,7 +6708,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         palette_panel = None;
                                         detail_panel = None;
                                         model_picker = None;
@@ -6752,7 +6725,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         palette_panel = None;
                                         detail_panel = None;
@@ -6770,7 +6743,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         palette_panel = None;
@@ -6791,7 +6764,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -6813,7 +6786,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -6834,7 +6807,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -6855,7 +6828,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -6956,7 +6929,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -6974,7 +6947,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -7046,7 +7019,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 approvals_panel = None;
                                                 help_scroll = None;
                                                 usage_panel_scroll = None;
-                                                ledger_panel_scroll = None;
+                                                ledger_panel = None;
                                                 runs_panel_scroll = None;
                                                 health_panel_scroll = None;
                                                 tools_panel_scroll = None;
@@ -7084,7 +7057,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 approvals_panel = None;
                                                 help_scroll = None;
                                                 usage_panel_scroll = None;
-                                                ledger_panel_scroll = None;
+                                                ledger_panel = None;
                                                 runs_panel_scroll = None;
                                                 health_panel_scroll = None;
                                                 tools_panel_scroll = None;
@@ -7148,7 +7121,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
-                                        ledger_panel_scroll = None;
+                                        ledger_panel = None;
                                         runs_panel_scroll = None;
                                         health_panel_scroll = None;
                                         tools_panel_scroll = None;
@@ -7488,7 +7461,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         // panel and reports the counts the
                                         // wire already carries - never a
                                         // fabricated fresh verification.
-                                        ledger_panel_scroll = Some(0);
+                                        ledger_panel = Some(ledger::Ledger::default());
                                         documents_panel_scroll = None;
                                         usage_panel_scroll = None;
                                         let counts: Vec<String> = app
@@ -8700,7 +8673,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         tools_panel_scroll = None;
-                        ledger_panel_scroll = Some(0);
+                        ledger_panel = Some(ledger::Ledger::default());
                         redraw = true;
                     }
                     KeyCode::Char('D') => {
@@ -8713,7 +8686,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         palette_panel = None;
                         detail_panel = None;
                         project_panel_open = false;
@@ -8732,7 +8705,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         documents_panel_scroll = None;
                         palette_panel = None;
                         detail_panel = None;
@@ -8754,7 +8727,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         palette_panel = None;
                         detail_panel = None;
                         project_panel_open = false;
@@ -8773,7 +8746,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         palette_panel = None;
                         detail_panel = None;
@@ -8795,7 +8768,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         palette_panel = None;
@@ -8819,7 +8792,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         palette_panel = None;
@@ -8843,7 +8816,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         palette_panel = None;
@@ -8868,7 +8841,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         palette_panel = None;
@@ -8893,7 +8866,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         approvals_panel = None;
                         help_scroll = None;
                         usage_panel_scroll = None;
-                        ledger_panel_scroll = None;
+                        ledger_panel = None;
                         runs_panel_scroll = None;
                         health_panel_scroll = None;
                         palette_panel = None;
