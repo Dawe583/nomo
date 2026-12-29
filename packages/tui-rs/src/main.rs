@@ -258,6 +258,35 @@ use slash::SlashAction;
 use state::ClientState;
 
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
+fn project_review_rows(
+    message: &str,
+    columns: usize,
+    symbols: &render::Symbols,
+    actionable: bool,
+) -> Vec<String> {
+    let width = 100.min(columns.saturating_sub(6)).saturating_sub(2).max(1);
+    let mut rows = Vec::new();
+    for line in message.split('\n') {
+        let mut safe = String::new();
+        for ch in line.chars() {
+            if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                safe.extend(ch.escape_default());
+            } else {
+                safe.push(ch);
+            }
+        }
+        rows.extend(render::wrap_cells(&safe, width, symbols));
+    }
+    if actionable {
+        rows.extend(render::wrap_cells(
+            "A  Apply to original project   Esc  Cancel",
+            width,
+            symbols,
+        ));
+    }
+    rows
+}
+
 const HISTORY_CAP: usize = 100;
 
 enum HistoryOwner {
@@ -1151,8 +1180,7 @@ fn retry_shortcut(
     dispatch_session_branch(app, None, notice, branch_pending, protocol_out)
 }
 
-/// Selection uses screen cells, not the inner wrapping width. The right-edge
-/// rail is gone, so the full terminal width is selectable.
+/// Screen cells available before constraining a transcript drag.
 fn frame_selection_limit(columns: usize) -> usize {
     columns.max(1)
 }
@@ -1257,6 +1285,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // exactly like the TS detail surface (PgUp/PgDn); every other consumer
     // opens at zero.
     let mut detail_panel: Option<(String, Vec<String>, usize)> = None;
+    let mut project_review_token: Option<String> = None;
+    let mut project_review_message = String::new();
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
     // scroll offset. Session-scoped content, but the overlay does not
@@ -1511,6 +1541,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut prompt_row = None;
     let mut navigation = false;
     let mut direct = false;
+    let mut nav_clicks = false;
+    let mut workspace_page = None;
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
@@ -1539,7 +1571,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut motion_enabled = motion::enabled_from_env(&env);
     let mut motion_frame: u64 = 0;
     // Spend a finite number of redraws on entry and keyboard navigation.
-    let mut intro_ticks = if motion_enabled { 32u8 } else { 0 };
+    let mut intro_ticks = if motion_enabled { 64u8 } else { 0 };
     let mut run_started: Option<std::time::Instant> = None;
     let mut exit_error: Option<String> = None;
     let mut server_gone = false;
@@ -1778,6 +1810,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     ));
                                 }
                             }
+                        }
+                        protocol::ServerEvent::ProjectReviewed { message, token } => {
+                            let title = if token.is_some() {
+                                "Project diff"
+                            } else {
+                                "Project changes"
+                            };
+                            project_review_token = token.clone();
+                            let rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some());
+                            project_review_message = message.clone();
+                            detail_panel = Some((title.into(), rows, 0));
+                            notice = None;
                         }
                         protocol::ServerEvent::DocumentsDiffResult(result) => {
                             // The lazy answer feeds the viewer only when it
@@ -2764,6 +2808,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|(_, seq)| *seq),
                 )
                 .is_none();
+            nav_clicks = chat_base_visible
+                && editing.is_none()
+                && search_input.is_none()
+                && search_state.is_none()
+                && app.pending_approvals().is_empty()
+                && composer
+                    .as_ref()
+                    .is_none_or(|b| !b.text.trim_start().starts_with('/'));
             let mut ready = Composer::new();
             if direct {
                 ready.set(draft_store.get_or_empty(session));
@@ -3361,6 +3413,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ui_theme,
                     )
                 });
+            workspace_page = if settings_open {Some(4)} else if tools_panel_scroll.is_some() {Some(3)}
+                else if runs_panel_scroll.is_some() {Some(2)} else if browser.is_some() {Some(1)} else if nav_clicks {Some(0)} else {None};
+            if decision_count > 0 || compact_overlay.is_some() || diff_viewer.is_some() || detail_panel.is_some()
+                || approvals_panel.is_some() || palette_panel.is_some() || model_picker.is_some()
+                || share_state.is_some() || settings_paused || !app.pending_approvals().is_empty() {
+                workspace_page = None;
+            }
+            if let Some(active @ 1..=4) = workspace_page {
+                render::page_tabs(&mut lines,size.0 as usize,&symbols,ui_theme,active);
+            }
             // The live selection composites reverse video into the painted
             // rows at cell precision, after every overlay: the highlight
             // covers exactly what the operator sees, exactly the TypeScript
@@ -3368,6 +3430,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // keeps the row model overlap-free for draw_lines.
             // Pin the same bound as the rows that copy-on-release will read.
             selection_limit = frame_selection_limit(size.0 as usize);
+            if let Some((anchor, _)) = selection.active {
+                if let Some(row) = lines.get(anchor.y) {
+                    selection_limit = row.selection_width(selection_limit, anchor.x);
+                }
+            }
             if let Some((select_start, select_end)) = selection.endpoints(selection_limit) {
                 for row_index in select_start.y..=select_end.y {
                     if let Some(row) = lines.get_mut(row_index) {
@@ -3490,6 +3557,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Resolve physical input before translating dashboard clicks to navigation keys.
         let input = event::read()?;
+        // A tab change never sends the draft or confirms a pending choice.
+        if let Some(current) = workspace_page.filter(|_| app.connected) {
+            let target = match &input {
+                Event::Key(k) if k.kind == KeyEventKind::Press && k.modifiers == KeyModifiers::ALT => match k.code {
+                    KeyCode::Char(d @ '1'..='5') => Some((d as u8 - b'1') as usize),
+                    _ => None,
+                },
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) && m.modifiers.is_empty() =>
+                    painted_overlays.shortcut(m.row as usize,m.column as usize)
+                        .and_then(|key| render::TABS.iter().position(|(id,_)| *id == key)),
+                _ => None,
+            };
+            if let Some(next) = target {
+                if next == current && current != 0 { continue; }
+                selection.clear();
+                composer = None;
+                suggestions_dismissed = false;
+                suggestion_selection = 0;
+                navigation = next != 0;
+                browser = (next == 1).then(|| slash::SessionBrowser::new(&app));
+                runs_selected = None;
+                runs_inspect = None;
+                tools_selected = None;
+                tools_expanded = None;
+                tools_filter = None;
+                runs_panel_scroll = (next == 2).then_some(0);
+                tools_panel_scroll = (next == 3).then_some(0);
+                settings_open = next == 4;
+                menu = preferences::Menu::default();
+                last_settings_click = None;
+                redraw = true;
+                continue;
+            }
+        }
         if direct {
             let enter_editor = match &input {
                 Event::Paste(_) => true,
@@ -3554,17 +3655,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Event::Key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             }
             Event::Mouse(mouse)
-                if (direct || prompt_row.is_some())
+                if nav_clicks
                     && app.connected
-                    && !app.has_active_session()
                     && mouse.kind == MouseEventKind::Down(MouseButton::Left)
                     && mouse.modifiers.is_empty() =>
             {
+                if let Some(index) =
+                    painted_overlays.recent(mouse.row as usize, mouse.column as usize)
+                {
+                    if let Some(session) = app.sessions.get(index) {
+                        // As in the session browser, inspect first. Enter switches.
+                        let mut panel = slash::SessionBrowser::new(&app);
+                        panel.collapsed.clear();
+                        let entries = panel.rows(&app);
+                        if let Some(i) = entries.iter().position(|row| {
+                            matches!(row, slash::BrowserRow::Entry(entry) if entry.id == session.id)
+                        }) {
+                            panel.cursor=i;
+                            panel.inspecting=Some(session.id.clone());
+                        }
+                        browser = Some(panel);
+                        composer = None;
+                        selection.clear();
+                        redraw = true;
+                    }
+                    continue;
+                }
                 if let Some(key) =
                     painted_overlays.shortcut(mouse.row as usize, mouse.column as usize)
                 {
                     selection.clear();
-                    Event::Key(event::KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE))
+                    // Draft sync already persisted this session's text in memory.
+                    composer = None;
+                    suggestions_dismissed = false;
+                    suggestion_selection = 0;
+                    if key == render::PALETTE_SHORTCUT {
+                        Event::Key(event::KeyEvent::new(
+                            KeyCode::Char('p'),
+                            KeyModifiers::CONTROL,
+                        ))
+                    } else {
+                        Event::Key(event::KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE))
+                    }
                 } else {
                     Event::Mouse(mouse)
                 }
@@ -4558,7 +4690,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(offer) = &app.project_offer {
                                 project_dismissed.remove(&offer.root);
                             }
-                            notice = Some("project access confirmed".to_string());
+                            notice = Some(
+                                if app.project_offer.as_ref().is_some_and(|offer| offer.sandbox == "local-review") {
+                                    // Sessions restored from disk may still point at an older
+                                    // provider or another project. Bind the first prompt here.
+                                    fresh_start_armed = true;
+                                    "Describe a fix · NOMO finds the code and previews a diff".to_string()
+                                } else {
+                                    "Preparing copy…  /stage path:line for model edits · /changes for files".to_string()
+                                },
+                            );
                         }
                         KeyCode::Char('n') => {
                             emit(&mut protocol_out, project_decide_intent("refused"))?;
@@ -5249,9 +5390,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // Esc or Enter closes a read-only detail. For /status,
                 // page by its wrapped, painted rows, not Chat's budget.
-                if detail_panel.is_some() {
+                if let Some((title, content, scroll)) = &detail_panel {
+                    if title == "Project diff"
+                        && key.code == KeyCode::Char('A')
+                        && project_review_token.is_some()
+                    {
+                        let visible = (size.1 as usize).saturating_sub(8).max(1);
+                        if size.0 < 30 || size.1 < 10 {
+                            notice = Some("Enlarge the terminal to review this change.".into());
+                        } else if scroll.saturating_add(visible) < content.len() {
+                            notice = Some("Scroll to the end of the diff before applying.".into());
+                        } else {
+                            let mut confirm = content.iter()
+                                .take_while(|line| !line.starts_with("--- a/"))
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            confirm.push("Y  Confirm write    Esc  Cancel".into());
+                            detail_panel = Some(("Apply to original?".into(), confirm, 0));
+                        }
+                        redraw = true;
+                        continue;
+                    }
+                    if title == "Apply to original?" && key.code == KeyCode::Char('Y') {
+                        if let Some(token) = project_review_token.take() {
+                            emit(&mut protocol_out, protocol::project_apply_intent(&token))?;
+                            notice = Some("Applying reviewed file…".into());
+                        }
+                        detail_panel = None;
+                        redraw = true;
+                        continue;
+                    }
                     let close = matches!(key.code, KeyCode::Esc | KeyCode::Enter);
                     if close {
+                        project_review_token = None;
                         detail_panel = None;
                     } else if let Some((title, content, detail_scroll)) = detail_panel.as_mut() {
                         let (start, page, last) = if title == "status" {
@@ -5263,6 +5434,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             );
                             let last = layout.last_start();
                             ((*detail_scroll).min(last), layout.page_rows, last)
+                        } else if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
+                            let page = (size.1 as usize).saturating_sub(8).max(1);
+                            let last = content.len().saturating_sub(page);
+                            ((*detail_scroll).min(last), page, last)
                         } else {
                             let page = body_budget_with_bands_and_draft(
                                 size.0 as usize,
@@ -6812,6 +6987,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                             "select an operation with j/k, then u for its undo preview"
                                                 .to_string(),
                                         );
+                                    }
+                                    SlashAction::StageProject(target) => {
+                                        project_review_token = None;
+                                        emit(&mut protocol_out, protocol::stage_project_intent(&target))?;
+                                    }
+                                    SlashAction::ProjectReview(index) => {
+                                        project_review_token = None;
+                                        emit(
+                                            &mut protocol_out,
+                                            protocol::project_review_intent(index),
+                                        )?;
                                     }
                                     action @ SlashAction::OpenDiff
                                     | action @ SlashAction::DiffNext => {
@@ -8838,6 +9024,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if viewport.anchor.is_none() {
                     viewport.anchor =
                         viewport.capture(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
+                }
+                if let Some((title, content, scroll)) = detail_panel.as_mut() {
+                    if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
+                        let actionable = project_review_token.is_some();
+                        *title = if actionable { "Project diff" } else { "Project changes" }.into();
+                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable);
+                        *scroll = 0;
+                    }
                 }
                 size = (columns, rows);
 

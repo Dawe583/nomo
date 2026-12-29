@@ -812,6 +812,10 @@ pub enum ServerEvent {
     RecoveryStatusResult(WireRecoveryStatus),
     Branched(WireBranchResult),
     DocumentContent(WireDocumentContent),
+    ProjectReviewed {
+        message: String,
+        token: Option<String>,
+    },
     /// The lazy diff-review answer: the viewer builds its hunks from it.
     DocumentsDiffResult(WireDocumentsDiffResult),
 }
@@ -916,6 +920,15 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                     .map(str::to_string),
                 code: code.to_string(),
                 message: message.to_string(),
+            })
+        }
+        "project.reviewed" => {
+            let Some(message) = event["message"].as_str() else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ProjectReviewed {
+                message: message.to_string(),
+                token: event["token"].as_str().map(str::to_owned),
             })
         }
         "diagnostic" => {
@@ -1164,6 +1177,24 @@ pub fn run_stop_intent(session_id: &str) -> Option<String> {
         "type": "run.stop",
         "sessionId": session_id,
     })))
+}
+
+pub fn stage_project_intent(target: &str) -> Option<String> {
+    Some(envelope(serde_json::json!({"type":"project.stage","target":target})))
+}
+
+pub fn project_review_intent(index: Option<usize>) -> Option<String> {
+    let mut intent = serde_json::json!({"type":"project.review"});
+    if let Some(number) = index {
+        intent["index"] = number.into();
+    }
+    Some(envelope(intent))
+}
+
+pub fn project_apply_intent(token: &str) -> Option<String> {
+    Some(envelope(
+        serde_json::json!({"type":"project.apply","token":token}),
+    ))
 }
 
 /// project.decide, exactly-once server state, no idempotency key.

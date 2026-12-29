@@ -65,6 +65,8 @@ pub enum SlashAction {
     /// open list length exactly like TS; a different operation drops the
     /// cursor and staged flags because they belong to the old document.
     DiffNext,
+    ProjectReview(Option<usize>),
+    StageProject(String),
     /// /settings key value, a direct settings patch without opening the
     /// panel (TS parity). `raw` is the unconverted value text; numeric
     /// rows parse at send time.
@@ -646,6 +648,24 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         }
         "documents" => SlashAction::OpenDocuments,
         "undo" => SlashAction::OpenUndo,
+        "stage" => {
+            let target = text.trim_start_matches('/')[command.len()..].trim();
+            if target.is_empty() || target.len() > 4100 {
+                SlashAction::Notice("Use /stage path:line or /stage path:first-last".into())
+            } else {
+                SlashAction::StageProject(target.to_owned())
+            }
+        }
+        "changes" => {
+            let mut args = text.split_whitespace().skip(1);
+            match (args.next().map(str::parse::<usize>), args.next()) {
+                (None, None) => SlashAction::ProjectReview(None),
+                (Some(Ok(index)), None) if index > 0 && index <= 100_000 => {
+                    SlashAction::ProjectReview(Some(index))
+                }
+                _ => SlashAction::Notice("Use /changes or /changes <number>".into()),
+            }
+        }
         "diff" => SlashAction::OpenDiff,
         "diff-next" => SlashAction::DiffNext,
         "settings" => {
@@ -1766,7 +1786,7 @@ pub fn runs_panel_lines_selected(
             panel.shown, panel.total
         ));
     } else {
-        rows.push(format!("{} runs · newest first", panel.total));
+        rows.push(format!("{} run{} · newest first", panel.total, if panel.total == 1 { "" } else { "s" }));
     }
     let reconcile = panel
         .rows
@@ -1820,7 +1840,8 @@ pub fn runs_panel_lines_selected(
         };
         rows.push(format!(
             "{}{}  {:<17.17}  {:<9}  {:<12.12}  {}  {}  {}",
-            cursor, glyph, state_text, short_run, row.model, progress, duration, flag
+            cursor, glyph, state_text, short_run,
+            row.model.rsplit('/').next().unwrap_or(&row.model), progress, duration, flag
         ));
     }
     if selected.is_some() {
@@ -5214,6 +5235,14 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/model", "Set the model for new sessions"),
     ("/share", "Redacted share preview of this conversation"),
     ("/plan", "Switch to plan mode"),
+    (
+        "/stage",
+        "Preview last code block · /stage path:first-last",
+    ),
+    (
+        "/changes",
+        "Review project files · /changes <number> to apply",
+    ),
     ("/diff", "Outstanding document changes"),
     ("/diff-next", "Jump to the next outstanding change"),
     ("/theme", "Theme (color and symbols) for this session"),

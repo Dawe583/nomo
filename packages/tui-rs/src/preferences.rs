@@ -214,6 +214,11 @@ impl Menu {
             Home => self.cursor = 0,
             End => self.cursor = last,
             Right if self.editing() => self.cursor = (self.cursor + 1).min(last),
+            // Space selects only when there is no search in progress.
+            Char(' ') if self.filtering() => {
+                self.query.push(' ');
+                self.cursor = 0;
+            }
             Enter | Right | Char(' ') => {
                 if let Some(item) = items.get(self.cursor) {
                     if self.editing() {
@@ -289,12 +294,19 @@ impl Menu {
         } else {
             ["✦", "✧", "⋆", "✧"][(tick as usize / 3) % 4]
         };
-        let name = pad(title, width - 9, s);
+        let count = if items.is_empty() {
+            "0/0".to_string()
+        } else {
+            format!("{}/{}", self.cursor + 1, items.len())
+        };
+        let name = pad(title, (width - 10).saturating_sub(count.len()), s);
         lines.push(chrome.row_styled(&[
             ("  ", quiet),
             (mark, focus),
             ("  ", quiet),
             (&name, t.styled(Tone::Fg, Modifier::BOLD)),
+            (&count, quiet),
+            (" ", quiet),
             (spin, t.style(Tone::Info)),
         ]));
         let query = if self.filtering() {
@@ -444,7 +456,6 @@ impl Menu {
         };
         lines.push(chrome.plain(keys, Tone::Info));
         lines.push(chrome.bottom());
-        round(&mut lines, s, t);
         let top = (h - 1).saturating_sub(lines.len()) / 2;
         self.left = (w - width - 2) / 2;
         self.right = self.left + width + 1;

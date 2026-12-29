@@ -707,7 +707,7 @@ impl ClientState {
             ServerEvent::DocumentContent(_) => {
                 // Editor input for the event loop's editing surface.
             }
-            ServerEvent::DocumentsDiffResult(_) => {
+            ServerEvent::ProjectReviewed { .. } | ServerEvent::DocumentsDiffResult(_) => {
                 // The diff review is transient interaction state owned by
                 // the event loop exactly like the undo overlay: the
                 // documents surface is the durable truth, the lazy answer
@@ -862,6 +862,7 @@ impl ClientState {
             .session
             .as_ref()
             .map(|session| session.model.clone())
+            .or_else(|| snapshot.provider.model.clone())
             .unwrap_or_default();
         self.status = snapshot
             .session

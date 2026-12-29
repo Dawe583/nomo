@@ -17849,3 +17849,63 @@ fn compact_pause_and_pending_keep_honest_tiny_terminal_hints() {
         }
     }
 }
+
+#[test]
+fn workspace_tabs_hit_only_the_painted_labels_and_preserve_panel_content() {
+    use crate::render::{page_tabs, FrameRow, PaintedOverlays, TABS};
+    let theme = crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, true);
+    for width in [48, 80, 94, 112, 160] {
+        for active in 1..5 {
+            let mut rows = vec![FrameRow::plain(String::new()); 24];
+            rows[2] = FrameRow::plain("panel".into());
+            page_tabs(&mut rows, width, &UNICODE_SYMBOLS, theme, active);
+            assert_eq!(rows[2].text, "panel");
+            if width == 48 {
+                assert!(rows[1].text.is_empty());
+                continue;
+            }
+            let hit = PaintedOverlays::from_frame(width, &rows, &[]);
+            assert_eq!(visible_len(&rows[1].text), width);
+            for (key, name) in TABS {
+                let x = visible_len(rows[1].text.split_once(name).unwrap().0);
+                assert_eq!(hit.shortcut(1, x), Some(key));
+                assert_eq!(hit.shortcut(2, x), None);
+            }
+            assert_eq!(hit.shortcut(1, width - 5), None);
+        }
+    }
+}
+
+#[test]
+fn project_review_reflows_without_losing_source_or_hiding_controls() {
+    let source = "+    process.exitCode = argv.includes(\"--help\") ? 0 : 2;";
+    for width in [30, 48, 80, 112] {
+        let lines = crate::project_review_rows(source, width, &UNICODE_SYMBOLS, false);
+        assert!(lines.iter().all(|l| visible_len(l) <= width - 8));
+        assert_eq!(lines.concat(), source);
+        let rows = crate::project_review_rows("x\u{202e}y", width, &UNICODE_SYMBOLS, true);
+        let text = rows.concat();
+        assert!(!text.contains('\u{202e}'));
+        assert!(text.contains("Apply to original project"));
+    }
+}
+
+#[test]
+fn settings_multiword_filter_stays_on_the_list_until_enter() {
+    use crate::preferences::{Menu, View};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = settings_state_full();
+    let view = View {
+        app: &app,
+        theme: crate::theme::UiTheme::new(crate::theme::ColorTheme::Default, false),
+        motion: false,
+        symbols: &UNICODE_SYMBOLS,
+    };
+    let mut menu = Menu::default();
+    for c in "color theme".chars() {
+        menu.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &view);
+        assert!(!menu.editing());
+    }
+    menu.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &view);
+    assert!(menu.editing());
+}

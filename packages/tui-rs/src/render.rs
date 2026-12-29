@@ -17,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 mod studio;
 use crate::state::ClientState;
 use crate::theme::{Tone, UiTheme};
-pub(crate) use studio::{page, round};
+pub(crate) use studio::{page, page_tabs, TABS};
 
 // ---------------------------------------------------------------------------
 // Symbols
@@ -1063,6 +1063,8 @@ enum OverlayRole {
     Plain,
     Body,
     Toast(usize),
+    Tabs,
+    Recent(usize, usize),
     Launch(usize, usize, usize, usize),
     Session(usize, usize, usize),
     Slash,
@@ -1084,6 +1086,15 @@ pub struct FrameRow {
 }
 
 impl FrameRow {
+    pub(crate) fn selection_width(&self, columns: usize, anchor_x: usize) -> usize {
+        let edge = columns.saturating_sub(chat_panel_margin_x(columns) + studio::RAIL);
+        if columns >= studio::WIDE && anchor_x < edge && self.overlay_role == OverlayRole::Body {
+            edge
+        } else {
+            columns
+        }
+    }
+
     pub fn plain(text: String) -> Self {
         Self {
             text,
@@ -1577,25 +1588,22 @@ pub fn activity_legend_row(ascii: bool) -> String {
 // ---------------------------------------------------------------------------
 
 /// Keep the two-cell search gutter and matching right padding inside
-/// the panel. Wrapping, paint and scroll math share this width, with no
-/// breakpoint or reserved column for a vertical navigation control.
+/// the panel. Reserve the same sidebar for wrapping, scrolling and paint.
 pub fn transcript_width(columns: usize) -> usize {
     columns
-        .saturating_sub(2 * chat_panel_margin_x(columns))
-        .saturating_sub(4)
+        .saturating_sub(
+            2 * chat_panel_margin_x(columns)
+                + 4
+                + if columns >= studio::WIDE {
+                    studio::RAIL
+                } else {
+                    0
+                },
+        )
         .max(1)
 }
-
-/// The tall brand tile grid rides the top of the frame exactly like the TS
-/// `brandHeader`: six rows at terminals with room (height >= 22 and width
-/// >= 64), nothing otherwise. The count is a pure function of the terminal
-/// size, so paint, scroll math and hit-tests all read one geometry.
-pub fn brand_extra_rows(columns: usize, rows: usize) -> usize {
-    if columns >= 64 && rows >= 22 {
-        6
-    } else {
-        0
-    }
+pub fn brand_extra_rows(columns: usize, _rows: usize) -> usize {
+    usize::from(columns >= studio::WIDE)
 }
 
 /// Horizontal inset of the chat panel, exactly the TypeScript workspace
@@ -1613,17 +1621,8 @@ pub fn chat_panel_margin_x(columns: usize) -> usize {
     }
 }
 
-/// Top inset of the chat panel, exactly the TypeScript workspace tiers: 2
-/// rows at height 24 and up, 1 row at height 16 and up, none below. The
-/// margin is top-only: the content extends to the bottom edge.
 pub fn chat_panel_margin_y(rows: usize) -> usize {
-    if rows >= 24 {
-        2
-    } else if rows >= 16 {
-        1
-    } else {
-        0
-    }
+    usize::from(rows >= 20)
 }
 
 fn draft_combining_mark(ch: char) -> bool {
@@ -1733,16 +1732,8 @@ fn inset_row(row: &mut FrameRow, margin: usize) {
     }
 }
 
-/// Short frames must fit a message plus its trailing spacer, not just
-/// the spacer. Keep the summary or first-prompt title at every height.
-fn activity_rows(rows: usize) -> usize {
-    rows.saturating_sub(7).clamp(1, 3)
-}
-
-/// First screen row of the transcript body: the top margin rows plus the
-/// brand grid, two header rows and the activity rows.
 pub fn body_top(columns: usize, rows: usize) -> usize {
-    chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 2 + activity_rows(rows)
+    chat_panel_margin_y(rows) + brand_extra_rows(columns, rows) + 3
 }
 
 /// The screen band the transcript body occupies. `rows` is the body budget
@@ -1766,9 +1757,12 @@ pub fn body_band(columns: usize, rows: usize, band_rows: usize, draft_rows: usiz
 pub struct PaintedOverlays {
     pub slash_visible: bool,
     sessions: Vec<(usize, std::ops::Range<usize>, usize)>,
+    recent: Vec<(usize, std::ops::Range<usize>, usize)>,
     shortcuts: Vec<(usize, std::ops::Range<usize>, char)>,
     toasts: Vec<(usize, std::ops::Range<usize>, String)>,
 }
+
+pub(crate) const PALETTE_SHORTCUT: char = '\u{10}';
 
 impl PaintedOverlays {
     pub fn from_frame(
@@ -1783,6 +1777,26 @@ impl PaintedOverlays {
             match row.overlay_role {
                 OverlayRole::Session(index, left, right) => {
                     result.sessions.push((y, left..right, index))
+                }
+                OverlayRole::Recent(i, width) => {
+                    result.recent.push((y, margin + 2..margin + 2 + width, i))
+                }
+                OverlayRole::Tabs => {
+                    if row.text.trim_end().ends_with(studio::COMMANDS.trim_end()) {
+                        result.shortcuts.push((
+                            y,
+                            right.saturating_sub(studio::COMMANDS.len())..right,
+                            PALETTE_SHORTCUT,
+                        ));
+                    }
+                    for ((key, _), (start, end)) in studio::TABS
+                        .iter()
+                        .zip(studio::tab_layout(right - margin))
+                    {
+                        result
+                            .shortcuts
+                            .push((y, margin + start - 1..margin + end + 1, *key));
+                    }
                 }
                 OverlayRole::Launch(r, count, slot, offset) => {
                     for i in 0..count {
@@ -1811,6 +1825,11 @@ impl PaintedOverlays {
             .find_map(|(row, range, index)| (*row == y && range.contains(&x)).then_some(*index))
     }
 
+    pub fn recent(&self, y: usize, x: usize) -> Option<usize> {
+        self.recent
+            .iter()
+            .find_map(|(row, range, i)| (*row == y && range.contains(&x)).then_some(*i))
+    }
     pub fn shortcut(&self, y: usize, x: usize) -> Option<char> {
         self.shortcuts
             .iter()
@@ -1877,19 +1896,14 @@ pub fn composer_draft_rows(draft: &str, terminal_columns: usize, rows: usize) ->
     let inner = terminal_columns.saturating_sub(2 * chat_panel_margin_x(terminal_columns));
     let text_width = inner.saturating_sub(4).max(1);
     let n = wrap_draft_lines(draft, text_width).len().max(1);
-    // Exactly the TypeScript targetChatComposerRows: at least three rows,
-    // odd counts only, capped by the configured pixel height (the 184.5px
-    // default over a 24px cell rounds to an eight-row limit) and by what
-    // the frame can spare while one transcript row survives.
-    let needed = (n + usize::from(n % 2 == 0)).max(3);
-    let pixel_limit = composer_pixel_limit_rows();
-    let margin_y = chat_panel_margin_y(rows);
-    let brand = brand_extra_rows(terminal_columns, rows);
-    // header 2 + strip 3 + separator 1 + box rails 2 + status 1 + min body 1
-    let fixed = margin_y + brand + 10;
-    let available = rows.saturating_sub(fixed).max(1);
-    let target = needed.min(pixel_limit).min(available);
-    (target - usize::from(target % 2 == 0)).max(1)
+    // Grow one row at a time and leave one transcript row visible.
+    let available = rows
+        .saturating_sub(body_top(terminal_columns, rows) + 5)
+        .max(1);
+    let minimum = if rows <= 26 { 1 } else { 3 };
+    n.max(minimum)
+        .min(composer_pixel_limit_rows().max(1))
+        .min(available)
 }
 
 /// The band-count form: every overlay-band row (the notice band plus each
@@ -3933,138 +3947,11 @@ pub(crate) fn frame_lines_impl(
     // so paint, scroll math and hit-tests cannot drift apart.
     let columns = terminal_columns.saturating_sub(2 * margin_x).max(1);
     let symbols = options.symbols;
-    // The right-edge rail is gone: the transcript owns the whole text zone.
-    let body_width = transcript_width(terminal_columns).max(1);
+    let body_width = transcript_width(terminal_columns);
     let composer = options.composer;
-    let brand_rows = brand_extra_rows(terminal_columns, rows);
-
-    // Header.
-    let (current, total) = state.session_position();
-    let session_label = if total == 0 {
-        if state.has_active_session() {
-            "-/0".to_string()
-        } else {
-            "no session".to_string()
-        }
-    } else {
-        format!("{current}/{total}")
-    };
-    let display_label = if state.has_active_session() {
-        format!(
-            "session {} {}",
-            state.session_label(&state.session_id),
-            session_label
-        )
-    } else {
-        "no active session".to_string()
-    };
-
-    let mut out: Vec<FrameRow> = Vec::with_capacity(rows);
-    // The wordmark shares the original six-row budget with mouse and scroll geometry.
-    if brand_rows != 0 {
-        for mut tile_row in
-            studio::banner(columns, symbols, options.theme, options.motion_frame, state)
-        {
-            tile_row = pad_rich(&tile_row, columns, symbols);
-            out.push(tile_row);
-        }
-    }
-    // Header: the brand carries the accent tone, the mode a semantic pill,
-    // the facts stay muted. Width-tiered by priority: brand, mode and model
-    // are always present; status, theme and the session position join only
-    // when they fit, so the essential facts never vanish first. In
-    // monochrome mode every style is default and the row is spanless, so
-    // NO_COLOR output is byte-identical to the legacy frame.
-    // The wordmark yields to the tall tile grid: repeating `NOMO` under the
-    // lattice would be the same fact twice, so the facts row starts at the
-    // mode pill whenever the brand rows are on the frame.
-    let brand = if brand_rows != 0 { "" } else { " NOMO live" };
-    let mode_word = state.mode.word().to_uppercase();
-    let mode_tone = match state.mode {
-        crate::state::Mode::Normal => Tone::Muted,
-        crate::state::Mode::Accept => Tone::Success,
-        crate::state::Mode::Plan => Tone::Warning,
-    };
-    let mode_style = if matches!(state.mode, crate::state::Mode::Normal) {
-        options.theme.style(Tone::Muted)
-    } else {
-        options.theme.styled(mode_tone, Modifier::BOLD)
-    };
-    let mut segments: Vec<(String, Style)> = if brand.is_empty() {
-        vec![(format!(" {mode_word}"), mode_style)]
-    } else {
-        vec![
-            (brand.to_string(), options.theme.style(Tone::Accent)),
-            (" \u{b7} ".to_string(), options.theme.style(Tone::Muted)),
-            (mode_word.clone(), mode_style),
-        ]
-    };
-    let mut used = if brand.is_empty() {
-        visible_len(&mode_word) + 1
-    } else {
-        visible_len(brand) + 3 + visible_len(&mode_word)
-    };
-    let separator = " · ";
-    // At very narrow widths the "model" word costs the id its last cells:
-    // drop the label, keep the full id, so the active model never vanishes.
-    let model_glyph = crate::icons::panel_icon("models", symbols);
-    // The glyph carries the meaning now, so the word 'model' never prints:
-    // the tail is the icon plus the bare id at every width, the same
-    // density the narrow tier always had.
-    let tail = format!(
-        "{separator}{model_glyph} {}",
-        if state.model.is_empty() {
-            "no model"
-        } else {
-            state.model.as_str()
-        }
-    );
-    let tail_width = visible_len(&tail);
-    // Facts join by priority, but never repeat each other: with no active
-    // session the status word is the `no-session` fallback, which the
-    // display label already says in operator language, so the status fact
-    // skips itself rather than doubling the same fact in one row.
+    let wide = terminal_columns >= studio::WIDE;
     let sessionless = !state.has_active_session();
-    let status_glyph = crate::icons::status_icon(&state.status, symbols);
-    // With no active session the status word is the `no-session` fallback,
-    // which the display label already says in operator language, so the
-    // status fact skips itself rather than doubling the same fact in one
-    // row. The comparison keys on the raw status, never the formatted
-    // fact: the icon prefix would defeat the equality either way.
-    let status_fact = if state.status.is_empty() || (sessionless && state.status == "no-session") {
-        None
-    } else {
-        Some(format!("{status_glyph} {}", state.status))
-    };
-    let mut fact_list: Vec<(String, Tone)> = Vec::new();
-    if let Some(fact) = status_fact {
-        fact_list.push((fact, Tone::Muted));
-    }
-    fact_list.push((display_label.clone(), Tone::Muted));
-    fact_list.push((format!("theme {}", options.theme.name.id()), Tone::Muted));
-    for (fact, tone) in fact_list {
-        let addition = format!("{separator}{fact}");
-        let addition_width = visible_len(&addition);
-        if used + addition_width + tail_width > columns {
-            continue;
-        }
-        segments.push((addition, options.theme.style(tone)));
-        used += addition_width;
-    }
-    segments.push((tail, options.theme.style(Tone::Muted)));
-    let header = pad_rich(
-        &styled_segments(
-            &segments
-                .iter()
-                .map(|(text, style)| (text.as_str(), *style))
-                .collect::<Vec<_>>(),
-        ),
-        columns,
-        symbols,
-    );
-    out.push(header);
-    // The full header participates in pet placement. Only rewrite the
-    // hints later if actual body space rules out slash completion.
+    let mut out = studio::header(columns, wide, state, options);
     let slash_draft = composer.is_some_and(|buffer| buffer.text.trim_start().starts_with('/'));
     let running_escape = state.has_active_session()
         && state.status == "running"
@@ -4090,10 +3977,37 @@ pub(crate) fn frame_lines_impl(
         row
     };
     let hint_index = out.len();
-    out.push(hint_row(hint_context));
+    let important = running_escape
+        || slash_draft
+        || options.search.is_some()
+        || options.editing
+        || hint_context.pending_approvals > 0
+        || composer.is_none();
+    out.push(if important {
+        hint_row(hint_context)
+    } else if !state.transcript.is_empty() {
+        let text = activity_summary_row(&state.transcript);
+        pad_rich(
+            &styled_segments(&[(&format!("  {text}"), options.theme.style(Tone::Muted))]),
+            columns,
+            symbols,
+        )
+    } else {
+        let text = if wide {
+            "  /  Commands     Esc  Navigate     Ctrl+S  Stash draft"
+        } else if columns >= 56 {
+            "  /  Commands     Ctrl+P  Palette     Esc  Navigate"
+        } else {
+            "  / Commands   Esc Navigate"
+        };
+        pad_rich(
+            &styled_segments(&[(text, options.theme.style(Tone::Muted))]),
+            columns,
+            symbols,
+        )
+    });
 
-    // Reuse the activity rows before the first prompt. The viewport,
-    // scroll positions and hit targets must not jump when a session opens.
+    // The launcher shares the transcript viewport and its scrolling geometry.
     let first_prompt = sessionless
         && state.connected
         && state.status == "no-session"
@@ -4103,101 +4017,6 @@ pub(crate) fn frame_lines_impl(
         && options.chat_base_visible
         && !options.editing
         && options.search.is_none();
-    if first_prompt {
-        let theme = options.theme;
-        let heading = if theme.color {
-            theme.styled(Tone::Fg, Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        let key = theme.style(Tone::Accent);
-        let text = theme.style(Tone::Fg);
-        let (title, first, action, next, second) = match composer {
-            Some(buffer) if buffer.text.trim_start().starts_with('/') => {
-                ("Commands", "Tab", "Complete", "Enter", "Run")
-            }
-            Some(buffer) if buffer.text.is_empty() => {
-                ("Start a conversation", "Enter", "Send", "Esc", "Navigate")
-            }
-            Some(_) => ("Your first prompt", "Ctrl+J", "New line", "Esc", "Close"),
-            None => (
-                "Start a conversation",
-                "Enter",
-                "Chat",
-                "Ctrl+P",
-                "Commands",
-            ),
-        };
-        let actions = [
-            ("  ", text),
-            (first, key),
-            ("  ", text),
-            (action, text),
-            ("    ", text),
-            (next, key),
-            ("  ", text),
-            (second, text),
-        ];
-        // Below the 40-column tier, drop the secondary action as a unit.
-        let steps = if actions.iter().map(|(s, _)| visible_len(s)).sum::<usize>() <= columns {
-            styled_segments(&actions)
-        } else {
-            styled_segments(&actions[..4])
-        };
-        let label = styled_segments(&[
-            (
-                if symbols.ascii || columns < 32 {
-                    "  "
-                } else {
-                    "  ✦  "
-                },
-                key,
-            ),
-            (title, heading),
-        ]);
-        if activity_rows(rows) == 3 {
-            out.push(FrameRow::plain(" ".repeat(columns)));
-        }
-        out.push(pad_rich(&label, columns, symbols));
-        if activity_rows(rows) >= 2 {
-            out.push(pad_rich(&steps, columns, symbols));
-        }
-    } else {
-        // Chat activity strip (r41): strip, summary and legend rows above the
-        // transcript exactly like TS renderActivity atop the chat tab. The
-        // strip width follows the transcript body width minus the gutter, so
-        // marks line up with the rows they summarize. The strip carries the
-        // rule tone, its sentences stay muted.
-        if activity_rows(rows) >= 2 {
-            let mut strip = FrameRow::plain(pad(
-                &format!(
-                    "  {}",
-                    activity_strip_row(&state.transcript, body_width, symbols.ascii)
-                ),
-                columns,
-                symbols,
-            ));
-            paint_whole(&mut strip, options.theme.style(Tone::Rule));
-            out.push(strip);
-        }
-        let mut summary = FrameRow::plain(pad(
-            &format!("  {}", activity_summary_row(&state.transcript)),
-            columns,
-            symbols,
-        ));
-        paint_whole(&mut summary, options.theme.style(Tone::Muted));
-        out.push(summary);
-        if activity_rows(rows) == 3 {
-            let mut legend = FrameRow::plain(pad(
-                &format!("  {}", activity_legend_row(symbols.ascii)),
-                columns,
-                symbols,
-            ));
-            paint_whole(&mut legend, options.theme.style(Tone::Muted));
-            out.push(legend);
-        }
-    }
-
     // The pet placement is decided once per frame, before the budget: the
     // bubble's row count feeds the same composer chrome accounting the
     // TypeScript frame uses, so the decision has to precede the viewport
@@ -4323,21 +4142,16 @@ pub(crate) fn frame_lines_impl(
         viewport
     };
 
-    if first_prompt
-        && composer.is_none_or(|b| b.text.is_empty())
-        && lines.is_empty()
-        && !options.pet_card_open
-    {
-        studio::launch(
-            &mut body,
-            body_width,
-            options.theme,
-            symbols,
-            options.motion_frame,
-        );
+    if first_prompt && !slash_draft && lines.is_empty() && !options.pet_card_open {
+        studio::launch(&mut body, body_width, options, state);
     }
+    let rail = if wide {
+        studio::sidebar(state, options, body.len())
+    } else {
+        Vec::new()
+    };
     let mut previous = None;
-    for line in body.drain(..) {
+    for (index, line) in body.drain(..).enumerate() {
         // Search-hit rows get a visible gutter marker in place of the blank
         // indent, glyph meaning, never color-only.
         let hit = match (line.source, options.search_hits) {
@@ -4370,10 +4184,18 @@ pub(crate) fn frame_lines_impl(
                 prefix_rich(&gutter, line)
             };
         previous = indented.source;
-        if !matches!(indented.overlay_role, OverlayRole::Launch(..)) {
+        if !matches!(
+            indented.overlay_role,
+            OverlayRole::Launch(..) | OverlayRole::Recent(..)
+        ) {
             indented.overlay_role = OverlayRole::Body;
         }
-        out.push(pad_rich(&indented, columns, symbols));
+        let row = if let Some(side) = rail.get(index) {
+            studio::join(pad_rich(&indented, columns - studio::RAIL, symbols), side)
+        } else {
+            indented
+        };
+        out.push(pad_rich(&row, columns, symbols));
     }
 
     // The NIB signal card overlays the top body rows exactly like the
@@ -4708,30 +4530,7 @@ pub(crate) fn frame_lines_impl(
                         }
                     })
                     .collect();
-                if buffer.text.is_empty()
-                    && line_text.is_empty()
-                    && row_index + 1 == height
-                    && height >= 3
-                    && text_width >= 58
-                    && !symbols.ascii
-                    && !options.editing
-                {
-                    let labels = if crate::preferences::nerd() {
-                        ["", "", ""]
-                    } else {
-                        ["⌘", "⌨", "↵"]
-                    };
-                    let mut tools = Vec::new();
-                    for (glyph, name) in labels.into_iter().zip([
-                        " /  Commands     ",
-                        " Ctrl+P  Palette     ",
-                        " Enter  Send",
-                    ]) {
-                        tools.push((format!(" {glyph}"), options.theme.style(Tone::Info)));
-                        tools.push((name.into(), options.theme.style(Tone::Muted)));
-                    }
-                    content_rows.push(tools);
-                } else if line_text == caret_glyph.to_string()
+                if line_text == caret_glyph.to_string()
                     && buffer.text.is_empty()
                     && text_width >= 34
                     && !options.editing
@@ -4819,29 +4618,29 @@ pub(crate) fn frame_lines_impl(
         } else {
             String::new()
         };
-        let caption = boxed && separator_available;
+        let toolbar = boxed
+            && separator_available
+            && composer.is_some()
+            && options.search.is_none()
+            && !options.editing
+            && !slash_draft
+            && pending.is_empty()
+            && failed_row.is_none()
+            && !run_active(state)
+            && columns >= 40;
+        if toolbar {
+            out.pop();
+        }
+        let caption = boxed && separator_available && !toolbar;
+        let box_start = out.len() - usize::from(caption);
         if caption {
             *out.last_mut().expect("composer separator") =
                 studio::edge(columns, true, symbols, options.theme, options.motion_frame);
         }
-        let frame_start = out.len() - usize::from(caption);
         out.extend(composer_box_rows(
             columns,
             label,
-            if resting {
-                &content_text
-            } else if composer.is_some_and(|b| b.text.is_empty())
-                && !options.editing
-                && !run_active(state)
-                && draft_rows >= 3
-                && columns >= 62
-                && !symbols.ascii
-                && hint == draft_hint.as_str()
-            {
-                "Ctrl+J new line"
-            } else {
-                hint
-            },
+            if resting { &content_text } else { hint },
             &dock_caption,
             options.theme.style(rail_tone),
             &content_rows,
@@ -4851,7 +4650,11 @@ pub(crate) fn frame_lines_impl(
             composer,
             caption,
         ));
-        studio::round(&mut out[frame_start..], symbols, options.theme);
+        if toolbar {
+            let at = out.len() - 1;
+            out.insert(at, studio::toolbar(columns, state, options, &dock_caption));
+        }
+        studio::round_composer(&mut out[box_start..], columns, symbols, options.theme);
     } else if resting {
         let segments: Vec<_> = content_rows[0]
             .iter()
@@ -5092,6 +4895,32 @@ pub fn draw_lines(frame: &mut Frame, lines: &[FrameRow], theme: UiTheme, muted_r
         })
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(Text::from(rows)), frame.area());
+    // Apple Terminal uses the indexed palette. Convert once at the output
+    // boundary, including the colours of dialogs and Markdown.
+    static APPLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("TERM_PROGRAM").as_deref() == Ok("Apple_Terminal")
+    });
+    if *APPLE && theme.color {
+        use ratatui::style::Color;
+        let level = |n: u8| match n {
+            0..=47 => 0,
+            48..=114 => 1,
+            115..=154 => 2,
+            155..=194 => 3,
+            195..=234 => 4,
+            _ => 5,
+        };
+        for cell in &mut frame.buffer_mut().content {
+            if let Color::Rgb(r, g, b) = cell.fg {
+                let idx = if r.abs_diff(g) < 9 && g.abs_diff(b) < 9 {
+                    232 + (g.saturating_sub(3) / 10).min(23)
+                } else {
+                    16 + 36 * level(r) + 6 * level(g) + level(b)
+                };
+                cell.fg = Color::Indexed(idx);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5739,7 +5568,7 @@ pub fn overlay_help_panel(
     let end = (start + visible_rows).min(help_lines.len());
     // Help owns input. The Chat shortcuts would still peek out around
     // the panel, including "i prompt" and "q quit", neither active here.
-    let hint_row = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 1;
+    let hint_row = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 2;
     if let Some(row) = frame.get_mut(hint_row) {
         *row = FrameRow::plain(" ".repeat(columns));
     }
@@ -6109,7 +5938,6 @@ fn render_panel_with_coverage(
     // decision text and both edges. Only the decorative heading yields.
     lines.extend(content);
     lines.push(chrome.bottom());
-    studio::round(&mut lines, chrome.symbols, chrome.theme);
     let total = lines.len();
     let top = if extra {
         (rows_count - total - 1) / 2
@@ -6687,7 +6515,7 @@ pub fn overlay_palette_panel(
         " Esc close"
     };
     content.push(chrome.plain(controls, Tone::Info));
-    let hint = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 1;
+    let hint = chat_panel_margin_y(rows_count) + brand_extra_rows(columns, rows_count) + 2;
     if let Some(row) = frame.get_mut(hint) {
         *row = FrameRow::plain(" ".repeat(columns));
     }
@@ -6878,7 +6706,8 @@ pub fn overlay_detail_panel(
             .paint(frame, columns, rows_count, scroll, symbols, theme);
         return;
     }
-    let inner_width = 56usize.min(columns.saturating_sub(6));
+    let project = matches!(title, "Project diff" | "Project changes" | "Apply to original?");
+    let inner_width = (if project { 100usize } else { 56 }).min(columns.saturating_sub(6));
     let budget = rows_count.saturating_sub(8).max(1);
     // Top-anchored, clamped so an out-of-range scroll can never panic or
     // blank: at the very end the last budget rows stay visible.
@@ -6889,7 +6718,14 @@ pub fn overlay_detail_panel(
         .iter()
         .skip(start)
         .take(budget)
-        .map(|line| chrome.plain(&format!(" {line}"), Tone::Fg))
+        .map(|line| {
+            let tone = if !project { Tone::Fg }
+                else if line.starts_with("@@") || line.starts_with("+++ ") || line.starts_with("--- ") { Tone::Info }
+                else if line.starts_with('+') { Tone::Success }
+                else if line.starts_with('-') { Tone::Error }
+                else { Tone::Fg };
+            chrome.plain(&format!(" {line}"), tone)
+        })
         .collect();
     // /config lists the preference. The ANSI writer can still suppress color.
     // Reuse the visible spacer without shifting a data row or scroll offset.
@@ -6979,7 +6815,18 @@ pub fn project_offer_lines(offer: &WireProjectOffer) -> Vec<String> {
             ));
         }
     }
-    lines.push(format!("Sandbox runtime: {}", offer.sandbox));
+    if offer.sandbox == "local-review" {
+        lines.push("Local edits · NOMO searches the filtered project for your request.".into());
+        lines.push("Matching code goes to the loopback model. Review the diff before writing.".into());
+        lines.push("No shell or tools. Esc cancels the diff.".into());
+        lines.push("y confirm · n refuse · Esc decide later".into());
+        return lines;
+    }
+    if offer.sandbox.starts_with("unavailable") {
+        lines.push("Shell disabled · Use /stage path:line for a model reply.".into());
+    } else {
+        lines.push(format!("Sandbox runtime: {}", offer.sandbox));
+    }
     lines.push(
         "WARNING: project files, selected skill text, command arguments, and command output \
          may be sent to the configured model and retained in local session history."
@@ -6991,7 +6838,7 @@ pub fn project_offer_lines(offer: &WireProjectOffer) -> Vec<String> {
             .to_string(),
     );
     lines.push(
-        "The project tool still requires an explicitly configured custom profile, R3 policy \
+        "Shell commands require an explicitly configured custom profile, R3 policy \
          approval, and a local immutable sandbox image."
             .to_string(),
     );
@@ -9645,7 +9492,12 @@ pub fn overlay_paged_panel(
             }
         })
         .collect();
-    rows.resize(visible_rows, chrome.blank());
+    if matches!(title, "runs" | "tools") && rows.len()+2 <= visible_rows {
+        rows.push(chrome.divider());
+        rows.push(chrome.plain("  Esc  Back to chat", Tone::Info));
+    } else {
+        rows.resize(visible_rows, chrome.blank());
+    }
     if content.len() > visible_rows {
         rows.push(studio::page_position(&chrome, start, end, content.len()));
     }
@@ -11054,7 +10906,7 @@ pub fn overlay_browser_panel(
                 rows.push(chrome.blank());
                 rows.push(studio::page_line(
                     &chrome,
-                    "In Chat    Tab compose   Enter send",
+                    "Chat    Type a prompt   Enter send",
                 ));
             }
             hint = "Esc close".to_string();

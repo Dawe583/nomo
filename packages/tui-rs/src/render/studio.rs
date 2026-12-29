@@ -40,7 +40,7 @@ fn push(row: &mut FrameRow, text: &str, style: Style) {
 
 pub(super) fn border(theme: UiTheme) -> Style {
     if theme.color && theme.name == ColorTheme::Default {
-        Style::default().fg(Color::Rgb(105, 139, 173))
+        Style::default().fg(Color::Indexed(110))
     } else {
         theme.style(Tone::Border)
     }
@@ -59,49 +59,6 @@ pub(super) fn edge(width: usize, top: bool, s: &Symbols, theme: UiTheme, _tick: 
     ));
     paint_whole(&mut row, border(theme));
     row
-}
-
-// Join a recessed rail to its sides using the existing padding cells.
-// Only touch trusted frame rows, never draft or transcript content.
-pub(crate) fn round(rows: &mut [FrameRow], s: &Symbols, theme: UiTheme) {
-    if s.ascii || rows.len() < 4 {
-        return;
-    }
-    let n = rows.len();
-    for (rail, side, top) in [(0, 1, true), (n - 1, n - 2, false)] {
-        let r = &rows[rail].text;
-        let v = &rows[side].text;
-        if !v.starts_with("│ ")
-            || !v.ends_with(" │")
-            || !r.starts_with(if top { "╭─" } else { "╰─" })
-            || !r.ends_with(if top { "─╮" } else { "─╯" })
-        {
-            continue;
-        }
-        let (a, b, c, d) = if top {
-            (" ╭", "╮ ", "╭╯", "╰╮")
-        } else {
-            (" ╰", "╯ ", "╰╮", "╭╯")
-        };
-        let edge = format!("{a}{}{b}", &r[6..r.len() - 6]);
-        let mut line = FrameRow::plain(String::new());
-        push(&mut line, c, border(theme));
-        let end = v.len() - 4;
-        line.text.push_str(&v[4..end]);
-        for &(from, to, style) in &rows[side].spans {
-            let lo = from.max(4);
-            let hi = to.min(end);
-            if lo < hi {
-                line.spans.push((lo + 2, hi + 2, style));
-            }
-        }
-        push(&mut line, d, border(theme));
-        rows[side].text = line.text;
-        rows[side].spans = line.spans;
-        rows[rail].text = edge;
-        rows[rail].spans.clear();
-        paint_whole(&mut rows[rail], border(theme));
-    }
 }
 
 // Two orbiting ribbons, rasterized into 12 × 4 terminal cells.
@@ -130,84 +87,421 @@ fn pulse(tick: u64) -> String {
         .collect()
 }
 
-pub(super) fn banner(
-    width: usize,
-    s: &Symbols,
-    theme: UiTheme,
-    tick: u64,
-    state: &ClientState,
-) -> Vec<FrameRow> {
-    let g = border_glyphs(s);
-    let mut rows = vec![edge(width, true, s, theme, tick)];
-    let sessions = state.sessions.len().to_string();
-    let holds = state.pending_approvals().len().to_string();
-    let events = state.transcript.len().to_string();
-    let lanes = [
-        ("NOMO", "Workspace"),
-        (&sessions[..], "Sessions"),
-        (&events[..], "In view"),
-        (&holds[..], "Pending"),
-    ];
-    let logo = orbit(tick);
-    let span = (width - 2) / lanes.len();
-    for y in 0..4 {
-        let mut row = FrameRow::plain(String::new());
-        push(&mut row, &g.vertical.to_string(), border(theme));
-        for (i, (value, label)) in lanes.iter().enumerate() {
-            let w = if i == 3 { width - 2 - 3 * span } else { span };
-            let text = match y {
-                1 => *value,
-                2 => *label,
-                _ => "",
-            };
-            let hot = if i == 0 {
-                theme.style(Tone::Accent)
-            } else {
-                tint(theme, i as f32 / 3.)
-            };
-            let style = if y == 1 && theme.color {
-                hot.add_modifier(Modifier::BOLD)
-            } else {
-                theme.style(Tone::Muted)
-            };
-            if i > 0 {
-                push(
-                    &mut row,
-                    if y == 1 || y == 2 {
-                        if s.ascii {
-                            "|"
-                        } else {
-                            "│"
-                        }
-                    } else {
-                        " "
-                    },
-                    border(theme),
-                );
-            }
-            let mut room = w - usize::from(i > 0);
-            if i == 0 && !s.ascii && room >= 26 {
-                push(&mut row, "  ", style);
-                push(&mut row, &logo[y], hot);
-                room -= 14;
-            }
-            let icon = if !s.ascii && y == 1 && room >= 12 {
-                if crate::preferences::nerd() {
-                    ["", "  ", "  ", "  "][i]
-                } else {
-                    ["", "◫  ", "≋  ", "◇  "][i]
-                }
-            } else {
-                ""
-            };
-            push(&mut row, &pad(&format!("  {icon}{text}"), room, s), style);
-        }
-        push(&mut row, &g.vertical.to_string(), border(theme));
-        rows.push(row);
+pub(super) const WIDE: usize = 94;
+pub(super) const RAIL: usize = 26;
+pub(crate) const TABS: [(char, &str); 5] = [
+    (' ', "Chat"),
+    ('o', "Sessions"),
+    ('R', "Runs"),
+    ('T', "Tools"),
+    ('S', "Settings"),
+];
+// Each tab starts with one cell for the icon and one space.
+pub(super) fn tab_layout(width: usize) -> [(usize, usize); TABS.len()] {
+    let labels = TABS.iter().map(|(_, name)| name.len() + 2).sum::<usize>();
+    let gap = width.saturating_sub(labels + COMMANDS.len() + 1) / TABS.len();
+    let mut next = 1;
+    TABS.map(|(_, name)| {
+        let start = next;
+        let end = start + name.len() + 2;
+        next = end + gap;
+        (start, end)
+    })
+}
+
+pub(super) const COMMANDS: &str = "Ctrl+P  Commands ";
+
+fn icon(s: &Symbols, plain: &'static str, nerd: &'static str) -> &'static str {
+    if s.ascii {
+        "*"
+    } else if crate::preferences::nerd() {
+        nerd
+    } else {
+        plain
     }
-    rows.push(edge(width, false, s, theme, tick));
-    round(&mut rows, s, theme);
+}
+fn strong(t: UiTheme, tone: Tone) -> Style {
+    t.styled(tone, Modifier::BOLD)
+}
+fn indicator(tick: u64, s: &Symbols) -> &'static str {
+    if s.ascii {
+        "*"
+    } else {
+        ["◐", "◓", "◑", "◒"][(tick as usize / 2) % 4]
+    }
+}
+fn tab_row(width: usize, s: &Symbols, t: UiTheme, active: usize) -> FrameRow {
+    let mut tabs = FrameRow::plain(String::new());
+    tabs.overlay_role = OverlayRole::Tabs;
+    for (i, ((_, name), (start, _))) in TABS.iter().zip(tab_layout(width)).enumerate() {
+        let mark = icon(
+            s,
+            ["◆", "◫", "▶", "✣", "⚙"][i],
+            ["\u{eac7}", "\u{ea82}", "\u{eb44}", "\u{eb6d}", "\u{eb51}"][i],
+        );
+        let spaces = start.saturating_sub(visible_len(&tabs.text));
+        push(&mut tabs, &" ".repeat(spaces), Style::default());
+        let label = format!("{mark} {name}");
+        push(
+            &mut tabs,
+            &label,
+            if i == active {
+                tint(t, 0.2).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                strong(t, Tone::Fg)
+            },
+        );
+    }
+    let command = if active == 0 {
+        COMMANDS
+    } else {
+        "Alt+1-5   Esc < "
+    };
+    let gap = width.saturating_sub(visible_len(&tabs.text) + command.len());
+    push(&mut tabs, &" ".repeat(gap), Style::default());
+    push(&mut tabs, command, t.style(Tone::Muted));
+    tabs
+}
+
+// Share the chat hit map. Never overwrite panel content or a notice.
+pub(crate) fn page_tabs(
+    rows: &mut [FrameRow],
+    columns: usize,
+    s: &Symbols,
+    t: UiTheme,
+    active: usize,
+) {
+    let margin = chat_panel_margin_x(columns);
+    let width = columns.saturating_sub(2 * margin);
+    if width < 74 || rows.len() < 12 {
+        return;
+    }
+    let y = if matches!(rows[1].text.trim(), "" | "NOMO" | "///  NOMO") {
+        1
+    } else {
+        0
+    };
+    if y == 0 && !rows[0].text.trim().is_empty() {
+        return;
+    }
+    let mut row = tab_row(width, s, t, active);
+    inset_row(&mut row, margin);
+    rows[y] = row;
+}
+
+pub(super) fn header(
+    width: usize,
+    wide: bool,
+    state: &ClientState,
+    opt: &FrameOptions,
+) -> Vec<FrameRow> {
+    let s = opt.symbols;
+    let t = opt.theme;
+    let tick = opt.motion_frame;
+    let active = run_active(state);
+    let status = if !state.connected {
+        "Offline"
+    } else if matches!(state.status.as_str(), "idle" | "no-session" | "") {
+        "Ready"
+    } else {
+        state.status.as_str()
+    };
+    let light = if !state.connected && !s.ascii {
+        "○"
+    } else if active {
+        indicator(tick, s)
+    } else {
+        icon(s, "●", "\u{ea71}")
+    };
+    let status_style = if !state.connected || matches!(status, "failed" | "error") {
+        Tone::Error
+    } else if active {
+        Tone::Info
+    } else {
+        Tone::Success
+    };
+    let name = if state.has_active_session() {
+        state.session_label(&state.session_id)
+    } else {
+        "New conversation"
+    };
+    let project = state
+        .location
+        .as_deref()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let mode = state.mode.word().to_uppercase();
+    let mut row = FrameRow::plain(String::new());
+    push(
+        &mut row,
+        &format!(" {}  NOMO  ", icon(s, "◈", "\u{eabe}")),
+        if t.color && t.name == ColorTheme::Default {
+            Style::default()
+                .fg(Color::Indexed(215))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            strong(t, Tone::Accent)
+        },
+    );
+    let right = format!("{light} {status} ");
+    let label = if wide && !project.is_empty() {
+        format!("{project}  /  {name}")
+    } else {
+        name.into()
+    };
+    let mode = if width >= 56 || state.mode != crate::state::Mode::Normal {
+        format!("{mode}   ")
+    } else {
+        String::new()
+    };
+    let room =
+        width.saturating_sub(visible_len(&row.text) + visible_len(&mode) + visible_len(&right) + 2);
+    if room > 2 {
+        push(&mut row, &pad(&label, room, s), strong(t, Tone::Fg));
+    }
+    push(&mut row, "  ", Style::default());
+    push(
+        &mut row,
+        &mode,
+        t.style(if state.mode == crate::state::Mode::Normal {
+            Tone::Muted
+        } else {
+            Tone::Warning
+        }),
+    );
+    push(&mut row, &right, strong(t, status_style));
+    let mut rows = vec![pad_rich(&row, width, s)];
+    if wide || width >= 74 {
+        rows.push(tab_row(width, s, t, 0));
+        if !wide {
+            return rows;
+        }
+    }
+    let line = if s.ascii { "-" } else { "─" };
+    let mut rule = FrameRow::plain(String::new());
+    if wide {
+        push(&mut rule, &line.repeat(8), tint(t, 0.2));
+    }
+    push(
+        &mut rule,
+        &line.repeat(width.saturating_sub(if wide { 8 } else { 0 })),
+        t.style(Tone::Rule),
+    );
+    rows.push(rule);
     rows
+}
+
+// A newly attached local server can have one catalog entry before session creation.
+fn display_model(state: &ClientState) -> Option<&str> {
+    let id = if state.model.is_empty() {
+        let mut models = state
+            .model_catalog
+            .as_ref()?
+            .iter()
+            .filter(|provider| provider.attached)
+            .flat_map(|provider| &provider.models);
+        let only = models.next()?;
+        if models.next().is_some() {
+            return None;
+        }
+        only.id.as_str()
+    } else {
+        state.model.as_str()
+    };
+    Some(if id.starts_with('/') {
+        id.rsplit('/').next().unwrap_or(id)
+    } else {
+        id
+    })
+}
+
+pub(super) fn sidebar(state: &ClientState, opt: &FrameOptions, limit: usize) -> Vec<FrameRow> {
+    let t = opt.theme;
+    let s = opt.symbols;
+    let mut rows = Vec::new();
+    let muted = t.style(Tone::Muted);
+    let ink = strong(t, Tone::Fg);
+    let mut add = |name: &str, value: &str, style: Style| {
+        if rows.len() >= limit {
+            return;
+        }
+        let mut row = FrameRow::plain(String::new());
+        push(&mut row, if s.ascii { "|  " } else { "│  " }, border(t));
+        let value = fit(value, RAIL - 5, s);
+        let room = RAIL - 4 - visible_len(&value);
+        push(
+            &mut row,
+            &pad(name, room, s),
+            if value.is_empty() { style } else { muted },
+        );
+        push(&mut row, &value, style);
+        rows.push(row);
+    };
+    let section = |mark: &str, name: &str| format!("{mark}  {name}");
+    add(
+        &section(icon(s, "◩", "\u{ea83}"), "Workspace"),
+        "",
+        tint(t, 0.22),
+    );
+    let (current, total) = state.session_position();
+    add(
+        "Sessions",
+        &if current > 0 {
+            format!("{current} / {total}")
+        } else {
+            total.to_string()
+        },
+        ink,
+    );
+    let pending = state.pending_approvals().len();
+    add(
+        "Approvals",
+        &pending.to_string(),
+        if pending > 0 {
+            strong(t, Tone::Warning)
+        } else {
+            ink
+        },
+    );
+    add("Profile", &crate::slash::current_preset_name(state), ink);
+    add("Theme", t.name.id(), ink);
+    let rule = if s.ascii { "-" } else { "─" }.repeat(RAIL - 4);
+    add(&rule, "", t.style(Tone::Rule));
+    add(
+        &section(icon(s, "◈", "\u{ebd2}"), "Context"),
+        "",
+        tint(t, 0.58),
+    );
+    let cap = state
+        .model_catalog
+        .iter()
+        .flatten()
+        .flat_map(|p| &p.models)
+        .find(|m| m.id == state.model || m.name == state.model)
+        .and_then(|m| m.context_window)
+        .filter(|n| *n > 0);
+    if let (Some(n), Some(max)) = (state.prompt_tokens, cap) {
+        let part = (n as f64 / max as f64).min(1.0);
+        let blocks = (part * 14.).round() as usize;
+        let bar = format!(
+            "{}{}",
+            if s.ascii { "#" } else { "▰" }.repeat(blocks),
+            if s.ascii { "." } else { "▱" }.repeat(14 - blocks)
+        );
+        add(&bar, &format!("{:.0}%", 100. * part), t.style(Tone::Info));
+    }
+    if let Some(n) = state.prompt_tokens {
+        add("Prompt", &humanize_context(n), ink);
+    }
+    if let Some(n) = state.usage_tokens {
+        add("Tokens", &humanize_context(n), ink);
+    }
+    add("In view", &state.transcript.len().to_string(), ink);
+    add("Model", "", muted);
+    add(
+        &tail_fit(display_model(state).unwrap_or("Not selected"), RAIL - 4, s),
+        "",
+        ink,
+    );
+    add(&rule, "", t.style(Tone::Rule));
+    add(
+        &section(icon(s, "◉", "\u{eb31}"), "Activity"),
+        "",
+        tint(t, 0.8),
+    );
+    if state.transcript.is_empty() {
+        add(
+            if state.connected {
+                "Waiting for input"
+            } else {
+                "Connecting…"
+            },
+            "",
+            muted,
+        );
+        add(&rule, "", t.style(Tone::Rule));
+        add(
+            &section(icon(s, "▤", "\u{eabe}"), "Resources"),
+            "",
+            tint(t, 0.27),
+        );
+        if let Some(panel) = &state.tools_panel {
+            add("Tools", &panel.rows.len().to_string(), ink);
+        }
+        if let Some(panel) = &state.runs_panel {
+            add("Runs", &panel.total.to_string(), ink);
+        }
+        if let Some(panel) = &state.documents_panel {
+            add("Documents", &panel.files.len().to_string(), ink);
+        }
+        if let Some(panel) = &state.memory_panel {
+            add("Events", &panel.events.to_string(), ink);
+        }
+        add(
+            "Providers",
+            &state
+                .model_catalog
+                .as_ref()
+                .map_or_else(|| "—".into(), |p| p.len().to_string()),
+            ink,
+        );
+        if let Some(p) = &state.model_catalog {
+            add(
+                "Models",
+                &p.iter().map(|x| x.models.len()).sum::<usize>().to_string(),
+                ink,
+            );
+        }
+        add(&rule, "", t.style(Tone::Rule));
+        add(
+            &section(icon(s, "▣", "\u{ea85}"), "Interface"),
+            "",
+            tint(t, 0.55),
+        );
+        add("Layout", "Workspace", ink);
+        add(
+            "Icons",
+            if s.ascii {
+                "ASCII"
+            } else if crate::preferences::nerd() {
+                "Nerd Font"
+            } else {
+                "Unicode"
+            },
+            ink,
+        );
+        add("Palette", if t.color { "Color" } else { "Mono" }, ink);
+        add("Settings", "S", ink);
+    } else {
+        add(
+            &activity_strip_row(&state.transcript, RAIL - 4, s.ascii),
+            "",
+            t.style(Tone::Info),
+        );
+        for event in state.transcript.iter().rev().take(limit.saturating_sub(12)) {
+            add(&event.kind, &format!("#{}", event.seq), ink);
+        }
+    }
+    while rows.len() < limit {
+        rows.push(styled_segments(&[(
+            if s.ascii { "|" } else { "│" },
+            border(t),
+        )]));
+    }
+    rows
+}
+pub(super) fn join(mut left: FrameRow, right: &FrameRow) -> FrameRow {
+    let base = left.text.len();
+    left.text.push_str(&right.text);
+    left.spans.extend(
+        right
+            .spans
+            .iter()
+            .map(|(a, b, style)| (a + base, b + base, *style)),
+    );
+    left
 }
 
 const LINKS: [(char, &str); 12] = [
@@ -225,120 +519,248 @@ const LINKS: [(char, &str); 12] = [
     ('Y', "Policy"),
 ];
 
-pub(super) fn launch(body: &mut [FrameRow], width: usize, theme: UiTheme, s: &Symbols, tick: u64) {
-    if width < 36 || body.len() < 3 {
+pub(super) fn launch(body: &mut [FrameRow], width: usize, opt: &FrameOptions, state: &ClientState) {
+    if width < 36 || body.is_empty() {
         return;
     }
-    let count = if width >= 54 { 3 } else { 2 };
-    let slot = (width - 1) / count;
-    let offset = (width - count * slot - 1) / 2;
-    let n = body.len().saturating_sub(2).min(LINKS.len() / count);
-    let split = body.len() >= 2 * n + 1;
-    let height = if split { 2 * n + 1 } else { n + 2 };
-    let start = (body.len() - height) / 2;
-    let g = border_glyphs(s);
-    if start >= 2 && width >= 40 && !s.ascii {
-        let wave = pulse(tick);
-        let head = format!("{wave}   QUICK ACCESS   {wave}");
-        body[start - 2] = styled_segments(&[
-            (
-                &" ".repeat(width.saturating_sub(visible_len(&head)) / 2),
-                Style::default(),
-            ),
-            (&wave, tint(theme, 0.)),
-            ("   QUICK ACCESS   ", theme.styled(Tone::Fg, Modifier::BOLD)),
-            (&wave, tint(theme, 0.65)),
-        ]);
-    }
-    for (y, line) in body[start..start + height].iter_mut().enumerate() {
-        let mut row = FrameRow::plain(String::new());
-        let top = y == 0;
-        let bottom = y + 1 == height;
-        let rule = top || bottom || (split && y % 2 == 0);
-        let r = if split { y / 2 } else { y.saturating_sub(1) };
-        for col in 0..count {
-            let hot = tint(theme, col as f32 / 3. + y as f32 / height as f32 * 0.29);
-            if rule {
-                let junction = match (top, bottom, col == 0) {
-                    (true, _, true) => g.top_left,
-                    (true, _, false) => g.top_tee,
-                    (_, true, true) => g.bottom_left,
-                    (_, true, false) => g.bottom_tee,
-                    (_, _, true) => g.left_tee,
-                    _ => g.cross,
-                };
-                push(&mut row, &junction.to_string(), border(theme));
-                push(
-                    &mut row,
-                    &g.horizontal.to_string().repeat(slot - 1),
-                    border(theme),
-                );
-            } else {
-                let idx = r * count + col;
-                let (key, title) = LINKS[idx];
-                let icon = if crate::preferences::nerd() {
-                    ["", "", "", "", "", "", "", "", "", "", "", ""][idx]
-                } else {
-                    ["◫", "◈", "⚙", "✣", "▷", "▤", "◇", "≡", "▥", "◎", "◌", "◆"][idx]
-                };
-                push(&mut row, &g.vertical.to_string(), border(theme));
-                let prefix = if !s.ascii && slot >= 19 {
-                    format!("  {icon}  ")
-                } else {
-                    " ".into()
-                };
-                let suffix = if s.ascii {
-                    format!(" {key} > ")
-                } else {
-                    format!(" {key} › ")
-                };
-                let available = slot - 1 - visible_len(&prefix) - visible_len(&suffix);
-                let flash = tick != 0 && (tick % 36) as usize / 3 == idx;
-                push(
-                    &mut row,
-                    &prefix,
-                    if flash {
-                        theme.style(Tone::Accent)
-                    } else {
-                        hot
-                    },
-                );
-                push(
-                    &mut row,
-                    &pad(title, available, s),
-                    theme.styled(Tone::Fg, Modifier::BOLD),
-                );
-                push(&mut row, &suffix, hot);
+    let s = opt.symbols;
+    let t = opt.theme;
+    let tick = opt.motion_frame;
+    let count = if width >= 57 { 3 } else { 2 };
+    let slot = width / count;
+    let n = (LINKS.len() / count).min(body.len());
+    let mut at = 0;
+    let muted = t.style(Tone::Muted);
+    if body.len() >= n + 6 && width >= 52 && !s.ascii {
+        let glyph = orbit(tick);
+        for (i, piece) in glyph.iter().enumerate() {
+            let mut r = FrameRow::plain(" ".into());
+            push(&mut r, piece, tint(t, 0.12 + i as f32 * 0.16));
+            match i {
+                1 => push(&mut r, "   Start a conversation", strong(t, Tone::Fg)),
+                2 => push(&mut r, "   Type a prompt or browse commands", muted),
+                _ => {}
             }
+            body[at] = r;
+            at += 1;
         }
-        let end = if top {
-            g.top_right
-        } else if bottom {
-            g.bottom_right
-        } else if rule {
-            g.right_tee
-        } else {
-            g.vertical
-        };
-        push(&mut row, &end.to_string(), border(theme));
-        if !rule {
-            row.overlay_role = OverlayRole::Launch(r, count, slot, offset + 1);
-        }
-        *line = row;
     }
-    let grid = &mut body[start..start + height];
-    round(grid, s, theme);
-    for line in grid {
-        line.text.insert_str(0, &" ".repeat(offset));
-        for (a, b, _) in &mut line.spans {
-            *a += offset;
-            *b += offset;
+    let heading = |label: &str| {
+        let mut r = FrameRow::plain(String::new());
+        push(&mut r, label, strong(t, Tone::Info));
+        let dash = if s.ascii { "-" } else { "─" };
+        push(
+            &mut r,
+            &dash.repeat(width.saturating_sub(visible_len(label))),
+            t.style(Tone::Rule),
+        );
+        r
+    };
+    if body.len() > at + n {
+        body[at] = heading("Quick actions  ");
+        at += 1;
+    }
+    for r in 0..n {
+        let mut row = FrameRow::plain(String::new());
+        row.overlay_role = OverlayRole::Launch(r, count, slot, 0);
+        for col in 0..count {
+            let idx = r * count + col;
+            let (key, title) = LINKS[idx];
+            let glyph = icon(
+                s,
+                ["◫", "◈", "⚙", "✣", "▶", "▤", "◆", "▥", "◒", "◉", "▣", "⬟"][idx],
+                [
+                    "\u{eac7}", "\u{eb5b}", "\u{eb51}", "\u{eb6d}", "\u{eb44}", "\u{ea7b}",
+                    "\u{eab2}", "\u{ea82}", "\u{eb31}", "\u{eabe}", "\u{ebd2}", "\u{ea75}",
+                ][idx],
+            );
+            let ink = if tick != 0 && tick as usize / 3 % 12 == idx {
+                t.style(Tone::Accent)
+            } else {
+                tint(t, 0.12 + 0.29 * col as f32)
+            };
+            push(
+                &mut row,
+                &format!(" {glyph}  "),
+                if t.color {
+                    ink.add_modifier(Modifier::BOLD)
+                } else {
+                    ink
+                },
+            );
+            push(&mut row, &pad(title, slot - 8, s), strong(t, Tone::Fg));
+            push(
+                &mut row,
+                &if s.ascii {
+                    format!("[{key}] ")
+                } else {
+                    format!("‹{key}› ")
+                },
+                ink,
+            );
+        }
+        body[at] = row;
+        at += 1;
+    }
+    if at + 1 < body.len() {
+        body[at] = heading("Recent sessions  ");
+        at += 1;
+        for (index, session) in state
+            .sessions
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, s)| s.archived != Some(true))
+            .take(body.len() - at)
+        {
+            let mut r = FrameRow::plain(String::new());
+            push(&mut r, &format!(" {}  ", icon(s, "◷", "\u{ea82}")), muted);
+            r.overlay_role = OverlayRole::Recent(index, width);
+            let status = fit(
+                &format!(
+                    "{} {}",
+                    crate::icons::status_icon(&session.status, s),
+                    session.status
+                ),
+                12,
+                s,
+            );
+            push(
+                &mut r,
+                &pad(
+                    state.session_label(&session.id),
+                    width - 6 - visible_len(&status),
+                    s,
+                ),
+                t.style(Tone::Fg),
+            );
+            push(&mut r, &status, muted);
+            body[at] = r;
+            at += 1;
+        }
+        if !state.sessions.iter().any(|s| s.archived != Some(true)) {
+            body[at] = styled_segments(&[(" No saved conversations yet", muted)]);
+            at += 1;
+        }
+    }
+    if at + 1 < body.len() {
+        body[at] = heading("Shortcuts  ");
+        at += 1;
+        for (key, desc) in [
+            ("Ctrl+P", "Command palette"),
+            ("Ctrl+J", "New line"),
+            ("Ctrl+S", "Stash or restore draft"),
+            ("Esc", "Navigation mode"),
+            ("Ctrl+R", "Find a previous prompt"),
+        ] {
+            if at >= body.len() {
+                break;
+            }
+            body[at] =
+                styled_segments(&[(&format!(" {key:<10}"), t.style(Tone::Info)), (desc, muted)]);
+            at += 1;
+        }
+    }
+    if at + 1 < body.len() {
+        body[at] = heading("Explore  ");
+        at += 1;
+        for cmd in [
+            "/project",
+            "/agent",
+            "/plan",
+            "/diff",
+            "/history",
+            "/health",
+            "/config",
+            "/cost",
+            "/discover",
+            "/theme",
+            "/keybindings",
+            "/new",
+            "/queue",
+            "/help",
+        ] {
+            if at >= body.len() {
+                break;
+            }
+            if let Some((_, desc)) = crate::slash::COMMAND_ROWS.iter().find(|(id, _)| *id == cmd) {
+                if visible_len(desc) + 18 > width {
+                    continue;
+                }
+                let glyph = match cmd {
+                    "/config" => icon(s, "⚙", "\u{eb51}"),
+                    "/agent" => icon(s, "♟", "\u{eb99}"),
+                    "/project" => icon(s, "▤", "\u{ea83}"),
+                    "/history" => icon(s, "◷", "\u{ea82}"),
+                    "/cost" => icon(s, "◕", "\u{eb31}"),
+                    "/queue" => icon(s, "▥", "\u{ebd2}"),
+                    "/help" => icon(s, "?", "\u{eaf4}"),
+                    "/health" => crate::icons::panel_icon("health", s),
+                    _ => crate::icons::command_icon(cmd, s),
+                };
+                body[at] = styled_segments(&[
+                    (&format!(" {glyph}  "), tint(t, 0.58)),
+                    (&format!("{cmd:<14}"), strong(t, Tone::Fg)),
+                    (desc, muted),
+                ]);
+                at += 1;
+            }
         }
     }
 }
-
 pub(super) fn link(index: usize) -> char {
     LINKS[index].0
+}
+
+pub(super) fn toolbar(
+    width: usize,
+    state: &ClientState,
+    opt: &FrameOptions,
+    dock: &str,
+) -> FrameRow {
+    let s = opt.symbols;
+    let t = opt.theme;
+    let chrome = PanelChrome::new(width - 2, s, t);
+    let chat = format!(" {} Chat   ", icon(s, "◆", "\u{eac7}"));
+    let send = if width >= 65 {
+        if s.ascii {
+            "Ctrl+J New line   Enter Send "
+        } else {
+            "Ctrl+J New line   Enter Send ↵ "
+        }
+    } else {
+        "Enter Send "
+    };
+    let room = width - 2 - visible_len(&chat) - visible_len(send);
+    let model = display_model(state).unwrap_or("No model");
+    let chars = opt.composer.map_or(0, |c| c.text.chars().count());
+    let info = if chars > 0 {
+        let n = opt
+            .composer
+            .map_or(1, |b| b.text.bytes().filter(|c| *c == b'\n').count() + 1);
+        if n > 1 {
+            format!("{n} lines   {chars} chars    ")
+        } else {
+            format!("{chars} chars    ")
+        }
+    } else if !dock.is_empty() {
+        format!("{dock}    ")
+    } else {
+        String::new()
+    };
+    let info = if visible_len(&info) + 18 <= room {
+        info
+    } else {
+        String::new()
+    };
+    let left = room - visible_len(&info);
+    let model = pad(&tail_fit(model, left.saturating_sub(2), s), left, s);
+    chrome.row_styled(&[
+        (&chat, tint(t, 0.2)),
+        (&model, t.style(Tone::Fg)),
+        (&info, t.style(Tone::Muted)),
+        (send, strong(t, Tone::Info)),
+    ])
 }
 
 pub(super) fn caption(
@@ -486,4 +908,44 @@ pub(super) fn page_position(
     }
     push(&mut row, &caption, chrome.theme.style(Tone::Muted));
     chrome.wrap_inner(row)
+}
+
+// NOMO Arc Mono has four quarter circles, each spanning three cells
+// along the edge and one more cell on the side. Other fonts keep ╭─╮.
+pub(super) fn round_composer(rows: &mut [FrameRow], width: usize, s: &Symbols, theme: UiTheme) {
+    static ARC: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("NOMO_TUI_CORNERS").as_deref() == Ok("arc"));
+    if s.ascii || !*ARC || rows.len() < 4 || width < 8 {
+        return;
+    }
+    let last = rows.len() - 1;
+    let line = "─".repeat(width - 6);
+    for (i, left, right, side, l, r) in [
+        (
+            0,
+            "\u{e00b}\u{e00c}\u{e00d}",
+            "\u{e011}\u{e010}\u{e00f}",
+            1,
+            "\u{e00e}",
+            "\u{e012}",
+        ),
+        (
+            last,
+            "\u{e013}\u{e014}\u{e015}",
+            "\u{e019}\u{e018}\u{e017}",
+            last - 1,
+            "\u{e016}",
+            "\u{e01a}",
+        ),
+    ] {
+        let row = &mut rows[side];
+        if row.text.starts_with('│') && row.text.ends_with('│') && row.text.len() >= 6 {
+            // These glyphs and │ all occupy three UTF-8 bytes and one cell,
+            // so the content's style ranges and cursor position stay valid.
+            row.text.replace_range(row.text.len() - '│'.len_utf8().., r);
+            row.text.replace_range(..'│'.len_utf8(), l);
+            rows[i] = FrameRow::plain(format!("{left}{line}{right}"));
+            paint_whole(&mut rows[i], border(theme));
+        }
+    }
 }
