@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-28T17:02:51.975Z",
+ "updatedAt": "2026-12-29T00:07:30.679Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -11818,6 +11818,197 @@
     "Offline locked release build passed, ten warnings. rustfmt check passed.",
     "PTY 120x38 Nerd Font, profile and theme choices, 80x24 filter and motion Off. Repaired compact viewport height and verified settings and profile at 30x8.",
     "User authorized main push for active work only. Historical branches excluded. Release evidence via git refs."
+   ]
+  },
+  {
+   "id": "rust-layout-comparison",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "studio-preferences"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json"
+   ],
+   "acceptance": [
+    "Research and standalone Rust previews outside the repository. No production edits before design selection."
+   ],
+   "verifier": [
+    "Inspect source and preview buffer, interactive PTY, verify worktree scope"
+   ],
+   "stopCondition": "Stop before integration for user layout choice. One repair per check.",
+   "evidence": [
+    "Stepped border originates in studio::round. Compared Ratatui Rounded, Codicons, TachyonFX, ratatui-textarea. No dependency changes.",
+    "Standalone Rust A/B study. 80x24 PTY switched layout and icons, Q exit 0. Rendered 104x26. Native Terminal window inspection unavailable. Ghostty and iTerm2 visual checks pending layout choice."
+   ]
+  },
+  {
+   "id": "adaptive-rust-workspace",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "rust-layout-comparison"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/main.rs"
+   ],
+   "acceptance": [
+    "Adaptive dense chat with anchored input, single arcs and responsive controls"
+   ],
+   "verifier": [
+    "release build, PTY review and diff"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "Offline locked release build passed, 11 warnings. rustfmt check, git diff --check, patch applicability passed. Local launch binary matches release build.",
+    "PTY with Apple_Terminal env, 93 and 94 columns on opposite sides, 80x24 motion off and multiline draft, 120x38 Settings via click, preserved draft and command palette. No native window inspection, provider session or automated tests."
+   ]
+  },
+  {
+   "id": "tabs-and-arc",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "adaptive-rust-workspace"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/main.rs"
+   ],
+   "acceptance": [
+    "Equal gap and shared hit map, large radius composer"
+   ],
+   "verifier": [
+    "release build, PTY review and diff"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "Offline locked release built, binary copied and compared. PTY 94x29 and 120x38: 6 and 11 blank columns, Sessions and Settings mouse hits, zero overflow. Arc Mono optional font preview rendered from PTY. Terminal.app GUI not verified."
+   ]
+  },
+  {
+   "id": "first-project-tui",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "tabs-and-arc"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/cli/src/tui/workspace-runner.ts",
+    "scripts/install-nomo.sh",
+    "README.md",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/tui-rs/src/state.rs"
+   ],
+   "acceptance": [
+    "Clean install, real project review and explicit file approval from Rust"
+   ],
+   "verifier": [
+    "PTY and git diff in disposable clone, build, typecheck"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "Fresh HOME, locked pnpm install and Cargo release. Local MLX Qwen3.5 0.8B in PTY. Operator line 584 verified with A then Y, exit code 0 for help, 2 for missing input, selftest all six. Follow-up to keep rejected copy pristine.",
+    "Clean HOME CLI install from local main 7ce0f17d. Synced changes, installed again, offline release built. Final release in assigned worktree plus cli and workbench tsc passed. PTY nomo tui --local-port 8081 --project . local MLX Qwen3.5 0.8B real response, operator-chosen verify-ledger.mjs:584. Preview, A then Esc no writes to copy or repo. Concurrent edit rejected with stable panel and source clean. After removing the independent edit and reviewing again, A and Y applied one line. Backup matches baseline. Help exits 0, missing args 2, selftest six checks, node --test verify-ledger.test.mjs 10/10 pass. No container or remote provider, no release. git diff --check and graph-check clean.",
+    "Observed a tool loop on a fresh small-model coding prompt. Operator text-only mode with no tools requested for the targeted local follow-up.",
+    "Operator --no-tools with Qwen3.5 0.8B on loopback MLX revisited verifier help status in another fresh Git clone. Prompt supplied context and user-selected path. Reviewed diff preserved four spaces after model omitted indentation. Confirmed original via A/Y, saved backup byte-equal to HEAD. git diff --check and git diff --reverse --check passed, selftest PASS 6, node --test verify-ledger.test.mjs 10 pass, 0 fail. Typechecks for CLI and workbench both done. No hosted provider, container runtime or host process tool. Local terminal via PTY. Worktree only."
+   ]
+  },
+  {
+   "id": "local-auto-diff",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "first-project-tui"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/cli/src/tui/workspace-runner.ts",
+    "README.md",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/tui-rs/src/state.rs",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/workbench/src/tui-transport-server.test.ts"
+   ],
+   "acceptance": [
+    "One project prompt to file and line discovery with local Qwen, no shell/tools, original write only after diff approval.",
+    "Unified tab navigation and interactive settings without covering decisions"
+   ],
+   "verifier": [
+    "Interactive PTY on isolated real git project, actual local Qwen response and Git diff, conflict, cancel, release build and tsc",
+    "Rust tests and real PTY keyboard, mouse, compact layout and settings checks"
+   ],
+   "stopCondition": "Local only, one targeted repair per failed check",
+   "evidence": [
+    "macOS PTY, loopback Qwen3.5-0.8B MLX, no containers or model tools. Verified verifier CLI help 0 vs missing 2, tests 10/10 and six self-checks. ms parser boundary and CLI linked source + test approvals. Ambiguous request, cancel, concurrent host change and resize confirmation checks.",
+    "Keyboard and mouse PTY, five tabs at 112x34, 80x24 and keyboard at 48x12. All five settings changes echoed, 12 auxiliary panels opened and closed. Profile and validation transport tests 4/4. Both typechecks and locked release build passed.",
+    "Rust full suite 661 passed, same 34 failures as preserved first-run worktree patch (658 passed). Three new tests passed. No public release or GUI terminal claim."
+   ]
+  },
+  {
+   "id": "terminal-regressions",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "local-auto-diff"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/cli/src/tui/workspace-runner.ts",
+    "README.md",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/tui-rs/src/state.rs",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/workbench/src/project-suggestion.test.ts"
+   ],
+   "acceptance": [
+    "Resolve 34 Rust regressions and verify main for publication"
+   ],
+   "verifier": [
+    "cargo test --locked --offline",
+    "release build, workspace typechecks and local PTY"
+   ],
+   "stopCondition": "One targeted repair per check, no installations",
+   "evidence": [
+    "On main 5ccadd1e: Rust suite 695 passed, 0 failed, 0 ignored. Release built offline. CLI launcher PTY navigated five tabs. Node targeted tests 25/25, CLI and workbench typechecks passed. Loopback Qwen stopped. Remote publication verified separately after graph commit."
    ]
   }
  ]
