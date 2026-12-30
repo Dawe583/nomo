@@ -4,22 +4,31 @@
 </picture>
 
 <p align="center">
-  <strong>NOMO checks MCP tool calls before they reach your systems.</strong><br>
+  <strong>NOMO is a policy checkpoint for MCP tool calls: it classifies each call, allows, holds or denies it, and records the decision in a signed ledger before the call is dispatched.</strong><br>
   Set a policy, pause risky writes for review and verify the signed record offline.
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> ·
-  <a href="#the-write-path">Write path</a> ·
-  <a href="#verify-a-ledger-offline">Verify</a> ·
-  <a href="#rust-tui">Terminal</a> ·
-  <a href="#local-control-plane-gui">Web UI</a> ·
-  <a href="#reference">Reference</a> ·
+  <a href="#why-nomo">Why NOMO</a> ·
+  <a href="#key-features">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#architecture">Architecture</a> ·
   <a href="#security-model--honest-limits">Security</a> ·
+  <a href="#status-and-roadmap">Status</a> ·
+  <a href="#licence-boundaries-and-contributing">Licence</a> ·
   <a href="docs/HANDBOOK.cs.md">Česky</a>
 </p>
 
-## One tool, two decisions
+## Why NOMO
+
+An agent that can call tools can also delete rows, drop a table or overwrite a file. Most of the time the only record of what it did is the agent's own transcript, and the only thing standing between a bad call and your data is the agent's judgement.
+
+NOMO sits between the agent and its MCP tools. The agent talks to NOMO over MCP stdio, and NOMO checks the tool, its arguments and the target facts before it forwards anything to a stdio or HTTP upstream. A risky call waits for a person. Every decision is written to an append-only ledger that someone else can check later without running NOMO.
+
+The question NOMO is built to answer, months later and without trusting the vendor: what did this agent do, on whose authority, and can it be put back?
+
+### One tool, two decisions
 
 An agent asks to delete every draft order. The operator refuses. What happens when the agent asks again, this time for just two rows?
 
@@ -32,16 +41,63 @@ An agent asks to delete every draft order. The operator refuses. What happens wh
 
 The [default policy](policy/default.yaml) pauses both calls. It allows an `R1` delete automatically only below 100 rows. The second request targets just two rows, but the fixture marks it `R3` (irreversible).
 
-Run the [simulation](scripts/src/moment.mjs) below to see what the agent receives after each decision. Both responses are scripted. No database connection is required.
+Run the [simulation](scripts/src/moment.mjs) in the [quick start](#quick-start) to see what the agent receives after each decision. Both responses are scripted. No database connection is required.
 
-## Quick start
+<!-- TODO(media): short GIF of the simulation output, or of a hold being approved in the Rust TUI. -->
 
-With **Node.js 24+**, **pnpm 10** and Git, run the simulation locally.
+## Key features
+
+- **Classify before deciding.** The [reversibility registry](packages/registry) sorts a call into `R0` to `R3` from declared preconditions and target facts. Reversibility belongs to a call, not permanently to a tool.
+- **Policy you control.** A YAML [policy](packages/policy) allows, holds or denies each call. The default posture is fail-closed: unknown tools, unclassified calls, invalid policy, ledger failure and internal errors deny. Ready-made packs: `strict`, `balanced` and `dev`.
+- **Approvals bound to what was reviewed.** A held call is released only if its arguments and policy still match the approved digests, and only while the hold is unexpired, uncancelled and unrevoked. If the arguments changed after approval, the call is refused.
+- **Signed, hash-chained ledger.** Before dispatch, the decision goes to an append-only [ledger](packages/ledger) with SHA-256 links and Ed25519 signatures.
+- **Offline verification.** The zero-dependency [verifier](packages/verifier) checks an exported bundle with a trusted public key, without loading the NOMO runtime.
+- **Guarded recovery where state was captured.** Postgres and S3 connectors and the managed runtime can reverse a write when enough before-state was captured. Replay refuses drift. Undo exists only where a connector captured the before-image.
+- **Operator surfaces.** A Rust terminal UI (`nomo tui`), a TypeScript terminal fallback, a local web interface (`pnpm gui`), an operator CLI and an in-process [SDK](docs/SDK.md). A native Swift iOS companion in [`apps/apple`](apps/apple) is a bounded read-only surface.
+- **Local MCP OAuth slice.** [`@nomo/proxy`](packages/proxy) exports a loopback OAuth authorization server (authorization code + PKCE S256, RFC 8414 metadata, RFC 7009 revocation) for a local MCP HTTP endpoint. It keeps state in process memory only, and the full MCP OAuth profile is not finished.
+
+## Install
+
+NOMO runs from a source checkout. The `@nomo/verifier` package and the bundled `@dawe583/nomo` CLI are not published to a registry yet.
+
+Requirements: **Node.js 24+**, **pnpm 10** and Git. Rust and Cargo are optional and enable the default Rust terminal.
 
 ```sh
 git clone --depth 1 https://github.com/Dawe583/nomo.git
 cd nomo
 pnpm install --frozen-lockfile
+```
+
+<details>
+<summary><strong>Install the nomo command or link your checkout</strong></summary>
+
+Clone the public repository into the default install tree and run the installer:
+
+```sh
+git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli"
+bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
+```
+
+The installer clones the repository into `$HOME/.local/share/nomo-cli` when no checkout exists there, installs from the lockfile, builds the Rust TUI when cargo is available, and writes a launcher at `$HOME/.local/bin/nomo`. It does not edit PATH. The repository is public, so cloning needs no credentials.
+
+Set `NOMO_HOME` to choose another tree. `VOID_HOME` is honoured as the compatibility alias, and NOMO settings take precedence over the legacy aliases, including when the NOMO value is explicitly empty. Without a Rust toolchain, `nomo tui` prints the build instruction and `--frontend ts` remains usable. See the [beta runbook](docs/BETA.md) for setup and rollback.
+
+To make the bare `nomo` command available from any directory, run `pnpm setup` once if pnpm's global bin directory is not on PATH, open a new terminal, then link the checkout:
+
+```sh
+pnpm link --global
+nomo
+```
+
+This links the command to that checkout. Repeat the link if you move it or switch to another clone. Without a global link, `./nomo` works on macOS/Linux and `.\nomo.cmd` works on Windows.
+
+</details>
+
+## Quick start
+
+From the checkout, run the scripted hold simulation:
+
+```sh
 node scripts/src/moment.mjs
 ```
 
@@ -51,6 +107,8 @@ node scripts/src/moment.mjs
 | Open the TypeScript fallback | `pnpm tui --frontend ts` |
 | Start the local web interface | `pnpm gui` |
 | Classify a recorded session | `node packages/cli/bin/nomo.mjs classify --transcript fixtures/session.jsonl --facts fixtures/facts.json` |
+
+<!-- TODO(media): screenshot of the Rust TUI with a pending hold card. -->
 
 ### Review a local model edit in the Rust terminal
 
@@ -81,31 +139,6 @@ Click Chat, Sessions, Runs, Tools or Settings, or use **Alt+1** through
 **Alt+5** if your terminal sends Alt as Meta. Alternatively press **Esc**
 from the idle composer, then **o**, **R**, **T** or **S**. In Settings
 type to filter, move with arrows, press Enter to select and Esc to go back.
-
-<details>
-<summary><strong>Install the nomo command or link your checkout</strong></summary>
-
-Clone the public repository into the default install tree and run the installer:
-
-```sh
-git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli"
-bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
-```
-
-Prerequisites are Node.js 24 or newer, git and pnpm; Rust and cargo are optional and enable the default TUI frontend. The installer clones the repository into `$HOME/.local/share/nomo-cli` when no checkout exists there, installs from the lockfile, builds the Rust TUI when cargo is available, and writes a launcher at `$HOME/.local/bin/nomo`. It does not edit PATH. The repository is public, so cloning needs no credentials.
-
-Set `NOMO_HOME` to choose another tree. `VOID_HOME` is honoured as the compatibility alias, and NOMO settings take precedence over the legacy aliases, including when the NOMO value is explicitly empty. Without a Rust toolchain, `nomo tui` prints the build instruction and `--frontend ts` remains usable. See the [beta runbook](docs/BETA.md) for setup and rollback.
-
-To make the bare `nomo` command available from any directory, run `pnpm setup` once if pnpm's global bin directory is not on PATH, open a new terminal, then link the checkout:
-
-```sh
-pnpm link --global
-nomo
-```
-
-This links the command to that checkout. Repeat the link if you move it or switch to another clone. Without a global link, `./nomo` works on macOS/Linux and `.\nomo.cmd` works on Windows.
-
-</details>
 
 <details>
 <summary><strong>Run the fixture proxy, verify a ledger or exercise recovery</strong></summary>
@@ -159,21 +192,7 @@ The SQL reports `PASS` only if the row each receipt names is the row the table h
 
 </details>
 
-> [!IMPORTANT]
-> **Local beta.** The proxy, approval queue, signed ledger, guarded replay, Rust terminal and loopback web UI are available from source. Fleet-wide identity and revocation are still planned. Local fixture checks do not certify a production deployment.
-
-<details>
-<summary><strong>What is still on the roadmap?</strong></summary>
-
-The goal is an **Agent Identity & Fleet Control Plane**. Each call will bind to a trusted principal, workspace, registered agent and run. The coding-agent Harness is a v1 release requirement.
-
-**Planned, not shipped:** the registered fleet identity runtime and durable revocation acknowledgement, state migration, an inbound HTTP MCP endpoint, short-lived per-run proxy grants, standard MCP OAuth (Protected Resource Metadata, Authorization Server discovery, PKCE, the `resource` parameter, audience and scope validation, expiry and revocation), and distribution. `@nomo/verifier` and the bundled `@dawe583/nomo` CLI remain unpublished.
-
-See the [MVP specification](docs/superpowers/specs/2026-10-08-nomo-agent-identity-fleet-mvp-spec.md) and [implementation plan](docs/superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md).
-
-</details>
-
-## The write path
+## Architecture
 
 The agent speaks MCP over stdio to NOMO. The proxy checks the tool, arguments and target facts before it forwards a call to a stdio or HTTP upstream.
 
@@ -186,6 +205,22 @@ The agent speaks MCP over stdio to NOMO. The proxy checks the tool, arguments an
 1. **Classify.** The [registry](packages/registry) uses the declared preconditions to determine what can be undone.
 2. **Decide.** The [policy engine](packages/policy) allows, holds or denies the call. A held request must still match the approved arguments, policy and scope when released. Expired, cancelled or revoked requests fail.
 3. **Record.** Before dispatch, the [proxy](packages/proxy) writes the decision to an append-only [ledger](packages/ledger) with SHA-256 links and Ed25519 signatures. The [offline verifier](packages/verifier) checks the chain without loading the runtime.
+
+| Component | Path | Role |
+|---|---|---|
+| MCP proxy | [`packages/proxy`](packages/proxy) | Terminates the agent's MCP stdio session, intercepts tool calls, forwards allowed calls to stdio or HTTP upstreams, and pumps approvals. Also exports the loopback MCP HTTP server and local OAuth authorization server. |
+| Reversibility registry | [`packages/registry`](packages/registry) | Registry data, declared preconditions and pure evaluation of `R0` to `R3`. |
+| Policy engine | [`packages/policy`](packages/policy) | YAML policy loading, decisions, holds, approval broker and approval channels. |
+| Agent policy | [`packages/agent-policy`](packages/agent-policy) | Per-agent rules layered over class policy for an identity the Workbench grant has verified. |
+| Signed ledger | [`packages/ledger`](packages/ledger) | Canonical JSON, entry hashes, JSONL store, signing, feed, taint, verification and attestations. |
+| Offline verifier | [`packages/verifier`](packages/verifier) | Independent ledger verification with zero dependencies. |
+| Connectors and runtime | [`packages/connectors`](packages/connectors), [`packages/runtime`](packages/runtime) | Postgres and S3 connectors, snapshots and manifests; managed execution, encrypted before-images and reconciliation. |
+| Workbench | [`packages/workbench`](packages/workbench) | Provider discovery, bounded agent sessions, the Harness and the shared GUI/CLI model loop. |
+| Rust TUI | [`packages/tui-rs`](packages/tui-rs) | Rust ratatui client over a versioned NDJSON protocol on stdio. |
+| CLI and SDK | [`packages/cli`](packages/cli), [`packages/sdk`](packages/sdk) | Operator commands and the TypeScript terminal fallback; in-process client for app builders. |
+| Local web interface | [`apps/control-plane`](apps/control-plane) | Local API and web UI. Closed and paid; carries its own `LICENSE`. |
+| Swift iOS companion | [`apps/apple`](apps/apple) | Native read-only companion, generated from `apps/apple/project.yml`. |
+| Hosted cloud | [`cloud`](cloud) | Closed and paid. Account broker, encrypted document store, entitlement gate and merchant of record, plus OAuth connections to GitHub, Vercel and Supabase. |
 
 ### Verify a ledger offline
 
@@ -262,10 +297,12 @@ pnpm dev:web
 - **Exact consent for agent runs.** Preview returns an `id` and `consentDigest`; start accepts exactly that pair and refuses missing, expired or changed consent.
 - **No desktop application.** `apps/desktop` was removed in December 2026. The local web interface and the CLI are the supported surfaces. See the [GUI rules](docs/GUI-RULES.md) and [GUI commands](docs/GUI-COMMANDS.md).
 
+<!-- TODO(media): screenshot of the local web interface approval queue. -->
+
 <details>
 <summary><strong>Build the native iOS companion on macOS</strong></summary>
 
-`apps/apple` is the native companion project. `apps/apple/project.yml` is the source of truth and `apps/apple/NOMO.xcodeproj` is a build artifact. These commands are macOS-only and require XcodeGen (`brew install xcodegen`). Run them from the repository root after changing the yml or adding or removing a source file:
+`apps/apple` is the native Swift companion project for iOS. `apps/apple/project.yml` is the source of truth and `apps/apple/NOMO.xcodeproj` is a build artifact. These commands are macOS-only and require XcodeGen (`brew install xcodegen`). Run them from the repository root after changing the yml or adding or removing a source file:
 
 ```sh
 pnpm apple:project
@@ -276,9 +313,43 @@ Commit the regenerated project with the change. `pnpm apple:project:check` prove
 
 </details>
 
+## Security model & honest limits
+
+> [!CAUTION]
+> The ledger is tamper **evident**, not tamper proof.
+>
+> A database superuser bypasses every grant and every trigger, which is exactly why entries are signed. An entry signed by a compromised host key verifies, so past entries are only as trustworthy as the key that signed them, and that is why a published checkpoint matters.
+>
+> The signature buys one thing and stops there: it establishes that the bytes came from a process holding that key. It does not prove a human identity, and it does not create an independent trust boundary when the recorder, the signer and the verifier run as one OS principal ([`docs/OPERATIONS.md`](docs/OPERATIONS.md)).
+>
+> The receipt in your database is a durable claim written next to the rows it describes. [`docs/RECEIPT-VERIFY.sql`](docs/RECEIPT-VERIFY.sql) reads your tables rather than trusting the claim.
+
+- **NOMO is cooperative, not a sandbox.** It governs the tools an operator points at it. It does not intercept arbitrary shell commands, other programs, or an agent that was never pointed at it.
+- **It does not make a call safe by trusting the model.** A call classified `R0` and allowed by policy is still a call the model chose to make.
+- **Local operator identity is server-derived.** The local deployment has no user-to-user authentication. The control plane records the `local-operator` label derived from its loopback request and never treats a caller-supplied name as a verified principal.
+- **A stop is not a rollback.** A stop blocks later calls after acknowledgement. It does not cancel a request already dispatched and does not reverse side effects. A timeout remains unresolved until reconciled.
+- **A local revoke is not a fleet revoke.** It covers only the Workbench process that applies it plus the signed workspace evidence that process can write. Fleet-wide revoke requires a durable registry record, an inventory of active enforcement nodes, acknowledgements from every required node, and reconciliation.
+- **Token, prompt and secret values stay out of logs, events, ledger payloads, screenshots and durable workspace state.** An upstream receives a separate least-privilege credential, never the NOMO proxy token.
+- **Reversibility classes are draft classifications**, reviewed against public vendor documentation and not certified by any vendor. See [`NOTICE`](NOTICE).
+
+Report a vulnerability privately as described in [`SECURITY.md`](SECURITY.md).
+
+Read the [threat model](docs/THREAT-MODEL.md) for the full analysis.
+
+## Status and roadmap
+
+> [!IMPORTANT]
+> **Local beta.** The proxy, approval queue, signed ledger, guarded replay, Rust terminal and loopback web UI are available from source. Fleet-wide identity and revocation are still planned. Local fixture checks do not certify a production deployment.
+
+The goal is an **Agent Identity & Fleet Control Plane**. Each call will bind to a trusted principal, workspace, registered agent and run. The coding-agent Harness is a v1 release requirement.
+
+**Planned, not shipped:** the registered fleet identity runtime and durable revocation acknowledgement, state migration, an inbound HTTP MCP endpoint, short-lived per-run proxy grants, standard MCP OAuth (Protected Resource Metadata, Authorization Server discovery, PKCE, the `resource` parameter, audience and scope validation, expiry and revocation), and distribution. `@nomo/verifier` and the bundled `@dawe583/nomo` CLI remain unpublished.
+
+See the [MVP specification](docs/superpowers/specs/2026-10-08-nomo-agent-identity-fleet-mvp-spec.md) and [implementation plan](docs/superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md).
+
 ## Reference
 
-[Operator handbook](docs/HANDBOOK.md) · [Česká příručka](docs/HANDBOOK.cs.md) · [CLI](packages/cli/README.md) · [SDK](docs/SDK.md) · [Contributing](CONTRIBUTING.md) · [Licence](#licence-boundaries-and-contributing)
+[Operator handbook](docs/HANDBOOK.md) · [Česká příručka](docs/HANDBOOK.cs.md) · [CLI](packages/cli/README.md) · [SDK](docs/SDK.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Licence](#licence-boundaries-and-contributing)
 
 <details>
 <summary><strong>Operator CLI commands and policy packs</strong></summary>
@@ -294,40 +365,6 @@ The development binary is `node packages/cli/bin/nomo.mjs`. A packaged release e
 | Taint | `taint --ledger <dir-or-file> --seq <n> [--depth <n>] [--json]` | Builds graph edges from the verified ledger. |
 | Verify | `verify --ledger <dir-or-file> [--attestation <path>]` | Recomputes body hashes, links and signatures. |
 | Policy packs | `packages/policy/packs/strict.yaml`, `packages/policy/packs/balanced.yaml`, `packages/policy/packs/dev.yaml` | Ready-made policies loaded through `loadPack` in the policy package. `strict` allows only R0, `balanced` holds R2 and denies R3, `dev` holds every R3. |
-
-</details>
-
-<details>
-<summary><strong>Repository map, packages and services</strong></summary>
-
-### Packages
-
-| Package or crate | Path | Owns |
-|---|---|---|
-| `@nomo/registry` | `packages/registry` | Registry data, declared preconditions, pure evaluation and facts. Imports nothing. |
-| `@nomo/ledger` | `packages/ledger` | Canonical JSON, entry hashes, JSONL store, signing, feed, taint, verification and attestations. |
-| `@nomo/policy` | `packages/policy` | YAML policy loading, decisions, holds, approval broker and approval channels. |
-| `@nomo/agent-policy` | `packages/agent-policy` | Per-agent rules layered over class policy for an identity the Workbench grant has verified. |
-| `@nomo/proxy` | `packages/proxy` | MCP session plumbing, stdio and HTTP upstream transports, forwarding, interception and approval pumping. |
-| `@nomo/connectors` | `packages/connectors` | Connector registry, Postgres and S3 logic, probes, snapshots and manifests. |
-| `@nomo/runtime` | `packages/runtime` | Managed execution, signed lifecycle, encrypted before-images, retention and reconciliation. |
-| `@nomo/workbench` | `packages/workbench` | Provider discovery, bounded agent sessions, the Harness and the shared GUI/CLI model loop. |
-| `@nomo/cli` | `packages/cli` | Operator command handlers, terminal render models and the TypeScript fallback frontend. |
-| `@nomo/sdk` | `packages/sdk` | In-process client wrapper for app builders: hold handles and typed errors. |
-| `@nomo/verifier` | `packages/verifier` | Independent offline ledger verification with zero dependencies. |
-| `nomo-tui` | `packages/tui-rs` | Rust ratatui client over the versioned NDJSON protocol. |
-
-### Applications and services
-
-| Surface | Path | Boundary |
-|---|---|---|
-| Control plane API and UI | `apps/control-plane` | Closed and paid. Carries its own `LICENSE`. |
-| Native iOS companion | `apps/apple` | Generated from `apps/apple/project.yml`. |
-| Hosted cloud | `cloud` | Closed and paid. The account broker, encrypted document store, entitlement gate and merchant of record. |
-
-### Beta scope
-
-See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence, remote authentication, runtime configuration and remaining roadmap work. The web app and backend run on Vercel, with Workflow and a Neon database. Model generation requires an active Vercel AI Gateway account or a provider key. Native agent adapters and automatic snapshot capture for arbitrary MCP tools are not included in this beta.
 
 </details>
 
@@ -348,22 +385,6 @@ See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence
 | Package references | [CLI](packages/cli/README.md), [Connectors](packages/connectors/README.md), [Ledger](packages/ledger/README.md), [Policy](packages/policy/README.md), [Proxy](packages/proxy/README.md), [Registry](packages/registry/README.md), [Runtime](packages/runtime/README.md), [SDK](packages/sdk/README.md), [Verifier](packages/verifier/README.md), [Workbench](packages/workbench/README.md) |
 
 </details>
-
-## Security Model & Honest Limits
-
-> [!CAUTION]
-> The ledger is tamper **evident**, not tamper proof.
->
-> A database superuser bypasses every grant and every trigger, which is exactly why entries are signed. An entry signed by a compromised host key verifies, so past entries are only as trustworthy as the key that signed them, and that is why a published checkpoint matters.
->
-> The signature buys one thing and stops there: it establishes that the bytes came from a process holding that key. It does not prove a human identity, and it does not create an independent trust boundary when the recorder, the signer and the verifier run as one OS principal ([`docs/OPERATIONS.md`](docs/OPERATIONS.md)).
->
-> The receipt in your database is a durable claim written next to the rows it describes. [`docs/RECEIPT-VERIFY.sql`](docs/RECEIPT-VERIFY.sql) reads your tables rather than trusting the claim.
-
-- **Local operator identity is server-derived.** The local deployment has no user-to-user authentication. The control plane records the `local-operator` label derived from its loopback request and never treats a caller-supplied name as a verified principal.
-- **A stop is not a rollback.** A stop blocks later calls after acknowledgement. It does not cancel a request already dispatched and does not reverse side effects. A timeout remains unresolved until reconciled.
-- **A local revoke is not a fleet revoke.** It covers only the Workbench process that applies it plus the signed workspace evidence that process can write. Fleet-wide revoke requires a durable registry record, an inventory of active enforcement nodes, acknowledgements from every required node, and reconciliation.
-- **Token, prompt and secret values stay out of logs, events, ledger payloads, screenshots and durable workspace state.** An upstream receives a separate least-privilege credential, never the NOMO proxy token.
 
 ## Licence, boundaries and contributing
 
