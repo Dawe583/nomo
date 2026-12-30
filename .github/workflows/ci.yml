@@ -6,6 +6,10 @@ name: ci
 #
 # It runs no deploy and holds no secrets: Vercel builds its own preview for
 # every pull request, and this workflow only reports whether the code passes.
+#
+# Jobs are independent and run in parallel. Add a new check, such as a
+# benchmark job, as another top-level entry under `jobs:` rather than as a
+# step inside `checks`, so it gets its own timeout and its own pass/fail.
 
 on:
   pull_request:
