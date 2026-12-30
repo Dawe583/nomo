@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T16:57:24.136Z",
+ "updatedAt": "2026-12-30T17:04:33.114Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12177,6 +12177,40 @@
    "evidence": [
     "Local Qwen3.5-0.8B MLX via nomo tui PTY, isolated two-module JS Git project and fresh clone. Composer revised four lines at once. 0/2 before consent, 1/2 after first A/Y, 2/2 after second. Both Timeline receipts present. Test file unchanged. Server stopped.",
     "New fixture initially raced the workspace lock. Serialized like the transport. Workbench project and TUI tests 188 passed, 2 container skips. Rust 705 passed. TypeScript, diff and graph checks passed. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "composer-hunks",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "composer-batch"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/draft_store.rs"
+   ],
+   "acceptance": [
+    "Separated hunks preserve gaps, explicit batch approval rechecks every file, local PTY and main publication."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX via release TUI PTY on a Git clone. Composer corrected lines 1 and 103 in two files. B then Y applied all four edits, 0/2 to 2/2 tests, separate Timeline receipts. Second clone: external edit before Y stopped both writes. Model stopped.",
+    "Concurrent draft test hit documented 50 ms lock timeout. Test now retries WouldBlock once after both initial attempts. Rust 706 passed. Workbench project and TUI tests 191 passed, 2 sandbox skips, TypeScript clean after narrowing fixture run ID. Graph and diff checked. Verify remote separately."
    ]
   }
  ]
