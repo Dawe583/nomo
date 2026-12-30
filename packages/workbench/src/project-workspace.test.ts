@@ -957,3 +957,31 @@ test("a stale restore may not overwrite a later edit equal to the proposal", asy
   await open(refreshed.preview);
   assert.equal(await readFile(target, "utf8"), "old\r\n");
 });
+
+test("recovery stages separated blocks, invalidates stale decisions and preserves exact bytes", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const target = join(root, "two.ts");
+  const reopen = (preview?: string, choice: "keep" | "restore" = "keep") =>
+    createProjectWorkspace({
+      projectRoot: root, dataRoot,
+      ...(preview ? { resolution: { preview, choice } } : {}),
+    });
+  const mine = "first\nsecond\nold\r\nlast";
+  await writeFile(target, mine);
+  const first = await getConflict(reopen());
+  assert.match(first.review, /BLOCK 1 \/ 2/);
+  assert.doesNotMatch(first.review, /-last/);
+  const second = await getConflict(reopen(first.preview, "restore"));
+  assert.match(second.review, /BLOCK 2 \/ 2/);
+  assert.equal(await readFile(target, "utf8"), mine);
+  assert.equal((await getConflict(reopen())).preview, first.preview);
+  await writeFile(target, mine+"!");
+  const fresh = await getConflict(reopen(second.preview));
+  assert.match(fresh.review, /changed during review/);
+  assert.match(fresh.review, /BLOCK 1 \/ 2/);
+  const final = await getConflict(reopen(fresh.preview, "restore"));
+  await reopen(final.preview, "keep");
+  await reopen();
+  assert.equal(await readFile(target, "utf8"), "old\r\nlast!");
+});

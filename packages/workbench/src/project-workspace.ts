@@ -808,6 +808,84 @@ export class RecoveryConflict extends BatchRollbackError {
   readonly review: string;
 }
 
+// Keep exact line terminators, including an unterminated final line.
+// Bound both alignment work and the number of interactive decisions.
+function recoveryBlocks(current: Buffer | undefined, backup: Buffer) {
+  if (
+    !current ||
+    current.length + backup.length > 524288 ||
+    current.includes(0) ||
+    backup.includes(0)
+  )
+    return;
+  const left = current.toString(),
+    right = backup.toString();
+  if (!Buffer.from(left).equals(current) || !Buffer.from(right).equals(backup))
+    return;
+  const a = left.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const b = right.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let i = 0,
+    m = a.length,
+    n = b.length;
+  while (i < m && i < n && a[i] === b[i]) i++;
+  while (m > i && n > i && a[m - 1] === b[n - 1]) {
+    m--;
+    n--;
+  }
+  const stride = n - i + 1,
+    cells = (m - i + 1) * stride;
+  if (cells > 2000000 || m === i || n === i) return;
+  const lengths = new Uint32Array(cells);
+  const start = i;
+  const at = (x: number, y: number) => (x - start) * stride + y - start;
+  for (let x = m - 1; x >= start; x--)
+    for (let y = n - 1; y >= start; y--)
+      lengths[at(x, y)] =
+        a[x] === b[y]
+          ? 1 + lengths[at(x + 1, y + 1)]
+          : Math.max(lengths[at(x + 1, y)], lengths[at(x, y + 1)]);
+  const blocks: {
+    from: number;
+    end: number;
+    to: number;
+    count: number;
+    old: string;
+    saved: string;
+  }[] = [];
+  let j = i;
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    const from = i,
+      to = j;
+    while ((i < m || j < n) && !(i < m && j < n && a[i] === b[j])) {
+      if (j === n || (i < m && lengths[at(i + 1, j)] >= lengths[at(i, j + 1)]))
+        i++;
+      else j++;
+    }
+    const old = a.slice(from, i).join(""),
+      saved = b.slice(to, j).join("");
+    if (blocks.length >= 64 || Buffer.byteLength(old + saved) > 12000) return;
+    blocks.push({ from, end: i, to, count: j - to, old, saved });
+  }
+  if (blocks.length < 2) return;
+  return {
+    blocks,
+    merge(choices: string) {
+      const lines = a.slice();
+      for (let k = blocks.length - 1; k >= 0; k--) {
+        const part = blocks[k]!;
+        if (choices[k] === "r")
+          lines.splice(part.from, part.end - part.from, part.saved);
+      }
+      return Buffer.from(lines.join(""));
+    },
+  };
+}
+
 function recoveryDiff(
   path: string,
   current: Buffer | undefined,
@@ -828,6 +906,19 @@ function recoveryDiff(
     diff =
       "Binary or oversized diff. Compare content fingerprints before choosing.";
   }
+  return safeRecoveryDiff(diff);
+}
+
+function blockRows(text: string, sign: string) {
+  if (!text) return "";
+  return (
+    diffLines(text)
+      .map((line) => sign + line + "\n")
+      .join("") + (text.endsWith("\n") ? "" : "∖ No newline at end of file\n")
+  );
+}
+
+function safeRecoveryDiff(diff: string) {
   const safe = shareRedactSecrets(diff).replace(
     /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
@@ -920,11 +1011,53 @@ async function recoverPendingBatch(
       // happens to equal the abandoned model proposal.
       const reviewed = decision?.preview.startsWith(key + ":");
       if (actual !== row.beforeHash && (actual !== row.afterHash || reviewed)) {
-        const preview =
+        const base =
           key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
-        if (!accepted && decision?.preview === preview) {
+        const plan = recoveryBlocks(file?.bytes, backup);
+        const prior = decision?.preview.startsWith(base + ":")
+          ? decision.preview.slice(base.length + 1)
+          : "";
+        let choices = "";
+
+        if (
+          !accepted &&
+          decision &&
+          (plan
+            ? decision.preview === base + ":" + prior &&
+              /^[kr]*$/.test(prior) &&
+              prior.length < plan.blocks.length
+            : decision.preview === base)
+        ) {
+          if (decision.choice !== "keep" && decision.choice !== "restore")
+            throw new Error("Unknown recovery choice.");
+          choices = prior + (decision.choice === "keep" ? "k" : "r");
+
+          if (plan && choices.length < plan.blocks.length) {
+            accepted = true;
+            pending.unshift({
+              row,
+              side,
+              preview: base + ":" + choices,
+              actual,
+              bytes: file?.bytes,
+              backup,
+              plan,
+              choices,
+            });
+            continue;
+          }
           accepted = true;
-          if (decision.choice === "keep") {
+          const mixed = choices.includes("k") && choices.includes("r");
+          if (mixed && file) {
+            await replaceBatchFile(
+              root,
+              row.path,
+              actual!,
+              plan!.merge(choices),
+            );
+            await syncDirectory(dirname(join(root, row.path)));
+          }
+          if (choices.includes("k")) {
             // Persist each keep before advancing. Another crash must not
             // reinterpret a kept version as an unconfirmed proposal.
             const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
@@ -937,8 +1070,7 @@ async function recoverPendingBatch(
             await syncDirectory(current.control);
             continue;
           }
-          if (decision.choice !== "restore")
-            throw new Error("Unknown recovery choice.");
+
           if (!file) {
             const mode = current.manifest.files.find(
               (f) => f.path === row.path,
@@ -951,7 +1083,9 @@ async function recoverPendingBatch(
         pending.push({
           row,
           side,
-          preview,
+          preview: plan ? base + ":" : base,
+          plan,
+          choices,
           actual,
           bytes: file?.bytes,
           backup,
@@ -984,6 +1118,7 @@ async function recoverPendingBatch(
         ),
     );
 
+    const part = first.plan?.blocks[first.choices.length];
     const message = [
       "RECOVERY   /   " + pending.length + " remaining",
       ...files.map((name, i) => (i === 0 ? "▸  " : "   ") + name),
@@ -995,7 +1130,35 @@ async function recoverPendingBatch(
         (first.actual?.slice(0, 12) ?? "deleted") +
         "    + Backup  " +
         first.row.beforeHash.slice(0, 12),
-      recoveryDiff(first.row.path, first.bytes, first.backup),
+      ...(part && first.plan
+        ? [
+            "BLOCK " +
+              (first.choices.length + 1) +
+              " / " +
+              first.plan.blocks.length +
+              "   ·   " +
+              (first.choices.length + 1 === first.plan.blocks.length
+                ? "Final choice writes file"
+                : "Staged until last block"),
+            "Keep " +
+              (first.choices.split("k").length - 1) +
+              "   Restore " +
+              (first.choices.split("r").length - 1) +
+              "   ·   Esc discards staged choices",
+            "@@ -" +
+              (part.from + 1) +
+              "," +
+              (part.end - part.from) +
+              " +" +
+              (part.to + 1) +
+              "," +
+              part.count +
+              " @@",
+            safeRecoveryDiff(
+              blockRows(part.old, "-") + blockRows(part.saved, "+"),
+            ),
+          ]
+        : [recoveryDiff(first.row.path, first.bytes, first.backup)]),
     ].join("\n");
     if (message.length > 65536)
       throw new Error("Conflict review exceeds its display limit.");
