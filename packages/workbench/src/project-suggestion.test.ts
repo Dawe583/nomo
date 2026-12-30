@@ -113,15 +113,17 @@ const a =
 const b = "--- a/b.ts\n+++ b/b.ts\n@@ -1,2 +1,1 @@\n-left\n-right\n+both\n";
 const request = "Requested change: Correct both files.";
 
-test("multiline literal matches cover intervening lines and retain the exact primary block", () => {
+test("separated literal matches keep intervening code out of the model prompt", () => {
   const search = projectLocator(
     'Replace "Old label" with "New label" everywhere',
   );
   search.add("ui.ts", 'a("Old label");\nkeep();\nb("Old label");');
   const target = search.best()!;
-  assert.deepEqual([target.first, target.last], [1, 3]);
-  assert.equal(target.expected, 'a("New label");\nkeep();\nb("New label");');
-  assert.match(
+  assert.deepEqual([target.first, target.last], [1, 1]);
+  assert.equal(target.expected, 'a("New label");');
+  assert.equal(target.related?.[0]?.first, 3);
+  assert.equal(target.related?.[0]?.replacement, 'b("New label");');
+  assert.doesNotMatch(
     editRequest('Replace "Old label" with "New label" everywhere', target)[0]!
       .content,
     /keep\(\)/,
@@ -187,4 +189,24 @@ test("each file keeps its own revision and correct old or applied line count", (
   assert.equal(target.last, 4);
   assert.equal(target.related?.[0]?.revision, "pending-base");
   assert.equal(target.related?.[0]?.last, 2);
+});
+
+test("disjoint blocks bind one complete side and track shifted line numbers", () => {
+  const change = a + "@@ -5,1 +6,1 @@\n-tail\n+last\n";
+  const task = review + change + request;
+  const original = projectLocator(task);
+  original.add("a.ts", "start\nold1\nold2\ngap\ntail");
+  const target = original.best()!;
+  assert.equal(target.related?.[0]?.first, 5);
+  assert.doesNotMatch(editRequest(task, target)[1]!.content, /gap/);
+  const applied = projectLocator(task);
+  applied.add("a.ts", "start\none\n\nthree\ngap\ntail", "revision");
+  assert.throws(() => applied.best(), /Cannot match/);
+  applied.add("a.ts", "start\none\n\nthree\ngap\nlast", "revision");
+  assert.equal(applied.best()!.related?.[0]?.first, 6);
+  for (const invalid of ["-3,1 +4,1", "-5,1 +5,1"])
+    assert.throws(
+      () => projectLocator(task.replace("-5,1 +6,1", invalid)),
+      /Cannot match/,
+    );
 });

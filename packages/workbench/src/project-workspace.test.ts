@@ -534,3 +534,74 @@ test("linked composer ranges require all originals and independent, fresh consen
   );
   assert.equal(await readFile(join(root, "two.ts"), "utf8"), "external\n");
 });
+
+test("separated edits preserve distant CRLF gaps and stage once per file", async (t) => {
+  const { fixture, root, dataRoot } = await gitProject(t);
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const path = "src/main.ts";
+  const gap = "unchanged\r\n".repeat(110);
+  await writeFile(join(root, path), "old\r\n" + gap + "tail\r\n");
+  const workspace = await createProjectWorkspace({
+    projectRoot: root,
+    dataRoot,
+  });
+  const extras = [{ first: 112, last: 112, replacement: "last" }];
+  const preview = await stageProjectLines(
+    workspace,
+    path,
+    1,
+    1,
+    "first\nsecond",
+    undefined,
+    undefined,
+    extras,
+  );
+  assert.match(preview.diff, /@@ -112,1 \+113,1 @@/);
+  assert.doesNotMatch(preview.diff, /unchanged/);
+  await assert.rejects(
+    stageProjectLines(workspace, path, 1, 1, "first", undefined, undefined, [
+      { first: 1, last: 2, replacement: "bad" },
+    ]),
+    /Overlapping/,
+  );
+  await assert.rejects(
+    stageProjectLines(
+      workspace,
+      path,
+      1,
+      1,
+      "first",
+      preview.digest,
+      undefined,
+      extras,
+    ),
+    /changed/,
+  );
+  const actual = await stageProjectLines(
+    workspace,
+    path,
+    1,
+    1,
+    "first",
+    undefined,
+    undefined,
+    extras,
+  );
+  await stageProjectLines(
+    workspace,
+    path,
+    1,
+    1,
+    "first",
+    actual.digest,
+    undefined,
+    extras,
+  );
+  const reopened = await projectWorkspaceDiff(workspace, path);
+  assert.equal(reopened.file.diff.replaceAll("\r", ""), actual.diff);
+  await applyProjectWorkspaceChange(workspace, path, actual.digest);
+  assert.equal(
+    await readFile(join(root, path), "utf8"),
+    "first\r\n" + gap + "last\r\n",
+  );
+});

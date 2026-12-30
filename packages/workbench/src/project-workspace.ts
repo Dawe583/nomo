@@ -478,6 +478,7 @@ export async function stageProjectLines(
   replacement: string,
   confirmedDigest?: string,
   revision?: string,
+  extra: readonly {first:number; last:number; replacement:string}[] = [],
 ): Promise<{ digest: string; diff: string; revision?: string }> {
   if (
     !isAllowedProjectWorkspacePath(path) ||
@@ -513,14 +514,50 @@ export async function stageProjectLines(
     if (original.includes("\0")) throw new Error("Choose a text file.");
     const newline = original.includes("\r\n") ? "\r\n" : "\n";
     const lines = original.split(newline);
-    if (end > lines.length - Number(original.endsWith(newline)))
-      throw new Error("Line range is outside the file.");
-    // A one-line answer often loses leading spaces in a Markdown fence.
-    // Keep the existing indent in that case, visible in the reviewed diff.
-    const indent = start === end && !/[\r\n]/.test(replacement) && !/^[ \t]/.test(replacement)
-      ? lines[start - 1]!.match(/^[ \t]*/)?.[0] ?? ""
-      : "";
-    lines.splice(start - 1, end - start + 1, indent + replacement.replace(/\r?\n/g, newline));
+    const edits = [{ first: start, last: end, replacement }, ...extra];
+    const hunks = ["--- a/" + path, "+++ b/" + path];
+    let previous = 0,
+      offset = 0,
+      size = 0;
+    for (const edit of edits) {
+      const { first, last, replacement: value } = edit;
+      size += Buffer.byteLength(value);
+      if (
+        !Number.isSafeInteger(first) ||
+        !Number.isSafeInteger(last) ||
+        first <= previous ||
+        last < first ||
+        last + offset > lines.length - Number(original.endsWith(newline))
+      )
+        throw new Error("Overlapping range or line range is outside the file.");
+      if (!value.trim() || value.includes("\0") || size > 16384)
+        throw new Error("Expected text replacements up to 16 KiB per file.");
+      const at = first - 1 + offset;
+      const removed = last - first + 1;
+      const indent =
+        first === last && !/[\r\n]/.test(value) && !/^[ \t]/.test(value)
+          ? (lines[at]!.match(/^[ \t]*/)?.[0] ?? "")
+          : "";
+      const added = (indent + value).split(/\r?\n/);
+      const old = lines.splice(at, removed, ...added);
+      if (extra.length && old.join("\n") !== added.join("\n")) {
+        hunks.push(
+          "@@ -" +
+            first +
+            "," +
+            removed +
+            " +" +
+            (at + 1) +
+            "," +
+            added.length +
+            " @@",
+          ...old.map((row) => "-" + row),
+          ...added.map((row) => "+" + row),
+        );
+      }
+      offset += added.length - removed;
+      previous = last;
+    }
     const bytes = Buffer.from(lines.join(newline));
     if (bytes.equals(file.bytes))
       throw new Error("The proposed replacement is identical.");
@@ -529,7 +566,8 @@ export async function stageProjectLines(
       bytes.length,
       current.manifest.totalBytes - baseline.size + bytes.length,
     );
-    const diff = unifiedProjectDiff(path, file.bytes, bytes, 32768);
+    const diff = extra.length ? hunks.join("\n")+"\n" : unifiedProjectDiff(path, file.bytes, bytes, 32768);
+    if (Buffer.byteLength(diff)>32768) throw new Error("Project diff exceeds the output limit.");
     const digest = changeDigest(
       current.rootDigest,
       path,
@@ -537,8 +575,7 @@ export async function stageProjectLines(
       beforeHash,
       hash(bytes),
     );
-    if (confirmedDigest === undefined) return { digest, diff };
-    if (digest !== confirmedDigest)
+    if (confirmedDigest !== undefined && digest !== confirmedDigest)
       throw new ProjectWorkspaceConflictError(
         "Proposal changed. Review again.",
       );
@@ -547,6 +584,7 @@ export async function stageProjectLines(
       throw new ProjectWorkspaceConflictError(
         "Original project file changed after review.",
       );
+    if (confirmedDigest === undefined) return { digest, diff };
     const target = join(current.source, path);
     const tmp = join(
       current.source,
@@ -820,6 +858,36 @@ function unifiedProjectDiff(
     after = decoder.decode(afterBytes);
   } catch {
     throw new Error("Binary project files do not support text diffs.");
+  }
+  // Reopening /changes should not expose unchanged gaps between line edits.
+  if (
+    before.length <= 524288 &&
+    after.length <= 524288 &&
+    before.endsWith("\n") === after.endsWith("\n")
+  ) {
+    const left = diffLines(before),
+      right = diffLines(after);
+    if (left.length === right.length) {
+      const rows = ["--- a/" + path, "+++ b/" + path];
+      for (let i = 0; i < left.length; i++) {
+        if (left[i] === right[i]) continue;
+        const start = i;
+        while (i + 1 < left.length && left[i + 1] !== right[i + 1]) i++;
+        const count = i - start + 1;
+        const range = start + 1 + "," + count;
+        rows.push("@@ -" + range + " +" + range + " @@");
+        for (let j = start; j <= i; j++) rows.push("-" + left[j]);
+        for (let j = start; j <= i; j++) rows.push("+" + right[j]);
+      }
+      if (rows.length > 2) {
+        const diff = rows.join("\n") + "\n";
+        if (Buffer.byteLength(diff) > maxBytes)
+          throw new ProjectWorkspaceLimitError(
+            "Project diff exceeds the output limit.",
+          );
+        return diff;
+      }
+    }
   }
   let prefix = 0;
   while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix])

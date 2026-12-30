@@ -3157,6 +3157,11 @@ export class Workbench {
       } else if (sameRange && !target.batch && first === last) {
         replacement = replacementForExcerpt(target, replacement);
       }
+      const siblings = target?.related?.filter(p => p.path === path) ?? [];
+      const extra = siblings.filter(p => p.first > first).map(p => ({
+        first: p.first, last: p.last,
+        replacement: target!.batch ? batchReplacement(target!,p,answer.text) : p.replacement!,
+      }));
       return stageProjectLines(
         binding.workspace,
         path,
@@ -3164,7 +3169,8 @@ export class Workbench {
         last,
         replacement,
         confirmedDigest,
-        sameRange ? target.revision : target?.related?.find(p => p.path === path && p.first === first && p.last === last)?.revision,
+        sameRange ? target.revision : siblings.find(p => p.first === first && p.last === last)?.revision,
+        extra,
       );
     });
   }

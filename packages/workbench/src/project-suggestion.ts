@@ -64,12 +64,12 @@ function terms(text: string): string[] {
 }
 
 type Hit = ProjectExcerpt & { score: number };
-type ReviewPart = { path: string; line: number; old: string; proposed: string };
+type ReviewPart = { path: string; line: number; newLine: number; old: string; proposed: string };
 const reviewStart = "Review the proposed project diff.";
 const mismatch =
   "Cannot match this review to current source. Refresh /changes and review again.";
 
-// Parse only the bounded, single-hunk-per-file format emitted by NOMO.
+// Parse only the bounded multi-hunk format emitted by NOMO.
 // Paths are selectors against the permitted manifest, never filesystem input.
 function composerFeedback(task: string) {
   const start = task.startsWith(reviewStart)
@@ -86,6 +86,7 @@ function composerFeedback(task: string) {
   const parts: ReviewPart[] = [];
   let i = lines.findIndex((line) => line.startsWith("--- a/"));
   if (i < 0) throw new Error(mismatch);
+  const paths = new Set<string>();
   while (i < lines.length) {
     const header = lines[i++]!;
     const path = header.slice(6);
@@ -93,26 +94,28 @@ function composerFeedback(task: string) {
       !header.startsWith("--- a/") ||
       !path ||
       lines[i++] !== "+++ b/" + path ||
-      parts.length >= 8 ||
-      parts.some((p) => p.path === path)
+      paths.size >= 8 || paths.has(path)
     )
       throw new Error(mismatch);
-    const hunk = /^@@ -(\d+),(\d+) \+\1,(\d+) @@$/.exec(lines[i++] ?? "");
-    if (!hunk) throw new Error(mismatch);
-    function read(count: number, sign: string) {
-      if (count < 1 || count > 81) throw new Error(mismatch);
-      const rows = lines.slice(i, i + count);
-      i += count;
-      if (rows.length !== count || rows.some((row) => !row.startsWith(sign)))
-        throw new Error(mismatch);
-      return rows.map((row) => row.slice(1)).join("\n");
-    }
-    parts.push({
-      path,
-      line: Number(hunk[1]),
-      old: read(Number(hunk[2]), "-"),
-      proposed: read(Number(hunk[3]), "+"),
-    });
+    paths.add(path);
+    let offset = 0, end = 0;
+    do {
+      const hunk = /^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$/.exec(lines[i++] ?? "");
+      if (!hunk || parts.length >= 32) throw new Error(mismatch);
+      const line = Number(hunk[1]), newLine = Number(hunk[3]);
+      const removed = Number(hunk[2]), added = Number(hunk[4]);
+      if (!Number.isSafeInteger(line) || line <= end || newLine !== line + offset) throw new Error(mismatch);
+      function read(count: number, sign: string) {
+        if (count < 1 || count > 81) throw new Error(mismatch);
+        const rows = lines.slice(i, i + count);
+        i += count;
+        if (rows.length !== count || rows.some(row => !row.startsWith(sign))) throw new Error(mismatch);
+        return rows.map(row => row.slice(1)).join("\n");
+      }
+      parts.push({path, line, newLine, old:read(removed,"-"), proposed:read(added,"+")});
+      end = line + removed - 1;
+      offset += added - removed;
+    } while (lines[i]?.startsWith("@@ "));
     if (lines[i] === "" && i === lines.length - 1) i++;
   }
   return {
@@ -124,41 +127,32 @@ function composerFeedback(task: string) {
 }
 
 function reviewLocator(parts: ReviewPart[]) {
-  const found = new Map<string, ProjectExcerpt>();
+  const found = new Map<ReviewPart, ProjectExcerpt>();
   return {
-    reviewPaths: new Set(parts.map((p) => p.path)),
+    reviewPaths: new Set(parts.map(p => p.path)),
     add(path: string, text: string, revision?: string) {
-      const part = parts.find((p) => p.path === path);
-      if (!part) return;
+      const selected = parts.filter(p => p.path === path);
       const lines = text.split(/\r?\n/);
-      const first = part.line;
-      // /changes compares to the original manifest. A pending correction
-      // instead compares to the most recently applied version.
-      const oldEnd = first - 1 + part.old.split("\n").length;
-      const matchesOld = lines.slice(first - 1, oldEnd).join("\n") === part.old;
-      const statement = revision && !matchesOld ? part.proposed : part.old;
-      const last = first + statement.split("\n").length - 1;
-      if (
-        first < 1 ||
-        last > lines.length ||
-        lines.slice(first - 1, last).join("\n") !== statement
-      )
-        return;
-      found.set(path, {
-        path,
-        first,
-        last,
-        statement,
-        before: lines.slice(Math.max(0, first - 5), first - 1).join("\n"),
-        after: lines.slice(last, last + 3).join("\n"),
-        ...(revision ? { revision } : {}),
-      });
+      // A file must match one complete side, never a mix of old and applied hunks.
+      for (const applied of revision ? [false,true] : [false]) {
+        const excerpts = selected.map(part => {
+          const first = applied ? part.newLine : part.line;
+          const statement = applied ? part.proposed : part.old;
+          const last = first + statement.split("\n").length - 1;
+          if (last > lines.length || lines.slice(first-1,last).join("\n") !== statement) return;
+          return {path,first,last,statement,before:lines.slice(Math.max(0,first-5),first-1).join("\n"),
+            after:lines.slice(last,last+3).join("\n"), ...(revision ? {revision} : {})};
+        });
+        if (excerpts.every(Boolean)) {
+          selected.forEach((part,index) => found.set(part,excerpts[index]!));
+          return;
+        }
+      }
     },
     best(): ProjectExcerpt {
       if (found.size !== parts.length) throw new Error(mismatch);
-      const [primary, ...peers] = parts.map((p) => found.get(p.path)!);
-      if (!peers.length) return primary!;
-      return { ...primary!, batch: true, related: peers };
+      const [primary,...peers] = parts.map(p => found.get(p)!);
+      return peers.length ? {...primary!,batch:true,related:peers} : primary!;
     },
   };
 }
@@ -190,7 +184,7 @@ export function batchReplacement(
       files.length * 2
   )
     throw new Error(
-      "Expected one numbered code block per reviewed file, in order. No files written.",
+      "Expected one numbered code block per reviewed block, in order. No files written.",
     );
   return blocks[index]![2]!;
 }
@@ -265,10 +259,7 @@ export function projectLocator(task: string) {
     /everywhere|all (?:files|occurrences)|whole project|all instances|vsude|vsech (?:soubor|vyskyt)|v celem projektu/.test(
       normalize(task),
     );
-  const occurrences = new Map<
-    string,
-    { first: number; last: number; replacement: string; statement: string }
-  >();
+  const occurrences: (ProjectSpan & {replacement:string; statement:string})[] = [];
   const query = normalize(task);
   const flags = query.match(/--[a-z][\w-]*/gi) ?? [];
   const values = query.match(/\b\d+\b/g) ?? [];
@@ -323,26 +314,18 @@ export function projectLocator(task: string) {
       const lines = text.split(/\r?\n/);
       const source = operatorText[0];
       if (across && source && text.includes(source)) {
-        if (occurrences.size >= 8)
-          throw new Error(
-            "Over eight matching files. Narrow the scope before review.",
-          );
-        const first = lines.findIndex((row) => row.includes(source));
-        const last = lines.map((row) => row.includes(source)).lastIndexOf(true);
-        const replacement = lines
-          .slice(first, last + 1)
-          .join("\n")
-          .replaceAll(source, () => operatorText[1]!);
-        if (replacement.length > 16384 || last - first > 80)
-          throw new Error(
-            "Matching changes span too many lines. Narrow the request.",
-          );
-        occurrences.set(path, {
-          statement: lines.slice(first, last + 1).join("\n"),
-          first: first + 1,
-          last: last + 1,
-          replacement,
-        });
+        if (new Set(occurrences.map(p=>p.path)).size >= 8)
+          throw new Error("Over eight matching files. Narrow the scope before review.");
+        for (let i=0; i<lines.length; i++) {
+          if (!lines[i]!.includes(source)) continue;
+          const first=i+1;
+          while(lines[i+1]?.includes(source)) i++;
+          const statement=lines.slice(first-1,i+1).join("\n");
+          const replacement=statement.replaceAll(source,()=>operatorText[1]!);
+          if (replacement.length>16384 || i+2-first>81 || occurrences.length>=32)
+            throw new Error("Too many matching lines or blocks. Narrow the request.");
+          occurrences.push({path,first,last:i+1,statement,replacement});
+        }
       }
       const scores = lines.map((line) =>
         line.length <= 420 ? scoreLine(line) : 0,
@@ -460,12 +443,9 @@ export function projectLocator(task: string) {
     },
     best(): ProjectExcerpt | undefined {
       if (across && best) {
-        const firstMatch = occurrences.get(best.path);
-        if (!firstMatch)
-          throw new Error("No matching source range. Narrow the quoted text.");
-        const related = [...occurrences]
-          .filter(([path]) => path !== best!.path)
-          .map(([path, change]) => ({ path, ...change }));
+        const firstMatch = occurrences.find(p=>p.path === best!.path);
+        if (!firstMatch) throw new Error(mismatch);
+        const related=occurrences.filter(p=>p!==firstMatch);
         return {
           ...best,
           first: firstMatch.first,
@@ -490,7 +470,7 @@ export function editRequest(task: string, target: ProjectExcerpt) {
   if (review && review.parts.length > 1) {
     const blocks = review.parts.map(
       (part, i) =>
-        "File " +
+        "Block " +
         (i + 1) +
         ": " +
         JSON.stringify(part.path) +
