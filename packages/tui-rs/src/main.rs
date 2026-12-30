@@ -261,6 +261,16 @@ use slash::SlashAction;
 use state::ClientState;
 
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
+fn recovery_confirmation(message: &str, keep: bool, width: usize, symbols: &render::Symbols) -> Vec<String> {
+    let path = message.lines().nth(1).unwrap_or_default();
+    let action = if keep {
+        "KEEP CURRENT   ·   Preserve this version, including any deletion."
+    } else {
+        "RESTORE BACKUP   ·   Replace this file with its pre-batch version."
+    };
+    project_review_rows(&format!("{action}\n\n{path}"), width, symbols, false)
+}
+
 fn project_review_rows(
     message: &str,
     columns: usize,
@@ -1292,6 +1302,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut project_all_token: Option<String> = None;
     let mut confirming_all = false;
     let mut project_undo = false;
+    let mut recovery_choice: Option<&str> = None;
     let mut project_review_message = String::new();
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
@@ -1825,17 +1836,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        protocol::ServerEvent::ProjectReviewed { message, token, all_token, undo } => {
+                        protocol::ServerEvent::ProjectReviewed { message, token, all_token, undo, recovery } => {
+                            recovery_choice = None;
                             project_undo = *undo;
                             project_all_token = all_token.clone();
                             confirming_all = false;
-                            let title = if token.is_some() {
+                            let title = if *recovery {
+                                "Recovery conflict"
+                            } else if token.is_some() {
                                 "Project diff"
                             } else {
                                 "Project changes"
                             };
                             project_review_token = token.clone();
-                            let mut rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some() && !project_undo);
+                            let mut rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some() && !project_undo && !*recovery);
                             if project_undo {
                                 rows.push("A  Review undo    Esc  Cancel".into());
                             }
@@ -5519,6 +5533,56 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Esc or Enter closes a read-only detail. For /status,
                 // page by its wrapped, painted rows, not Chat's budget.
                 if let Some((title, content, scroll)) = &detail_panel {
+                    if matches!(title.as_str(), "Recovery conflict" | "Confirm recovery?") {
+                        let page = (size.1 as usize).saturating_sub(9).max(1);
+                        let last = content.len().saturating_sub(page);
+                        if let Some(choice) = recovery_choice {
+                            if key.code == KeyCode::Char('Y') && content.len() > page {
+                                notice = Some("Enlarge the terminal to see the full confirmation.".into());
+                            } else if key.code == KeyCode::Char('Y') {
+                                if let Some(token) = project_review_token.take() {
+                                    emit(&mut protocol_out, protocol::project_recover_intent(&token, choice))?;
+                                }
+                                detail_panel = None;
+                                recovery_choice = None;
+                                notice = Some("Checking current file and backup…".into());
+                            } else if key.code == KeyCode::Esc {
+                                recovery_choice = None;
+                                let rows = project_review_rows(&project_review_message, size.0 as usize, &symbols, false);
+                                let end = rows.len().saturating_sub(page);
+                                detail_panel = Some(("Recovery conflict".into(), rows, end));
+                            }
+                        } else if key.code == KeyCode::Esc {
+                            if let Some(token) = project_review_token.take() {
+                                emit(&mut protocol_out, protocol::project_recover_intent(&token, "later"))?;
+                            }
+                            detail_panel = None;
+                        } else if matches!(key.code, KeyCode::Char('k' | 'r')) {
+                            if size.0 < 34 || size.1 < 11 {
+                                notice = Some("Enlarge the terminal to review this conflict.".into());
+                            } else if *scroll < last {
+                                notice = Some("Scroll to the end of the recovery diff first.".into());
+                            } else {
+                                let keep = key.code == KeyCode::Char('k');
+                                notice = None;
+                                recovery_choice = Some(if keep { "keep" } else { "restore" });
+                                let rows = recovery_confirmation(&project_review_message, keep, size.0 as usize, &symbols);
+                                detail_panel = Some(("Confirm recovery?".into(), rows, 0));
+                            }
+                        } else if let Some((_, _, offset)) = detail_panel.as_mut() {
+                            *offset = match key.code {
+                                KeyCode::Down => offset.saturating_add(1).min(last),
+                                KeyCode::Up => offset.saturating_sub(1),
+                                KeyCode::PageDown => offset.saturating_add(page).min(last),
+                                KeyCode::PageUp => offset.saturating_sub(page),
+                                KeyCode::End => last,
+                                KeyCode::Home => 0,
+                                _ => *offset,
+                            };
+                        }
+                        redraw = true;
+                        continue;
+                    }
                     if title == "Project diff"
                         && key.code == KeyCode::Char('c')
                         && !project_undo
@@ -9204,7 +9268,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         viewport.capture(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
                 }
                 if let Some((title, content, scroll)) = detail_panel.as_mut() {
-                    if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
+                    if matches!(title.as_str(), "Recovery conflict" | "Confirm recovery?") {
+                        recovery_choice = None;
+                        *title = "Recovery conflict".into();
+                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, false);
+                        *scroll = 0;
+                    } else if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
                         let actionable = project_review_token.is_some();
                         *title = if actionable { "Project diff" } else { "Project changes" }.into();
                         *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable && !project_undo);

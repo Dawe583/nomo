@@ -18143,3 +18143,26 @@ fn timeline_undo_requests_a_preview_without_write_authority() {
     let preview = r#"{"version":1,"event":{"type":"project.reviewed","message":"reverse","token":"once","undo":true}}"#;
     assert!(matches!(parse_server_line(preview), ServerLine::Event(ServerEvent::ProjectReviewed { undo:true, .. })));
 }
+
+#[test]
+fn recovery_confirmation_identifies_only_the_selected_file() {
+    let source = "RECOVERY   /   2 remaining\n▸  Original  checkout.mjs\n   Original  another.mjs\n\n-current\n+backup";
+    for width in [38, 72, 120] {
+        for keep in [true, false] {
+            let question = crate::recovery_confirmation(source, keep, width, &UNICODE_SYMBOLS).concat();
+            assert!(question.contains("checkout.mjs"));
+            assert!(!question.contains("another.mjs"));
+            assert!(question.contains(if keep { "KEEP CURRENT" } else { "RESTORE BACKUP" }));
+        }
+    }
+}
+
+#[test]
+fn recovery_keys_send_only_the_opaque_preview_and_selected_action() {
+    for choice in ["keep", "restore", "later"] {
+        let line = crate::protocol::project_recover_intent("once", choice).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire["intent"],serde_json::json!({"type":"project.recover","token":"once","choice":choice}));
+    }
+    assert!(crate::protocol::project_recover_intent("once", "apply").is_none());
+}

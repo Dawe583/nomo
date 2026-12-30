@@ -6733,12 +6733,13 @@ pub fn overlay_detail_panel(
             .paint(frame, columns, rows_count, scroll, symbols, theme);
         return;
     }
-    let project = matches!(
+    let recovery = matches!(title,"Recovery conflict" | "Confirm recovery?");
+    let project = recovery || matches!(
         title,
         "Project diff" | "Project changes" | "Apply to original?"
     );
     let inner_width = (if project { 100usize } else { 56 }).min(columns.saturating_sub(6));
-    let budget = rows_count.saturating_sub(8).max(1);
+    let budget = rows_count.saturating_sub(if recovery { 9 } else { 8 }).max(1);
     // Top-anchored, clamped so an out-of-range scroll can never panic or
     // blank: at the very end the last budget rows stay visible.
     let max_start = content.len().saturating_sub(budget);
@@ -6749,7 +6750,9 @@ pub fn overlay_detail_panel(
         .skip(start)
         .take(budget)
         .map(|line| {
-            let tone = if !project {
+            let tone = if recovery && (line.starts_with("▸") || line.starts_with("RECOVERY")) {
+                Tone::Info
+            } else if !project {
                 Tone::Fg
             } else if line.starts_with("@@") || line.starts_with("+++ ") || line.starts_with("--- ")
             {
@@ -6787,6 +6790,16 @@ pub fn overlay_detail_panel(
     }
     if rows.is_empty() {
         rows.push(chrome.plain(" no content on the wire", Tone::Muted));
+    }
+    if recovery {
+        let keys = if title == "Confirm recovery?" {
+            "Y Confirm   Esc Back"
+        } else if inner_width < 68 {
+            "k Keep  r Restore  Esc Later"
+        } else {
+            "k Keep current   r Restore backup   ↑↓ Scroll   End   Esc Later"
+        };
+        rows.push(chrome.plain(&format!(" {keys}"), Tone::Info));
     }
     let position = if content.len() > budget {
         format!(" {}/{}", (start + budget).min(content.len()), content.len())
