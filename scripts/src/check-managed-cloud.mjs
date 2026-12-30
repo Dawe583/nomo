@@ -81,7 +81,7 @@ try {
   assert.equal(await read(OPERATOR_OWNER, `workspace:${id}`), undefined);
   const hold = await read(OPERATOR_OWNER, `hold:${pending.pending.id}`);
   assert.equal((await api(`/api/approvals/${hold.holdId}/decision`, 'POST', {
-    kind: 'denied', token: hold.decisionToken,
+    kind: 'denied', token: hold.decisionToken, reason: 'managed cloud fixture denial',
   })).status, 200);
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
