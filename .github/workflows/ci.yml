@@ -1,0 +1,85 @@
+name: ci
+
+# Pull-request CI for the NOMO web surfaces and the workspace they ship from.
+# The older hosted workflows stay under .github/workflows/*.disabled; this file
+# is the reviewed replacement and only takes effect once it is merged.
+#
+# It runs no deploy and holds no secrets: Vercel builds its own preview for
+# every pull request, and this workflow only reports whether the code passes.
+#
+# Jobs are independent and run in parallel. Add a new check, such as a
+# benchmark job, as another top-level entry under `jobs:` rather than as a
+# step inside `checks`, so it gets its own timeout and its own pass/fail.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
+      - name: Typecheck
+        run: pnpm run typecheck
+        timeout-minutes: 10
+      # Tests run before the build so a build regression cannot hide the unit
+      # signal, which is the order the retired ci workflow settled on.
+      - name: Workspace tests
+        run: pnpm test
+        timeout-minutes: 30
+      - name: Control-plane tests
+        run: node --test apps/control-plane/api/server.test.ts apps/control-plane/web/control-plane-pages.test.mjs apps/control-plane/web/app.test.mjs
+        timeout-minutes: 5
+      - name: Script tests
+        run: node --test scripts/src/*.test.mjs
+        timeout-minutes: 10
+      - name: Landing page link guard
+        run: node --test scripts/src/site-origin-links.test.mjs
+        timeout-minutes: 5
+      - name: Build web UI and cloud functions
+        run: pnpm run build
+        timeout-minutes: 10
+
+  cloud-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
+      # Hosted cloud routes, accounts, billing and store logic, without a
+      # database: these suites use disposable fixtures.
+      - name: Cloud unit tests
+        run: node --test cloud/*.test.mjs
+        timeout-minutes: 10
