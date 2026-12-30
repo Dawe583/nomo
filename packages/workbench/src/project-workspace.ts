@@ -479,6 +479,7 @@ export async function stageProjectLines(
   confirmedDigest?: string,
   revision?: string,
   extra: readonly {first:number; last:number; replacement:string}[] = [],
+  prepare?: (edit:BatchEdit)=>void,
 ): Promise<{ digest: string; diff: string; revision?: string }> {
   if (
     !isAllowedProjectWorkspacePath(path) ||
@@ -584,7 +585,10 @@ export async function stageProjectLines(
       throw new ProjectWorkspaceConflictError(
         "Original project file changed after review.",
       );
-    if (confirmedDigest === undefined) return { digest, diff };
+    if (confirmedDigest === undefined) {
+      prepare?.({path,digest,beforeHash,afterHash:hash(bytes),bytes});
+      return { digest, diff };
+    }
     const target = join(current.source, path);
     const tmp = join(
       current.source,
@@ -597,6 +601,230 @@ export async function stageProjectLines(
       return revision ? { digest, diff, revision } : { digest, diff };
     } finally {
       await rm(tmp, { force: true });
+    }
+  });
+}
+
+export type BatchReceipt = {
+  path: string;
+  beforeHash: string;
+  afterHash: string;
+  digest: string;
+};
+export type BatchEdit = BatchReceipt & { bytes: Buffer };
+
+function checkReceipt(current: ProjectWorkspace, row: BatchReceipt) {
+  if (
+    !row ||
+    typeof row.path !== "string" ||
+    !isAllowedProjectWorkspacePath(row.path) ||
+    !current.manifest.files.some((f) => f.path === row.path) ||
+    ![row.beforeHash, row.afterHash].every(
+      (h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h),
+    ) ||
+    row.beforeHash === row.afterHash ||
+    row.digest !==
+      changeDigest(
+        current.rootDigest,
+        row.path,
+        "update",
+        row.beforeHash,
+        row.afterHash,
+      )
+  )
+    throw new Error("Invalid project batch receipt.");
+}
+
+async function checkedFile(root: string, path: string, expected: string) {
+  const file = await readOriginalProjectFile(root, path);
+  if (!file || hash(file.bytes) !== expected)
+    throw new ProjectWorkspaceConflictError(
+      "File changed outside this batch: " + JSON.stringify(path),
+    );
+  return file;
+}
+
+async function batchBackup(
+  current: ProjectWorkspace,
+  digest: string,
+  expected: string,
+  bytes?: Buffer,
+) {
+  const name = hash(Buffer.from(digest)) + ".bak";
+  const path = join(current.backups, name);
+  if (bytes && !(await exists(path))) await writePrivateBytes(path, bytes);
+  const saved = await readRegularProjectFile(
+    current.backups,
+    name,
+    (await stat(current.backups)).dev,
+  );
+  if (!saved || hash(saved.bytes) !== expected)
+    throw new Error("Project backup failed verification.");
+  return saved.bytes;
+}
+
+// Work only with updates to existing files. Check again immediately before
+// rename so a later external edit is never deliberately overwritten.
+async function replaceBatchFile(
+  root: string,
+  path: string,
+  expected: string,
+  bytes: Buffer,
+) {
+  const target = join(root, path);
+  const tmp = join(
+    dirname(target),
+    ".nomo-" + randomBytes(16).toString("hex") + ".tmp",
+  );
+  await checkedFile(root, path, expected);
+  try {
+    await writePrivateBytes(tmp, bytes);
+    const current = await checkedFile(root, path, expected);
+    await chmod(tmp, current.mode);
+    await rename(tmp, target);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export async function reverseProjectBatch(
+  workspace: ProjectWorkspace,
+  receipts: readonly BatchReceipt[],
+) {
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    const edits: BatchEdit[] = [];
+    let diff = "";
+    if (!Array.isArray(receipts) || !receipts.length || receipts.length > 8)
+      throw new Error("Invalid batch size.");
+    for (const row of receipts) {
+      checkReceipt(current, row);
+      const original = await checkedFile(current.root, row.path, row.afterHash);
+      await checkedFile(current.source, row.path, row.afterHash);
+      const bytes = await batchBackup(current, row.digest, row.beforeHash);
+      const digest = changeDigest(
+        current.rootDigest,
+        row.path,
+        "update",
+        row.afterHash,
+        row.beforeHash,
+      );
+      edits.push({
+        path: row.path,
+        beforeHash: row.afterHash,
+        afterHash: row.beforeHash,
+        digest,
+        bytes,
+      });
+      diff += unifiedProjectDiff(row.path, original.bytes, bytes, 32768);
+    }
+    if (diff.length > 65000)
+      throw new Error("Undo diff exceeds the review limit.");
+    return { edits, diff };
+  });
+}
+
+export class BatchRollbackError extends Error {
+  readonly conflicts: string[];
+  constructor(conflicts: string[], cause: unknown) {
+    super(
+      conflicts.length
+        ? "Rollback incomplete. Inspect " + conflicts.join(", ")
+        : "Batch rolled back. All completed writes restored. " +
+            (cause instanceof ProjectWorkspaceConflictError
+              ? cause.message
+              : "Write or verification failed."),
+      { cause },
+    );
+    this.conflicts = conflicts;
+  }
+}
+
+// The journal stays in this lock scope. Both the filtered copy and the
+// original participate, including a half-written pair and audit failures.
+export async function writeProjectBatch(
+  workspace: ProjectWorkspace,
+  edits: readonly BatchEdit[],
+  evidence: (path: string, digest: string) => Promise<void>,
+  finalize?: (receipts: BatchReceipt[]) => void,
+) {
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    if (
+      !edits.length ||
+      edits.length > 8 ||
+      new Set(edits.map((e) => e.path)).size !== edits.length
+    )
+      throw new Error("Invalid batch size or duplicate path.");
+    const prepared = [];
+    let total = current.manifest.totalBytes;
+    for (const row of edits) {
+      checkReceipt(current, row);
+      if (hash(row.bytes) !== row.afterHash)
+        throw new Error("Batch bytes changed.");
+      const original = await checkedFile(
+        current.root,
+        row.path,
+        row.beforeHash,
+      );
+      await checkedFile(current.source, row.path, row.beforeHash);
+      total +=
+        row.bytes.length -
+        current.manifest.files.find((f) => f.path === row.path)!.size;
+      assertProjectWorkspaceLimits(
+        current.manifest.fileCount,
+        row.bytes.length,
+        total,
+      );
+      const backup = await batchBackup(
+        current,
+        row.digest,
+        row.beforeHash,
+        original.bytes,
+      );
+      prepared.push({ row, backup });
+    }
+    const journal: { root: string; row: BatchEdit; backup: Buffer }[] = [];
+    try {
+      for (const { row, backup } of prepared) {
+        for (const root of [current.source, current.root]) {
+          await replaceBatchFile(root, row.path, row.beforeHash, row.bytes);
+          journal.push({ root, row, backup });
+        }
+        await evidence(row.path, row.digest);
+      }
+      const receipts = edits.map(({ path, digest, beforeHash, afterHash }) => ({
+        path,
+        digest,
+        beforeHash,
+        afterHash,
+      }));
+      finalize?.(receipts);
+      return receipts;
+    } catch (error) {
+      const conflicts = new Set<string>();
+      for (const { root, row, backup } of journal.reverse()) {
+        try {
+          await replaceBatchFile(root, row.path, row.afterHash, backup);
+        } catch {
+          conflicts.add(JSON.stringify(row.path));
+          continue;
+        }
+        if (root === current.root) {
+          const reverse = changeDigest(
+            current.rootDigest,
+            row.path,
+            "update",
+            row.afterHash,
+            row.beforeHash,
+          );
+          try {
+            await evidence(row.path, reverse);
+          } catch {
+            conflicts.add("ledger for " + JSON.stringify(row.path));
+          }
+        }
+      }
+      throw new BatchRollbackError([...conflicts], error);
     }
   });
 }

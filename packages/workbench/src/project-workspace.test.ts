@@ -24,6 +24,7 @@ import {
   assertProjectWorkspaceLimits,
   applyProjectWorkspaceChange,
   locateProjectEdit,
+  writeProjectBatch, reverseProjectBatch, BatchRollbackError, type BatchEdit,
   stageProjectLines,
   createProjectWorkspace,
   deleteProjectWorkspace,
@@ -604,4 +605,133 @@ test("separated edits preserve distant CRLF gaps and stage once per file", async
     await readFile(join(root, path), "utf8"),
     "first\r\n" + gap + "last\r\n",
   );
+});
+
+async function batchFixture(t: TestContext) {
+  const { fixture, root, dataRoot } = await gitProject(t);
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const files = ["one.ts", "two.ts"];
+  for (const file of files) await writeFile(join(root, file), "old\r\n");
+  const workspace = await createProjectWorkspace({
+    projectRoot: root,
+    dataRoot,
+  });
+  const edits: BatchEdit[] = [];
+  for (const file of files)
+    await stageProjectLines(
+      workspace,
+      file,
+      1,
+      1,
+      "new",
+      undefined,
+      undefined,
+      [],
+      (edit) => edits.push(edit),
+    );
+  const readBoth = async (expected: string) => {
+    for (const dir of [root, workspace.source])
+      for (const path of files)
+        assert.equal(await readFile(join(dir, path), "utf8"), expected);
+  };
+  return { workspace, edits, root, readBoth };
+}
+
+test("batch failure after both writes compensates originals and copies in reverse order", async (t) => {
+  const { workspace, edits, readBoth } = await batchFixture(t);
+  const calls: string[] = [];
+  await assert.rejects(
+    writeProjectBatch(workspace, edits, async (path) => {
+      calls.push(path);
+      if (calls.length === 2) throw new Error("ledger interrupted");
+    }),
+    /Batch rolled back/,
+  );
+  assert.deepEqual(calls, ["one.ts", "two.ts", "two.ts", "one.ts"]);
+  await readBoth("old\r\n");
+  assert.deepEqual((await projectWorkspaceStatus(workspace)).changes, []);
+});
+
+test("rollback never overwrites an external edit and reports incomplete recovery", async (t) => {
+  const { workspace, edits, root } = await batchFixture(t);
+  await assert.rejects(
+    writeProjectBatch(workspace, edits, async (path) => {
+      if (path === "one.ts") {
+        await writeFile(join(root, path), "external");
+        throw new Error("stop");
+      }
+    }),
+    (err) => err instanceof BatchRollbackError && err.conflicts.length === 1,
+  );
+  assert.equal(await readFile(join(root, "one.ts"), "utf8"), "external");
+  assert.equal(
+    await readFile(join(workspace.source, "one.ts"), "utf8"),
+    "old\r\n",
+  );
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "old\r\n");
+});
+
+test("reverse preview is read only, failed undo compensates, successful undo restores and blocks replay", async (t) => {
+  const { workspace, edits, readBoth } = await batchFixture(t);
+  const ok = async () => {};
+  const receipt = await writeProjectBatch(workspace, edits, ok);
+  assert.ok(!JSON.stringify(receipt).includes("bytes"));
+  const undo = await reverseProjectBatch(workspace, receipt);
+  assert.match(undo.diff, /-new\r?\n\+old/);
+  await readBoth("new\r\n");
+  let first = true;
+  await assert.rejects(
+    writeProjectBatch(workspace, undo.edits, async () => {
+      if (first) {
+        first = false;
+        throw new Error("fail undo");
+      }
+    }),
+    /rolled back/,
+  );
+  await readBoth("new\r\n");
+  await writeProjectBatch(workspace, undo.edits, ok);
+  await readBoth("old\r\n");
+  await assert.rejects(
+    reverseProjectBatch(workspace, receipt),
+    /changed outside/,
+  );
+});
+
+test("stale second original, forged receipt and corrupt backup prevent the entire write", async (t) => {
+  const { workspace, edits, root, readBoth } = await batchFixture(t);
+  const ok = async () => {};
+  await writeFile(join(root, "two.ts"), "other");
+  await assert.rejects(
+    writeProjectBatch(workspace, edits, ok),
+    /changed outside/,
+  );
+  assert.equal(await readFile(join(root, "one.ts"), "utf8"), "old\r\n");
+  await writeFile(join(root, "two.ts"), "old\r\n");
+  const receipt = await writeProjectBatch(workspace, edits, ok);
+  await assert.rejects(
+    reverseProjectBatch(workspace, [{ ...receipt[0]!, path: "../bad" }]),
+    /Invalid/,
+  );
+  const name =
+    createHash("sha256").update(receipt[1]!.digest).digest("hex") + ".bak";
+  await writeFile(join(workspace.backups, name), "tampered");
+  await assert.rejects(reverseProjectBatch(workspace, receipt), /verification/);
+  await readBoth("new\r\n");
+});
+
+test("failed Timeline receipt storage reverses even the last file", async (t) => {
+  const { workspace, edits, readBoth } = await batchFixture(t);
+  await assert.rejects(
+    writeProjectBatch(
+      workspace,
+      edits,
+      async () => {},
+      () => {
+        throw new Error("Timeline save failed");
+      },
+    ),
+    /rolled back/,
+  );
+  await readBoth("old\r\n");
 });
