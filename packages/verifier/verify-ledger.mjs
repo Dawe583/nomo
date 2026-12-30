@@ -39,7 +39,6 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   readSync,
   readdirSync,
   rmSync,
@@ -58,6 +57,177 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 const MAX_DEPTH = 1000;
 const READ_CHUNK_BYTES = 64 * 1024;
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function utf8Evidence(bytes, label = "JSON evidence") {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
+}
+
+function assertJsonEvidenceLexemes(text, label = "JSON value") {
+  let index = 0;
+
+  const invalid = () => {
+    throw new Error(`${label} is not JSON`);
+  };
+  const skipWhitespace = () => {
+    while (
+      text[index] === " " ||
+      text[index] === "\t" ||
+      text[index] === "\n" ||
+      text[index] === "\r"
+    )
+      index += 1;
+  };
+  const parseString = () => {
+    const start = index;
+    if (text[index] !== '"') invalid();
+    index += 1;
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x22) {
+        index += 1;
+        return text.slice(start, index);
+      }
+      if (code < 0x20) invalid();
+      if (code !== 0x5c) {
+        index += 1;
+        continue;
+      }
+      index += 1;
+      if (index >= text.length) invalid();
+      const escape = text[index];
+      if (
+        escape === '"' ||
+        escape === "\\" ||
+        escape === "/" ||
+        escape === "b" ||
+        escape === "f" ||
+        escape === "n" ||
+        escape === "r" ||
+        escape === "t"
+      ) {
+        index += 1;
+        continue;
+      }
+      if (escape !== "u") invalid();
+      for (let digit = 1; digit <= 4; digit += 1) {
+        if (!/^[0-9a-fA-F]$/.test(text[index + digit] ?? "")) invalid();
+      }
+      index += 5;
+    }
+    return invalid();
+  };
+  const parseLiteral = (literal) => {
+    if (!text.startsWith(literal, index)) invalid();
+    index += literal.length;
+  };
+  const parseNumber = () => {
+    const start = index;
+    if (text[index] === "-") index += 1;
+    if (text[index] === "0") {
+      index += 1;
+    } else if (text[index] !== undefined && text[index] >= "1" && text[index] <= "9") {
+      index += 1;
+      while (text[index] !== undefined && text[index] >= "0" && text[index] <= "9")
+        index += 1;
+    } else {
+      invalid();
+    }
+    if (text[index] === ".") {
+      index += 1;
+      const firstDigit = index;
+      while (text[index] !== undefined && text[index] >= "0" && text[index] <= "9")
+        index += 1;
+      if (index === firstDigit) invalid();
+    }
+    if (text[index] === "e" || text[index] === "E") {
+      index += 1;
+      if (text[index] === "+" || text[index] === "-") index += 1;
+      const firstDigit = index;
+      while (text[index] !== undefined && text[index] >= "0" && text[index] <= "9")
+        index += 1;
+      if (index === firstDigit) invalid();
+    }
+    const token = text.slice(start, index);
+    const value = Number(token);
+    if (!Number.isFinite(value) || JSON.stringify(value) !== token)
+      throw new Error(`${label} carries a non-canonical or lossy number`);
+  };
+  const parseValue = (depth) => {
+    if (depth > MAX_DEPTH)
+      throw new Error(`${label} nests deeper than ${MAX_DEPTH} levels`);
+    skipWhitespace();
+    const marker = text[index];
+    if (marker === '"') {
+      parseString();
+      return;
+    }
+    if (marker === "{") {
+      index += 1;
+      const keys = new Set();
+      skipWhitespace();
+      if (text[index] === "}") {
+        index += 1;
+        return;
+      }
+      for (;;) {
+        skipWhitespace();
+        const encodedKey = parseString();
+        const key = JSON.parse(encodedKey);
+        if (keys.has(key))
+          throw new Error(`${label} carries duplicate object keys`);
+        keys.add(key);
+        skipWhitespace();
+        if (text[index] !== ":") invalid();
+        index += 1;
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "}") {
+          index += 1;
+          return;
+        }
+        invalid();
+      }
+    }
+    if (marker === "[") {
+      index += 1;
+      skipWhitespace();
+      if (text[index] === "]") {
+        index += 1;
+        return;
+      }
+      for (;;) {
+        parseValue(depth + 1);
+        skipWhitespace();
+        if (text[index] === ",") {
+          index += 1;
+          continue;
+        }
+        if (text[index] === "]") {
+          index += 1;
+          return;
+        }
+        invalid();
+      }
+    }
+    if (marker === "t") return parseLiteral("true");
+    if (marker === "f") return parseLiteral("false");
+    if (marker === "n") return parseLiteral("null");
+    parseNumber();
+  };
+
+  parseValue(0);
+  skipWhitespace();
+  if (index !== text.length) invalid();
+}
 
 function canonicalJson(value) {
   return canonicalize(value, new WeakSet(), 0);
@@ -177,8 +347,13 @@ function parseAttestation(value) {
   return value;
 }
 
-function verifyAttestation(doc, entries, publicKey) {
-  const chain = verifyEntries(entries, publicKey);
+function verifyAttestation(doc, entries, publicKey, expectedKeyId) {
+  const chain = verifyEntries(entries, publicKey, expectedKeyId);
+  if (expectedKeyId !== undefined && doc.key_id !== expectedKeyId)
+    return {
+      ok: false,
+      reason: `attestation key_id ${doc.key_id} does not match expected --key-id ${expectedKeyId}`,
+    };
   if (!chain.ok)
     return { ok: false, reason: `ledger mismatch: ${chain.reason}` };
   if (doc.entriesCount !== entries.length)
@@ -288,7 +463,7 @@ function parseEntry(value, line) {
   return value;
 }
 
-function verifyEntries(entries, publicKey) {
+function verifyEntries(entries, publicKey, expectedKeyId) {
   let prev = GENESIS_PREV;
   let checked = 0;
   for (const entry of entries) {
@@ -318,6 +493,10 @@ function verifyEntries(entries, publicKey) {
     }
     if (recomputed !== entry.hash)
       return fail(`entry ${entry.seq} body does not match digest: computed ${recomputed}, stored ${entry.hash}`);
+    if (expectedKeyId !== undefined && entry.key_id !== expectedKeyId)
+      return fail(
+        `entry ${entry.seq} key_id ${entry.key_id} does not match expected --key-id ${expectedKeyId}`,
+      );
     if (publicKey) {
       if (entry.alg !== "ed25519")
         return fail(
@@ -405,6 +584,7 @@ function readBundle(path) {
       throw new Error(
         `bundle exceeds the ${MAX_ENTRIES} entry read limit at line ${index + 1}`,
       );
+    assertJsonEvidenceLexemes(line, `ledger line ${index + 1}`);
     let parsed;
     try {
       parsed = JSON.parse(line);
@@ -447,7 +627,7 @@ function readBundleText(path) {
         throw new Error(`bundle exceeds the ${MAX_BYTES} byte read limit`);
       chunks.push(buffer.subarray(0, count));
     }
-    return Buffer.concat(chunks, bytesRead).toString("utf8");
+    return utf8Evidence(Buffer.concat(chunks, bytesRead), `bundle ${path}`);
   } catch (error) {
     if (error.message?.startsWith("bundle ")) throw error;
     throw new Error(
@@ -563,29 +743,72 @@ function selftest() {
   }
 }
 
+function parseArgs(argv) {
+  let file;
+  let encoded;
+  let expectedKeyId;
+  let attestationPath;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--dir") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) {
+        throw new Error("missing value for --dir");
+      }
+      file = value;
+    } else if (arg === "--public-key") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) {
+        throw new Error("missing value for --public-key");
+      }
+      encoded = value;
+    } else if (arg === "--key-id") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) {
+        throw new Error("missing value for --key-id");
+      }
+      expectedKeyId = value;
+    } else if (arg === "--attestation") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) {
+        throw new Error("missing value for --attestation");
+      }
+      attestationPath = value;
+    } else if (arg.startsWith("--")) {
+      throw new Error(`unknown option: ${arg}`);
+    } else if (file === undefined) {
+      file = arg;
+    } else {
+      throw new Error(`unexpected positional argument: ${arg}`);
+    }
+  }
+  return { file, encoded, expectedKeyId, attestationPath };
+}
+
 function main(argv) {
   if (argv.includes("--selftest")) {
     selftest();
     return;
   }
-  const positional = argv.filter((arg) => !arg.startsWith("--"));
-  const file = positional[0];
-  const keyIndex = argv.indexOf("--public-key");
-  const idIndex = argv.indexOf("--key-id");
-  const attestationIndex = argv.indexOf("--attestation");
-  const encoded = keyIndex >= 0 ? argv[keyIndex + 1] : undefined;
-  const onlyKeyId = idIndex >= 0 ? argv[idIndex + 1] : undefined;
-  const attestationPath =
-    attestationIndex >= 0 ? argv[attestationIndex + 1] : undefined;
-  if (!file || file.startsWith("--")) {
+  let parsedArgs;
+  try {
+    parsedArgs = parseArgs(argv);
+  } catch (error) {
+    console.error(`FAILED: ${error.message}`);
     console.error(
       "Usage: nomo-verify <bundle.jsonl|directory> [--dir <path>] [--public-key <base64-spki> [--key-id <id>]] [--attestation <doc.json>]",
     );
     process.exitCode = 2;
     return;
   }
-  // Key ids ride inside each entry, so --key-id is documentation only.
-  void onlyKeyId;
+  const { file, encoded, expectedKeyId, attestationPath } = parsedArgs;
+  if (!file) {
+    console.error(
+      "Usage: nomo-verify <bundle.jsonl|directory> [--dir <path>] [--public-key <base64-spki> [--key-id <id>]] [--attestation <doc.json>]",
+    );
+    process.exitCode = 2;
+    return;
+  }
   // The bundle actually read is echoed, so a verdict about a file this tool
   // picked out of a directory is never a verdict about something invisible.
   let resolved;
@@ -618,9 +841,8 @@ function main(argv) {
       process.exitCode = 1;
       return;
     }
-    void onlyKeyId;
   }
-  const result = verifyEntries(entries, publicKey);
+  const result = verifyEntries(entries, publicKey, expectedKeyId);
   if (!result.ok) {
     console.error(`FAILED: ${result.reason}`);
     process.exitCode = 1;
@@ -633,17 +855,17 @@ function main(argv) {
     `VERIFIED ${result.checked} entries, head ${result.head} (${scope})`,
   );
   if (attestationPath !== undefined) {
+    let doc;
     try {
-      const attestationInfo = statSync(attestationPath);
-      if (!attestationInfo.isFile() || attestationInfo.size > MAX_BYTES)
-        throw new Error(`attestation is not a regular file within the ${MAX_BYTES} byte read limit`);
-      doc = parseAttestation(JSON.parse(readFileSync(attestationPath, "utf8")));
+      const attestationText = readBundleText(attestationPath);
+      assertJsonEvidenceLexemes(attestationText, "attestation");
+      doc = parseAttestation(JSON.parse(attestationText));
     } catch (error) {
       console.error(`FAILED: attestation unreadable: ${error.message}`);
       process.exitCode = 1;
       return;
     }
-    const attested = verifyAttestation(doc, entries, publicKey);
+    const attested = verifyAttestation(doc, entries, publicKey, expectedKeyId);
     if (!attested.ok) {
       console.error(`FAILED: ${attested.reason}`);
       process.exitCode = 1;
