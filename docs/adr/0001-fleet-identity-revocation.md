@@ -61,7 +61,7 @@ fleet-wide revoke:
 > prove or repair the revocation. A local revoke must never be presented as
 > fleet success.
 
-The roadmap audit (`docs/roadmap-audit.md` on `atlas/roadmap-audit`, PR #156)
+The roadmap audit in PR #156 (branch `atlas/roadmap-audit`)
 records Milestone B as **not shipped**, and notes that `/api/fleet/events`
 reports `"scope": "this process only"`.
 
@@ -614,3 +614,94 @@ Rules:
 - **Review.** Breach reviews the design and implementation before fleet scope
   is enabled by default.
 
+## 12. Migration and rollout plan
+
+1. **Design review.** David reviews this ADR and answers section 14. No code
+   before acceptance.
+2. **Local registry, no behavior change.** Add the registry interface and the
+   local single-host store. Import existing local revocations from the
+   Workbench snapshot `revokedAgents` and from signed `agent_revoke`
+   evidence. Local responses keep `scope: "this process only"`.
+3. **Node identity and generations on one host.** Enroll the local Workbench
+   process as a node. Record generations. Existing `revokeAgent` and
+   `revoke(runId)` write registry records and ledger evidence.
+4. **Stream and acknowledgements across processes on one host.** Two processes
+   on one machine; revocation in one is applied and acknowledged by the other.
+5. **API contract.** Add the additive `/api/fleet/events` fields behind a
+   capability check; `scope: "fleet"` only when the durable registry and node
+   inventory are present.
+6. **OAuth integration.** The local OAuth server consults the registry for
+   revoked agents and persists revocations through the same registry, so RFC
+   7009 revocation survives restart and reaches other processes. Depends on
+   Milestone A persistence work.
+7. **Cross-host hosted store.** Postgres schema and migrations, tenant
+   isolation, only after David approves hosted storage and any cost.
+8. **Default on.** Enable fleet scope by default only after Probe's exit-gate
+   tests and Breach's review pass.
+
+Rollback: every step is additive. Disabling fleet mode returns the server to
+`scope: "this process only"`. Existing ledgers and local revocation evidence
+stay readable throughout. No state is renamed or deleted.
+
+## 13. Implementation breakdown
+
+Issues are proposed here and were not opened on GitHub by this ADR.
+
+| # | Issue | Owner | Depends on | Acceptance criteria |
+| --- | --- | --- | --- | --- |
+| B1 | Define fleet registry interface and record types (agents, nodes, revocations, generations) | Fleet | ADR accepted | Types match section 5.2 or a reviewed revision; generation strictly increases per workspace; interface has append and read only for revocations; unit tests cover ordering and duplicate generations. |
+| B2 | Local durable registry store in the Workbench data directory, importing existing `revokedAgents` and `agent_revoke` evidence | Fleet | B1 | Restart keeps every previously revoked agent revoked; import is idempotent; an agent revoked with no sessions stays revoked; no token values written. |
+| B3 | Node enrollment and node key handling | Fleet | B1 | Enrolled node has `nodeId` and public key; unenrolled node cannot acknowledge; retired node is excluded from later inventories; retired key acknowledgements refused. |
+| B4 | Signed revocation events, cursor replay and snapshot resync | Ledger | B1 | Events signed with Ed25519 via existing ledger signing helpers; verification fails on tampered event; replay is idempotent; a cursor older than retained history yields a verified snapshot, never an empty result. |
+| B5 | Ledger evidence for fleet identity and revocation events with additive body fields | Ledger | B4 | Existing entries and existing `agent_revoke` restore keep verifying; new bodies carry `fleet` fields; no token, digest-of-token, prompt or argument values; existing ledger verifiers (`packages/verifier`, `scripts/ledger-verify.mjs`) accept mixed old and new chains. |
+| B6 | Enforcement node client: apply events, persist applied generation, freshness fail-closed | Fleet | B2, B4 | Revocation applied calls existing `revokeAgent` / `revoke(runId)`; stale node refuses new calls after the freshness bound; restart resynchronizes before accepting calls; lower-generation registry view refused. |
+| B7 | Acknowledgement barrier and node states `active`, `revoking`, `revoked`, `disconnected`, `unknown` | Fleet | B3, B6 | Revocation becomes `revoked` only when every inventoried node acknowledged the same or later generation; disconnected nodes remain `unresolved`; unresolved dispatched calls are counted. |
+| B8 | Additive `/api/fleet/events` fields and proposed fleet write routes | Harbor | B7 | Existing response fields unchanged; `scope` is `"fleet"` only with durable registry and inventory; reconnect with old cursor returns `snapshotRequired`; write routes operator-authorized and idempotent; same loopback/remote auth gate as other API routes. |
+| B9 | Grant gate integration: revoked or stale identity reaches `checkPolicy` as null; held approvals recheck revocation before dispatch | Warden | B6 | Revoked agent denied `nomo:no-grant`; stale node denied; `observe` never forwards these denials; hold approved before revocation refused at dispatch; R0–R3 classification unchanged. |
+| B10 | Local OAuth server: consult registry for revoked agents, persist RFC 7009 revocation through the registry | Vector | B2, Milestone A persistence | Token revoked in one process is refused in another process sharing the registry; revocation survives restart; metadata unchanged unless new endpoints are implemented; no upstream token passthrough. |
+| B11 | Hosted Postgres schema and migrations for registry, inventory and acknowledgements, append-only revocation table, tenant isolation | Cloud | B1, David approves hosted storage | Migrations reversible or additive; UPDATE/DELETE/TRUNCATE refused on revocation records; cross-tenant reads fail in tests; no paid resources created without approval. |
+| B12 | Milestone B exit-gate test suite: isolation, stale credentials, acknowledgement accounting, disconnected nodes, unresolved calls, reconnect | Probe | B7, B8, B9 | Tests fail before implementation and pass after; reconnect neither loses nor duplicates security transitions; latency targets from section 6.3 measured and reported. |
+| B13 | Security review of registry, stream, acknowledgements, rollback and split-brain handling | Breach | B6, B7, B8 | Written findings; forged, replayed and retired-key acknowledgements refused; rollback and split-brain cases fail closed; no secrets in events or ledger. |
+| B14 | Operator documentation: local revoke versus fleet revoke, states, limits | Fleet (docs with Scribe if assigned) | B8 | Docs state that revocation does not cancel dispatched calls or undo effects; local mode still says "this process only". |
+
+Out of scope for this ADR: policy rollout preview and rollback, refresh tokens
+and introspection, SPIFFE-style workload identity, UI design of the fleet view.
+
+## 14. Open questions for David
+
+1. **ADR location.** Keep `docs/adr/0001-fleet-identity-revocation.md`, or move
+   the decision into `docs/DECISIONS.md`?
+2. **Hosted store.** Is Postgres (Neon, already a dependency of `cloud/`)
+   approved for the hosted registry, and is any hosted database spend allowed?
+   Until then, is the local durable store enough for Milestone B?
+3. **Latency targets.** Are p95 1 s same host, 5 s cross host, and a 10 s
+   freshness bound acceptable?
+4. **Credential format.** Keep opaque grants with a generation binding (this
+   proposal), or move to signed short-lived credentials in Milestone B?
+5. **Reinstate.** Should a revoked agent ever be re-admitted, and if so by whom
+   and with what evidence? Today revocation is permanent.
+6. **Fleet level.** Does "fleet" revoke mean all agents in a workspace, or all
+   agents in a tenant?
+7. **Node retirement.** Who may retire a node that is permanently gone, so a
+   revocation is not stuck `revoking` forever? Retirement must be recorded and
+   must not be automatic on disconnect.
+8. **Ledger signing keys per node.** Does each node sign its own evidence with
+   its own key, and how does that interact with the open ledger key-rotation
+   trust set in `docs/OPERATIONS.md`?
+9. **Contract items.** The open `docs/nomo/CONTRACT.md` items (layering, grant
+   carrying the declared agent id, `observe` never bypassing grant denial)
+   affect B9. Are they confirmed?
+
+## 15. References
+
+- `docs/superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md` (Milestones A and B)
+- `docs/CONTEXT.md` (trust and enforcement model, fleet-wide revoke bar, ledger)
+- `docs/nomo/CONTRACT.md` (grant, gates, stop path, ledger proposal)
+- `docs/MCP-OAUTH-LOCAL-SERVER.md` (Milestone A slice and limitations)
+- `docs/NOMO-LOCAL-IDENTITY-DEMO.md` (stop acknowledgement, process scope)
+- `packages/workbench/src/agent-identity.ts`, `packages/workbench/src/index.ts`
+- `packages/proxy/src/transport/local-oauth-authorization-server.ts`
+- `apps/control-plane/api/fleet-events.ts`, `apps/control-plane/api/server.ts`
+- `packages/ledger/src/attribution.ts`, `packages/ledger/src/store.ts`, `packages/ledger/src/anchor.ts`
+- `cloud/schema.sql`, `cloud/0003-append-only-truncate.sql`
+- `.nomo/work-state.json` nodes `f3-identity-fleet-truth`, `f3a-local-revocation-persistence`
