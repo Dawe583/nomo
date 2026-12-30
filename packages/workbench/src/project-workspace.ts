@@ -199,6 +199,7 @@ const gitPathDecoder = new TextDecoder("utf-8", { fatal: true });
 export async function createProjectWorkspace(input: {
   readonly projectRoot: string;
   readonly dataRoot: string;
+  readonly hasBatchReceipt?: (transaction: string) => boolean;
 }): Promise<ProjectWorkspace> {
   const root = await canonicalProjectRoot(input.projectRoot);
   const rootDigest = `sha256:${createHash("sha256").update(root).digest("hex")}`;
@@ -215,13 +216,15 @@ export async function createProjectWorkspace(input: {
   const hex = rootDigest.slice("sha256:".length);
   const directory = join(workspacesRoot, hex);
 
-  if (await exists(directory)) return loadProjectWorkspace(root, directory, rootDigest);
-
   const lockPath = join(workspacesRoot, `.${hex}.lock`);
   const lock = await acquireProjectWorkspaceLock(lockPath);
   let staging: string | undefined;
   try {
-    if (await exists(directory)) return loadProjectWorkspace(root, directory, rootDigest);
+    if (await exists(directory)) {
+      const current = await loadProjectWorkspace(root, directory, rootDigest);
+      await recoverPendingBatch(current, input.hasBatchReceipt);
+      return current;
+    }
     const rootStat = await stat(root);
     const paths = await listGitPaths(root);
     if (paths.length > PROJECT_WORKSPACE_LIMITS.files)
@@ -286,8 +289,11 @@ export async function createProjectWorkspace(input: {
     return loadProjectWorkspace(root, directory, rootDigest);
   } catch (error) {
     if (staging) await rm(staging, { recursive: true, force: true });
-    if ((error as NodeJS.ErrnoException).code === "EEXIST" && await exists(directory))
-      return loadProjectWorkspace(root, directory, rootDigest);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && await exists(directory)) {
+      const current = await loadProjectWorkspace(root, directory, rootDigest);
+      await recoverPendingBatch(current, input.hasBatchReceipt);
+      return current;
+    }
     throw error;
   } finally {
     await releaseProjectWorkspaceLock(lock);
@@ -313,6 +319,7 @@ export async function withProjectWorkspaceLock<T>(
   const lock = await acquireProjectWorkspaceLock(join(parent, `.${hex}.lock`));
   try {
     const current = await loadProjectWorkspace(root, directory, rootDigest);
+    await recoverPendingBatch(current);
     return await operation(current);
   } finally {
     await releaseProjectWorkspaceLock(lock);
@@ -384,7 +391,9 @@ export async function deleteProjectWorkspace(
     join(workspacesRoot, `.${match[1]}.lock`),
   );
   try {
-    await loadProjectWorkspace("", directory, rootDigest);
+    const current = await loadProjectWorkspace("", directory, rootDigest);
+    if (await exists(join(current.control, pendingBatch)))
+      throw new Error("Reopen the original project for recovery before deleting its workspace.");
     await rm(directory, { recursive: true });
   } finally {
     await releaseProjectWorkspaceLock(lock);
@@ -652,7 +661,7 @@ async function batchBackup(
 ) {
   const name = hash(Buffer.from(digest)) + ".bak";
   const path = join(current.backups, name);
-  if (bytes && !(await exists(path))) await writePrivateBytes(path, bytes);
+  if (bytes && !(await exists(path))) await publishPrivateFile(path, bytes);
   const saved = await readRegularProjectFile(
     current.backups,
     name,
@@ -740,13 +749,116 @@ export class BatchRollbackError extends Error {
   }
 }
 
-// The journal stays in this lock scope. Both the filtered copy and the
-// original participate, including a half-written pair and audit failures.
+// A pending receipt is an instruction to restore the pre-write bytes. The
+// record never contains project text, absolute paths or unreviewed operations.
+const pendingBatch = "pending-batch.json";
+
+async function syncDirectory(directory: string) {
+  const handle = await open(directory, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function publishPrivateFile(path: string, bytes: Buffer) {
+  const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
+  await writePrivateBytes(temp, bytes);
+  try {
+    await link(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+function journalBytes(
+  workspace: ProjectWorkspace,
+  transaction: string,
+  receipts: readonly BatchReceipt[],
+) {
+  const body = JSON.stringify({
+    version: 1,
+    root: workspace.rootDigest,
+    transaction,
+    receipts,
+  });
+  return Buffer.from(
+    JSON.stringify({ body, checksum: hash(Buffer.from(body)) }),
+  );
+}
+
+async function clearJournal(current: ProjectWorkspace) {
+  await rm(join(current.control, pendingBatch));
+  await syncDirectory(current.control);
+}
+
+async function recoverPendingBatch(
+  current: ProjectWorkspace,
+  hasReceipt?: (transaction: string) => boolean,
+) {
+  const path = join(current.control, pendingBatch);
+  if (!(await exists(path))) return;
+  const info = await lstat(path);
+  if (info.size > 131072) throw new Error("Oversized recovery journal.");
+  const text = await readPrivateRegularFile(path);
+  const { body } = JSON.parse(text);
+  const { transaction, receipts } = JSON.parse(body);
+  if (
+    typeof transaction !== "string" ||
+    !/^[a-f0-9]{32}$/.test(transaction) ||
+    !Array.isArray(receipts) ||
+    !receipts.length ||
+    receipts.length > 8 ||
+    new Set(receipts.map((row) => row?.path)).size !== receipts.length ||
+    journalBytes(current, transaction, receipts).toString() !== text
+  )
+    throw new Error("Invalid recovery journal. Inspect project backups.");
+  // Timeline may have persisted the successful decision immediately before
+  // a crash. That particular transaction has already committed.
+  if (hasReceipt?.(transaction)) {
+    await clearJournal(current);
+    return;
+  }
+  const prepared = [];
+  for (const row of receipts) {
+    checkReceipt(current, row);
+    prepared.push({
+      row,
+      backup: await batchBackup(current, row.digest, row.beforeHash),
+    });
+  }
+  // An interrupted rollback can be replayed. Each side may independently
+  // contain either the original or the proposed content.
+  const conflicts = new Set<string>();
+  for (const { row, backup } of prepared.reverse()) {
+    for (const root of [current.root, current.source]) {
+      try {
+        const file = await readOriginalProjectFile(root, row.path);
+        if (file && hash(file.bytes) === row.beforeHash) {
+          await syncDirectory(dirname(join(root, row.path)));
+          continue;
+        }
+        await replaceBatchFile(root, row.path, row.afterHash, backup);
+        await syncDirectory(dirname(join(root, row.path)));
+      } catch {
+        conflicts.add(JSON.stringify(row.path));
+      }
+    }
+  }
+  if (conflicts.size)
+    throw new BatchRollbackError(
+      [...conflicts],
+      new Error("Interrupted batch"),
+    );
+  await clearJournal(current);
+}
+
 export async function writeProjectBatch(
   workspace: ProjectWorkspace,
   edits: readonly BatchEdit[],
   evidence: (path: string, digest: string) => Promise<void>,
-  finalize?: (receipts: BatchReceipt[]) => void,
+  finalize?: (receipts: BatchReceipt[], transaction: string) => void,
 ) {
   return withProjectWorkspaceLock(workspace, async (current) => {
     if (
@@ -783,28 +895,36 @@ export async function writeProjectBatch(
       );
       prepared.push({ row, backup });
     }
+    const receipts = edits.map(({ path, digest, beforeHash, afterHash }) => ({
+      path,
+      digest,
+      beforeHash,
+      afterHash,
+    }));
+    const transaction = randomBytes(16).toString("hex");
+    const record = journalBytes(current, transaction, receipts);
+    if (record.length > 131072)
+      throw new Error("Recovery journal exceeds its limit.");
+    await syncDirectory(current.backups);
+    await publishPrivateFile(join(current.control, pendingBatch), record);
+    await syncDirectory(current.control);
     const journal: { root: string; row: BatchEdit; backup: Buffer }[] = [];
     try {
       for (const { row, backup } of prepared) {
         for (const root of [current.source, current.root]) {
           await replaceBatchFile(root, row.path, row.beforeHash, row.bytes);
           journal.push({ root, row, backup });
+          await syncDirectory(dirname(join(root, row.path)));
         }
         await evidence(row.path, row.digest);
       }
-      const receipts = edits.map(({ path, digest, beforeHash, afterHash }) => ({
-        path,
-        digest,
-        beforeHash,
-        afterHash,
-      }));
-      finalize?.(receipts);
-      return receipts;
+      finalize?.(receipts, transaction);
     } catch (error) {
       const conflicts = new Set<string>();
       for (const { root, row, backup } of journal.reverse()) {
         try {
           await replaceBatchFile(root, row.path, row.afterHash, backup);
+          await syncDirectory(dirname(join(root, row.path)));
         } catch {
           conflicts.add(JSON.stringify(row.path));
           continue;
@@ -824,8 +944,11 @@ export async function writeProjectBatch(
           }
         }
       }
+      if (!conflicts.size) await clearJournal(current);
       throw new BatchRollbackError([...conflicts], error);
     }
+    await clearJournal(current);
+    return receipts;
   });
 }
 
@@ -1177,21 +1300,24 @@ async function acquireProjectWorkspaceLock(path: string): Promise<ProjectWorkspa
     });
     let handle: FileHandle;
     try {
-      handle = await open(path, "wx", 0o600);
+      const candidate = path + "." + randomBytes(16).toString("hex");
+      await writePrivateFile(candidate, content);
+      try {
+        await link(candidate, path);
+        handle = await open(path, "r");
+      } finally {
+        await rm(candidate, { force: true });
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST")
         throw error;
       if (attempt === 0 && await reclaimStaleProjectWorkspaceLock(path)) continue;
       throw new Error("Project workspace is being prepared by another process.");
     }
-    const identity = await handle.stat();
     try {
-      await handle.writeFile(content, "utf8");
-      await handle.sync();
-      return { path, content, handle, identity };
+      return { path, content, handle, identity: await handle.stat() };
     } catch (error) {
       await handle.close();
-      await removeProjectWorkspaceLock(path, identity);
       throw error;
     }
   }

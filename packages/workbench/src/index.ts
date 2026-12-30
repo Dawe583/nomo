@@ -2992,6 +2992,13 @@ export class Workbench {
     return this.runProjectOperationSerial(async () => {
       const workspace = await createProjectWorkspace({
         projectRoot,
+        hasBatchReceipt: transaction =>
+          [...this.sessions.values()].some(session =>
+            session.view.events.some(event =>
+              (event.type === "project.batch" || event.type === "project.undone") &&
+              event.payload?.transaction === transaction,
+            ),
+          ),
         dataRoot: this.storage.directory,
       });
       const contextFiles = await readProjectContextFiles({
@@ -3298,7 +3305,7 @@ export class Workbench {
             "applied",
             "update",
           ),
-        (receipts) => {
+        (receipts, transaction) => {
           const before = session.view;
           try {
             if (undo) {
@@ -3306,7 +3313,7 @@ export class Workbench {
                 session,
                 "tool",
                 "Restored " + edits.length + " files from backup.",
-                { batchId },
+                { batchId, transaction },
                 "project.undone",
               );
             } else {
@@ -3322,7 +3329,7 @@ export class Workbench {
                 session,
                 "tool",
                 "Applied " + edits.length + " files · U to review undo",
-                { batchId, rootDigest: binding.rootDigest, receipts },
+                { batchId, transaction, rootDigest: binding.rootDigest, receipts },
                 "project.batch",
               );
             }
