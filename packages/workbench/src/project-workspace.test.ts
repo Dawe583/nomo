@@ -1,3 +1,4 @@
+import { RecoveryConflict } from "./project-workspace.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -839,4 +840,120 @@ test("a persisted Timeline receipt closes the commit window before journal remov
   await readBoth("new\r\n");
   await createProjectWorkspace({ projectRoot: root, dataRoot });
   await readBoth("new\r\n");
+});
+
+async function getConflict(operation: Promise<unknown>) {
+  try {
+    await operation;
+  } catch (error) {
+    assert.ok(error instanceof RecoveryConflict);
+    return error;
+  }
+  assert.fail("Expected conflict review");
+}
+
+test("recovery binds each side to reviewed content and remembers keep across reopening", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const external = join(root, "two.ts"),
+    other = join(root, "one.ts");
+  await writeFile(external, "mine\n");
+  await writeFile(other, "another\n");
+  const reopen = (preview?: string, choice: "keep" | "restore" = "keep") =>
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      ...(preview ? { resolution: { preview, choice } } : {}),
+    });
+  const first = await getConflict(reopen());
+  assert.match(first.review, /2 remaining/);
+  assert.match(first.review, /-mine/);
+  assert.match(first.review, /\+old/);
+  await writeFile(external, "mine again\n");
+  const stale = await getConflict(reopen(first.preview, "restore"));
+  assert.match(stale.review, /changed during review/);
+  assert.notEqual(stale.preview, first.preview);
+  assert.equal(await readFile(external, "utf8"), "mine again\n");
+  const second = await getConflict(reopen(stale.preview));
+  assert.match(second.review, /1 remaining/);
+  assert.match(second.review, /another/);
+  const resumed = await getConflict(reopen());
+  assert.equal(resumed.preview, second.preview);
+  await reopen(resumed.preview, "restore");
+  assert.equal(await readFile(other, "utf8"), "old\r\n");
+  assert.equal(await readFile(external, "utf8"), "mine again\n");
+  await assert.rejects(
+    stat(join(workspace.control, "pending-batch.json")),
+    /ENOENT/,
+  );
+});
+
+test("recovery distinguishes project copy and original and allows a missing original to be restored", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 1);
+  const original = join(root, "one.ts"),
+    copy = join(workspace.source, "one.ts");
+  await unlink(original);
+  await writeFile(copy, "private copy");
+  const open = (preview?: string) =>
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      ...(preview
+        ? { resolution: { preview, choice: "restore" as const } }
+        : {}),
+    });
+  const deleted = await getConflict(open());
+  assert.match(deleted.review, /missing/);
+  const remaining = await getConflict(open(deleted.preview));
+  assert.match(remaining.review, /Workspace/);
+  assert.equal(await readFile(original, "utf8"), "old\r\n");
+  assert.equal(await readFile(copy, "utf8"), "private copy");
+  await open(remaining.preview);
+  assert.equal(await readFile(copy, "utf8"), "old\r\n");
+});
+
+test("recovery hides secrets and terminal controls, rejects symlinks, and can keep a deletion", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 1);
+  const file = join(root, "one.ts");
+  const open = (preview?: string) =>
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      ...(preview ? { resolution: { preview, choice: "keep" as const } } : {}),
+    });
+  await writeFile(file, "password=do-not-show\n\x1b[31mcolor\u202e");
+  const first = await getConflict(open());
+  assert.doesNotMatch(first.review, /do-not-show|\x1b|\u202e/);
+  await unlink(file);
+  await symlink("two.ts", file);
+  await assert.rejects(open(first.preview));
+  await unlink(file);
+  const missing = await getConflict(open());
+  assert.notEqual(first.preview, missing.preview);
+  await open(missing.preview);
+  await assert.rejects(stat(file), /ENOENT/);
+});
+
+test("a stale restore may not overwrite a later edit equal to the proposal", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 1);
+  const target = join(root, "one.ts");
+  await writeFile(target, "manual");
+  const open = (preview?: string) =>
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      ...(preview
+        ? { resolution: { preview, choice: "restore" as const } }
+        : {}),
+    });
+  const first = await getConflict(open());
+  await writeFile(target, "new\r\n");
+  const refreshed = await getConflict(open(first.preview));
+  assert.notEqual(refreshed.preview, first.preview);
+  assert.equal(await readFile(target, "utf8"), "new\r\n");
+  await open(refreshed.preview);
+  assert.equal(await readFile(target, "utf8"), "old\r\n");
 });

@@ -2973,6 +2973,7 @@ export class Workbench {
   async confirmProjectAccess(
     projectRoot: string,
     skills: readonly ProjectSkillSnapshot[],
+    resolution?: import("./project-workspace.ts").RecoveryDecision,
   ): Promise<{
     readonly rootDigest: string;
     readonly restoredSessions: number;
@@ -2992,6 +2993,7 @@ export class Workbench {
     return this.runProjectOperationSerial(async () => {
       const workspace = await createProjectWorkspace({
         projectRoot,
+        ...(resolution ? { resolution } : {}),
         hasBatchReceipt: transaction =>
           [...this.sessions.values()].some(session =>
             session.view.events.some(event =>

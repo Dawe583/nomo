@@ -199,6 +199,7 @@ const gitPathDecoder = new TextDecoder("utf-8", { fatal: true });
 export async function createProjectWorkspace(input: {
   readonly projectRoot: string;
   readonly dataRoot: string;
+  readonly resolution?: RecoveryDecision;
   readonly hasBatchReceipt?: (transaction: string) => boolean;
 }): Promise<ProjectWorkspace> {
   const root = await canonicalProjectRoot(input.projectRoot);
@@ -222,7 +223,7 @@ export async function createProjectWorkspace(input: {
   try {
     if (await exists(directory)) {
       const current = await loadProjectWorkspace(root, directory, rootDigest);
-      await recoverPendingBatch(current, input.hasBatchReceipt);
+      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution);
       return current;
     }
     const rootStat = await stat(root);
@@ -291,7 +292,7 @@ export async function createProjectWorkspace(input: {
     if (staging) await rm(staging, { recursive: true, force: true });
     if ((error as NodeJS.ErrnoException).code === "EEXIST" && await exists(directory)) {
       const current = await loadProjectWorkspace(root, directory, rootDigest);
-      await recoverPendingBatch(current, input.hasBatchReceipt);
+      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution);
       return current;
     }
     throw error;
@@ -776,12 +777,14 @@ function journalBytes(
   workspace: ProjectWorkspace,
   transaction: string,
   receipts: readonly BatchReceipt[],
+  kept: string[] = [],
 ) {
   const body = JSON.stringify({
     version: 1,
     root: workspace.rootDigest,
     transaction,
     receipts,
+    ...(kept.length ? { kept } : {}),
   });
   return Buffer.from(
     JSON.stringify({ body, checksum: hash(Buffer.from(body)) }),
@@ -793,9 +796,75 @@ async function clearJournal(current: ProjectWorkspace) {
   await syncDirectory(current.control);
 }
 
+export type RecoveryDecision = { preview: string; choice: "keep" | "restore" };
+
+export class RecoveryConflict extends BatchRollbackError {
+  constructor(conflicts: string[], preview: string, message: string) {
+    super(conflicts, new Error("Interrupted batch"));
+    this.preview = preview;
+    this.review = message;
+  }
+  readonly preview: string;
+  readonly review: string;
+}
+
+function recoveryDiff(
+  path: string,
+  current: Buffer | undefined,
+  backup: Buffer,
+) {
+  const cleanPath = JSON.stringify(path);
+  const bytes = current ?? Buffer.alloc(0);
+  let diff: string;
+  try {
+    diff = unifiedProjectDiff(cleanPath, bytes, backup, 32768);
+    if (!current) diff = "Current file is missing.\n" + diff;
+    if (
+      diffLines(bytes.toString()).join("\n") ===
+      diffLines(backup.toString()).join("\n")
+    )
+      diff += "Line endings or encoding differ.\n";
+  } catch {
+    diff =
+      "Binary or oversized diff. Compare content fingerprints before choosing.";
+  }
+  const safe = shareRedactSecrets(diff).replace(
+    /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
+    (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+  return safe.length <= 48000
+    ? safe
+    : "Expanded diff exceeds the display limit.";
+}
+
+// A missing file may only be recreated with an exclusive link. Never
+// replace a file that arrived after the deletion was previewed.
+async function restoreMissing(
+  root: string,
+  path: string,
+  backup: Buffer,
+  mode: number,
+) {
+  const target = join(root, path);
+  const tmp = join(
+    dirname(target),
+    ".nomo-" + randomBytes(16).toString("hex") + ".tmp",
+  );
+  await writePrivateBytes(tmp, backup);
+  try {
+    await chmod(tmp, mode);
+    if (await readOriginalProjectFile(root, path))
+      throw new Error("File reappeared. Review again.");
+    await link(tmp, target);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
 async function recoverPendingBatch(
   current: ProjectWorkspace,
   hasReceipt?: (transaction: string) => boolean,
+  decision?: RecoveryDecision,
 ) {
   const path = join(current.control, pendingBatch);
   if (!(await exists(path))) return;
@@ -803,7 +872,7 @@ async function recoverPendingBatch(
   if (info.size > 131072) throw new Error("Oversized recovery journal.");
   const text = await readPrivateRegularFile(path);
   const { body } = JSON.parse(text);
-  const { transaction, receipts } = JSON.parse(body);
+  const { transaction, receipts, kept = [] } = JSON.parse(body);
   if (
     typeof transaction !== "string" ||
     !/^[a-f0-9]{32}$/.test(transaction) ||
@@ -811,7 +880,12 @@ async function recoverPendingBatch(
     !receipts.length ||
     receipts.length > 8 ||
     new Set(receipts.map((row) => row?.path)).size !== receipts.length ||
-    journalBytes(current, transaction, receipts).toString() !== text
+    !Array.isArray(kept) ||
+    kept.length > 16 ||
+    kept.some(
+      (value) => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value),
+    ) ||
+    journalBytes(current, transaction, receipts, kept).toString() !== text
   )
     throw new Error("Invalid recovery journal. Inspect project backups.");
   // Timeline may have persisted the successful decision immediately before
@@ -831,15 +905,62 @@ async function recoverPendingBatch(
   // An interrupted rollback can be replayed. Each side may independently
   // contain either the original or the proposed content.
   const conflicts = new Set<string>();
+  const pending = [];
+  let accepted = false;
   for (const { row, backup } of prepared.reverse()) {
     for (const root of [current.root, current.source]) {
-      try {
-        const file = await readOriginalProjectFile(root, row.path);
-        if (file && hash(file.bytes) === row.beforeHash) {
+      const file = await readOriginalProjectFile(root, row.path);
+      const actual = file ? hash(file.bytes) : null;
+      const side = root === current.root ? "Original" : "Workspace";
+      const key = hash(
+        Buffer.from(JSON.stringify([transaction, side, row.digest])),
+      );
+      if (kept.includes(key)) continue;
+      // A stale confirmation must refresh even if the new content now
+      // happens to equal the abandoned model proposal.
+      const reviewed = decision?.preview.startsWith(key + ":");
+      if (actual !== row.beforeHash && (actual !== row.afterHash || reviewed)) {
+        const preview =
+          key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
+        if (!accepted && decision?.preview === preview) {
+          accepted = true;
+          if (decision.choice === "keep") {
+            // Persist each keep before advancing. Another crash must not
+            // reinterpret a kept version as an unconfirmed proposal.
+            const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
+            kept.push(key);
+            await writePrivateBytes(
+              temp,
+              journalBytes(current, transaction, receipts, kept),
+            );
+            await rename(temp, path);
+            await syncDirectory(current.control);
+            continue;
+          }
+          if (decision.choice !== "restore")
+            throw new Error("Unknown recovery choice.");
+          if (!file) {
+            const mode = current.manifest.files.find(
+              (f) => f.path === row.path,
+            )!.mode;
+            await restoreMissing(root, row.path, backup, mode);
+          } else await replaceBatchFile(root, row.path, actual!, backup);
           await syncDirectory(dirname(join(root, row.path)));
           continue;
         }
-        await replaceBatchFile(root, row.path, row.afterHash, backup);
+        pending.push({
+          row,
+          side,
+          preview,
+          actual,
+          bytes: file?.bytes,
+          backup,
+        });
+        continue;
+      }
+      try {
+        if (actual === row.afterHash)
+          await replaceBatchFile(root, row.path, row.afterHash, backup);
         await syncDirectory(dirname(join(root, row.path)));
       } catch {
         conflicts.add(JSON.stringify(row.path));
@@ -851,9 +972,37 @@ async function recoverPendingBatch(
       [...conflicts],
       new Error("Interrupted batch"),
     );
+  if (pending.length) {
+    const first = pending[0]!;
+    const files = pending.map(
+      (item) =>
+        item.side +
+        "  " +
+        JSON.stringify(item.row.path).replace(
+          /[\u202a-\u202e\u2066-\u2069]/g,
+          (ch) => "\\u" + ch.charCodeAt(0).toString(16),
+        ),
+    );
+
+    const message = [
+      "RECOVERY   /   " + pending.length + " remaining",
+      ...files.map((name, i) => (i === 0 ? "▸  " : "   ") + name),
+      ...(decision && !accepted
+        ? ["File changed during review. Check the refreshed diff."]
+        : []),
+      "",
+      "− Current  " +
+        (first.actual?.slice(0, 12) ?? "deleted") +
+        "    + Backup  " +
+        first.row.beforeHash.slice(0, 12),
+      recoveryDiff(first.row.path, first.bytes, first.backup),
+    ].join("\n");
+    if (message.length > 65536)
+      throw new Error("Conflict review exceeds its display limit.");
+    throw new RecoveryConflict(files, first.preview, message);
+  }
   await clearJournal(current);
 }
-
 export async function writeProjectBatch(
   workspace: ProjectWorkspace,
   edits: readonly BatchEdit[],
