@@ -11,7 +11,8 @@ There is no ADR directory in the repository today. Decisions are recorded as
 dated sections in `docs/DECISIONS.md`, and the memory vault has a decision
 template (`docs/memory/vault/governance/Templates/decision-record.md`). This
 ADR starts `docs/adr/` with four-digit numbering so later architecture
-decisions have a stable home. If David prefers the decision log, this file can
+decisions have a stable home. This location is retained (provisional, pending
+David). If David prefers the decision log, this file can
 move into `docs/DECISIONS.md` unchanged.
 
 Conventions used below:
@@ -19,6 +20,36 @@ Conventions used below:
 - **Today** describes code that exists on `main`, with file references.
 - **Proposal** marks a design that does not exist yet. Proposed types, routes,
   fields and tables are not APIs; they are shapes for review.
+
+## Provisional decisions
+
+The ADR status remains **Proposed**. Every default below is an interim working
+basis only, and each is **provisional, pending David**. None of them accepts
+this ADR or authorizes spending.
+
+| Question | Interim default | Status |
+| --- | --- | --- |
+| 1. ADR location | Keep `docs/adr/` with four-digit numbering. | provisional, pending David |
+| 2. Hosted store | No hosted Neon or Postgres. Milestone B is local-only: one durable single-host store in the Workbench data directory behind a storage interface. No spending is allowed. Hosted storage (B11) is deferred. | provisional, pending David |
+| 3. Latency targets | Use the values in section 6.3: p95 <= 1 s same host, p95 <= 5 s cross host, 10 s freshness bound. They still need to be measured; cross-host verification is deferred with cross-host storage. | provisional, pending David |
+| 4. Credential format | Keep opaque 60-second grants, stored by digest, with a generation binding (section 4, item 2). | provisional, pending David |
+| 5. Reinstate | Revocation is permanent. A revoked agent cannot receive new grants; an operator who needs to continue registers a new agent id (section 5.3). | provisional, pending David |
+| 6. Fleet level | A fleet revoke covers every agent in one workspace, matching the per-workspace generation. | provisional, pending David |
+| 7. Node retirement | Only the operator may retire a node, explicitly, with a signed `node_retired` ledger entry. Disconnection never retires a node. | provisional, pending David |
+| 8. Ledger signing keys | Keep the existing ledger signing configuration and pinned verification key. Node keys are separate and sign acknowledgements only. Leave ledger key rotation to the open item in `docs/OPERATIONS.md`. | provisional, pending David |
+
+The open items in `docs/nomo/CONTRACT.md` (section 10) take these interim
+defaults, for this design only; that contract file is not changed by this ADR:
+
+| Contract item | Interim default | Status |
+| --- | --- | --- |
+| David 1: layering or new match keys | Layering: grant, then agent policy, then class policy (`deny > hold > allow`). The VOID policy grammar stays unchanged. | provisional, pending David |
+| David 2: agent id in the grant | The trusted Workbench binds the declared NOMO agent id into the grant. Caller-supplied agent ids never authorize. | provisional, pending David |
+| David 3: `observe` and grant denials | `observe` / `observe-only` never forwards a grant denial. | provisional, pending David |
+| David 4: optional `agent` field in the ledger | Add the optional `agent: { id, runId? }` body field additively; old entries keep verifying. This is separate from the proposed `fleet` body field in section 7. | provisional, pending David |
+| David 5: package name | Keep the current package names (the agent policy package is now `@nomo/agent-policy`) and existing `@void/*` compatibility until a tested, explicit migration. | provisional, pending David |
+| David 6: stopping all runs of one agent | Support agent-wide stop through the existing `revokeAgent`, distinct from a run stop and a fleet revoke. | provisional, pending David |
+| Max 1: `policy.decided` event | Defer a new `policy.decided` event. Keep the existing `tool_decision` kind and the ledger as the record; any later feed event stays metadata-only, without target, reason text or argument digests. | provisional, pending David |
 
 ## 1. Context
 
