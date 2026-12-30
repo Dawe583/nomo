@@ -1,0 +1,226 @@
+#!/bin/sh
+# Install the prebuilt NOMO Rust terminal client (nomo-tui).
+# Verifies SHA-256 before installing. Never uses sudo or edits shell profiles.
+
+set -eu
+
+die() {
+  printf 'nomo install: error: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Install the prebuilt NOMO Rust terminal client (nomo-tui).
+
+Usage: sh install.sh [--version latest|vX.Y.Z] [--install-dir DIR]
+
+  NOMO_VERSION           latest (default), or a pinned version such as 1.0.1
+  NOMO_INSTALL_DIR       destination directory (default: $HOME/.local/bin)
+  NOMO_RELEASE_BASE_URL  optional HTTPS or file:// mirror using the GitHub
+                         Releases layout (latest/download/ and download/vX.Y.Z/)
+
+The archive is verified against SHA256SUMS before installation.
+EOF
+}
+
+cleanup() {
+  if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+  if [ -n "$staged" ]; then rm -f "$staged"; fi
+}
+
+download() {
+  case "$1" in
+    https://*) protocol=https ;;
+    file://*) protocol="file" ;;
+    *) die "unsupported download URL: $1" ;;
+  esac
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --proto "=https,file" --proto-redir "=https" -o "$2" "$1" ||
+      die "could not download $1"
+  elif command -v wget >/dev/null 2>&1 && [ "$protocol" = https ]; then
+    wget -q --https-only -O "$2" "$1" || die "could not download $1"
+  else
+    die "curl is required (wget is supported for HTTPS downloads)"
+  fi
+}
+
+valid_version() {
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+}
+
+detect_target() {
+  os=$(uname -s)
+  arch=$(uname -m)
+  if [ "$os" = Darwin ] && [ "$arch" = x86_64 ]; then
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+      arch=arm64
+    fi
+  fi
+  case "$arch" in
+    x86_64 | amd64) arch=x86_64 ;;
+    aarch64 | arm64) arch=aarch64 ;;
+    *) die "unsupported architecture: $arch" ;;
+  esac
+  case "$os" in
+    Darwin) target="$arch-apple-darwin" ;;
+    Linux) target="$arch-unknown-linux-gnu" ;;
+    MINGW* | MSYS* | CYGWIN* | Windows_NT)
+      die "on Windows, use install.ps1" ;;
+    *) die "unsupported operating system: $os" ;;
+  esac
+}
+
+main() {
+  version=${NOMO_VERSION:-latest}
+  install_dir=${NOMO_INSTALL_DIR:-}
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --version | --install-dir)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
+        case "$1" in
+          --version) version=$2 ;;
+          --install-dir) install_dir=$2 ;;
+        esac
+        shift 2
+        ;;
+      -h | --help)
+        usage
+        return 0
+        ;;
+      *) die "unknown argument: $1 (try --help)" ;;
+    esac
+  done
+
+  if [ -z "$install_dir" ]; then
+    [ -n "${HOME:-}" ] || die "HOME is not set; set NOMO_INSTALL_DIR"
+    install_dir="$HOME/.local/bin"
+  fi
+  case "$install_dir" in
+    /*) ;;
+    *) install_dir="$(pwd)/$install_dir" ;;
+  esac
+
+  detect_target
+  base=${NOMO_RELEASE_BASE_URL:-https://github.com/Dawe583/nomo/releases}
+  while [ "${base%/}" != "$base" ]; do base=${base%/}; done
+  case "$base" in
+    https://* | file://*) ;;
+    *) die "NOMO_RELEASE_BASE_URL must use https:// or file://" ;;
+  esac
+
+  if [ "$version" = latest ]; then
+    sums_url="$base/latest/download/SHA256SUMS"
+  else
+    version=${version#v}
+    valid_version "$version" || die "invalid version: $version"
+    sums_url="$base/download/v$version/SHA256SUMS"
+  fi
+
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/nomo-install.XXXXXXXX") || die "cannot create temporary directory"
+  download "$sums_url" "$tmp/SHA256SUMS"
+
+  # Normalize CRLF line endings.
+  tr -d '\r' <"$tmp/SHA256SUMS" >"$tmp/sums.normalized"
+  mv "$tmp/sums.normalized" "$tmp/SHA256SUMS"
+
+  # Resolve latest from the checksum manifest, then fetch that exact version.
+  if [ "$version" = latest ]; then
+    versions=$(awk -v target="$target" '
+      NF == 2 {
+        name = $2
+        sub(/^\*/, "", name)
+        suffix = "-" target ".tar.gz"
+        if (substr(name, 1, 5) == "nomo-" && length(name) > 5 + length(suffix) &&
+            substr(name, length(name) - length(suffix) + 1) == suffix) {
+          v = substr(name, 6, length(name) - 5 - length(suffix))
+          if (!(v in seen)) { seen[v] = 1; print v }
+        }
+      }' "$tmp/SHA256SUMS")
+    [ -n "$versions" ] || die "SHA256SUMS contains no archive for $target"
+    case "$versions" in
+      *"
+"*) die "SHA256SUMS contains multiple versions for $target" ;;
+    esac
+    version=$versions
+    valid_version "$version" || die "invalid version in SHA256SUMS: $version"
+  fi
+
+  asset="nomo-$version-$target.tar.gz"
+  expected=$(awk -v wanted="$asset" '
+    {
+      name = $2
+      sub(/^\*/, "", name)
+      if (name == wanted) {
+        if (NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-fA-F]/) bad = 1
+        count++
+        hash = tolower($1)
+      }
+    }
+    END {
+      if (bad || count != 1) exit 1
+      print hash
+    }' "$tmp/SHA256SUMS") || die "missing, duplicate or invalid checksum for $asset"
+
+  download "$base/download/v$version/$asset" "$tmp/$asset"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum <"$tmp/$asset" | awk '{print $1}')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 <"$tmp/$asset" | awk '{print $1}')
+  else
+    die "sha256sum or shasum is required"
+  fi
+  [ "$actual" = "$expected" ] || die "SHA-256 mismatch for $asset; nothing was installed"
+
+  tar -tzf "$tmp/$asset" >"$tmp/list" || die "cannot read $asset"
+
+  # Accept nomo-tui at the archive root or in a directory named after the archive.
+  count=0
+  index=0
+  selected=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    index=$((index + 1))
+    line=${line#./}
+    case "$line" in
+      nomo-tui | "nomo-$version-$target/nomo-tui")
+        selected=$index
+        count=$((count + 1))
+        ;;
+    esac
+  done <"$tmp/list"
+  [ "$count" -eq 1 ] || die "$asset must contain exactly one nomo-tui binary"
+
+  # Match by entry number so the check does not depend on verbose tar columns.
+  tar -tvzf "$tmp/$asset" >"$tmp/verbose" || die "cannot read $asset"
+  kind=$(sed -n "$selected"p "$tmp/verbose" | cut -c1)
+  [ "$kind" = - ] || die "nomo-tui in $asset is not a regular file"
+
+  original=$(sed -n "$selected"p "$tmp/list")
+  # Stream only the selected member; never extract other archive paths.
+  tar -xOzf "$tmp/$asset" "$original" >"$tmp/nomo-tui" || die "cannot extract nomo-tui"
+  [ -s "$tmp/nomo-tui" ] || die "nomo-tui in $asset is empty"
+
+  mkdir -p "$install_dir" || die "cannot create $install_dir"
+  dest="$install_dir/nomo-tui"
+  if [ -d "$dest" ]; then die "$dest is a directory"; fi
+  staged=$(mktemp "$install_dir/.nomo-tui.XXXXXXXX") || die "cannot write to $install_dir"
+  cp "$tmp/nomo-tui" "$staged"
+  chmod 755 "$staged"
+  mv -f "$staged" "$dest"
+  staged=
+
+  printf 'Installed nomo-tui %s to %s (SHA-256 verified)\n' "$version" "$dest"
+  case ":$PATH:" in
+    *":$install_dir:"*) ;;
+    *) printf 'Add %s to your PATH to run nomo-tui.\n' "$install_dir" ;;
+  esac
+  printf 'nomo-tui is the terminal frontend for the NOMO Node.js CLI.\n'
+  printf 'Set NOMO_TUI_RS_BIN=%s and run: nomo tui\n' "$dest"
+}
+
+tmp=
+staged=
+trap cleanup 0
+trap 'exit 1' 1 2 15
+main "$@"
