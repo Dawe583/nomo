@@ -4282,3 +4282,30 @@ dialog label > textarea {
     width: 100%;
   }
 }
+
+/* Ledger record evidence (spec A.4.1). Scoped to the record drawer and built
+   only on existing control-plane variables, so the design-direction pass
+   (docs/design/README.md, PR #168) can restyle it without touching markup. */
+.ledger-evidence {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.ledger-evidence h3,
+.ledger-evidence h4 {
+  margin: 4px 0 0;
+}
+.ledger-evidence p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ledger-evidence .ledger-verify-scope {
+  margin: 0;
+}
+.ledger-evidence code {
+  font-family: "JetBrains Mono", var(--font-code);
+  font-size: 12px;
+}
+.ledger-evidence .badge {
+  font-family: "JetBrains Mono", var(--font-code);
+}
