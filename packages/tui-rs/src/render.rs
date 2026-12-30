@@ -6794,6 +6794,11 @@ pub fn overlay_detail_panel(
     if recovery {
         let keys = if title == "Confirm recovery?" {
             "Y Confirm   Esc Back"
+        } else if content.first().is_some_and(|s| s.trim_start().starts_with("RESULT ")) {
+            "[ Back  A Apply  Esc Later"
+        } else if content.first().is_some_and(|s| s.trim_start().starts_with("BLOCK ")) {
+            if inner_width < 60 { "[ ] Move  k Keep  r Restore" }
+            else { "[ Prev  ] Next   k Keep   r Restore   End   Esc Later" }
         } else if inner_width < 68 {
             "k Keep  r Restore  Esc Later"
         } else {

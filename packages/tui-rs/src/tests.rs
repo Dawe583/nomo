@@ -18159,10 +18159,20 @@ fn recovery_confirmation_identifies_only_the_selected_file() {
 
 #[test]
 fn recovery_keys_send_only_the_opaque_preview_and_selected_action() {
-    for choice in ["keep", "restore", "later"] {
+    for choice in ["keep", "restore", "later", "previous", "next", "commit"] {
         let line = crate::protocol::project_recover_intent("once", choice).unwrap();
         let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(wire["intent"],serde_json::json!({"type":"project.recover","token":"once","choice":choice}));
     }
     assert!(crate::protocol::project_recover_intent("once", "apply").is_none());
+}
+
+#[test]
+fn recovery_confirmation_distinguishes_staging_from_final_apply() {
+    let source = "BLOCK RECOVERY\n▸  Original  x.rs\nBLOCK 2 / 3   ·   Saved: Keep";
+    let block = crate::recovery_confirmation(source, false, 72, &UNICODE_SYMBOLS).concat();
+    assert!(block.contains("BLOCK 2 / 3"));
+    let result = crate::recovery_confirmation("RESULT RECOVERY\n▸  Original  x.rs", false, 72, &UNICODE_SYMBOLS).concat();
+    assert!(result.contains("APPLY REVIEWED RESULT"));
+    assert!(!result.contains("RESTORE BACKUP"));
 }

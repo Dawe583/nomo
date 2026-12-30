@@ -263,7 +263,10 @@ use state::ClientState;
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
 fn recovery_confirmation(message: &str, keep: bool, width: usize, symbols: &render::Symbols) -> Vec<String> {
     let path = message.lines().nth(1).unwrap_or_default();
-    if let Some(block) = message.lines().find(|line| line.starts_with("BLOCK ")) {
+    if message.starts_with("RESULT ") {
+        return project_review_rows(&format!("APPLY REVIEWED RESULT\n{path}"), width, symbols, false);
+    }
+    if let Some(block) = message.lines().skip(1).find(|line| line.starts_with("BLOCK ")) {
         let action = if keep { "KEEP CURRENT BLOCK" } else { "RESTORE BACKUP BLOCK" };
         return project_review_rows(&format!("{action}\n{block}\n{path}"), width, symbols, false);
     }
@@ -5561,7 +5564,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 emit(&mut protocol_out, protocol::project_recover_intent(&token, "later"))?;
                             }
                             detail_panel = None;
-                        } else if matches!(key.code, KeyCode::Char('k' | 'r')) {
+                        } else if matches!(key.code, KeyCode::Char('[' | ']'))
+                            && (project_review_message.starts_with("BLOCK ") || project_review_message.starts_with("RESULT ")) {
+                            let back = key.code == KeyCode::Char('[');
+                            if let Some(token) = project_review_token.take() {
+                                emit(&mut protocol_out, protocol::project_recover_intent(&token, if back { "previous" } else { "next" }))?;
+                            }
+                            detail_panel = None;
+                        } else if (project_review_message.starts_with("RESULT ") && key.code == KeyCode::Char('A'))
+                            || (!project_review_message.starts_with("RESULT ") && matches!(key.code, KeyCode::Char('k' | 'r'))) {
                             if size.0 < 34 || size.1 < 11 {
                                 notice = Some("Enlarge the terminal to review this conflict.".into());
                             } else if *scroll < last {
@@ -5569,7 +5580,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             } else {
                                 let keep = key.code == KeyCode::Char('k');
                                 notice = None;
-                                recovery_choice = Some(if keep { "keep" } else { "restore" });
+                                recovery_choice = Some(if project_review_message.starts_with("RESULT ") { "commit" } else if keep { "keep" } else { "restore" });
                                 let rows = recovery_confirmation(&project_review_message, keep, size.0 as usize, &symbols);
                                 detail_panel = Some(("Confirm recovery?".into(), rows, 0));
                             }

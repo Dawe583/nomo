@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T22:13:10.730Z",
+ "updatedAt": "2026-12-30T22:22:47.037Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12355,6 +12355,34 @@
    "evidence": [
     "Git fixture Qwen3.5 MLX PTY: interrupted write, keep block 1, Esc and reopen at 2, restore block 2, SIGKILL process group and reopen at 3 with both decisions, restore last. cmp, node --check and journal cleanup verified. MLX stopped.",
     "709 Rust tests passed. 208 project and TUI tests passed, two sandbox skips. Typecheck and diff checks passed. Verified stale and replayed previews."
+   ]
+  },
+  {
+   "id": "recovery-review",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-resume"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Revisit choices, preview merged result then explicitly apply"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Qwen3.5 MLX PTY interrupted Git project write, staged three restores, revisited first and changed to keep, skipped saved decisions, verified two-hunk final diff and unchanged file before and after Esc and reopen. A/Y, cmp, node --check and journal cleanup passed. MLX stopped.",
+    "710 Rust tests and 209 Workbench project/TUI tests passed, two sandbox skips. Release built, typecheck clean. Early commit rejected and stale final preview refreshed."
    ]
   }
  ]
