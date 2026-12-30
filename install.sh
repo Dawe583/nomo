@@ -4,6 +4,10 @@
 
 set -eu
 
+# Placeholder: embed the official minisign public key only after David approves it.
+official_minisign_key=
+
+
 die() {
   printf 'nomo install: error: %s\n' "$*" >&2
   exit 1
@@ -14,6 +18,7 @@ usage() {
 Install the prebuilt NOMO Rust terminal client (nomo-tui).
 
 Usage: sh install.sh [--version latest|vX.Y.Z] [--install-dir DIR] [--libc auto|gnu|musl]
+                     [--minisign-public-key KEY]
 
   NOMO_VERSION           latest (default), or a pinned version such as 1.0.1
   NOMO_INSTALL_DIR       destination directory (default: $HOME/.local/bin)
@@ -22,7 +27,14 @@ Usage: sh install.sh [--version latest|vX.Y.Z] [--install-dir DIR] [--libc auto|
   NOMO_RELEASE_BASE_URL  optional HTTPS or file:// mirror using the GitHub
                          Releases layout (latest/download/ and download/vX.Y.Z/)
 
+  NOMO_MINISIGN_PUBLIC_KEY
+                         trusted minisign public key, or a path to its file.
+                         No official release key has been published yet.
+
 The archive is verified against SHA256SUMS before installation.
+If a public key is provided and minisign is installed, SHA256SUMS is also
+verified against SHA256SUMS.minisig. Optionally verify a downloaded archive
+with: gh attestation verify ARCHIVE --repo Dawe583/nomo
 EOF
 }
 
@@ -125,15 +137,17 @@ main() {
   version=${NOMO_VERSION:-latest}
   install_dir=${NOMO_INSTALL_DIR:-}
   libc_choice=${NOMO_LIBC:-auto}
+  minisign_key=${NOMO_MINISIGN_PUBLIC_KEY:-$official_minisign_key}
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --version | --install-dir | --libc)
+      --version | --install-dir | --libc | --minisign-public-key)
         [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
         case "$1" in
           --version) version=$2 ;;
           --install-dir) install_dir=$2 ;;
           --libc) libc_choice=$2 ;;
+          --minisign-public-key) minisign_key=$2 ;;
         esac
         shift 2
         ;;
@@ -171,11 +185,11 @@ main() {
   fi
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/nomo-install.XXXXXXXX") || die "cannot create temporary directory"
-  download "$sums_url" "$tmp/SHA256SUMS"
+  download "$sums_url" "$tmp/SHA256SUMS.original"
+  cp "$tmp/SHA256SUMS.original" "$tmp/SHA256SUMS"
 
-  # Normalize CRLF line endings.
-  tr -d '\r' <"$tmp/SHA256SUMS" >"$tmp/sums.normalized"
-  mv "$tmp/sums.normalized" "$tmp/SHA256SUMS"
+  # Normalize a separate copy for parsing; verify signatures on original bytes.
+  tr -d '\r' <"$tmp/SHA256SUMS.original" >"$tmp/SHA256SUMS"
 
   # Resolve latest from the checksum manifest, then fetch that exact version.
   if [ "$version" = latest ]; then
@@ -197,6 +211,23 @@ main() {
     esac
     version=$versions
     valid_version "$version" || die "invalid version in SHA256SUMS: $version"
+  fi
+
+  signature_status="minisign signature not verified"
+  if [ -n "$minisign_key" ] && command -v minisign >/dev/null 2>&1; then
+    download "$base/download/v$version/SHA256SUMS.minisig" "$tmp/SHA256SUMS.minisig"
+    if [ -f "$minisign_key" ]; then
+      minisign -V -Q -p "$minisign_key" -x "$tmp/SHA256SUMS.minisig" -m "$tmp/SHA256SUMS.original" ||
+        die "minisign signature verification failed for SHA256SUMS; nothing was installed"
+    else
+      minisign -V -Q -P "$minisign_key" -x "$tmp/SHA256SUMS.minisig" -m "$tmp/SHA256SUMS.original" ||
+        die "minisign signature verification failed for SHA256SUMS; nothing was installed"
+    fi
+    signature_status="minisign signature verified"
+  elif [ -n "$minisign_key" ]; then
+    printf 'nomo install: warning: minisign is not installed; skipping signature verification.\n' >&2
+  else
+    printf 'nomo install: notice: no minisign public key provided; checking SHA-256 only.\n' >&2
   fi
 
   asset="nomo-$version-$target.tar.gz"
@@ -262,7 +293,8 @@ main() {
   mv -f "$staged" "$dest"
   staged=
 
-  printf 'Installed nomo-tui %s to %s (SHA-256 verified)\n' "$version" "$dest"
+  printf 'Installed nomo-tui %s to %s (SHA-256 verified; %s)\n' "$version" "$dest" "$signature_status"
+  printf 'Optional: download %s and run: gh attestation verify %s --repo Dawe583/nomo\n' "$asset" "$asset"
   case ":$PATH:" in
     *":$install_dir:"*) ;;
     *) printf 'Add %s to your PATH to run nomo-tui.\n' "$install_dir" ;;

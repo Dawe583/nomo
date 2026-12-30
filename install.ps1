@@ -1,17 +1,21 @@
 # Install the prebuilt NOMO Rust terminal client (nomo-tui.exe) on Windows.
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Version v1.0.1] [-InstallDir DIR]
-# Environment: NOMO_VERSION, NOMO_INSTALL_DIR, NOMO_RELEASE_BASE_URL.
+# Additional option: -MinisignPublicKey <base64 key or public key file>
+# Environment: NOMO_VERSION, NOMO_INSTALL_DIR, NOMO_RELEASE_BASE_URL,
+#              NOMO_MINISIGN_PUBLIC_KEY.
+# No official minisign public key has been published yet.
 # Verifies SHA-256 before installing. Does not require administrator rights
 # or change the persistent user PATH.
 
 param(
     [string]$Version = $env:NOMO_VERSION,
-    [string]$InstallDir = $env:NOMO_INSTALL_DIR
+    [string]$InstallDir = $env:NOMO_INSTALL_DIR,
+    [string]$MinisignPublicKey = $env:NOMO_MINISIGN_PUBLIC_KEY
 )
 
 & {
-    param([string]$RequestedVersion, [string]$RequestedDir)
+    param([string]$RequestedVersion, [string]$RequestedDir, [string]$MinisignKey)
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -131,6 +135,26 @@ param(
             }
         }
 
+        # Placeholder: set this only after David approves an official public key.
+        $officialMinisignKey = ''
+        if ([string]::IsNullOrEmpty($MinisignKey)) { $MinisignKey = $officialMinisignKey }
+        $signatureStatus = 'minisign signature not verified'
+        if (-not [string]::IsNullOrEmpty($MinisignKey) -and (Get-Command minisign -ErrorAction SilentlyContinue)) {
+            $signaturePath = Join-Path $tmp 'SHA256SUMS.minisig'
+            Get-ReleaseFile "$base/download/v$RequestedVersion/SHA256SUMS.minisig" $signaturePath
+            $keyOption = '-P'
+            if (Test-Path -LiteralPath $MinisignKey -PathType Leaf) { $keyOption = '-p' }
+            & minisign -V -Q $keyOption $MinisignKey -x $signaturePath -m $sumsPath
+            if ($LASTEXITCODE -ne 0) {
+                throw 'minisign signature verification failed for SHA256SUMS; nothing was installed.'
+            }
+            $signatureStatus = 'minisign signature verified'
+        } elseif (-not [string]::IsNullOrEmpty($MinisignKey)) {
+            Write-Warning 'minisign is not installed; skipping signature verification.'
+        } else {
+            Write-Output 'No minisign public key provided; checking SHA-256 only.'
+        }
+
         $asset = "nomo-$RequestedVersion-$target.zip"
         $matchesForAsset = @($entries | Where-Object { $_.Name -ceq $asset })
         if ($matchesForAsset.Count -ne 1 -or $matchesForAsset[0].Hash -notmatch '^[0-9a-fA-F]{64}$') {
@@ -189,7 +213,8 @@ param(
         }
         $staged = $null
 
-        Write-Output "Installed nomo-tui $RequestedVersion to $dest (SHA-256 verified)"
+        Write-Output "Installed nomo-tui $RequestedVersion to $dest (SHA-256 verified; $signatureStatus)"
+        Write-Output "Optional: download $asset and run: gh attestation verify $asset --repo Dawe583/nomo"
         $pathParts = @(([string]$env:PATH) -split [IO.Path]::PathSeparator)
         if ($pathParts -notcontains $RequestedDir) {
             Write-Output "Add $RequestedDir to your PATH to run nomo-tui."
@@ -205,4 +230,4 @@ param(
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-} $Version $InstallDir
+} $Version $InstallDir $MinisignPublicKey
