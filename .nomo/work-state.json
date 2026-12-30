@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T22:27:44.225Z",
+ "updatedAt": "2026-12-30T22:34:16.249Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12411,6 +12411,30 @@
    "evidence": [
     "Local Qwen3.5 MLX PTY with B/Y on two Git files. Interrupted first rename, changed both files externally. f/b navigation, four choices, single diff including workspace rollback. Git diff unchanged before A/Y. Injected second rename failure, confirmed first write and rollback by cmp. Reopen, End A/Y, byte comparison and node --check passed, journal removed. MLX stopped.",
     "710 Rust tests, 210 Workbench project and TUI tests passed. Two container skips. Typecheck, release build and diff checks passed. Verified stale batch approval and resume."
+   ]
+  },
+  {
+   "id": "undo-recovery",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-batch-review"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts"
+   ],
+   "acceptance": [
+    "Review and undo an approved recovery via Timeline"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY with interrupted two-file B/Y, external changes, joint recovery, restart, /timeline U, read-only reverse diff, End A/Y. Git diff matched pre-recovery bytes and workspace copy restored separately. MLX stopped. Corrected unique file counts after live run.",
+    "710 Rust tests, 211 Workbench project and TUI tests passed. Two container skips. Typecheck and diff checks passed. Verified missing original, divergent copy, redaction, drift, failed history persistence and SIGKILL during undo."
    ]
   }
  ]

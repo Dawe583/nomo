@@ -2994,6 +2994,38 @@ export class Workbench {
       const workspace = await createProjectWorkspace({
         projectRoot,
         ...(resolution ? { resolution } : {}),
+        onRecovery: (rootDigest, transaction, receipts, owner) => {
+          const candidates = [...this.sessions.values()].filter(
+            (session) =>
+              session.projectRootDigest === rootDigest &&
+              session.projectAccessRequired &&
+              canonicalJson(session.projectSkillDigests ?? []) ===
+                canonicalJson(skillDigests),
+          );
+          const session =
+            candidates.find((s) => s.view.id === owner) ?? candidates.at(-1);
+          if (!session)
+            throw new Error(
+              "No matching project session for recovery history.",
+            );
+          const before = session.view;
+          try {
+            const batchId = randomUUID();
+            this.event(
+              session,
+              "tool",
+              "Recovered " +
+                new Set(receipts.map((r) => r.path)).size +
+                " files · U to review undo",
+              { batchId, transaction, rootDigest, receipts, recovery: true },
+              "project.batch",
+            );
+            this.persist();
+          } catch (error) {
+            session.view = before;
+            throw error;
+          }
+        },
         hasBatchReceipt: transaction =>
           [...this.sessions.values()].some(session =>
             session.view.events.some(event =>
@@ -3277,7 +3309,7 @@ export class Workbench {
           throw new Error("Undo changed. Review again.");
         await this.writeReviewedBatch(session, binding, edits, batchId);
       }
-      return { digest, diff, count: edits.length };
+      return { digest, diff, count: new Set(edits.map(e => e.path)).size };
     });
   }
 
@@ -3299,13 +3331,13 @@ export class Workbench {
       await writeProjectBatch(
         binding.workspace,
         edits,
-        (path, digest) =>
+        (path, digest, operation) =>
           this.commitProjectApplyEvidence(
             binding,
             path,
             digest,
             "applied",
-            "update",
+            operation ?? "update",
           ),
         (receipts, transaction) => {
           const before = session.view;
@@ -3314,7 +3346,7 @@ export class Workbench {
               this.event(
                 session,
                 "tool",
-                "Restored " + edits.length + " files from backup.",
+                "Restored " + new Set(edits.map(e => e.path)).size + " files from backup.",
                 { batchId, transaction },
                 "project.undone",
               );
@@ -3341,6 +3373,7 @@ export class Workbench {
             throw error;
           }
         },
+        session.view.id,
       );
     } catch (error) {
       if (error instanceof BatchRollbackError) {
