@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
   readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
@@ -36,6 +37,7 @@ function fixture(t) {
   mkdirSync(home);
   writeFileSync(join(mock, "uname"), '#!/bin/sh\ncase "$1" in\n-s) echo "$MOCK_OS" ;;\n-m) echo "$MOCK_ARCH" ;;\nesac\n');
   writeFileSync(join(mock, "sysctl"), '#!/bin/sh\necho 0\n');
+  writeFileSync(join(mock, "ldd"), '#!/bin/sh\nif [ "$MOCK_LIBC" = musl ]; then\n  echo "musl libc" >&2\n  exit 1\nfi\necho "ldd (GNU libc) 2.41"\n');
   writeFileSync(join(mock, "sudo"), '#!/bin/sh\necho unexpected sudo >&2\nexit 99\n');
   for (const name of readdirSync(mock)) chmodSync(join(mock, name), 0o755);
 
@@ -43,7 +45,7 @@ function fixture(t) {
 
   f.rehash = (version) => {
     const release = join(releases, "download", "v" + version);
-    const names = readdirSync(release).filter((n) => n !== "SHA256SUMS").sort();
+    const names = readdirSync(release).filter((n) => n !== "SHA256SUMS" && n !== "SHA256SUMS.minisig").sort();
     const sums = names.map((n) =>
       createHash("sha256").update(readFileSync(join(release, n))).digest("hex") + "  " + n + "\n"
     ).join("");
@@ -97,7 +99,7 @@ function fixture(t) {
   f.sums = (version = "1.2.0") => join(releases, "download", "v" + version, "SHA256SUMS");
   f.env = (extra = {}) => {
     const env = { ...process.env };
-    for (const key of ["NOMO_VERSION", "NOMO_INSTALL_DIR", "NOMO_RELEASE_BASE_URL"]) delete env[key];
+    for (const key of ["NOMO_VERSION", "NOMO_INSTALL_DIR", "NOMO_RELEASE_BASE_URL", "NOMO_LIBC", "NOMO_MINISIGN_PUBLIC_KEY"]) delete env[key];
     return {
       ...env,
       HOME: home,
@@ -217,6 +219,149 @@ const pwsh = (() => {
 })();
 const python = unix && spawnSync("python3", ["--version"]).status === 0;
 
+test("install.sh selects musl automatically or by user choice", { skip: !unix }, (t) => {
+  const f = fixture(t);
+  for (const arch of ["x86_64", "aarch64"]) {
+    f.pack("1.2.0", arch + "-unknown-linux-musl");
+  }
+  f.rehash("1.2.0");
+  const check = (args, extra, target) => {
+    ok(f.install(args, extra));
+    assert.equal(readFileSync(f.installed, "utf8"), "binary 1.2.0 " + target + "\n");
+  };
+  check([], { MOCK_LIBC: "musl" }, "x86_64-unknown-linux-musl");
+  check([], { MOCK_LIBC: "musl", MOCK_ARCH: "aarch64" }, "aarch64-unknown-linux-musl");
+  check([], { MOCK_LIBC: "musl", NOMO_LIBC: "gnu" }, "x86_64-unknown-linux-gnu");
+  check([], { NOMO_LIBC: "musl" }, "x86_64-unknown-linux-musl");
+  check([], { NOMO_LIBC: "musl", MOCK_ARCH: "aarch64" }, "aarch64-unknown-linux-musl");
+  check(["--libc", "gnu"], { NOMO_LIBC: "musl" }, "x86_64-unknown-linux-gnu");
+  check([], { MOCK_OS: "Darwin", MOCK_LIBC: "musl" }, "x86_64-apple-darwin");
+  fails(f.install([], { NOMO_LIBC: "invalid" }), /invalid NOMO_LIBC/);
+
+  // An explicitly selected variant must not silently fall back to another one.
+  fails(f.install(["--version", "1.1.0", "--libc", "musl"]), /missing, duplicate or invalid checksum/);
+  assert.equal(readFileSync(f.installed, "utf8"), "binary 1.2.0 x86_64-apple-darwin\n");
+});
+
+function signingFixture(f) {
+  const pair = generateKeyPairSync("ed25519");
+  const id = randomBytes(8);
+  const raw = Buffer.from(pair.publicKey.export({ format: "jwk" }).x, "base64url");
+  const key = Buffer.concat([Buffer.from("Ed"), id, raw]).toString("base64");
+  const keyFile = join(f.dir, "test key.pub");
+  writeFileSync(keyFile, "untrusted comment: temporary test key\n" + key + "\n");
+
+  const real = process.env.MINISIGN || "minisign";
+  const available = spawnSync(real, ["-v"]).status === 0;
+  const executable = join(f.mock, "minisign");
+  if (available) {
+    let found = real;
+    if (!isAbsolute(real)) {
+      found = process.env.PATH.split(delimiter).map((d) => join(d, real)).find((p) => existsSync(p));
+    }
+    writeFileSync(executable, "#!/bin/sh\nexec '" + found.replaceAll("'", "'\\''") + "' \"$@\"\n");
+  } else {
+    // Verify the same prehashed minisign format when minisign is not installed.
+    const verifier = [
+      "const fs=require('fs'),c=require('crypto');",
+      "const a=process.argv.slice(2),get=k=>a[a.indexOf(k)+1];",
+      "try{",
+      "const key=a.includes('-p')?fs.readFileSync(get('-p'),'utf8').trim().split(/\\r?\\n/)[1]:get('-P');",
+      "const pub=Buffer.from(key,'base64'),lines=fs.readFileSync(get('-x'),'utf8').split(/\\r?\\n/);",
+      "const sig=Buffer.from(lines[1],'base64');",
+      "if(sig.subarray(0,2).toString()!=='ED'||!sig.subarray(2,10).equals(pub.subarray(2,10)))throw Error('key');",
+      "const k=c.createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:pub.subarray(10).toString('base64url')},format:'jwk'});",
+      "const h=c.createHash('blake2b512').update(fs.readFileSync(get('-m'))).digest();",
+      "if(!c.verify(null,h,k,sig.subarray(10)))throw Error('signature');",
+      "const trusted=Buffer.from(lines[2].slice('trusted comment: '.length));",
+      "if(!c.verify(null,Buffer.concat([sig.subarray(10),trusted]),k,Buffer.from(lines[3],'base64')))throw Error('comment');",
+      "}catch{process.exit(1)}",
+    ].join("\n");
+    const verifierPath = join(f.dir, "verify-minisign.cjs");
+    writeFileSync(verifierPath, verifier);
+    const quote = (v) => "'" + v.replaceAll("'", "'\\''") + "'";
+    writeFileSync(executable, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(verifierPath) + ' "$@"\n');
+  }
+  chmodSync(executable, 0o755);
+
+  const signature = (version = "1.2.0") => join(dirname(f.sums(version)), "SHA256SUMS.minisig");
+  const signRelease = (version = "1.2.0") => {
+    const hash = createHash("blake2b512").update(readFileSync(f.sums(version))).digest();
+    const sig = sign(null, hash, pair.privateKey);
+    const trusted = "temporary test signature";
+    const global = sign(null, Buffer.concat([sig, Buffer.from(trusted)]), pair.privateKey);
+    writeFileSync(signature(version), [
+      "untrusted comment: temporary test signature",
+      Buffer.concat([Buffer.from("ED"), id, sig]).toString("base64"),
+      "trusted comment: " + trusted,
+      global.toString("base64"),
+      "",
+    ].join("\n"));
+  };
+
+  const withoutTool = () => {
+    const clean = join(f.dir, "path-without-minisign");
+    mkdirSync(clean);
+    const seen = new Set(["minisign"]);
+    for (const dir of [f.mock, ...process.env.PATH.split(delimiter)]) {
+      let names;
+      try { names = readdirSync(dir); } catch { continue; }
+      for (const name of names) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        symlinkSync(resolve(dir, name), join(clean, name));
+      }
+    }
+    return clean;
+  };
+  return { key, keyFile, signature, signRelease, withoutTool };
+}
+
+test("install.sh verifies minisign signatures and rejects invalid signed releases", { skip: !unix }, (t) => {
+  const f = fixture(t);
+  const m = signingFixture(f);
+  const sums = f.sums();
+  writeFileSync(sums, readFileSync(sums, "utf8").replaceAll("\n", "\r\n"));
+  copyFileSync(sums, join(f.releases, "latest", "download", "SHA256SUMS"));
+  m.signRelease();
+  m.signRelease("1.1.0");
+
+  let result = f.install([], { NOMO_MINISIGN_PUBLIC_KEY: m.key });
+  ok(result);
+  assert.match(result.stdout, /minisign signature verified/);
+  assert.match(result.stdout, /gh attestation verify .* --repo Dawe583\/nomo/);
+
+  result = f.install(["--version", "1.1.0", "--minisign-public-key", m.keyFile]);
+  ok(result);
+  assert.match(result.stdout, /minisign signature verified/);
+  const before = readFileSync(f.installed, "utf8");
+
+  const tampered = readFileSync(sums, "utf8") + "\r\n";
+  writeFileSync(join(f.releases, "latest", "download", "SHA256SUMS"), tampered);
+  fails(f.install(["--minisign-public-key", m.key]), /signature verification failed/);
+  assert.equal(readFileSync(f.installed, "utf8"), before);
+
+  const other = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+  const wrong = Buffer.concat([Buffer.from("Ed"), randomBytes(8), Buffer.from(other, "base64url")]).toString("base64");
+  fails(f.install(["--version", "1.1.0", "--minisign-public-key", wrong]), /signature verification failed/);
+  assert.equal(readFileSync(f.installed, "utf8"), before);
+
+  rmSync(m.signature());
+  copyFileSync(sums, join(f.releases, "latest", "download", "SHA256SUMS"));
+  fails(f.install(["--minisign-public-key", m.key]), /could not download.*SHA256SUMS\.minisig/);
+  assert.equal(readFileSync(f.installed, "utf8"), before);
+
+  result = f.install([], { NOMO_MINISIGN_PUBLIC_KEY: m.key, PATH: m.withoutTool() });
+  ok(result);
+  assert.match(result.stderr, /minisign is not installed; skipping signature verification/);
+  assert.match(result.stdout, /minisign signature not verified/);
+
+  result = f.install();
+  ok(result);
+  assert.match(result.stdout, /minisign signature not verified/);
+});
+
+
 test("install.ps1 installs verified Windows archives and rejects failures", {
   skip: !unix ? "fixture uses Unix tools" : !pwsh ? "pwsh is not installed" : !python ? "python3 is not installed" : false,
 }, (t) => {
@@ -249,6 +394,32 @@ test("install.ps1 installs verified Windows archives and rejects failures", {
   writeFileSync(sums, saved + saved.split("\n").find((l) => l.includes(winTarget)) + "\n");
   fails(install(["-Version", "1.1.0"]), /duplicate/);
   writeFileSync(sums, saved);
+
+  const m = signingFixture(f);
+  let signed = install(["-Version", "1.1.0"], { NOMO_MINISIGN_PUBLIC_KEY: m.key });
+  fails(signed, /SHA256SUMS\.minisig/);
+  m.signRelease("1.1.0");
+  signed = install([], { NOMO_MINISIGN_PUBLIC_KEY: m.key });
+  fails(signed, /SHA256SUMS\.minisig/);
+  m.signRelease();
+  signed = install([], { NOMO_MINISIGN_PUBLIC_KEY: m.key });
+  ok(signed);
+  assert.match(signed.stdout, /minisign signature verified/);
+
+  signed = install(["-Version", "1.1.0", "-MinisignPublicKey", m.keyFile]);
+  ok(signed);
+  assert.match(signed.stdout, /minisign signature verified/);
+
+  const signedSums = f.sums("1.1.0");
+  const signedOriginal = readFileSync(signedSums);
+  writeFileSync(signedSums, Buffer.concat([signedOriginal, Buffer.from("\n")]));
+  fails(install(["-Version", "1.1.0", "-MinisignPublicKey", m.key]), /signature verification failed/);
+  writeFileSync(signedSums, signedOriginal);
+  assert.equal(readFileSync(dest, "utf8"), "windows 1.1.0\n");
+
+  signed = install([], { NOMO_MINISIGN_PUBLIC_KEY: m.key, PATH: m.withoutTool() });
+  ok(signed);
+  assert.match(signed.stdout + signed.stderr, /minisign is not installed/);
 
   writeFileSync(f.archive("1.2.0", winTarget), "tampered");
   fails(install(), /SHA-256 mismatch/);
