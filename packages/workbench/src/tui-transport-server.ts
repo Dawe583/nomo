@@ -146,6 +146,8 @@ export type TuiTransportWorkbench = {
   projectWorkspaceDiff?(
     path: string,
   ): Promise<{ digest: string; file: { diff: string; operation: string } }>;
+  applyProjectBatch?(id:string,runId:string,files:readonly (import("./project-suggestion.ts").ProjectSpan & {digest:string})[]):Promise<void>;
+  projectBatchUndo?(id:string,seq:number,confirmed?:string):Promise<{digest:string;diff:string;count:number}>;
   applyProjectWorkspaceChange?(
     path: string,
     digest: string,
@@ -646,6 +648,7 @@ export function createTuiTransportServer(
         digest: string;
         token: string;
         sourceSession?: string | undefined;
+        undo?:{id:string;seq:number};
         all?: { token:string; files: (import("./project-suggestion.ts").ProjectSpan & {digest:string})[] };
         proposal?: { id: string; first: number; last: number; batch?:AutoReview };
       }
@@ -3185,6 +3188,30 @@ export function createTuiTransportServer(
         emit({ type: "project.reviewed", message, token: reviewed.token });
         return;
       }
+      if (intent.type === "project.undo") {
+        reviewed = undefined;
+        const id = projectedSessionId();
+        if (!id || !app.projectBatchUndo)
+          throw new Error("No project batch selected.");
+        const { digest, diff, count } = await app.projectBatchUndo(
+          id,
+          intent.seq,
+        );
+        if (id !== projectedSessionId()) throw new Error("Session changed.");
+        reviewed = {
+          token: randomUUID(),
+          path: "",
+          digest,
+          undo: { id, seq: intent.seq },
+        };
+        emit({
+          type: "project.reviewed",
+          undo: true,
+          token: reviewed.token,
+          message: "Undo batch · " + count + " files · reverse diff\n" + diff,
+        });
+        return;
+      }
       if (intent.type === "project.review") {
         reviewed = undefined;
         const sourceSession = projectedSessionId();
@@ -3236,74 +3263,51 @@ export function createTuiTransportServer(
           throw new Error("Review the current change again before applying.");
         const change = reviewed;
         reviewed = undefined;
+        if (change.undo) {
+          const { id, seq } = change.undo;
+          if (!app.projectBatchUndo || id !== projectedSessionId())
+            throw new Error("Session changed.");
+          const { count } = await app.projectBatchUndo(id, seq, change.digest);
+          emit({
+            type: "project.reviewed",
+            message: "Undo complete. Restored " + count + " files.",
+          });
+          return;
+        }
         if (change.all && intent.token === change.all.token) {
           const batch = change.proposal?.batch;
-          if (!batch || !app.stageProjectAnswer)
+          if (
+            !batch ||
+            !app.applyProjectBatch ||
+            batch.id !== projectedSessionId()
+          )
             throw new Error("Review all files again.");
-          const { id, runId } = batch;
-          const assertCurrent = () => {
-            if (
-              closed ||
-              id !== projectedSessionId() ||
-              !app
-                .allViews()
-                .some(
-                  (v) =>
-                    v.id === id && v.runId === runId && v.status === "idle",
-                )
-            )
-              throw new Error("Session changed. Review again.");
-          };
-          const completed: string[] = [];
-          try {
-            // Recompute every digest and verify every original before the first write.
-            for (const file of change.all.files) {
-              assertCurrent();
-              const check = await app.stageProjectAnswer(
-                id,
-                file.path,
-                file.first,
-                file.last,
-              );
-              if (check.digest !== file.digest)
-                throw new Error("Proposal changed. Review again.");
-            }
-            for (const file of change.all.files) {
-              assertCurrent();
-              const staged = await app.stageProjectAnswer(
-                id,
-                file.path,
-                file.first,
-                file.last,
-                file.digest,
-              );
-              await app.applyProjectWorkspaceChange(
-                file.path,
-                file.digest,
-                id,
-                staged.revision,
-              );
-              completed.push(JSON.stringify(file.path));
-            }
-          } catch (error) {
-            throw new Error(
-              "Batch stopped. Confirmed writes: " +
-                completed.length +
-                "/" +
-                change.all.files.length +
-                (completed.length ? " (" + completed.join(", ") + ")" : "") +
-                ". Check /changes before retrying. " +
-                bounded(error),
-            );
-          }
+          await app.applyProjectBatch(batch.id, batch.runId, change.all.files);
           emit({
             type: "project.reviewed",
             message:
               "Applied all " +
-              completed.length +
-              " files to original project\n" +
-              completed.join("\n"),
+              change.all.files.length +
+              " files · Timeline → U to undo\n" +
+              change.all.files
+                .map((file) => JSON.stringify(file.path))
+                .join("\n"),
           });
+          return;
+        }
+        if (change.proposal?.batch && app.applyProjectBatch) {
+          const { id, first, last, batch } = change.proposal;
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          await app.applyProjectBatch(id, batch.runId, [
+            { path: change.path, first, last, digest: change.digest },
+          ]);
+          if (batch.remaining.length) await previewNext(batch, change.path);
+          else
+            emit({
+              type: "project.reviewed",
+              message:
+                "Applied to original project: " + JSON.stringify(change.path),
+            });
           return;
         }
         let revision: string | undefined;
@@ -4191,6 +4195,7 @@ export function createTuiTransportServer(
       throw new Error(`unsupported intent`);
     } catch (error) {
       if (
+        intent.type === "project.undo" ||
         intent.type === "project.apply" ||
         intent.type === "project.review" ||
         intent.type === "project.stage"

@@ -674,6 +674,7 @@ export type TuiServerEvent =
   | {
       readonly type: "project.reviewed";
       readonly allToken?: string;
+      readonly undo?: boolean;
       readonly message: string;
       readonly token?: string;
     }
@@ -760,6 +761,7 @@ export type TuiIntent =
       readonly reason?: string;
     }
   | { readonly type: "project.stage"; readonly target: string }
+  | { readonly type: "project.undo"; readonly seq: number }
   | { readonly type: "project.review"; readonly index?: number }
   | { readonly type: "project.apply"; readonly token: string }
   | { readonly type: "palette.execute"; readonly command: string }
@@ -1134,6 +1136,10 @@ export function parseTuiIntent(
   }
   if (value.type === "project.stage")
     return { type: value.type, target: text(value.target, "target", 4100) };
+  if (value.type === "project.undo") {
+    if (typeof value.seq!=="number" || !Number.isSafeInteger(value.seq) || value.seq<1) invalid("Expected a Timeline event number");
+    return { type:value.type,seq:value.seq };
+  }
   if (value.type === "project.review") {
     if (value.index === undefined) return { type: value.type };
     if (
@@ -2190,6 +2196,7 @@ function wireServerEvent(event: Record<string, unknown>): void {
   if (type === "project.reviewed") {
     wireText(event.message, "event.message", 65536);
     if (event.token !== undefined) wireText(event.token, "event.token", 36);
+    if (event.undo !== undefined && typeof event.undo!=="boolean") invalid("Invalid undo marker");
     if (event.allToken !== undefined) wireText(event.allToken, "event.allToken", 36);
     return;
   }

@@ -7099,7 +7099,7 @@ test("settings.patch applies a standalone run profile and rejects mixed or unkno
   assert.deepEqual(fixture.app.harnessSettings(), saved);
 });
 
-test("batch approval is single-use, checks every digest before writing and reports partial progress", async (t) => {
+test("batch approval is single-use and submits exactly the reviewed file digests", async (t) => {
   const fixture = await isolatedWorkbench(t, async (url) =>
     String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
   );
@@ -7107,10 +7107,9 @@ test("batch approval is single-use, checks every digest before writing and repor
   await fixture.app.settled();
   const runId = fixture.app.allViews().at(-1)?.runId;
   assert.ok(runId);
-  for (const mode of ["success", "stale", "partial", "single"]) {
+  for (const mode of ["success", "failure", "single"]) {
     const writes: string[] = [];
     let notify!: () => void;
-    let stale = false;
     const app: TuiTransportWorkbench = {
       ...recoveryCountingApp(fixture.app, { applies: 0 }),
       subscribe(listener) {
@@ -7135,14 +7134,16 @@ test("batch approval is single-use, checks every digest before writing and repor
       async stageProjectAnswer(_id, path) {
         return {
           diff: "diff " + path + "\n",
-          digest: stale && path === "b.ts" ? "changed" : path,
+          digest: "reviewed-"+path,
         };
       },
-      async applyProjectWorkspaceChange(path) {
-        if (mode === "partial" && path === "b.ts") throw new Error("conflict");
-        writes.push(path);
-        return { alreadyApplied: false };
+      async applyProjectBatch(_id,run,files) {
+        assert.equal(run,runId);
+        for (const file of files) assert.equal(file.digest,"reviewed-"+file.path);
+        if(mode==="failure") throw new Error("Batch rolled back");
+        writes.push(...files.map(file=>file.path));
       },
+      async applyProjectWorkspaceChange(){throw new Error("unbatched write");},
     };
     const peer = connect(app);
     t.after(() => peer.close());
@@ -7152,17 +7153,53 @@ test("batch approval is single-use, checks every digest before writing and repor
     const e = reviews()[0]!.event;
     assert.ok(e.type === "project.reviewed" && e.allToken && e.token);
     assert.notEqual(e.token, e.allToken);
-    stale = mode === "stale";
+
     const token = mode === "single" ? e.token : e.allToken;
     peer.intent({ type: "project.apply", token });
     await waitFor(() => reviews().length === 2, "apply");
     const expected =
-      mode === "stale" ? [] : mode === "success" ? ["a.ts", "b.ts"] : ["a.ts"];
+      mode === "failure" ? [] : mode === "success" ? ["a.ts", "b.ts"] : ["a.ts"];
     assert.deepEqual(writes, expected);
-    if (mode === "partial") assert.match(JSON.stringify(reviews()[1]), /1\/2/);
+    if (mode === "failure") assert.match(JSON.stringify(reviews()[1]), /Batch rolled back/);
     peer.intent({ type: "project.apply", token });
     await waitFor(() => reviews().length === 3, "reject replay");
     assert.deepEqual(writes, expected);
     peer.close();
   }
+});
+
+test("Timeline undo previews a selected event and consumes one approval for its reverse digest", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("undo", "fixture");
+  await fixture.app.settled();
+  const calls: (string | undefined)[] = [];
+  const peer = connect({
+    ...recoveryCountingApp(fixture.app, { applies: 0 }),
+    async applyProjectWorkspaceChange() {
+      throw new Error("not a forward write");
+    },
+    async projectBatchUndo(id, seq, digest) {
+      assert.equal(id, fixture.app.allViews().at(-1)?.id);
+      assert.equal(seq, 17);
+      calls.push(digest);
+      return { digest: "reverse", diff: "-after\n+before", count: 2 };
+    },
+  });
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  peer.intent({ type: "project.undo", seq: 17 });
+  await waitFor(() => reviews().length === 1, "reverse preview");
+  const event = reviews()[0]!.event;
+  assert.ok(event.type === "project.reviewed" && event.undo && event.token);
+  assert.deepEqual(calls, [undefined]);
+  for (const n of [2, 3]) {
+    peer.intent({ type: "project.apply", token: event.token });
+    await waitFor(
+      () => reviews().length === n,
+      "undo result or replay rejection",
+    );
+  }
+  assert.deepEqual(calls, [undefined, "reverse"]);
 });

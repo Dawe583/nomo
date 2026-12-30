@@ -189,6 +189,10 @@ import type {
 } from "./project-sandbox.ts";
 import {
   applyProjectWorkspaceChange as applyWorkspaceProjectChange,
+  writeProjectBatch,
+  reverseProjectBatch,
+  BatchRollbackError,
+  type BatchEdit,
   createProjectWorkspace,
   deleteProjectWorkspace as deleteStoredProjectWorkspace,
   listProjectWorkspaces as listSavedProjectWorkspaces,
@@ -3102,6 +3106,7 @@ export class Workbench {
     first: number,
     last: number,
     confirmedDigest?: string,
+    prepare?: (edit: BatchEdit) => void,
   ) {
     this.assertNormalMutation("stage project answer");
     const binding = this.projectAccess;
@@ -3171,9 +3176,184 @@ export class Workbench {
         confirmedDigest,
         sameRange ? target.revision : siblings.find(p => p.first === first && p.last === last)?.revision,
         extra,
+        prepare,
       );
     });
   }
+  async applyProjectBatch(
+    id: string,
+    runId: string,
+    files: readonly (import("./project-suggestion.ts").ProjectSpan & {
+      digest: string;
+    })[],
+  ) {
+    const session = this.sessions.get(id);
+    const binding = this.projectAccess;
+    if (
+      !session ||
+      !binding ||
+      session.projectBinding !== binding ||
+      !files.length ||
+      files.length > 8
+    )
+      throw new Error("Review in the confirmed project first.");
+    const edits: BatchEdit[] = [];
+    for (const file of files) {
+      const preview = await this.stageProjectAnswer(
+        id,
+        file.path,
+        file.first,
+        file.last,
+        undefined,
+        (edit) => edits.push(edit),
+      );
+      if (preview.digest !== file.digest)
+        throw new Error("Proposal changed. Review again.");
+    }
+    return this.runProjectOperationSerial(async () => {
+      if (
+        session.view.runId !== runId ||
+        session.projectBinding !== binding ||
+        edits.length !== files.length
+      )
+        throw new Error("Run changed. Review again.");
+      await this.writeReviewedBatch(session, binding, edits);
+    });
+  }
+
+  async projectBatchUndo(id: string, seq: number, confirmed?: string) {
+    return this.runProjectOperationSerial(async () => {
+      const session = this.sessions.get(id);
+      const binding = this.projectAccess;
+      if (
+        !session ||
+        !binding ||
+        session.projectBinding !== binding ||
+        session.view.status !== "idle"
+      )
+        throw new Error(
+          "Open an idle session with its original project confirmed.",
+        );
+      const events = session.view.events;
+      const selected = events.find(
+        (e) =>
+          e.seq === seq &&
+          (e.type === "project.batch" || e.type === "project.applied"),
+      );
+      const batchId = selected?.payload?.batchId;
+      const batch = events.find(
+        (e) => e.type === "project.batch" && e.payload?.batchId === batchId,
+      );
+      if (
+        typeof batchId !== "string" ||
+        batch?.payload?.rootDigest !== binding.rootDigest ||
+        !Array.isArray(batch.payload.receipts)
+      )
+        throw new Error("Select a project.batch event with a verified backup.");
+      if (
+        events.some(
+          (e) => e.type === "project.undone" && e.payload?.batchId === batchId,
+        )
+      )
+        throw new Error("This batch has already been undone.");
+      const { edits, diff } = await reverseProjectBatch(
+        binding.workspace,
+        batch.payload.receipts,
+      );
+      const digest = createHash("sha256")
+        .update(JSON.stringify([batchId, ...edits.map((e) => e.digest)]))
+        .digest("hex");
+      if (confirmed !== undefined) {
+        if (confirmed !== digest)
+          throw new Error("Undo changed. Review again.");
+        await this.writeReviewedBatch(session, binding, edits, batchId);
+      }
+      return { digest, diff, count: edits.length };
+    });
+  }
+
+  private async writeReviewedBatch(
+    session: Session,
+    binding: ProjectAccess,
+    edits: BatchEdit[],
+    undo?: string,
+  ) {
+    this.assertNormalMutation("project batch write");
+    if (
+      this.projectAccess !== binding ||
+      session.projectBinding !== binding ||
+      session.view.status !== "idle"
+    )
+      throw new Error("Project or session changed. Review again.");
+    const batchId = undo ?? randomUUID();
+    try {
+      await writeProjectBatch(
+        binding.workspace,
+        edits,
+        (path, digest) =>
+          this.commitProjectApplyEvidence(
+            binding,
+            path,
+            digest,
+            "applied",
+            "update",
+          ),
+        (receipts) => {
+          const before = session.view;
+          try {
+            if (undo) {
+              this.event(
+                session,
+                "tool",
+                "Restored " + edits.length + " files from backup.",
+                { batchId },
+                "project.undone",
+              );
+            } else {
+              for (const { path } of receipts)
+                this.event(
+                  session,
+                  "tool",
+                  "Applied to original: " + JSON.stringify(path),
+                  { path, batchId, operation: "update" },
+                  "project.applied",
+                );
+              this.event(
+                session,
+                "tool",
+                "Applied " + edits.length + " files · U to review undo",
+                { batchId, rootDigest: binding.rootDigest, receipts },
+                "project.batch",
+              );
+            }
+            this.persist();
+          } catch (error) {
+            session.view = before;
+            throw error;
+          }
+        },
+      );
+    } catch (error) {
+      if (error instanceof BatchRollbackError) {
+        this.event(
+          session,
+          "tool",
+          error.message,
+          { batchId },
+          error.conflicts.length
+            ? "project.rollback_failed"
+            : "project.rolled_back",
+        );
+        try {
+          this.persist();
+        } catch {
+          throw new Error(error.message + " Timeline could not be saved.");
+        }
+      }
+      throw error;
+    }
+  }
+
   async applyProjectWorkspaceChange(path: string, digest: string, sessionId?: string, revision?: string) {
     this.assertNormalMutation("project workspace apply");
     const binding = this.projectAccess;
