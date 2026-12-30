@@ -1085,3 +1085,78 @@ test("batch review navigates both ways and invalidates the entire approval on dr
   assert.equal(await readFile(a,"utf8"),"changed");
   assert.equal(await readFile(b,"utf8"),"old\r\n");
 });
+
+test("Timeline reverses recovery per side, including deletion, and compensates failed persistence", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 1);
+  const original = join(root, "one.ts");
+  const copy = join(workspace.source, "one.ts");
+  await unlink(original);
+  await writeFile(copy, "private\npassword=do-not-show\n");
+  const open = (preview?: string) =>
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      ...(preview
+        ? { resolution: { preview, choice: "restore" as const } }
+        : {}),
+    });
+  const first = await getConflict(open());
+  const second = await getConflict(open(first.preview));
+  const result = await getConflict(open(second.preview));
+  const resolution = { preview: result.preview, choice: "commit" as const };
+  await assert.rejects(
+    createProjectWorkspace({
+      projectRoot: root,
+      dataRoot,
+      resolution,
+      onRecovery() {
+        throw new Error("Timeline unavailable");
+      },
+    }),
+    /Timeline unavailable/,
+  );
+  await assert.rejects(stat(original), /ENOENT/);
+  assert.match(await readFile(copy, "utf8"), /private/);
+  let rows: import("./project-workspace.ts").BatchReceipt[] = [];
+  await createProjectWorkspace({
+    projectRoot: root,
+    dataRoot,
+    resolution,
+    onRecovery(digest, _, receipts) {
+      assert.equal(digest, workspace.rootDigest);
+      rows = receipts;
+    },
+  });
+  assert.equal(rows.length, 2);
+  const undo = await reverseProjectBatch(workspace, rows);
+  assert.match(undo.diff, /DELETE/);
+  assert.doesNotMatch(undo.diff, /do-not-show/);
+  await writeFile(copy, "drift");
+  await assert.rejects(
+    writeProjectBatch(workspace, undo.edits, async () => {}),
+    /changed outside/,
+  );
+  assert.equal(await readFile(original, "utf8"), "old\r\n");
+  await writeFile(copy, "old\r\n");
+  await assert.rejects(
+    writeProjectBatch(
+      workspace,
+      undo.edits,
+      async () => {},
+      () => {
+        throw new Error("persist");
+      },
+    ),
+    BatchRollbackError,
+  );
+  assert.equal(await readFile(original, "utf8"), "old\r\n");
+  assert.equal(await readFile(copy, "utf8"), "old\r\n");
+  crashDuringBatch(workspace, undo.edits, 1);
+  await open();
+  assert.equal(await readFile(original, "utf8"), "old\r\n");
+  await writeProjectBatch(workspace, undo.edits, async () => {});
+  await assert.rejects(stat(original), /ENOENT/);
+  assert.equal(await readFile(copy, "utf8"), "private\npassword=do-not-show\n");
+  await assert.rejects(reverseProjectBatch(workspace, rows), /changed outside/);
+});

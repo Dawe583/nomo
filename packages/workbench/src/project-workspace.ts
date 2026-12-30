@@ -200,6 +200,7 @@ export async function createProjectWorkspace(input: {
   readonly projectRoot: string;
   readonly dataRoot: string;
   readonly resolution?: RecoveryDecision;
+  readonly onRecovery?: RecoveryRecorder;
   readonly hasBatchReceipt?: (transaction: string) => boolean;
 }): Promise<ProjectWorkspace> {
   const root = await canonicalProjectRoot(input.projectRoot);
@@ -223,7 +224,7 @@ export async function createProjectWorkspace(input: {
   try {
     if (await exists(directory)) {
       const current = await loadProjectWorkspace(root, directory, rootDigest);
-      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution);
+      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution, input.onRecovery);
       return current;
     }
     const rootStat = await stat(root);
@@ -292,7 +293,7 @@ export async function createProjectWorkspace(input: {
     if (staging) await rm(staging, { recursive: true, force: true });
     if ((error as NodeJS.ErrnoException).code === "EEXIST" && await exists(directory)) {
       const current = await loadProjectWorkspace(root, directory, rootDigest);
-      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution);
+      await recoverPendingBatch(current, input.hasBatchReceipt, input.resolution, input.onRecovery);
       return current;
     }
     throw error;
@@ -615,7 +616,14 @@ export async function stageProjectLines(
   });
 }
 
+type RecoveryRecorder = (
+  rootDigest: string,
+  transaction: string,
+  receipts: BatchReceipt[],
+  owner?: string,
+) => void;
 export type BatchReceipt = {
+  side?: "original" | "workspace";
   path: string;
   beforeHash: string;
   afterHash: string;
@@ -623,26 +631,66 @@ export type BatchReceipt = {
 };
 export type BatchEdit = BatchReceipt & { bytes: Buffer };
 
-function checkReceipt(current: ProjectWorkspace, row: BatchReceipt) {
+// Scoped receipts are used only for recovery. A recreated file has no preimage.
+function receiptDigest(
+  current: ProjectWorkspace,
+  row: Omit<BatchReceipt, "digest">,
+) {
+  const { path, side, beforeHash, afterHash } = row;
+  const digest = changeDigest(
+    current.rootDigest,
+    path,
+    beforeHash === "missing"
+      ? "add"
+      : afterHash === "missing"
+        ? "delete"
+        : "update",
+    beforeHash === "missing" ? null : beforeHash,
+    afterHash === "missing" ? null : afterHash,
+  );
+  return side ? hash(Buffer.from(side + ":" + digest)) : digest;
+}
+function receiptRoots(current: ProjectWorkspace, row: BatchReceipt) {
+  return row.side === "original"
+    ? [current.root]
+    : row.side === "workspace"
+      ? [current.source]
+      : [current.source, current.root];
+}
+function checkReceipt(
+  current: ProjectWorkspace,
+  row: BatchReceipt,
+  reverse = false,
+) {
   if (
     !row ||
     typeof row.path !== "string" ||
     !isAllowedProjectWorkspacePath(row.path) ||
     !current.manifest.files.some((f) => f.path === row.path) ||
+    (row.side !== undefined &&
+      row.side !== "original" &&
+      row.side !== "workspace") ||
     ![row.beforeHash, row.afterHash].every(
-      (h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h),
+      (h, i) =>
+        typeof h === "string" &&
+        (/^[a-f0-9]{64}$/.test(h) ||
+          (row.side && h === "missing" && i === (reverse ? 0 : 1))),
     ) ||
     row.beforeHash === row.afterHash ||
-    row.digest !==
-      changeDigest(
-        current.rootDigest,
-        row.path,
-        "update",
-        row.beforeHash,
-        row.afterHash,
-      )
+    row.digest !== receiptDigest(current, row)
   )
     throw new Error("Invalid project batch receipt.");
+}
+
+function validBatch(rows: readonly BatchReceipt[]) {
+  return (
+    Array.isArray(rows) &&
+    rows.length > 0 &&
+    rows.length <= (rows[0]?.side ? 16 : 8) &&
+    rows.every((row) => !!row?.side === !!rows[0]?.side) &&
+    new Set(rows.map((row) => JSON.stringify([row?.side, row?.path]))).size ===
+      rows.length
+  );
 }
 
 async function checkedFile(root: string, path: string, expected: string) {
@@ -705,28 +753,47 @@ export async function reverseProjectBatch(
   return withProjectWorkspaceLock(workspace, async (current) => {
     const edits: BatchEdit[] = [];
     let diff = "";
-    if (!Array.isArray(receipts) || !receipts.length || receipts.length > 8)
-      throw new Error("Invalid batch size.");
+    if (!validBatch(receipts)) throw new Error("Invalid batch size.");
     for (const row of receipts) {
-      checkReceipt(current, row);
-      const original = await checkedFile(current.root, row.path, row.afterHash);
-      await checkedFile(current.source, row.path, row.afterHash);
-      const bytes = await batchBackup(current, row.digest, row.beforeHash);
-      const digest = changeDigest(
-        current.rootDigest,
+      checkReceipt(current, row, true);
+      const original = await checkedFile(
+        receiptRoots(current, row)[0]!,
         row.path,
-        "update",
         row.afterHash,
-        row.beforeHash,
       );
-      edits.push({
+      if (!row.side) await checkedFile(current.root, row.path, row.afterHash);
+      const missing = row.beforeHash === "missing";
+      const bytes = missing
+        ? Buffer.alloc(0)
+        : await batchBackup(current, row.digest, row.beforeHash);
+      const reverse = {
+        ...(row.side ? { side: row.side } : {}),
         path: row.path,
         beforeHash: row.afterHash,
         afterHash: row.beforeHash,
-        digest,
+      };
+      edits.push({
+        ...reverse,
+        digest: receiptDigest(current, reverse),
         bytes,
       });
-      diff += unifiedProjectDiff(row.path, original.bytes, bytes, 32768);
+      if (row.side)
+        diff +=
+          "\n" +
+          row.side +
+          " · " +
+          JSON.stringify(row.path) +
+          (missing ? " · DELETE (previously absent)" : "") +
+          "\n";
+      if (row.side) {
+        diff +=
+          "Current " +
+          row.afterHash.slice(0, 12) +
+          " → " +
+          row.beforeHash.slice(0, 12) +
+          "\n";
+        diff += recoveryDiff(row.path, original.bytes, bytes) + "\n";
+      } else diff += unifiedProjectDiff(row.path, original.bytes, bytes, 32768);
     }
     if (diff.length > 65000)
       throw new Error("Undo diff exceeds the review limit.");
@@ -779,6 +846,7 @@ function journalBytes(
   receipts: readonly BatchReceipt[],
   kept: string[] = [],
   drafts: string[] = [],
+  owner?: string,
 ) {
   const body = JSON.stringify({
     version: 1,
@@ -787,6 +855,7 @@ function journalBytes(
     receipts,
     ...(kept.length ? { kept } : {}),
     ...(drafts.length ? { drafts } : {}),
+    ...(owner ? { owner } : {}),
   });
   return Buffer.from(
     JSON.stringify({ body, checksum: hash(Buffer.from(body)) }),
@@ -992,6 +1061,7 @@ async function recoverPendingBatch(
   current: ProjectWorkspace,
   hasReceipt?: (transaction: string) => boolean,
   decision?: RecoveryDecision,
+  onRecovery?: RecoveryRecorder,
 ) {
   const path = join(current.control, pendingBatch);
   if (!(await exists(path))) return;
@@ -999,14 +1069,18 @@ async function recoverPendingBatch(
   if (info.size > 131072) throw new Error("Oversized recovery journal.");
   const text = await readPrivateRegularFile(path);
   const { body } = JSON.parse(text);
-  const { transaction, receipts, kept = [], drafts = [] } = JSON.parse(body);
+  const {
+    transaction,
+    receipts,
+    kept = [],
+    drafts = [],
+    owner,
+  } = JSON.parse(body);
   if (
     typeof transaction !== "string" ||
     !/^[a-f0-9]{32}$/.test(transaction) ||
-    !Array.isArray(receipts) ||
-    !receipts.length ||
-    receipts.length > 8 ||
-    new Set(receipts.map((row) => row?.path)).size !== receipts.length ||
+    !validBatch(receipts) ||
+    (owner !== undefined && typeof owner !== "string") ||
     !Array.isArray(kept) ||
     kept.length > 16 ||
     kept.some(
@@ -1020,8 +1094,14 @@ async function recoverPendingBatch(
         !/^[a-f0-9]{64}:[a-f0-9]{64}:[kr]{0,64}(?::[0-9]{1,2})?$/.test(value),
     ) ||
     new Set(drafts.map((value) => value.slice(0, 64))).size !== drafts.length ||
-    journalBytes(current, transaction, receipts, kept, drafts).toString() !==
-      text
+    journalBytes(
+      current,
+      transaction,
+      receipts,
+      kept,
+      drafts,
+      owner,
+    ).toString() !== text
   )
     throw new Error("Invalid recovery journal. Inspect project backups.");
   // Timeline may have persisted the successful decision immediately before
@@ -1033,7 +1113,14 @@ async function recoverPendingBatch(
   // Publish before showing the next block. Only revision fingerprints and
   // confirmed choices live in the private journal, never the displayed diff.
   async function checkpoint() {
-    const record = journalBytes(current, transaction, receipts, kept, drafts);
+    const record = journalBytes(
+      current,
+      transaction,
+      receipts,
+      kept,
+      drafts,
+      owner,
+    );
     if (record.length > 131072) throw new Error("Oversized recovery journal.");
     const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
     try {
@@ -1072,7 +1159,7 @@ async function recoverPendingBatch(
   };
   const items: Item[] = [];
   for (const { row, backup } of prepared.reverse()) {
-    for (const root of [current.root, current.source]) {
+    for (const root of receiptRoots(current, row).reverse()) {
       const side = root === current.root ? "Original" : "Workspace";
       const key = hash(
         Buffer.from(JSON.stringify([transaction, side, row.digest])),
@@ -1085,7 +1172,7 @@ async function recoverPendingBatch(
         key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
       const saved = drafts.find((v: string) => v.startsWith(key + ":")) as
         string | undefined;
-      const automatic = actual === row.afterHash && !saved;
+      const automatic = (actual ?? "missing") === row.afterHash && !saved;
       const plan = automatic ? undefined : recoveryBlocks(file?.bytes, backup);
       const count = plan?.blocks.length ?? 1;
       const [confirmed = "", position] =
@@ -1309,6 +1396,25 @@ async function recoverPendingBatch(
     if (action !== "commit")
       throw new RecoveryConflict(files, token(), message);
   }
+  const recovered: BatchReceipt[] = [];
+  if (pending.length && onRecovery) {
+    for (const item of items) {
+      if (!item.choices.includes("r")) continue;
+      const row: BatchReceipt = {
+        side: item.root === current.root ? "original" : "workspace",
+        path: item.row.path,
+        beforeHash: item.actual ?? "missing",
+        afterHash: hash(output(item)!),
+        digest: "",
+      };
+      if (row.beforeHash === row.afterHash) continue;
+      row.digest = receiptDigest(current, row);
+      if (item.file)
+        await batchBackup(current, row.digest, row.beforeHash, item.file.bytes);
+      recovered.push(row);
+    }
+    await syncDirectory(current.backups);
+  }
   const applied: Item[] = [];
   try {
     for (const item of items) {
@@ -1326,7 +1432,9 @@ async function recoverPendingBatch(
       applied.push(item);
       await syncDirectory(dirname(join(root, row.path)));
     }
-    if (pending.length) {
+    if (recovered.length && onRecovery)
+      onRecovery(current.rootDigest, transaction, recovered, owner);
+    else if (pending.length) {
       kept.push(...pending.map((item) => item.key));
       drafts.length = 0;
       await checkpoint();
@@ -1355,31 +1463,38 @@ async function recoverPendingBatch(
 export async function writeProjectBatch(
   workspace: ProjectWorkspace,
   edits: readonly BatchEdit[],
-  evidence: (path: string, digest: string) => Promise<void>,
+  evidence: (
+    path: string,
+    digest: string,
+    operation?: "add" | "update" | "delete",
+  ) => Promise<void>,
   finalize?: (receipts: BatchReceipt[], transaction: string) => void,
+  owner?: string,
 ) {
   return withProjectWorkspaceLock(workspace, async (current) => {
-    if (
-      !edits.length ||
-      edits.length > 8 ||
-      new Set(edits.map((e) => e.path)).size !== edits.length
-    )
+    if (!validBatch(edits))
       throw new Error("Invalid batch size or duplicate path.");
     const prepared = [];
     let total = current.manifest.totalBytes;
     for (const row of edits) {
       checkReceipt(current, row);
-      if (hash(row.bytes) !== row.afterHash)
+      if (
+        row.afterHash === "missing"
+          ? row.bytes.length !== 0
+          : hash(row.bytes) !== row.afterHash
+      )
         throw new Error("Batch bytes changed.");
       const original = await checkedFile(
-        current.root,
+        row.side === "workspace" ? current.source : current.root,
         row.path,
         row.beforeHash,
       );
-      await checkedFile(current.source, row.path, row.beforeHash);
-      total +=
-        row.bytes.length -
-        current.manifest.files.find((f) => f.path === row.path)!.size;
+      if (!row.side)
+        await checkedFile(current.source, row.path, row.beforeHash);
+      if (row.side !== "original")
+        total +=
+          row.bytes.length -
+          current.manifest.files.find((f) => f.path === row.path)!.size;
       assertProjectWorkspaceLimits(
         current.manifest.fileCount,
         row.bytes.length,
@@ -1393,50 +1508,73 @@ export async function writeProjectBatch(
       );
       prepared.push({ row, backup });
     }
-    const receipts = edits.map(({ path, digest, beforeHash, afterHash }) => ({
-      path,
-      digest,
-      beforeHash,
-      afterHash,
-    }));
+    const receipts = edits.map(
+      ({ path, digest, beforeHash, afterHash, side }) => ({
+        ...(side ? { side } : {}),
+        path,
+        digest,
+        beforeHash,
+        afterHash,
+      }),
+    );
     const transaction = randomBytes(16).toString("hex");
-    const record = journalBytes(current, transaction, receipts);
+    const record = journalBytes(current, transaction, receipts, [], [], owner);
     if (record.length > 131072)
       throw new Error("Recovery journal exceeds its limit.");
     await syncDirectory(current.backups);
     await publishPrivateFile(join(current.control, pendingBatch), record);
     await syncDirectory(current.control);
-    const journal: { root: string; row: BatchEdit; backup: Buffer }[] = [];
+    const journal: {
+      root: string;
+      row: BatchEdit;
+      backup: Buffer;
+      mode: number;
+    }[] = [];
     try {
       for (const { row, backup } of prepared) {
-        for (const root of [current.source, current.root]) {
-          await replaceBatchFile(root, row.path, row.beforeHash, row.bytes);
-          journal.push({ root, row, backup });
+        for (const root of receiptRoots(current, row)) {
+          let mode = 0;
+          if (row.afterHash === "missing") {
+            mode = (await checkedFile(root, row.path, row.beforeHash)).mode;
+            await rm(join(root, row.path));
+          } else
+            await replaceBatchFile(root, row.path, row.beforeHash, row.bytes);
+          journal.push({ root, row, backup, mode });
           await syncDirectory(dirname(join(root, row.path)));
         }
-        await evidence(row.path, row.digest);
+        if (row.side !== "workspace")
+          await evidence(
+            row.path,
+            row.digest,
+            row.afterHash === "missing" ? "delete" : "update",
+          );
       }
       finalize?.(receipts, transaction);
     } catch (error) {
       const conflicts = new Set<string>();
-      for (const { root, row, backup } of journal.reverse()) {
+      for (const { root, row, backup, mode } of journal.reverse()) {
         try {
-          await replaceBatchFile(root, row.path, row.afterHash, backup);
+          if (row.afterHash === "missing")
+            await restoreMissing(root, row.path, backup, mode);
+          else await replaceBatchFile(root, row.path, row.afterHash, backup);
           await syncDirectory(dirname(join(root, row.path)));
         } catch {
           conflicts.add(JSON.stringify(row.path));
           continue;
         }
         if (root === current.root) {
-          const reverse = changeDigest(
-            current.rootDigest,
-            row.path,
-            "update",
-            row.afterHash,
-            row.beforeHash,
-          );
+          const reverse = receiptDigest(current, {
+            path: row.path,
+            side: row.side,
+            beforeHash: row.afterHash,
+            afterHash: row.beforeHash,
+          });
           try {
-            await evidence(row.path, reverse);
+            await evidence(
+              row.path,
+              reverse,
+              row.afterHash === "missing" ? "add" : "update",
+            );
           } catch {
             conflicts.add("ledger for " + JSON.stringify(row.path));
           }
