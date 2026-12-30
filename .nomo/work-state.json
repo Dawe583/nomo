@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T22:00:24.660Z",
+ "updatedAt": "2026-12-30T22:13:10.730Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12332,6 +12332,29 @@
    "evidence": [
     "Local Qwen3.5 MLX PTY, Git checkout fixture, SIGKILL during batch, keep first and restore last, cmp and node --check passed. Model stopped.",
     "709 Rust tests passed, release built. Workbench project and TUI tests 207 passed, two sandbox skips. Typecheck passed. Stale refresh, staged cancellation, CRLF and missing final newline verified."
+   ]
+  },
+  {
+   "id": "recovery-resume",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-blocks"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Resume saved decisions after Esc and process death; reject stale previews."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Git fixture Qwen3.5 MLX PTY: interrupted write, keep block 1, Esc and reopen at 2, restore block 2, SIGKILL process group and reopen at 3 with both decisions, restore last. cmp, node --check and journal cleanup verified. MLX stopped.",
+    "709 Rust tests passed. 208 project and TUI tests passed, two sandbox skips. Typecheck and diff checks passed. Verified stale and replayed previews."
    ]
   }
  ]
