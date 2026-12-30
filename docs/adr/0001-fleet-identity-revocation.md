@@ -532,6 +532,10 @@ cross-host target is retained for a possible later cross-host implementation.
 - Never written to the ledger: token values, token digests that could be used
   to correlate a bearer, prompts, tool arguments (only existing digests),
   secrets.
+- Milestone B keeps the existing ledger signing configuration and pinned
+  verification key. Node keys sign acknowledgements only. The optional
+  `agent: { id, runId? }` body field from `docs/nomo/CONTRACT.md` section 9 is
+  added additively (provisional, pending David).
 - The database is not a trust root. A verifier with the ledger and the
   verification key can check that a revocation was recorded, without the
   database. Registry rows that disagree with ledger evidence are a
@@ -554,6 +558,9 @@ cross-host target is retained for a possible later cross-host implementation.
 - `observe` / `observe-only` posture never forwards a grant denial,
   including a denial caused by revocation or staleness (contract section 6
   proposal).
+- Layering, the declared agent id carried by the grant, and the refusal to
+  forward grant denials in `observe` follow the "Provisional decisions"
+  section (provisional, pending David).
 - Held approvals: before dispatch, scope, expiry, revocation, policy digest and
   current decision are rechecked (`docs/CONTEXT.md`). A hold approved before a
   revocation is refused at dispatch if the agent or run was revoked in between.
@@ -683,10 +690,14 @@ Rules:
    revoked agents and persists revocations through the same registry, so RFC
    7009 revocation survives restart and reaches other processes. Depends on
    Milestone A persistence work.
-7. **Cross-host hosted store.** Postgres schema and migrations, tenant
-   isolation, only after David approves hosted storage and any cost.
-8. **Default on.** Enable fleet scope by default only after Probe's exit-gate
-   tests and Breach's review pass.
+7. **Default on, local only.** Enable fleet scope by default only after
+   Probe's exit-gate tests and Breach's review pass. Completion of Milestone B
+   does not depend on hosted or cross-host storage (provisional, pending David).
+
+Deferred beyond Milestone B (provisional, pending David): cross-host hosted
+Postgres schema and migrations and tenant isolation in a hosted database. This
+requires a new decision by David approving hosted storage and any cost. Until
+then, the storage interface keeps the option open without provisioning anything.
 
 Rollback: every step is additive. Disabling fleet mode returns the server to
 `scope: "this process only"`. Existing ledgers and local revocation evidence
@@ -694,7 +705,9 @@ stay readable throughout. No state is renamed or deleted.
 
 ## 13. Implementation breakdown
 
-Issues are proposed here and were not opened on GitHub by this ADR.
+Issues are proposed here and were not opened on GitHub by this ADR. Milestone B
+items are local-only (provisional, pending David). B11 is deferred and is not a
+dependency for any other item.
 
 | # | Issue | Owner | Depends on | Acceptance criteria |
 | --- | --- | --- | --- | --- |
@@ -708,7 +721,7 @@ Issues are proposed here and were not opened on GitHub by this ADR.
 | B8 | Additive `/api/fleet/events` fields and proposed fleet write routes | Harbor | B7 | Existing response fields unchanged; `scope` is `"fleet"` only with durable registry and inventory; reconnect with old cursor returns `snapshotRequired`; write routes operator-authorized and idempotent; same loopback/remote auth gate as other API routes. |
 | B9 | Grant gate integration: revoked or stale identity reaches `checkPolicy` as null; held approvals recheck revocation before dispatch | Warden | B6 | Revoked agent denied `nomo:no-grant`; stale node denied; `observe` never forwards these denials; hold approved before revocation refused at dispatch; R0–R3 classification unchanged. |
 | B10 | Local OAuth server: consult registry for revoked agents, persist RFC 7009 revocation through the registry | Vector | B2, Milestone A persistence | Token revoked in one process is refused in another process sharing the registry; revocation survives restart; metadata unchanged unless new endpoints are implemented; no upstream token passthrough. |
-| B11 | Hosted Postgres schema and migrations for registry, inventory and acknowledgements, append-only revocation table, tenant isolation | Cloud | B1, David approves hosted storage | Migrations reversible or additive; UPDATE/DELETE/TRUNCATE refused on revocation records; cross-tenant reads fail in tests; no paid resources created without approval. |
+| B11 (deferred; provisional, pending David) | Hosted Postgres schema and migrations for registry, inventory and acknowledgements, append-only revocation table, tenant isolation | Cloud | B1, David approves hosted storage | Migrations reversible or additive; UPDATE/DELETE/TRUNCATE refused on revocation records; cross-tenant reads fail in tests; no paid resources created without approval. |
 | B12 | Milestone B exit-gate test suite: isolation, stale credentials, acknowledgement accounting, disconnected nodes, unresolved calls, reconnect | Probe | B7, B8, B9 | Tests fail before implementation and pass after; reconnect neither loses nor duplicates security transitions; latency targets from section 6.3 measured and reported. |
 | B13 | Security review of registry, stream, acknowledgements, rollback and split-brain handling | Breach | B6, B7, B8 | Written findings; forged, replayed and retired-key acknowledgements refused; rollback and split-brain cases fail closed; no secrets in events or ledger. |
 | B14 | Operator documentation: local revoke versus fleet revoke, states, limits | Fleet (docs with Scribe if assigned) | B8 | Docs state that revocation does not cancel dispatched calls or undo effects; local mode still says "this process only". |
@@ -718,28 +731,39 @@ and introspection, SPIFFE-style workload identity, UI design of the fleet view.
 
 ## 14. Open questions for David
 
+These questions remain open until David confirms them. Each now points to an interim default.
+
 1. **ADR location.** Keep `docs/adr/0001-fleet-identity-revocation.md`, or move
    the decision into `docs/DECISIONS.md`?
+   - Interim default: Keep `docs/adr/`. **provisional, pending David.**
 2. **Hosted store.** Is Postgres (Neon, already a dependency of `cloud/`)
    approved for the hosted registry, and is any hosted database spend allowed?
    Until then, is the local durable store enough for Milestone B?
+   - Interim default: No hosted Neon/Postgres; local-only behind a storage interface. **provisional, pending David.**
 3. **Latency targets.** Are p95 1 s same host, 5 s cross host, and a 10 s
    freshness bound acceptable?
+   - Interim default: Keep the targets as proposed in section 6.3. **provisional, pending David.**
 4. **Credential format.** Keep opaque grants with a generation binding (this
    proposal), or move to signed short-lived credentials in Milestone B?
+   - Interim default: Keep opaque grants with a generation binding. **provisional, pending David.**
 5. **Reinstate.** Should a revoked agent ever be re-admitted, and if so by whom
    and with what evidence? Today revocation is permanent.
+   - Interim default: Revocation remains permanent; no reinstate. **provisional, pending David.**
 6. **Fleet level.** Does "fleet" revoke mean all agents in a workspace, or all
    agents in a tenant?
+   - Interim default: Fleet revoke covers one workspace. **provisional, pending David.**
 7. **Node retirement.** Who may retire a node that is permanently gone, so a
    revocation is not stuck `revoking` forever? Retirement must be recorded and
    must not be automatic on disconnect.
+   - Interim default: Only the operator retires a node, explicitly and with ledger evidence. **provisional, pending David.**
 8. **Ledger signing keys per node.** Does each node sign its own evidence with
    its own key, and how does that interact with the open ledger key-rotation
    trust set in `docs/OPERATIONS.md`?
+   - Interim default: Keep existing ledger signing keys; node keys sign acknowledgements only. **provisional, pending David.**
 9. **Contract items.** The open `docs/nomo/CONTRACT.md` items (layering, grant
    carrying the declared agent id, `observe` never bypassing grant denial)
    affect B9. Are they confirmed?
+   - Interim default: Use the contract defaults listed in Provisional decisions. **provisional, pending David.**
 
 ## 15. References
 
