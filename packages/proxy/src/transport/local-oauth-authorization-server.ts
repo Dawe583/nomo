@@ -29,6 +29,14 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { localhostHostValidation, localhostOriginValidation } from "@modelcontextprotocol/node";
 
 import type { LocalGrantIdentity } from "./http-server.ts";
+import {
+  createInMemoryLocalOAuthClientStore,
+  isSafeLocalOAuthRedirectUri,
+  validateLocalOAuthClient,
+  type LocalOAuthClient,
+  type LocalOAuthClientMode,
+  type LocalOAuthClientStore,
+} from "../oauth/clients.ts";
 
 /** Facts the host sees before it decides whether to approve a grant. */
 export type LocalOAuthConsentRequest = Readonly<{
@@ -69,6 +77,18 @@ export type LocalOAuthAuthorizationServerOptions = Readonly<{
   authorizationCodeTtlMs?: number;
   /** Lifetime of an issued access token. Default 60s, max 1 hour. */
   accessTokenTtlSeconds?: number;
+  /**
+   * "registered" enforces registered clients and exact redirect URIs.
+   * Supplying clients or clientStore selects registered mode.
+   * "legacy" preserves the transitional behavior in which any well-formed
+   * client reaches host consent. When nothing is supplied, legacy mode remains
+   * the default for compatibility with existing callers.
+   */
+  clientMode?: LocalOAuthClientMode;
+  /** Initial public clients, held in a new in-memory store. */
+  clients?: readonly LocalOAuthClient[];
+  /** Host-provided client store. The caller retains ownership of the store. */
+  clientStore?: LocalOAuthClientStore;
 }>;
 
 export type LocalOAuthAuthorizationServer = Readonly<{
@@ -110,6 +130,7 @@ type AuthorizationCodeRecord = {
 };
 
 type AccessTokenRecord = {
+  clientId: string;
   agentId: string;
   toolScope: readonly string[];
   resource: string;
@@ -155,6 +176,50 @@ export async function startLocalOAuthAuthorizationServer(
 
   const codes = new Map<string, AuthorizationCodeRecord>();
   const tokens = new Map<string, AccessTokenRecord>();
+
+  const clientMode = options.clientMode ??
+    (options.clients !== undefined || options.clientStore !== undefined ? "registered" : "legacy");
+  if (clientMode !== "registered" && clientMode !== "legacy")
+    throw new TypeError("Local OAuth clientMode must be registered or legacy");
+  if (options.clients !== undefined && options.clientStore !== undefined)
+    throw new TypeError("Local OAuth accepts either clients or clientStore, not both");
+  if (clientMode === "legacy" && (options.clients !== undefined || options.clientStore !== undefined))
+    throw new TypeError("Local OAuth legacy client mode cannot be combined with registered clients");
+
+  let clientStore: LocalOAuthClientStore | null = null;
+  if (clientMode === "registered") {
+    if (options.clientStore !== undefined) {
+      const supplied = options.clientStore;
+      if (typeof supplied !== "object" || supplied === null ||
+          typeof supplied.get !== "function" ||
+          typeof supplied.register !== "function" ||
+          typeof supplied.delete !== "function")
+        throw new TypeError("Local OAuth clientStore must implement get, register and delete");
+      clientStore = supplied;
+    } else {
+      clientStore = createInMemoryLocalOAuthClientStore(options.clients === undefined ? [] : options.clients);
+    }
+  }
+
+  function registeredClient(clientId: string): LocalOAuthClient | undefined {
+    if (clientStore === null) throw new Error("client registry is unavailable");
+    try {
+      const found = clientStore.get(clientId);
+      if (found === undefined) return undefined;
+      const client = validateLocalOAuthClient(found);
+      if (client.clientId !== clientId) throw new TypeError("mismatched client record");
+      return client;
+    } catch {
+      throw new Error("client registry is unavailable");
+    }
+  }
+
+  function clientAllowsRedirect(clientId: string, redirectUri: string): boolean {
+    const client = registeredClient(clientId);
+    return client !== undefined &&
+      isSafeLocalOAuthRedirectUri(redirectUri) &&
+      client.redirectUris.includes(redirectUri);
+  }
 
   const server = createServer((request, response) => {
     void handleHttpRequest(request, response).catch(() => {
@@ -225,8 +290,19 @@ export async function startLocalOAuthAuthorizationServer(
       tokens.delete(token);
       return null;
     }
+    if (clientStore !== null) {
+      try {
+        if (registeredClient(record.clientId) === undefined) {
+          tokens.delete(token);
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
     return Object.freeze({
       agentId: record.agentId,
+      ...(clientStore === null ? {} : { clientId: record.clientId }),
       toolScope: Object.freeze([...record.toolScope]),
       expiresAt: record.expiresAt,
       resource: record.resource,
@@ -369,6 +445,24 @@ export async function startLocalOAuthAuthorizationServer(
       authorizeError(response, 400, "invalid_request", "redirect_uri is too long");
       return;
     }
+    if (clientStore !== null) {
+      let allowed: boolean;
+      try {
+        allowed = clientAllowsRedirect(clientId, redirectUri);
+      } catch {
+        authorizeError(response, 503, "temporarily_unavailable", "client registry is unavailable");
+        return;
+      }
+      if (!allowed) {
+        authorizeError(
+          response,
+          400,
+          "invalid_request",
+          "client_id is not registered for this redirect_uri",
+        );
+        return;
+      }
+    }
     if (state !== undefined && !isValidState(state)) {
       authorizeError(response, 400, "invalid_request", "state is malformed");
       return;
@@ -421,11 +515,12 @@ export async function startLocalOAuthAuthorizationServer(
       return;
     }
 
+    const boundRedirectUri = clientStore === null ? validatedRedirectUri : redirectUri;
     let decision: LocalOAuthConsentDecision;
     try {
       decision = await consent(Object.freeze({
         clientId,
-        redirectUri: validatedRedirectUri,
+        redirectUri: boundRedirectUri,
         resource: normalizedResource,
         scopes: Object.freeze([...requestedScopes]),
       }));
@@ -437,6 +532,20 @@ export async function startLocalOAuthAuthorizationServer(
         "the consent handler failed before deciding",
       );
       return;
+    }
+    if (clientStore !== null) {
+      // The registration may have changed while the host was deciding.
+      let allowed: boolean;
+      try {
+        allowed = clientAllowsRedirect(clientId, redirectUri);
+      } catch {
+        authorizeError(response, 503, "temporarily_unavailable", "client registry is unavailable");
+        return;
+      }
+      if (!allowed) {
+        authorizeError(response, 400, "invalid_request", "client_id is not registered for this redirect_uri");
+        return;
+      }
     }
     if (typeof decision !== "object" || decision === null) {
       authorizeError(response, 500, "server_error", "the consent handler returned no decision");
@@ -453,7 +562,7 @@ export async function startLocalOAuthAuthorizationServer(
           : "the resource owner rejected the requested scope";
       redirectAuthorizationResponse(
         response,
-        validatedRedirectUri,
+        boundRedirectUri,
         { error, error_description: description },
         state,
       );
@@ -487,7 +596,7 @@ export async function startLocalOAuthAuthorizationServer(
     const code = issueOpaqueToken();
     codes.set(code, {
       clientId,
-      redirectUri: validatedRedirectUri,
+      redirectUri: boundRedirectUri,
       resource: normalizedResource,
       scopes: Object.freeze([...requestedScopes]),
       codeChallenge,
@@ -495,7 +604,7 @@ export async function startLocalOAuthAuthorizationServer(
       toolScope: approvedIdentity.toolScope,
       expiresAt: Date.now() + authorizationCodeTtlMs,
     });
-    redirectAuthorizationResponse(response, validatedRedirectUri, { code }, state);
+    redirectAuthorizationResponse(response, boundRedirectUri, { code }, state);
   }
 
   async function handleToken(
@@ -593,6 +702,19 @@ export async function startLocalOAuthAuthorizationServer(
       );
       return;
     }
+    if (clientStore !== null) {
+      let allowed: boolean;
+      try {
+        allowed = clientAllowsRedirect(record.clientId, redirectUri);
+      } catch {
+        writeTokenError(response, 503, "temporarily_unavailable", "client registry is unavailable");
+        return;
+      }
+      if (!allowed) {
+        writeTokenError(response, 400, "invalid_grant", "authorization code is invalid");
+        return;
+      }
+    }
     const derivedChallenge = createHash("sha256")
       .update(codeVerifier, "utf8")
       .digest("base64url");
@@ -613,6 +735,7 @@ export async function startLocalOAuthAuthorizationServer(
     }
     const accessToken = issueOpaqueToken();
     tokens.set(accessToken, {
+      clientId: record.clientId,
       agentId: record.agentId,
       toolScope: record.toolScope,
       resource: record.resource,

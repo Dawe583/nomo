@@ -28,6 +28,8 @@ import {
 
 export type LocalGrantIdentity = Readonly<{
   agentId: string;
+  /** Registered OAuth client this grant was issued to, in registered-client mode. */
+  clientId?: string;
   toolScope: readonly string[];
   expiresAt: number;
   /** RFC 8707 resource identifier this grant is bound to. When omitted the
