@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T22:22:47.037Z",
+ "updatedAt": "2026-12-30T22:27:44.225Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12383,6 +12383,34 @@
    "evidence": [
     "Qwen3.5 MLX PTY interrupted Git project write, staged three restores, revisited first and changed to keep, skipped saved decisions, verified two-hunk final diff and unchanged file before and after Esc and reopen. A/Y, cmp, node --check and journal cleanup passed. MLX stopped.",
     "710 Rust tests and 209 Workbench project/TUI tests passed, two sandbox skips. Release built, typecheck clean. Early commit rejected and stale final preview refreshed."
+   ]
+  },
+  {
+   "id": "recovery-batch-review",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-review"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Navigate files, stage choices and approve all recovery changes once"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY with B/Y on two Git files. Interrupted first rename, changed both files externally. f/b navigation, four choices, single diff including workspace rollback. Git diff unchanged before A/Y. Injected second rename failure, confirmed first write and rollback by cmp. Reopen, End A/Y, byte comparison and node --check passed, journal removed. MLX stopped.",
+    "710 Rust tests, 210 Workbench project and TUI tests passed. Two container skips. Typecheck, release build and diff checks passed. Verified stale batch approval and resume."
    ]
   }
  ]

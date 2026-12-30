@@ -6795,10 +6795,10 @@ pub fn overlay_detail_panel(
         let keys = if title == "Confirm recovery?" {
             "Y Confirm   Esc Back"
         } else if content.first().is_some_and(|s| s.trim_start().starts_with("RESULT ")) {
-            "[ Back  A Apply  Esc Later"
+            if inner_width < 52 { "b/f Files  A Apply all" } else { "b/f Files   [ Back   A Apply all   Esc Later" }
         } else if content.first().is_some_and(|s| s.trim_start().starts_with("BLOCK ")) {
-            if inner_width < 60 { "[ ] Move  k Keep  r Restore" }
-            else { "[ Prev  ] Next   k Keep   r Restore   End   Esc Later" }
+            if inner_width < 60 { "b/f Files  [ ] Blocks  k/r" }
+            else { "b/f Files   [ ] Blocks   k Keep   r Restore   Esc Later" }
         } else if inner_width < 68 {
             "k Keep  r Restore  Esc Later"
         } else {

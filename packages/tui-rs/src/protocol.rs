@@ -1198,7 +1198,7 @@ pub fn project_review_intent(index: Option<usize>) -> Option<String> {
 }
 
 pub fn project_recover_intent(token: &str, choice: &str) -> Option<String> {
-    if !matches!(choice, "keep" | "restore" | "later" | "previous" | "next" | "commit") {
+    if !matches!(choice, "keep" | "restore" | "later" | "previous" | "next" | "commit" | "fileBack" | "fileNext") {
         return None;
     }
     Some(envelope(serde_json::json!({

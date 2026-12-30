@@ -18159,7 +18159,7 @@ fn recovery_confirmation_identifies_only_the_selected_file() {
 
 #[test]
 fn recovery_keys_send_only_the_opaque_preview_and_selected_action() {
-    for choice in ["keep", "restore", "later", "previous", "next", "commit"] {
+    for choice in ["keep", "restore", "later", "previous", "next", "commit", "fileBack", "fileNext"] {
         let line = crate::protocol::project_recover_intent("once", choice).unwrap();
         let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(wire["intent"],serde_json::json!({"type":"project.recover","token":"once","choice":choice}));

@@ -264,7 +264,7 @@ const APPROVAL_OPERATOR: &str = "tui-rust-operator";
 fn recovery_confirmation(message: &str, keep: bool, width: usize, symbols: &render::Symbols) -> Vec<String> {
     let path = message.lines().nth(1).unwrap_or_default();
     if message.starts_with("RESULT ") {
-        return project_review_rows(&format!("APPLY REVIEWED RESULT\n{path}"), width, symbols, false);
+        return project_review_rows(&format!("APPLY REVIEWED RESULT · ENTIRE BATCH\n{path}"), width, symbols, false);
     }
     if let Some(block) = message.lines().skip(1).find(|line| line.starts_with("BLOCK ")) {
         let action = if keep { "KEEP CURRENT BLOCK" } else { "RESTORE BACKUP BLOCK" };
@@ -5564,11 +5564,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 emit(&mut protocol_out, protocol::project_recover_intent(&token, "later"))?;
                             }
                             detail_panel = None;
-                        } else if matches!(key.code, KeyCode::Char('[' | ']'))
-                            && (project_review_message.starts_with("BLOCK ") || project_review_message.starts_with("RESULT ")) {
-                            let back = key.code == KeyCode::Char('[');
+                        } else if matches!(key.code, KeyCode::Char('[' | ']' | 'b' | 'f')) {
+                            let action = match key.code {
+                                KeyCode::Char('b') => "fileBack",
+                                KeyCode::Char('f') => "fileNext",
+                                KeyCode::Char('[') => "previous",
+                                _ => "next",
+                            };
                             if let Some(token) = project_review_token.take() {
-                                emit(&mut protocol_out, protocol::project_recover_intent(&token, if back { "previous" } else { "next" }))?;
+                                emit(&mut protocol_out, protocol::project_recover_intent(&token, action))?;
                             }
                             detail_panel = None;
                         } else if (project_review_message.starts_with("RESULT ") && key.code == KeyCode::Char('A'))
