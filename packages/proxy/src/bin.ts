@@ -7,7 +7,7 @@ import {
   toEvaluationContext,
   validateFactsFile,
 } from "../../registry/src/index.ts";
-import type { FactsFile, FactsReport } from "../../registry/src/index.ts";
+import type { EvaluationResult, FactsFile, FactsReport } from "../../registry/src/index.ts";
 import { decide, HoldQueue, loadPolicy, policyDigest } from "../../policy/src/index.ts";
 import { devKeyProvider } from "../../ledger/src/sign.ts";
 import { jsonlStore } from "../../ledger/src/store.ts";
@@ -30,6 +30,16 @@ import {
   type LegacyProxyBinding,
 } from "./forward/legacy-binding.ts";
 import { interceptCall, LegacyCaptureRefusalError } from "./forward/tools.ts";
+import {
+  evaluateWithAgentPolicy,
+  type AgentPolicyGate,
+} from "./forward/agent-policy.ts";
+import {
+  loadAgentPolicy,
+  type GrantedIdentity,
+  type LoadedAgentPolicy,
+  type Scope,
+} from "../../agent-policy/src/index.ts";
 import type {
   InterceptedCall,
   JsonRpcError,
@@ -98,6 +108,30 @@ export type ProxyOptions = {
   readonly beforeToolDispatch?: (requestId: JsonRpcId) => void;
   /** Ledger directory for the dev tier store; fail-closed also accepts ledgerStore. */
   readonly ledgerDir?: string;
+  /**
+   * NOMO agent policy, `policy/agents.yaml`. Setting it puts the grant gate
+   * and the per-agent rules in front of every tools/call, before the call is
+   * forwarded. Absent, the proxy decides with the class policy alone, which is
+   * the behaviour every host that does not configure it keeps.
+   */
+  readonly agentPolicyPath?: string;
+  /**
+   * The identity the Workbench local agent grant verified for this call, or
+   * null when the grant is missing, expired or revoked. Never an agent id from
+   * the request body. Absent, or answering null, is `nomo:no-grant`: a deny,
+   * not a fallback to the class policy.
+   */
+  readonly agentIdentity?: (
+    call: InterceptedCall,
+  ) => GrantedIdentity | null;
+  /**
+   * The resource the connector acts on, as it derives it. Absent, or answering
+   * null, makes the request invalid and the call denied. The proxy will not
+   * invent one.
+   */
+  readonly agentTarget?: (call: InterceptedCall) => string | null;
+  /** What the agent asks to be allowed to do. Absent is invalid, never a default. */
+  readonly agentScope?: (call: InterceptedCall) => Scope | null;
   /** Optional signer for an embedded proxy; defaults to the development key. */
   readonly keyProvider?: KeyProvider;
   /** Optional precomposed ledger store for hosts that must share one append queue with a binding. */
@@ -202,9 +236,11 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
   const startup = validateStartup(options, writeError);
   let policy: ValidPolicy;
   let facts: FactsReport;
+  let agentPolicy: LoadedAgentPolicy | undefined;
   try {
     policy = await readPolicy(options.policyPath);
     facts = await readFacts(options.factsPath);
+    agentPolicy = await readAgentPolicy(options.agentPolicyPath);
   } catch (error) {
     writeError(`startup failed: ${errorMessage(error)}`);
     throw error;
@@ -221,6 +257,20 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
   }
   const session = new Session();
   const queue = new HoldQueue();
+  // Built once, decided per call. A configured agent policy changes the answer
+  // for every tool call on this transport, so it is not an opt-in per request.
+  let agentPolicyRequests = 0;
+  const agentPolicyGate: AgentPolicyGate | undefined =
+    agentPolicy === undefined
+      ? undefined
+      : {
+          agentPolicy,
+          classPolicy: policy,
+          requestId: () => `nomo-${++agentPolicyRequests}`,
+          identity: (call) => options.agentIdentity?.(call) ?? null,
+          target: (call) => options.agentTarget?.(call) ?? null,
+          scope: (call) => options.agentScope?.(call) ?? null,
+        };
   const stopHold = options.onHold?.(queue);
   // The dev tier ledger is a JSONL file store with a local ed25519 signer. In the
   // fail-closed posture the store must open before the first call routes, because
@@ -674,6 +724,7 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
               state.dispatched = true;
               activeToolCallsByUpstream.set(upstreamId, message.id);
             },
+            agentPolicyGate,
           ).catch((error: unknown) => {
             writeError(`request failed: ${errorMessage(error)}`);
             sendLocal(jsonRpcError(
@@ -899,6 +950,33 @@ async function readPolicy(path: string): Promise<ValidPolicy> {
   return loaded;
 }
 
+/**
+ * The agent policy is read once, next to the class policy, and a broken or
+ * missing file is a startup refusal rather than a runtime deny: an operator
+ * who configured a rule file that does not load should learn that from the
+ * proxy refusing to start, not from every call coming back as
+ * `nomo:engine-error`. Contract section 6.
+ */
+async function readAgentPolicy(
+  path: string | undefined,
+): Promise<LoadedAgentPolicy | undefined> {
+  if (path === undefined) return undefined;
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    throw new PolicyStartupError(
+      `agent policy ${path} could not be read: ${errorMessage(error)}`,
+    );
+  }
+  const loaded = loadAgentPolicy(text);
+  if (!loaded.ok)
+    throw new PolicyStartupError(
+      `agent policy ${path} is invalid: ${loaded.errors.join("; ")}`,
+    );
+  return loaded;
+}
+
 async function readFacts(path: string | undefined): Promise<FactsReport> {
   if (path === undefined) return loadFacts({ facts: {} }, new Date());
   const raw = JSON.parse(await readFile(path, "utf8")) as unknown;
@@ -932,6 +1010,7 @@ async function handleToolCall(
   signal?: AbortSignal,
   beforeDispatch?: () => void,
   onDispatched?: (upstreamId: JsonRpcId) => void,
+  agentPolicyGate?: AgentPolicyGate,
 ): Promise<void> {
   const call = { ...interceptedCall(request), workspace };
   let binding: LegacyProxyBinding | null = null;
@@ -948,8 +1027,44 @@ async function handleToolCall(
   let capturedEvidence: LegacyCaptureEvidence | null = null;
   let lastPolicyCall: PolicyCall | null = null;
   let lastDecision: PolicyDecision | null = null;
-  const policyFn = (policyCall: PolicyCall): PolicyDecision => {
+  const policyFn = (
+    policyCall: PolicyCall,
+    classification?: EvaluationResult,
+  ): PolicyDecision => {
     lastPolicyCall = policyCall;
+    if (agentPolicyGate !== undefined) {
+      // No classification means the hook cannot judge the call the ledger
+      // records, so it does not fall back to the class policy alone.
+      if (classification === undefined)
+        throw new Error("agent policy requires the call classification");
+      const verdict = evaluateWithAgentPolicy(
+        agentPolicyGate,
+        policyCall,
+        classification,
+        call,
+      );
+      lastDecision = verdict.decision;
+      if (verdict.decision.kind !== "allow") {
+        // Observe posture forwards a rule-file non-allow so an operator can
+        // watch what a rule would have caught. It never forwards a decision
+        // the grant or the engine produced: a trial mode that runs an expired,
+        // revoked or unidentifiable agent is not a trial of anything.
+        // docs/nomo/CONTRACT.md section 6.
+        if (posture === "observe" && verdict.identityBound) {
+          writeError(
+            `observe: ${verdict.result.ruleId} is identity-bound and was not forwarded`,
+          );
+          return verdict.decision;
+        }
+        if (posture === "observe") {
+          writeError(
+            `observe: ${verdict.decision.kind} verdict for ${policyCall.tool} forwarded`,
+          );
+          return { kind: "allow" };
+        }
+      }
+      return verdict.decision;
+    }
     const decision = decide(policy, policyCall);
     lastDecision = decision;
     if (posture === "observe" && decision.kind !== "allow") {
