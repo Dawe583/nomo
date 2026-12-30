@@ -266,3 +266,351 @@ Write each node's revoked agents to its own durable file and reload on start.
 | New dependencies / operations | Postgres for hosted mode | None required (`node:crypto`) | Identity authority | None |
 | Fits existing opaque grants | Yes | Needs an additive binding, not necessarily signed grants | Replaces grant model | Yes |
 
+## 4. Decision
+
+**Proposed: a hybrid of Option 1 and Option 2, with the ledger as the evidence
+root.**
+
+1. **Durable revocation registry with generations.** A fleet registry stores
+   agents, enforcement nodes, and an append-only log of revocation records.
+   Each revocation record carries a monotonically increasing **generation** per
+   workspace (or tenant). The registry is the durable record CONTEXT requires.
+   Storage is behind a small interface with two implementations:
+   - **Local:** a single-host store in the Workbench data directory, so a local
+     deployment needs no database. It is the authority for that host only.
+   - **Hosted:** Postgres, reusing the `cloud/` migration style and the
+     append-only trigger pattern from `cloud/0003-append-only-truncate.sql`.
+     Hosted provisioning is a Cloud decision and must not add paid usage
+     without David's approval.
+2. **Short-lived credentials stay as they are, plus a generation binding.**
+   Grants remain opaque 32-byte tokens with a 60-second TTL, stored by digest,
+   exactly as `LocalAgentIdentityIssuer` and the local OAuth server issue them
+   today. Proposal: the issuer records the registry generation at which a grant
+   was issued, and validation refuses a grant whose agent was revoked at a
+   later generation. No signed agent credential format is introduced in
+   Milestone B. Signed credentials remain a possible later step if nodes must
+   validate grants without reaching their issuer.
+3. **Signed revocation event stream.** Each registry change is published as a
+   signed event (generation, kind, subject, ledger reference). Enforcement nodes
+   subscribe, apply events in generation order, persist the last applied
+   generation, and acknowledge it. Events are signed with the node's or
+   registry's existing ledger-style Ed25519 key material so a node can verify an
+   event without trusting the transport or the database.
+4. **Acknowledgement barrier.** A fleet revoke enters `revoking` and becomes
+   `revoked` only when every node in the inventory snapshot taken at that
+   generation has acknowledged that generation or a later one. Nodes that are
+   disconnected or silent stay unresolved and are listed as such.
+5. **Freshness fail-closed.** A node that has not confirmed its revocation view
+   is current within a freshness bound refuses new calls for agents in that
+   workspace (`nomo:no-grant` at the grant gate) until it resynchronizes. This
+   is what makes a disconnected node safe rather than merely "unknown".
+
+Why not the others:
+
+- Option 1 alone makes revocation latency equal to a poll interval or adds a
+  store round trip to every call, and database rows are not signed evidence.
+- Option 2 alone has no durable node inventory or acknowledgement accounting,
+  and signed credentials add key management before it is needed.
+- Option 3 adds an identity authority and operational burden out of proportion
+  to a local-first product, and still leaves acknowledgement accounting to be
+  designed.
+- Option 4 is already the local behavior and does not cross a process boundary.
+
+### 4.1 Ownership of state
+
+| State | Single owner | Readers |
+| --- | --- | --- |
+| Agent registration, node inventory, revocation generations | Fleet registry | Enforcement nodes, control-plane API, feed |
+| Live grants (opaque token digests) | The issuer that minted them (Workbench issuer or local OAuth server) | Inbound proxy validation |
+| Applied generation and freshness | Each enforcement node | Registry (as acknowledgements) |
+| Evidence of issue, rotate, revoke, acknowledge | Signed ledger of the workspace | Verifiers, UI, reconciliation |
+| Feed projection | Control-plane API, derived from registry and ledger references | UI |
+
+## 5. Agent identity model and credential lifecycle
+
+### 5.1 Identities
+
+Following `docs/CONTEXT.md`, these stay distinct:
+
+- **Operator principal:** the human or account that registers agents and
+  requests revocation. Locally this is the server-derived `local-operator`
+  label; a caller-supplied name is never a verified principal.
+- **Agent principal:** the registered agent, `agentId` matching
+  `^[a-z0-9][a-z0-9._-]{0,63}$` as in `docs/nomo/CONTRACT.md`.
+- **Enforcement node (proposal):** a process that validates grants and enforces
+  policy, for example a Workbench process with its inbound proxy, or a hosted
+  proxy instance. Each node gets a `nodeId` and a public key at enrollment.
+- **Workspace:** the isolation boundary rules already match on.
+- **Run:** one execution of an agent, holding at most one live grant.
+
+### 5.2 Proposed registry records
+
+Proposal, not an existing schema:
+
+```ts
+type FleetAgentRecord = {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly agentId: string;
+  readonly owner: string;            // operator principal that answers for it
+  readonly status: "active" | "revoked";
+  readonly registeredAt: string;
+};
+
+type FleetNodeRecord = {
+  readonly tenantId: string;
+  readonly nodeId: string;
+  readonly publicKey: string;        // SPKI, used to verify acknowledgements
+  readonly workspaces: readonly string[];
+  readonly enrolledAt: string;
+  readonly retiredAt?: string;       // explicit retirement removes it from future inventories
+  readonly lastSeenGeneration: number;
+  readonly lastHeartbeatAt: string;
+};
+
+type FleetRevocationRecord = {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly generation: number;       // strictly increasing per workspace
+  readonly level: "run" | "agent" | "fleet";
+  readonly agentId?: string;
+  readonly runId?: string;
+  readonly requestedBy: string;      // verified operator principal
+  readonly reason?: string;          // bounded operator text, never a secret
+  readonly ledger: { readonly workspace: string; readonly seq: number; readonly hash: string };
+  readonly inventory: readonly string[]; // nodeIds required to acknowledge
+};
+```
+
+### 5.3 Lifecycle
+
+- **Register.** An operator registers an agent in a workspace. Registration is
+  recorded in the registry and appended to the ledger. An unregistered agent
+  cannot receive a fleet grant; `checkPolicy` already denies undeclared agents
+  with `nomo:unknown-agent`.
+- **Enroll node.** A node enrolls with a public key and the workspaces it
+  enforces. Enrollment requires operator authorization. A node that is not
+  enrolled cannot acknowledge.
+- **Issue.** The issuer (Workbench `LocalAgentIdentityIssuer.issue` or the
+  OAuth token endpoint) mints an opaque grant only if the agent is registered,
+  not revoked at the node's applied generation, and the node is fresh. The
+  grant keeps its audience `nomo-inbound-proxy`, upstream and tool-scope
+  binding.
+- **Rotate.** Proposal: rotation issues a new grant for the same run and drops
+  the previous one, which `issue` already does for a run ("one live grant per
+  run"). Node keys rotate by enrolling a new key that the old key signs, and
+  retiring the old key; the retired key's later acknowledgements are refused.
+  Ledger signing-key rotation is a separate open item
+  (`packages/ledger/src/rotation-drill.test.ts` notes the trust set and
+  rotation record are open in `docs/OPERATIONS.md`); this ADR does not change
+  it.
+- **Revoke.** Three levels, kept separate as Milestone B requires:
+  - *run*: today's `revoke(runId)`, plus a registry record when the run is
+    fleet-visible.
+  - *agent*: today's `revokeAgent(agentId)` on each node, driven by a registry
+    generation.
+  - *fleet*: every agent in a workspace or tenant, one generation.
+  Revocation is permanent in this design. There is no reinstate today, and
+  re-admitting an agent is an open question (section 14).
+- **Expire.** Grants expire after 60 seconds on both clocks. Expiry is a bound
+  on exposure, not a substitute for revocation.
+
+## 6. Revocation propagation and latency target
+
+### 6.1 Flow (proposal)
+
+```
+operator revoke ──▶ registry appends revocation at generation G (durable)
+                ──▶ ledger append of the revocation evidence (signed)
+                ──▶ stream publishes signed event {G, level, subject, ledger ref}
+node receives  ──▶ verify signature, check G is next or later, apply:
+                   revokeAgent / revoke(runId) locally, persist applied G
+               ──▶ send signed acknowledgement {nodeId, G, appliedAt}
+registry       ──▶ when every node in inventory(G) acknowledged >= G:
+                   state revoking ──▶ revoked
+               ──▶ ledger append of the completion (or of unresolved nodes)
+```
+
+The ledger append of the revocation happens before the event is published, so a
+published event always has evidence behind it. If the ledger append fails, the
+revocation is not published as accepted and the operator sees an error; the
+registry transaction is rolled back or marked failed. This mirrors the existing
+rule that a failed evidence append prevents dispatch.
+
+### 6.2 Delivery
+
+- Nodes keep a durable cursor (last applied generation). On reconnect a node
+  asks for events after its cursor and applies them in order. Replaying an
+  event already applied is a no-op, so reconnect neither loses nor duplicates a
+  security transition.
+- If the requested cursor is older than retained history, the node receives a
+  snapshot of current revocations at a generation, verifies it, and applies it
+  as a whole. It never treats a gap as "nothing revoked".
+- Transport proposal: nodes pull or hold a stream from the control plane over
+  the existing authenticated channel. Hosted nodes may use Postgres
+  `LISTEN/NOTIFY` as a wake-up, never as the record.
+
+### 6.3 Latency targets (proposal, to be measured)
+
+| Path | Target |
+| --- | --- |
+| Revocation committed to applied on a connected node, same host | p95 <= 1 s |
+| Revocation committed to applied on a connected node, cross host | p95 <= 5 s |
+| Freshness bound: node without a confirmed view refuses new calls | 10 s after last confirmed contact |
+| Upper bound on a disconnected node's exposure | freshness bound, because the node fails closed; the 60 s grant TTL is a second, independent bound |
+
+These numbers are proposals for David to confirm. They are not measurements.
+
+## 7. Ledger records and ledger boundaries
+
+- The ledger stays append-only, hash-chained and signed per entry
+  (`JsonlEntry`: `workspace`, `seq`, `body`, `prev_hash`, `hash`,
+  `key_id`, `alg`, `signature`). Fleet code only appends and reads.
+- New evidence uses **additive body fields**, the same technique
+  `packages/ledger/src/attribution.ts` documents: old entries keep verifying
+  because their bytes do not change.
+- Existing local evidence is kept: `tool: "agent_revoke"` with
+  `revokedAgentId` continues to restore local revocations on restart.
+- Proposed additive body fields for fleet events:
+  - `fleet: { generation, level, nodeId?, event }` where `event` is one of
+    `agent_registered`, `node_enrolled`, `node_retired`,
+    `credential_rotated`, `revocation_requested`, `revocation_applied`,
+    `revocation_acknowledged`, `revocation_completed`,
+    `node_disconnected`, `node_reconciled`.
+  - `ledger` references from registry rows point to `workspace`, `seq`
+    and `hash`. The registry references the ledger; the ledger never depends
+    on the registry to verify.
+- Never written to the ledger: token values, token digests that could be used
+  to correlate a bearer, prompts, tool arguments (only existing digests),
+  secrets.
+- The database is not a trust root. A verifier with the ledger and the
+  verification key can check that a revocation was recorded, without the
+  database. Registry rows that disagree with ledger evidence are a
+  reconciliation fault, reported as such.
+- No second ledger. The registry log is an operational index of ledger-backed
+  events, not an independent evidence chain.
+- Anchoring (`packages/ledger/src/anchor.ts`) stays as it is: an anchor
+  detects truncation by whoever holds it, and fleet records inherit that limit.
+
+## 8. Interaction with R0–R3 policy
+
+- Revocation acts at **gate 0 (grant)**, before agent policy and class policy
+  (`docs/nomo/CONTRACT.md` section 1). A revoked, stale or unverifiable
+  identity reaches `checkPolicy` as `identity: null` and is denied with
+  `nomo:no-grant`. `checkPolicy` stays deterministic and does no I/O; the
+  node resolves freshness and revocation before calling it.
+- Revocation never changes a call's reversibility class. R0 (fully reversible),
+  R1, R2 and R3 (irreversible) keep their meanings, and an unclassified call is
+  still treated as `r3`.
+- `observe` / `observe-only` posture never forwards a grant denial,
+  including a denial caused by revocation or staleness (contract section 6
+  proposal).
+- Held approvals: before dispatch, scope, expiry, revocation, policy digest and
+  current decision are rechecked (`docs/CONTEXT.md`). A hold approved before a
+  revocation is refused at dispatch if the agent or run was revoked in between.
+- A call already dispatched before the revocation was applied may still
+  complete. The completion record lists such calls as unresolved until their
+  result is known. Revocation does not cancel dispatched calls and does not
+  undo side effects.
+- Policy rollout preview and rollback (also Milestone B) are not decided here.
+  A policy version change must not reinstate a revoked agent.
+
+## 9. `/api/fleet/events` contract change (proposal)
+
+Today the route returns `items`, `after`, `stopAck`, `asOf` and
+`scope: "this process only"`. The proposal is additive: existing fields keep
+their meaning, and local mode keeps reporting `"this process only"`.
+
+```json
+{
+  "items": [],
+  "after": 42,
+  "stopAck": "unknown",
+  "asOf": "2026-12-30T00:00:00.000Z",
+  "scope": "fleet",
+  "generation": 42,
+  "cursor": "g42",
+  "snapshotRequired": false,
+  "nodes": [
+    { "nodeId": "node-a", "state": "revoked", "appliedGeneration": 42 },
+    { "nodeId": "node-b", "state": "disconnected", "appliedGeneration": 40 }
+  ],
+  "revocations": [
+    {
+      "generation": 42,
+      "level": "agent",
+      "agentId": "demo-support-bot",
+      "state": "revoking",
+      "acknowledged": ["node-a"],
+      "unresolved": ["node-b"],
+      "unresolvedCalls": 1
+    }
+  ]
+}
+```
+
+Rules:
+
+- `scope` is `"fleet"` only when the server reads a durable registry with a
+  node inventory. Otherwise it stays `"this process only"`, and the new fields
+  are absent.
+- `after` stays the numeric cursor for compatibility. `cursor` is the
+  durable generation cursor. A client that reconnects with a cursor older than
+  retained history gets `snapshotRequired: true` and must reload state.
+- Node `state` is one of `active`, `revoking`, `revoked`,
+  `disconnected`, `unknown`, as Milestone B lists.
+- A revocation's `state` is `revoked` only when `unresolved` is empty.
+- New event kinds (proposal): `agent_revoked`, `revocation_acknowledged`,
+  `node_disconnected`, `node_reconciled`. They stay metadata-only.
+- Proposed write routes, all operator-authorized and idempotent by key:
+  `POST /api/fleet/agents`, `POST /api/fleet/nodes/enroll`,
+  `POST /api/fleet/revoke` with `level`, and
+  `POST /api/fleet/nodes/:nodeId/ack` signed by the node key. None exists
+  today.
+- The UI renders these states and never computes them.
+
+## 10. Failure modes
+
+| Failure | Behavior |
+| --- | --- |
+| Node offline when a revocation is published | Node is `disconnected`; the revocation stays `revoking`; the node is listed under `unresolved`. On reconnect the node resynchronizes before accepting calls. If it cannot confirm freshness within the bound, it refuses new calls. |
+| Node restarts | It reloads its applied generation and local revocations (today from snapshot and signed `agent_revoke` evidence), then resynchronizes from its cursor before accepting calls. |
+| Registry unavailable | No new fleet grants are issued. Nodes keep enforcing already applied revocations and fail closed when freshness lapses. Local single-host mode uses its local store. |
+| Ledger append fails | The revocation is not reported as accepted or completed; the operator gets an error. Same principle as "ledger append fails, deny". |
+| Clock skew between hosts | Generations, not timestamps, order revocations. Expiry keeps using the local monotonic and wall clocks; a backwards clock already fails closed. Heartbeat freshness uses elapsed monotonic time on the receiving side where possible. |
+| Clock skew on acknowledgement times | `appliedAt` is informational. Completion depends on acknowledged generation, not on timestamps. |
+| Split brain (two registries accepting writes) | Only one writer holds the generation sequence per workspace, enforced by a lease or a unique constraint on `(tenant, workspace, generation)`. A node that sees two different signed events for the same generation treats the registry as faulted, fails closed for that workspace, and reports `unknown`. |
+| Conflicting or forked event signatures | Same as split brain: fail closed and report. |
+| Duplicate delivery or replayed acknowledgement | Idempotent by generation and node. An acknowledgement for an older generation does not satisfy a newer one. |
+| Acknowledgement from a retired or unknown node key | Rejected. |
+| Stream gap | Snapshot resync; never interpreted as no revocations. |
+| Feed overflow | The in-memory 500-event cap remains for local mode. Fleet mode reads durable history, so a slow consumer cannot lose a security transition. |
+
+## 11. Security considerations
+
+- **Authority.** Revocation and enrollment requests are authorized as the
+  operator. Agent-supplied identifiers never authorize. Node acknowledgements
+  are signed by the enrolled node key.
+- **Forged revocations.** A forged revocation is a denial of service, not a
+  privilege gain, but it is still refused: events are signed and verified, and
+  nodes reject events from unknown keys.
+- **Suppressed revocations.** A node that stops receiving events fails closed
+  after the freshness bound, so suppression degrades availability, not safety.
+- **Rollback.** A registry restored from an older backup could lose
+  revocations. Nodes persist their highest applied generation and refuse a
+  registry view with a lower generation until an operator reconciles. Ledger
+  evidence and anchors help detect the rollback.
+- **Tenant and workspace isolation.** Every registry row carries tenant and
+  workspace. Hosted storage must enforce isolation (the plan names RLS as a
+  review item); the exit gate requires multi-agent isolation tests.
+- **Secrets.** Tokens stay in memory at the issuer, stored by digest. Events,
+  feed items, ledger bodies and acknowledgements carry identifiers and
+  generations only.
+- **Transport.** Remote control-plane access stays opt-in and bearer-only
+  behind a TLS gateway, as `auth.ts` describes. Node streams use the same
+  boundary.
+- **Acknowledgement honesty.** An acknowledgement means the node applied the
+  revocation to future calls. It does not mean in-flight calls finished.
+- **Review.** Breach reviews the design and implementation before fleet scope
+  is enabled by default.
+
