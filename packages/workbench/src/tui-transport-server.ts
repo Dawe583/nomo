@@ -139,7 +139,7 @@ export type TuiTransportWorkbench = {
     first: number,
     last: number,
     confirmedDigest?: string,
-  ): Promise<{ diff: string; digest: string }>;
+  ): Promise<{ diff: string; digest: string; revision?: string }>;
   projectWorkspaceStatus?(): Promise<
     import("./project-workspace.ts").ProjectWorkspaceStatus | null
   >;
@@ -149,6 +149,8 @@ export type TuiTransportWorkbench = {
   applyProjectWorkspaceChange?(
     path: string,
     digest: string,
+    sessionId?: string,
+    revision?: string,
   ): Promise<{ alreadyApplied: boolean }>;
   confirmProjectAccess(
     projectRoot: string,
@@ -643,6 +645,7 @@ export function createTuiTransportServer(
         path: string;
         digest: string;
         token: string;
+        sourceSession?: string | undefined;
         proposal?: { id: string; first: number; last: number; batch?:AutoReview };
       }
     | undefined;
@@ -3183,6 +3186,7 @@ export function createTuiTransportServer(
       }
       if (intent.type === "project.review") {
         reviewed = undefined;
+        const sourceSession = projectedSessionId();
         const status = await app.projectWorkspaceStatus?.();
         if (!status)
           throw new Error(
@@ -3218,7 +3222,7 @@ export function createTuiTransportServer(
           file.diff;
         if (message.length > 65536)
           throw new Error("Diff exceeds the review limit.");
-        reviewed = { path: change.path, digest, token: randomUUID() };
+        reviewed = { path: change.path, digest, token: randomUUID(), sourceSession };
         emit({ type: "project.reviewed", message, token: reviewed.token });
         return;
       }
@@ -3231,21 +3235,25 @@ export function createTuiTransportServer(
           throw new Error("Review the current change again before applying.");
         const change = reviewed;
         reviewed = undefined;
+        let revision: string | undefined;
         if (change.proposal) {
           const { id, first, last } = change.proposal;
           if (!app.stageProjectAnswer || id !== projectedSessionId())
             throw new Error("Session changed. Review again.");
-          await app.stageProjectAnswer(
+          const staged = await app.stageProjectAnswer(
             id,
             change.path,
             first,
             last,
             change.digest,
           );
+          revision = staged.revision;
         }
         const result = await app.applyProjectWorkspaceChange(
           change.path,
           change.digest,
+          change.proposal?.id ?? change.sourceSession,
+          revision,
         );
         const batch=change.proposal?.batch;
         if (batch?.remaining.length) {

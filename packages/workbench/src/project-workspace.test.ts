@@ -23,6 +23,8 @@ import { dataDir } from "../../ledger/src/paths.ts";
 import {
   assertProjectWorkspaceLimits,
   applyProjectWorkspaceChange,
+  locateProjectEdit,
+  stageProjectLines,
   createProjectWorkspace,
   deleteProjectWorkspace,
   listProjectWorkspaces,
@@ -449,4 +451,36 @@ test("Workbench data root inside the project fails before creating a copy", asyn
     createProjectWorkspace({ projectRoot: root, dataRoot }),
     /must not overlap/i,
   );
+});
+
+test("composer follow-ups bind the current revision, including reverts and racing edits", async (t) => {
+  const { fixture, root, dataRoot } = await gitProject(t);
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const workspace = await createProjectWorkspace({ projectRoot: root, dataRoot });
+  const path = "src/main.ts";
+  const original = join(root, path);
+  const old = "export const answer = 42;";
+  const next = "export const answer = 43;";
+  const preview = await stageProjectLines(workspace, path, 1, 1, next);
+  await stageProjectLines(workspace, path, 1, 1, next, preview.digest);
+  const task = "Review the proposed project diff. Preserve unrelated edits.\n" +
+    preview.diff.trimEnd() + "\nRequested change: Restore 42";
+  const locate = () => locateProjectEdit(workspace, task, new AbortController().signal);
+  await assert.rejects(locate(), /Cannot match/);
+  await applyProjectWorkspaceChange(workspace, path, preview.digest);
+  const target = await locate();
+  assert.ok(target?.revision);
+  assert.equal(target.statement, next);
+  const revert = await stageProjectLines(workspace, path, 1, 1, old, undefined, target.revision);
+  assert.equal(await readFile(original, "utf8"), next + "\n");
+  await assert.rejects(stageProjectLines(workspace, path, 1, 1, old, preview.digest, target.revision), /changed/);
+  const staged = await stageProjectLines(workspace, path, 1, 1, old, revert.digest, target.revision);
+  const apply = () => applyProjectWorkspaceChange(workspace, path, staged.digest, staged.revision);
+  await writeFile(original, "concurrent edit\n");
+  await assert.rejects(apply(), /changed after review/);
+  assert.equal(await readFile(original, "utf8"), "concurrent edit\n");
+  await writeFile(original, next + "\n");
+  assert.equal((await apply()).alreadyApplied, false);
+  assert.equal((await apply()).alreadyApplied, true);
+  assert.equal(await readFile(original, "utf8"), old + "\n");
 });

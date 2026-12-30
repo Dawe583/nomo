@@ -203,7 +203,7 @@ import {
   withProjectWorkspaceLock,
   type ProjectWorkspace,
 } from "./project-workspace.ts";
-import { editRequest, type ProjectExcerpt } from "./project-suggestion.ts";
+import { editRequest, feedbackStatement, replacementForExcerpt, type ProjectExcerpt } from "./project-suggestion.ts";
 import type { ProjectSkillSnapshot } from "./project-skills.ts";
 import {
   devKeyProvider,
@@ -875,7 +875,7 @@ type Session = {
   projectBinding?: ProjectAccess;
   // Bound to a live, operator-confirmed project and run, never restored.
   editPreview?: {runId:string; target?:ProjectExcerpt};
-  linkedEdits?: {runId:string; target: ProjectExcerpt};
+  reviewedExcerpt?: { runId: string; target: ProjectExcerpt };
   config?: ProviderSessionIdentity;
   controller: AbortController;
   provider?: ProviderClient;
@@ -3093,7 +3093,7 @@ export class Workbench {
     const { runId, target } = session.editPreview;
     delete session.editPreview;
     if (!session.projectBinding || this.projectAccess !== session.projectBinding || runId !== session.view.runId) return;
-    if (target?.related?.length) session.linkedEdits={runId,target};
+    if (target) session.reviewedExcerpt = { runId, target };
     return {runId,target};
   }
   async stageProjectAnswer(
@@ -3127,23 +3127,33 @@ export class Workbench {
           /^```[^\n`]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm,
         ),
       ];
-      if (blocks.length !== 1)
+      const active = session.reviewedExcerpt;
+      const target = active && active.runId === session.view.runId ? active.target : undefined;
+      const sameRange = target && path === target.path &&
+        first === target.first && last === target.last;
+      let replacement = blocks.length === 1 ? blocks[0]![1] : undefined;
+      if (!blocks.length && sameRange && !target.related?.length) {
+        const task = session.messages.slice().reverse().find(m => m.role === "user")?.content;
+        if (typeof task === "string")
+          replacement = feedbackStatement(task, target, answer.text);
+      }
+      if (replacement === undefined)
         throw new Error(
           "Ask for exactly one fenced code block with the replacement lines.",
         );
-      let replacement = blocks[0]![1]!;
-      const linked = session.linkedEdits;
-      if (linked && linked.runId === session.view.runId) {
-        const primary = linked.target;
+      if (target?.related?.length) {
+        const primary = target;
         if (replacement.trim() !== primary.expected?.trim())
           throw new Error("The model changed more than the requested phrase. Review stopped.");
-        if (path === primary.path && first === primary.first && last === primary.last) {
+        if (sameRange) {
           replacement=primary.expected;
         } else {
           const peer = primary.related?.find(entry=>entry.path === path && entry.first === first && entry.last === last);
           if (!peer) throw new Error("This range is outside the proposed changes.");
           replacement=peer.replacement;
         }
+      } else if (sameRange) {
+        replacement = replacementForExcerpt(target, replacement);
       }
       return stageProjectLines(
         binding.workspace,
@@ -3152,10 +3162,11 @@ export class Workbench {
         last,
         replacement,
         confirmedDigest,
+        sameRange ? target.revision : undefined,
       );
     });
   }
-  async applyProjectWorkspaceChange(path: string, digest: string) {
+  async applyProjectWorkspaceChange(path: string, digest: string, sessionId?: string, revision?: string) {
     this.assertNormalMutation("project workspace apply");
     const binding = this.projectAccess;
     if (!binding)
@@ -3169,6 +3180,7 @@ export class Workbench {
           binding.workspace,
           path,
           digest,
+          revision,
         );
       } catch (error) {
         // A conflict is a decided outcome with no source write, so it is
@@ -3208,6 +3220,19 @@ export class Workbench {
           result.alreadyApplied ? "already-applied" : "applied",
           !result.alreadyApplied,
         );
+      }
+      // Bind the receipt to the session that requested the preview, even
+      // if focus moved while the original file was being written.
+      const owner = sessionId ? this.sessions.get(sessionId) : undefined;
+      if (owner?.projectBinding === binding) {
+        this.event(
+          owner,
+          "tool",
+          (result.alreadyApplied ? "Already applied: " : "Applied to original: ") + JSON.stringify(path),
+          { path, operation: result.operation },
+          result.alreadyApplied ? "project.unchanged" : "project.applied",
+        );
+        this.persist();
       }
       return result;
     });
@@ -11487,7 +11512,7 @@ export class Workbench {
   }
   private async run(session: Session): Promise<void> {
     delete session.editPreview;
-    delete session.linkedEdits;
+    delete session.reviewedExcerpt;
     const provider = session.provider;
     // A run that outruns its ceiling is stopped here rather than left to the
     // provider's own per-request timeout, which bounds one request and not the

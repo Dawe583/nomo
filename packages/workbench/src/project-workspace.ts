@@ -439,13 +439,23 @@ export async function locateProjectEdit(workspace: ProjectWorkspace, task: strin
       : /(^|\/)(?:src|lib|app|cli)\//.test(path) ? 1
       : /(?:\.test\.|\.spec\.|^test|^docs)/.test(path) ? 3 : 2;
     files.sort((a,b)=>priority(a.path)-priority(b.path));
+    let revision: string | undefined;
     let bytes=0;
     for (const entry of files.slice(0,2000)) {
       signal.throwIfAborted();
+      if (search.reviewPath && entry.path !== search.reviewPath) continue;
       bytes+=entry.size;
       if (bytes>16*1024*1024) break;
       const file=await readRegularProjectFile(current.source,entry.path,root.dev);
-      if (!file || hash(file.bytes)!==entry.sha256 || file.bytes.includes(0)) continue;
+      if (!file || file.bytes.length > 512*1024 || file.bytes.includes(0)) continue;
+      const sha = hash(file.bytes);
+      if (sha !== entry.sha256) {
+        // Only revisit a reviewed file when the copy and original agree.
+        if (search.reviewPath !== entry.path) continue;
+        const source = await readOriginalProjectFile(current.root, entry.path);
+        if (!source || hash(source.bytes) !== sha) continue;
+        revision = sha;
+      }
       if (!Buffer.from(file.bytes.toString("utf8")).equals(file.bytes)) continue;
       search.add(entry.path,file.bytes.toString("utf8"));
     }
@@ -453,7 +463,7 @@ export async function locateProjectEdit(workspace: ProjectWorkspace, task: strin
     if (!hit) return undefined;
     if ([hit.path,hit.before,hit.statement,hit.after].some(line=>shareRedactSecrets(line)!==line))
       throw new Error("Sensitive excerpt withheld. Narrow the request to another part of the project.");
-    return hit;
+    return revision ? { ...hit, revision } : hit;
   });
 }
 
@@ -467,7 +477,8 @@ export async function stageProjectLines(
   end: number,
   replacement: string,
   confirmedDigest?: string,
-): Promise<{ digest: string; diff: string }> {
+  revision?: string,
+): Promise<{ digest: string; diff: string; revision?: string }> {
   if (
     !isAllowedProjectWorkspacePath(path) ||
     !Number.isSafeInteger(start) ||
@@ -490,7 +501,8 @@ export async function stageProjectLines(
     if (!root.isDirectory() || root.isSymbolicLink())
       throw new Error("Project workspace source is invalid.");
     const file = await readRegularProjectFile(current.source, path, root.dev);
-    if (!file || hash(file.bytes) !== baseline.sha256)
+    const beforeHash = revision ?? baseline.sha256;
+    if (!file || hash(file.bytes) !== beforeHash)
       throw new ProjectWorkspaceConflictError(
         "File already has edits. Review with /changes.",
       );
@@ -515,14 +527,14 @@ export async function stageProjectLines(
     assertProjectWorkspaceLimits(
       current.manifest.fileCount,
       bytes.length,
-      current.manifest.totalBytes - file.bytes.length + bytes.length,
+      current.manifest.totalBytes - baseline.size + bytes.length,
     );
     const diff = unifiedProjectDiff(path, file.bytes, bytes, 32768);
     const digest = changeDigest(
       current.rootDigest,
       path,
       "update",
-      baseline.sha256,
+      beforeHash,
       hash(bytes),
     );
     if (confirmedDigest === undefined) return { digest, diff };
@@ -531,7 +543,7 @@ export async function stageProjectLines(
         "Proposal changed. Review again.",
       );
     const originalFile = await readOriginalProjectFile(current.root, path);
-    if (!originalFile || hash(originalFile.bytes) !== baseline.sha256)
+    if (!originalFile || hash(originalFile.bytes) !== beforeHash)
       throw new ProjectWorkspaceConflictError(
         "Original project file changed after review.",
       );
@@ -544,7 +556,7 @@ export async function stageProjectLines(
       await writePrivateBytes(tmp, bytes);
       await chmod(tmp, file.mode);
       await rename(tmp, target);
-      return { digest, diff };
+      return revision ? { digest, diff, revision } : { digest, diff };
     } finally {
       await rm(tmp, { force: true });
     }
@@ -555,6 +567,7 @@ export async function applyProjectWorkspaceChange(
   workspace: ProjectWorkspace,
   path: string,
   digest: string,
+  revision?: string,
 ): Promise<{ readonly path: string; readonly operation: ProjectWorkspaceChange["operation"]; readonly alreadyApplied: boolean }> {
   return withProjectWorkspaceLock(workspace, async (current) => {
     if (!isValidRelativePath(path) || isProtectedProjectPath(path))
@@ -562,7 +575,18 @@ export async function applyProjectWorkspaceChange(
     if (!/^[a-f0-9]{64}$/.test(digest))
       throw new ProjectWorkspaceConflictError("Project change digest is invalid or stale.");
     const status = await collectProjectWorkspaceStatus(current);
-    const change = status.changes.find((item) => item.path === path);
+    let change = status.changes.find((item) => item.path === path);
+    if (revision && current.manifest.files.some((entry) => entry.path === path)) {
+      // The immutable manifest tracks cumulative changes. Bind a follow-up
+      // to the actual approved pair, including a return to the baseline.
+      const copy = await readRegularProjectFile(current.source, path, (await stat(current.source)).dev);
+      if (!copy) throw new ProjectWorkspaceConflictError("Reviewed file disappeared.");
+      const afterHash = hash(copy.bytes);
+      change = {
+        path, operation: "update", beforeHash: revision, afterHash,
+        digest: changeDigest(current.rootDigest, path, "update", revision, afterHash),
+      };
+    }
     if (!change || change.digest !== digest)
       throw new ProjectWorkspaceConflictError("Project change digest is stale.");
     const original = await readOriginalProjectFile(current.root, path);
