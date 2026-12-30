@@ -13,10 +13,12 @@ usage() {
   cat <<'EOF'
 Install the prebuilt NOMO Rust terminal client (nomo-tui).
 
-Usage: sh install.sh [--version latest|vX.Y.Z] [--install-dir DIR]
+Usage: sh install.sh [--version latest|vX.Y.Z] [--install-dir DIR] [--libc auto|gnu|musl]
 
   NOMO_VERSION           latest (default), or a pinned version such as 1.0.1
   NOMO_INSTALL_DIR       destination directory (default: $HOME/.local/bin)
+  NOMO_LIBC              Linux C library: auto (default), gnu or musl.
+                         auto uses GNU, or musl when glibc is absent.
   NOMO_RELEASE_BASE_URL  optional HTTPS or file:// mirror using the GitHub
                          Releases layout (latest/download/ and download/vX.Y.Z/)
 
@@ -49,7 +51,52 @@ valid_version() {
   printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 }
 
+detect_linux_libc() {
+  libc="$libc_choice"
+  [ "$libc" = auto ] || return 0
+
+  ldd_info=
+  if command -v ldd >/dev/null 2>&1; then
+    ldd_info=$(LC_ALL=C ldd --version 2>&1 || true)
+  fi
+  case "$ldd_info" in
+    *musl*|*Musl*)
+      libc=musl
+      return 0
+      ;;
+    *GNU*|*GLIBC*|*glibc*)
+      libc=gnu
+      return 0
+      ;;
+  esac
+
+  if command -v getconf >/dev/null 2>&1; then
+    case "$(getconf GNU_LIBC_VERSION 2>/dev/null || true)" in
+      glibc*)
+        libc=gnu
+        return 0
+        ;;
+    esac
+  fi
+
+  case "$arch" in
+    x86_64) loaders="/lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2" ;;
+    aarch64) loaders="/lib/ld-linux-aarch64.so.1 /lib64/ld-linux-aarch64.so.1 /lib/aarch64-linux-gnu/ld-linux-aarch64.so.1" ;;
+  esac
+  for loader in $loaders; do
+    if [ -e "$loader" ]; then
+      libc=gnu
+      return 0
+    fi
+  done
+  libc=musl
+}
+
 detect_target() {
+  case "$libc_choice" in
+    auto | gnu | musl) ;;
+    *) die "invalid NOMO_LIBC: $libc_choice (expected auto, gnu or musl)" ;;
+  esac
   os=$(uname -s)
   arch=$(uname -m)
   if [ "$os" = Darwin ] && [ "$arch" = x86_64 ]; then
@@ -64,7 +111,10 @@ detect_target() {
   esac
   case "$os" in
     Darwin) target="$arch-apple-darwin" ;;
-    Linux) target="$arch-unknown-linux-gnu" ;;
+    Linux)
+      detect_linux_libc
+      target="$arch-unknown-linux-$libc"
+      ;;
     MINGW* | MSYS* | CYGWIN* | Windows_NT)
       die "on Windows, use install.ps1" ;;
     *) die "unsupported operating system: $os" ;;
@@ -74,14 +124,16 @@ detect_target() {
 main() {
   version=${NOMO_VERSION:-latest}
   install_dir=${NOMO_INSTALL_DIR:-}
+  libc_choice=${NOMO_LIBC:-auto}
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --version | --install-dir)
+      --version | --install-dir | --libc)
         [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 requires a value"
         case "$1" in
           --version) version=$2 ;;
           --install-dir) install_dir=$2 ;;
+          --libc) libc_choice=$2 ;;
         esac
         shift 2
         ;;
