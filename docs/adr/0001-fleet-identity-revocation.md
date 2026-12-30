@@ -305,21 +305,25 @@ root.**
 1. **Durable revocation registry with generations.** A fleet registry stores
    agents, enforcement nodes, and an append-only log of revocation records.
    Each revocation record carries a monotonically increasing **generation** per
-   workspace (or tenant). The registry is the durable record CONTEXT requires.
-   Storage is behind a small interface with two implementations:
-   - **Local:** a single-host store in the Workbench data directory, so a local
-     deployment needs no database. It is the authority for that host only.
-   - **Hosted:** Postgres, reusing the `cloud/` migration style and the
-     append-only trigger pattern from `cloud/0003-append-only-truncate.sql`.
-     Hosted provisioning is a Cloud decision and must not add paid usage
-     without David's approval.
+   workspace (provisional, pending David). The registry is the durable record
+   CONTEXT requires. Milestone B is **local-only**, with storage behind a small
+   interface (provisional, pending David):
+   - **Local:** a single-host store in the Workbench data directory, shared by
+     the local enforcement processes on that host. This is the only
+     implementation in Milestone B.
+   - **Hosted (deferred, not part of Milestone B):** Postgres, reusing the
+     `cloud/` migration style and the append-only trigger pattern from
+     `cloud/0003-append-only-truncate.sql`. No hosted Neon or Postgres is
+     provisioned or used, because no spending is allowed. A later decision by
+     David would be required before adding another implementation behind the
+     same interface.
 2. **Short-lived credentials stay as they are, plus a generation binding.**
    Grants remain opaque 32-byte tokens with a 60-second TTL, stored by digest,
    exactly as `LocalAgentIdentityIssuer` and the local OAuth server issue them
    today. Proposal: the issuer records the registry generation at which a grant
    was issued, and validation refuses a grant whose agent was revoked at a
    later generation. No signed agent credential format is introduced in
-   Milestone B. Signed credentials remain a possible later step if nodes must
+   Milestone B (provisional, pending David). Signed credentials remain a possible later step if nodes must
    validate grants without reaching their issuer.
 3. **Signed revocation event stream.** Each registry change is published as a
    signed event (generation, kind, subject, ledger reference). Enforcement nodes
@@ -422,6 +426,13 @@ type FleetRevocationRecord = {
 - **Enroll node.** A node enrolls with a public key and the workspaces it
   enforces. Enrollment requires operator authorization. A node that is not
   enrolled cannot acknowledge.
+- **Retire node (provisional, pending David).** Only the operator may retire a
+  node, explicitly, and the retirement is appended to the ledger as
+  `node_retired`. Disconnection never retires a node. A retired node is
+  excluded from later inventories and cannot acknowledge. If a retired node is
+  listed as unresolved for an earlier revocation, the operator's recorded
+  retirement resolves that node's entry as retired, distinct from an
+  acknowledgement; it is never displayed as if the node acknowledged.
 - **Issue.** The issuer (Workbench `LocalAgentIdentityIssuer.issue` or the
   OAuth token endpoint) mints an opaque grant only if the agent is registered,
   not revoked at the node's applied generation, and the node is fresh. The
@@ -434,15 +445,19 @@ type FleetRevocationRecord = {
   Ledger signing-key rotation is a separate open item
   (`packages/ledger/src/rotation-drill.test.ts` notes the trust set and
   rotation record are open in `docs/OPERATIONS.md`); this ADR does not change
-  it.
+  it. Milestone B keeps the existing ledger signing configuration and pinned
+  verification key; node keys are separate and sign acknowledgements only
+  (provisional, pending David).
 - **Revoke.** Three levels, kept separate as Milestone B requires:
   - *run*: today's `revoke(runId)`, plus a registry record when the run is
     fleet-visible.
   - *agent*: today's `revokeAgent(agentId)` on each node, driven by a registry
     generation.
-  - *fleet*: every agent in a workspace or tenant, one generation.
-  Revocation is permanent in this design. There is no reinstate today, and
-  re-admitting an agent is an open question (section 14).
+  - *fleet*: every agent in one workspace, one generation (provisional,
+    pending David).
+  Revocation is permanent in this design (provisional, pending David). There is
+  no reinstate today, and none is added; an operator who needs to continue
+  registers a new agent id.
 - **Expire.** Grants expire after 60 seconds on both clocks. Expiry is a bound
   on exposure, not a substitute for revocation.
 
@@ -478,10 +493,11 @@ rule that a failed evidence append prevents dispatch.
   snapshot of current revocations at a generation, verifies it, and applies it
   as a whole. It never treats a gap as "nothing revoked".
 - Transport proposal: nodes pull or hold a stream from the control plane over
-  the existing authenticated channel. Hosted nodes may use Postgres
-  `LISTEN/NOTIFY` as a wake-up, never as the record.
+  the existing authenticated channel. Milestone B uses this local channel only.
+  A future hosted implementation could use Postgres `LISTEN/NOTIFY` as a
+  wake-up, never as the record; that is deferred.
 
-### 6.3 Latency targets (proposal, to be measured)
+### 6.3 Latency targets (provisional, pending David; to be measured)
 
 | Path | Target |
 | --- | --- |
@@ -490,7 +506,9 @@ rule that a failed evidence append prevents dispatch.
 | Freshness bound: node without a confirmed view refuses new calls | 10 s after last confirmed contact |
 | Upper bound on a disconnected node's exposure | freshness bound, because the node fails closed; the 60 s grant TTL is a second, independent bound |
 
-These numbers are proposals for David to confirm. They are not measurements.
+These numbers are accepted as interim targets (provisional, pending David).
+They are not measurements. Milestone B measures the same-host target; the
+cross-host target is retained for a possible later cross-host implementation.
 
 ## 7. Ledger records and ledger boundaries
 
@@ -606,7 +624,7 @@ Rules:
 | --- | --- |
 | Node offline when a revocation is published | Node is `disconnected`; the revocation stays `revoking`; the node is listed under `unresolved`. On reconnect the node resynchronizes before accepting calls. If it cannot confirm freshness within the bound, it refuses new calls. |
 | Node restarts | It reloads its applied generation and local revocations (today from snapshot and signed `agent_revoke` evidence), then resynchronizes from its cursor before accepting calls. |
-| Registry unavailable | No new fleet grants are issued. Nodes keep enforcing already applied revocations and fail closed when freshness lapses. Local single-host mode uses its local store. |
+| Registry unavailable | No new fleet grants are issued. Nodes keep enforcing already applied revocations and fail closed when freshness lapses. Milestone B uses only the local single-host store (provisional, pending David). |
 | Ledger append fails | The revocation is not reported as accepted or completed; the operator gets an error. Same principle as "ledger append fails, deny". |
 | Clock skew between hosts | Generations, not timestamps, order revocations. Expiry keeps using the local monotonic and wall clocks; a backwards clock already fails closed. Heartbeat freshness uses elapsed monotonic time on the receiving side where possible. |
 | Clock skew on acknowledgement times | `appliedAt` is informational. Completion depends on acknowledged generation, not on timestamps. |
