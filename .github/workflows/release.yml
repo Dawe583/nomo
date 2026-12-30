@@ -1,0 +1,368 @@
+name: Release artifacts
+
+# Builds NOMO release artifacts and, only for an existing v* tag, attaches them
+# to a DRAFT GitHub Release.
+#
+# Artifacts (asset naming shared with the install-script / Homebrew work):
+#   nomo-<version>-<target-triple>.tar.gz   Rust TUI client, Unix targets
+#   nomo-<version>-<target-triple>.zip      Rust TUI client, Windows
+#   dawe583-nomo-<version>.tgz              bundled CLI, as produced by npm pack
+#   nomo-verifier-<version>.tgz             offline ledger verifier, npm pack
+#   SHA256SUMS                              sha256 of every file above
+#   SHA256SUMS.sig / SHA256SUMS.bundle      reserved for signatures (not produced yet)
+#
+# The Rust binary inside each archive is named `nomo-tui` (`nomo-tui.exe` on
+# Windows). It is the native terminal frontend, not the `nomo` CLI itself; the
+# CLI is the Node program shipped in the npm tarball. The crate version in
+# packages/tui-rs/Cargo.toml (0.1.0) is not the release version: archives are
+# named after the release version (the tag, or packages/cli on a dry run).
+#
+# What this workflow deliberately does NOT do:
+#   * It never creates, moves or deletes a tag.
+#   * It never publishes a release. Releases it creates are drafts; a release
+#     that is already published is never modified (the job fails instead).
+#   * It never runs npm publish. See the commented job at the end.
+#   * It never signs anything and needs no secrets.
+#
+# Hosted GitHub Actions on this account previously failed to start for billing
+# reasons (issues #34, #98, #110). If jobs do not start, build the same
+# artifacts locally; see docs/RELEASE-ARTIFACTS.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing v* tag to build and backfill as a DRAFT release. Leave empty for a dry run of the selected branch (workflow artifacts only)."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-artifacts-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Resolve version and source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      draft: ${{ steps.resolve.outputs.draft }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve
+        id: resolve
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PUSH_REF: ${{ github.ref }}
+          PUSH_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          draft=false
+          tag=""
+          if [ "$EVENT" = "push" ]; then
+            tag="$PUSH_TAG"
+            ref="$PUSH_REF"
+            draft=true
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+            ref="refs/tags/$INPUT_TAG"
+            draft=true
+          else
+            ref="$PUSH_REF"
+          fi
+
+          if [ -n "$tag" ]; then
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::'$tag' is not a v<major>.<minor>.<patch> tag"
+              exit 1
+            fi
+            if ! git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null; then
+              echo "::error::tag $tag does not exist in this repository; this workflow never creates tags"
+              exit 1
+            fi
+            version="${tag#v}"
+            tag_pkg_version="$(git show "refs/tags/$tag:packages/cli/package.json" | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
+            if [ "$tag_pkg_version" != "$version" ]; then
+              echo "::error::tag $tag points at packages/cli version $tag_pkg_version"
+              exit 1
+            fi
+          else
+            version="$(node -p "require('./packages/cli/package.json').version")"
+          fi
+
+          {
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "draft=$draft"
+          } >> "$GITHUB_OUTPUT"
+          echo "ref=$ref tag=${tag:-<none>} version=$version draft=$draft"
+
+  rust:
+    name: Rust nomo-tui (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            archive: tar.gz
+          # Cross-compiled on the arm64 macOS runner: the Intel runner labels
+          # are being retired, and the Apple toolchain targets both archs.
+          - target: x86_64-apple-darwin
+            runner: macos-15
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+            archive: zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+
+      - name: Install stable Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          rustc --version
+          cargo --version
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --manifest-path packages/tui-rs/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          bin=nomo-tui
+          if [ "$ARCHIVE" = "zip" ]; then bin=nomo-tui.exe; fi
+          src="packages/tui-rs/target/$TARGET/release/$bin"
+          test -f "$src"
+          stage="$RUNNER_TEMP/stage-$TARGET"
+          rm -rf "$stage"
+          mkdir -p "$stage" dist
+          cp "$src" "$stage/$bin"
+          cp LICENSE "$stage/"
+          name="nomo-$VERSION-$TARGET"
+          if [ "$ARCHIVE" = "zip" ]; then
+            # Windows runners ship bsdtar, which writes zip archives.
+            (cd "$stage" && tar -a -cf "$GITHUB_WORKSPACE/dist/$name.zip" "$bin" LICENSE)
+          else
+            chmod +x "$stage/$bin"
+            tar -C "$stage" -czf "$GITHUB_WORKSPACE/dist/$name.tar.gz" "$bin" LICENSE
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  npm:
+    name: npm tarballs
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.33.0
+          run_install: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Pack tarballs
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/nomo-npm"
+          mkdir -p "$out" dist
+          # Bundled CLI staged exactly as the GitHub Packages publish path does.
+          node scripts/src/package-github-cli.mjs --out "$out/cli"
+          (cd "$out/cli" && npm pack --ignore-scripts --pack-destination "$out")
+          (cd packages/verifier && npm pack --ignore-scripts --pack-destination "$out")
+          cp "$out"/*.tgz dist/
+          ls -la dist
+          for f in "dist/dawe583-nomo-$VERSION.tgz" "dist/nomo-verifier-$VERSION.tgz"; do
+            test -f "$f" || { echo "::error::expected $f"; ls -la dist; exit 1; }
+          done
+          # Smoke test: the packed CLI reports the release version.
+          mkdir -p "$out/smoke"
+          tar -xzf "dist/dawe583-nomo-$VERSION.tgz" -C "$out/smoke"
+          node "$out/smoke/package/dist/nomo.mjs" --version
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarballs
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  checksums:
+    name: SHA256SUMS
+    needs: [prepare, rust, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          expected=(
+            "nomo-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+            "nomo-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
+            "nomo-$VERSION-x86_64-apple-darwin.tar.gz"
+            "nomo-$VERSION-aarch64-apple-darwin.tar.gz"
+            "nomo-$VERSION-x86_64-pc-windows-msvc.zip"
+            "dawe583-nomo-$VERSION.tgz"
+            "nomo-verifier-$VERSION.tgz"
+          )
+          for f in "${expected[@]}"; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      # Signing placeholder. Not enabled: no key, no secret, no signature file
+      # is produced. When David decides on a signing scheme, enable ONE of:
+      #
+      # Keyless cosign (Sigstore, uses the workflow OIDC identity; needs
+      #   permissions: id-token: write on this job):
+      #   cosign sign-blob --yes dist/SHA256SUMS \
+      #     --bundle dist/SHA256SUMS.bundle
+      #   Verify: cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.bundle \
+      #     --certificate-identity-regexp '^https://github.com/Dawe583/nomo/' \
+      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      #
+      # minisign (needs a secret MINISIGN_SECRET_KEY, public key published in the repo):
+      #   minisign -S -s minisign.key -m dist/SHA256SUMS -x dist/SHA256SUMS.sig
+      #
+      # Whichever is chosen, add the signature file to the upload steps below
+      # and to SHA256SUMS consumers' verification docs.
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: Attach to draft release (${{ needs.prepare.outputs.tag }})
+    needs: [prepare, checksums]
+    if: needs.prepare.outputs.draft == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Create or update a DRAFT release only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          if gh release view "$TAG" --json isDraft --jq .isDraft > is_draft.txt 2>/dev/null; then
+            if [ "$(cat is_draft.txt)" != "true" ]; then
+              echo "::error::release $TAG is already published. This workflow only writes to draft releases; attaching assets to a published release needs the owner's explicit decision."
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+            echo "updated draft release $TAG"
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag \
+              --title "NOMO ${TAG#v}" --generate-notes
+            echo "created draft release $TAG"
+          fi
+
+  # npm publish is intentionally NOT automated.
+  #
+  # Publishing is a separate owner decision (docs/RELEASE.md blocker 1: no
+  # npmjs.org scope or credential is decided; the existing manual path is
+  # .github/workflows/publish-nomo-github-package.yml, dispatched from main,
+  # which publishes @dawe583/nomo to GitHub Packages).
+  #
+  # If publishing is ever wired in here, it must stay manually gated, e.g.:
+  #
+  # npm-publish:
+  #   needs: [prepare, checksums]
+  #   if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+  #   runs-on: ubuntu-24.04
+  #   environment: npm-publish        # configure required reviewers in repo settings
+  #   permissions:
+  #     contents: read
+  #     id-token: write              # npm trusted publishing, if adopted
+  #   steps:
+  #     - uses: actions/download-artifact@...
+  #       with: { name: release-bundle, path: dist }
+  #     - run: npm publish "dist/dawe583-nomo-${{ needs.prepare.outputs.version }}.tgz"
