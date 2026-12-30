@@ -203,7 +203,7 @@ import {
   withProjectWorkspaceLock,
   type ProjectWorkspace,
 } from "./project-workspace.ts";
-import { editRequest, feedbackStatement, replacementForExcerpt, type ProjectExcerpt } from "./project-suggestion.ts";
+import { batchReplacement, editRequest, feedbackStatement, replacementForExcerpt, type ProjectExcerpt } from "./project-suggestion.ts";
 import type { ProjectSkillSnapshot } from "./project-skills.ts";
 import {
   devKeyProvider,
@@ -3137,22 +3137,24 @@ export class Workbench {
         if (typeof task === "string")
           replacement = feedbackStatement(task, target, answer.text);
       }
+      if (target?.batch)
+        replacement = batchReplacement(target, {path, first, last}, answer.text);
       if (replacement === undefined)
         throw new Error(
           "Ask for exactly one fenced code block with the replacement lines.",
         );
-      if (target?.related?.length) {
+      if (target?.expected !== undefined) {
         const primary = target;
         if (replacement.trim() !== primary.expected?.trim())
           throw new Error("The model changed more than the requested phrase. Review stopped.");
         if (sameRange) {
-          replacement=primary.expected;
+          replacement=primary.expected!;
         } else {
           const peer = primary.related?.find(entry=>entry.path === path && entry.first === first && entry.last === last);
-          if (!peer) throw new Error("This range is outside the proposed changes.");
+          if (!peer?.replacement) throw new Error("This range is outside the proposed changes.");
           replacement=peer.replacement;
         }
-      } else if (sameRange) {
+      } else if (sameRange && !target.batch && first === last) {
         replacement = replacementForExcerpt(target, replacement);
       }
       return stageProjectLines(
@@ -3162,7 +3164,7 @@ export class Workbench {
         last,
         replacement,
         confirmedDigest,
-        sameRange ? target.revision : undefined,
+        sameRange ? target.revision : target?.related?.find(p => p.path === path && p.first === first && p.last === last)?.revision,
       );
     });
   }

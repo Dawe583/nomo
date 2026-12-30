@@ -4151,7 +4151,18 @@ export function createTuiTransportServer(
       const {diff,digest}=await app.stageProjectAnswer(id,path,first,last);
       if(!current())return;
       const position=count>1 ? (count-remaining.length+1)+"/"+count+" · " : "";
-      const message=prefix+position+"Local model: "+JSON.stringify(path)+" · "+first+(first===last?"":"–"+last)+"\n"+diff;
+      // Validate every pending replacement before offering the first write.
+      // Keep only the current file's digest and single-use approval token.
+      let diffs = diff;
+      for (const peer of remaining.slice(1)) {
+        const next = await app.stageProjectAnswer(id, peer.path, peer.first, peer.last);
+        if (!current()) return;
+        diffs += next.diff;
+      }
+      const hint = remaining.length > 1
+        ? "c  Revise all " + remaining.length + " files  ·  A  Review write for first file only\n"
+        : "";
+      const message=prefix+hint+position+"Local model: "+JSON.stringify(path)+" · "+first+(first===last?"":"–"+last)+"\n"+diffs;
       if (message.length > 65536) throw new Error("Diff exceeds the review limit.");
       reviewed={path,digest,token:randomUUID(),proposal:{id,first,last,batch:{...batch,remaining:remaining.slice(1)}}};
       emit({type:"project.reviewed",message,token:reviewed.token});

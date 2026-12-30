@@ -439,11 +439,11 @@ export async function locateProjectEdit(workspace: ProjectWorkspace, task: strin
       : /(^|\/)(?:src|lib|app|cli)\//.test(path) ? 1
       : /(?:\.test\.|\.spec\.|^test|^docs)/.test(path) ? 3 : 2;
     files.sort((a,b)=>priority(a.path)-priority(b.path));
-    let revision: string | undefined;
     let bytes=0;
-    for (const entry of files.slice(0,2000)) {
+    const candidates = search.reviewPaths ? files.filter(entry => search.reviewPaths!.has(entry.path)) : files.slice(0,2000);
+    for (const entry of candidates) {
       signal.throwIfAborted();
-      if (search.reviewPath && entry.path !== search.reviewPath) continue;
+      let revision: string | undefined;
       bytes+=entry.size;
       if (bytes>16*1024*1024) break;
       const file=await readRegularProjectFile(current.source,entry.path,root.dev);
@@ -451,19 +451,19 @@ export async function locateProjectEdit(workspace: ProjectWorkspace, task: strin
       const sha = hash(file.bytes);
       if (sha !== entry.sha256) {
         // Only revisit a reviewed file when the copy and original agree.
-        if (search.reviewPath !== entry.path) continue;
+        if (!search.reviewPaths?.has(entry.path)) continue;
         const source = await readOriginalProjectFile(current.root, entry.path);
         if (!source || hash(source.bytes) !== sha) continue;
         revision = sha;
       }
       if (!Buffer.from(file.bytes.toString("utf8")).equals(file.bytes)) continue;
-      search.add(entry.path,file.bytes.toString("utf8"));
+      search.add(entry.path,file.bytes.toString("utf8"),revision);
     }
     const hit=search.best();
     if (!hit) return undefined;
-    if ([hit.path,hit.before,hit.statement,hit.after].some(line=>shareRedactSecrets(line)!==line))
+    if ([hit.path,hit.before,hit.statement,hit.after,...(hit.related ?? []).flatMap(p=>[p.path,p.statement ?? ""])].some(line=>shareRedactSecrets(line)!==line))
       throw new Error("Sensitive excerpt withheld. Narrow the request to another part of the project.");
-    return revision ? { ...hit, revision } : hit;
+    return hit;
   });
 }
 
