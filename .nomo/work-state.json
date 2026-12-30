@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T16:34:02.033Z",
+ "updatedAt": "2026-12-30T16:57:24.136Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12149,6 +12149,34 @@
     "Observed Qwen repeating the unchanged function around one statement. The locator picked the declaration despite the return-line instruction. Feedback selected that declaration again. Neither candidate applied.",
     "807eab8a + 874b327c. On an isolated Git clone via nomo tui PTY, loopback Qwen3.5-0.8B MLX: 0/3 passing before confirmation, 3/3 after composer correction and after follow-up via /changes 1. Only retry.mjs changed. Two project.applied events. Identical output refused. Model stopped.",
     "cargo test --locked --offline: 705 passed. node --test --test-concurrency=1 packages/workbench/src/project-*.test.ts packages/workbench/src/tui-*.test.ts: 183 passed, 2 sandbox skips, zero failures. Workbench tsc --noEmit and git diff --check passed. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "composer-batch",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "qwen-review-live"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Review multiline and linked file corrections together. Verify independent consent and stale content protection."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX via nomo tui PTY, isolated two-module JS Git project and fresh clone. Composer revised four lines at once. 0/2 before consent, 1/2 after first A/Y, 2/2 after second. Both Timeline receipts present. Test file unchanged. Server stopped.",
+    "New fixture initially raced the workspace lock. Serialized like the transport. Workbench project and TUI tests 188 passed, 2 container skips. Rust 705 passed. TypeScript, diff and graph checks passed. Verify publication separately with ls-remote."
    ]
   }
  ]
