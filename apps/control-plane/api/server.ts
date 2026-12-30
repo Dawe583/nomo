@@ -2741,6 +2741,13 @@ function parseDecision(value: unknown): ApprovalDecision | null {
       hasControlText(body.reason, true))
   )
     return null;
+  // PR #156 A.6.5: a denial without a reason is refused here as well as in
+  // the dashboard, the same rule the hosted decision route applies.
+  if (
+    body.kind === "denied" &&
+    (typeof body.reason !== "string" || body.reason.trim() === "")
+  )
+    return null;
   return body.reason === undefined
     ? { kind: body.kind, by: body.by }
     : { kind: body.kind, by: body.by, reason: body.reason };
