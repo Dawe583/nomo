@@ -6,10 +6,15 @@ name: Release artifacts
 # Artifacts (asset naming shared with the install-script / Homebrew work):
 #   nomo-<version>-<target-triple>.tar.gz   Rust TUI client, Unix targets
 #   nomo-<version>-<target-triple>.zip      Rust TUI client, Windows
-#   dawe583-nomo-<version>.tgz              bundled CLI, as produced by npm pack
-#   nomo-verifier-<version>.tgz             offline ledger verifier, npm pack
+#   dawe583-nomo-<version>.tgz              bundled CLI @dawe583/nomo for npmjs.org, npm pack
+#   dawe583-nomo-verifier-<version>.tgz     verifier @dawe583/nomo-verifier for npmjs.org, npm pack
 #   SHA256SUMS                              sha256 of every file above
-#   SHA256SUMS.sig / SHA256SUMS.bundle      reserved for signatures (not produced yet)
+#   SHA256SUMS.minisig                      minisign signature of SHA256SUMS, only when
+#                                           the MINISIGN_SECRET_KEY secret exists
+#
+# Build provenance for every dist file is recorded as a GitHub artifact
+# attestation (actions/attest-build-provenance). Verify with:
+#   gh attestation verify <file> --repo Dawe583/nomo
 #
 # The Rust binary inside each archive is named `nomo-tui` (`nomo-tui.exe` on
 # Windows). It is the native terminal frontend, not the `nomo` CLI itself; the
@@ -22,7 +27,8 @@ name: Release artifacts
 #   * It never publishes a release. Releases it creates are drafts; a release
 #     that is already published is never modified (the job fails instead).
 #   * It never runs npm publish. See the commented job at the end.
-#   * It never signs anything and needs no secrets.
+#   * It never generates a signing key. minisign signing only happens if the
+#     owner has stored MINISIGN_SECRET_KEY; otherwise that step is skipped.
 #
 # Hosted GitHub Actions on this account previously failed to start for billing
 # reasons (issues #34, #98, #110). If jobs do not start, build the same
@@ -132,6 +138,16 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             archive: tar.gz
+          # Static musl builds, extra to the GNU ones. Built natively on the
+          # matching runner with musl-tools (musl-gcc).
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            archive: tar.gz
+            musl: true
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            archive: tar.gz
+            musl: true
           # Cross-compiled on the arm64 macOS runner: the Intel runner labels
           # are being retired, and the Apple toolchain targets both archs.
           - target: x86_64-apple-darwin
@@ -159,9 +175,29 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Install musl toolchain
+        if: matrix.musl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          musl-gcc --version | head -1
+
       - name: Build
         shell: bash
-        run: cargo build --release --locked --manifest-path packages/tui-rs/Cargo.toml --target ${{ matrix.target }}
+        env:
+          MUSL: ${{ matrix.musl || false }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "$MUSL" = "true" ]; then
+            linker_var="CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER"
+            export "$linker_var=musl-gcc"
+            # Fully static binary.
+            export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+          fi
+          cargo build --release --locked --manifest-path packages/tui-rs/Cargo.toml --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
@@ -229,13 +265,31 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/nomo-npm"
           mkdir -p "$out" dist
-          # Bundled CLI staged exactly as the GitHub Packages publish path does.
+          # Bundled CLI staged exactly as the existing package staging does.
+          # The staged manifest is already named @dawe583/nomo.
           node scripts/src/package-github-cli.mjs --out "$out/cli"
           (cd "$out/cli" && npm pack --ignore-scripts --pack-destination "$out")
-          (cd packages/verifier && npm pack --ignore-scripts --pack-destination "$out")
+          # Verifier staged for its npmjs.org name @dawe583/nomo-verifier.
+          # packages/verifier is still @nomo/verifier until the package rename
+          # lands; the rename is applied only to this staging copy.
+          mkdir -p "$out/verifier"
+          cp packages/verifier/package.json packages/verifier/README.md packages/verifier/verify-ledger.mjs "$out/verifier/"
+          node -e '
+            const fs = require("fs");
+            const p = process.argv[1];
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (m.name !== "@nomo/verifier" && m.name !== "@dawe583/nomo-verifier") {
+              console.error(`unexpected verifier package name ${m.name}`);
+              process.exit(1);
+            }
+            m.name = "@dawe583/nomo-verifier";
+            m.publishConfig = { registry: "https://registry.npmjs.org", access: "public", provenance: true };
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + String.fromCharCode(10));
+          ' "$out/verifier/package.json"
+          (cd "$out/verifier" && npm pack --ignore-scripts --pack-destination "$out")
           cp "$out"/*.tgz dist/
           ls -la dist
-          for f in "dist/dawe583-nomo-$VERSION.tgz" "dist/nomo-verifier-$VERSION.tgz"; do
+          for f in "dist/dawe583-nomo-$VERSION.tgz" "dist/dawe583-nomo-verifier-$VERSION.tgz"; do
             test -f "$f" || { echo "::error::expected $f"; ls -la dist; exit 1; }
           done
           # Smoke test: the packed CLI reports the release version.
@@ -255,6 +309,10 @@ jobs:
     needs: [prepare, rust, npm]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -272,11 +330,13 @@ jobs:
           expected=(
             "nomo-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
             "nomo-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
+            "nomo-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+            "nomo-$VERSION-aarch64-unknown-linux-musl.tar.gz"
             "nomo-$VERSION-x86_64-apple-darwin.tar.gz"
             "nomo-$VERSION-aarch64-apple-darwin.tar.gz"
             "nomo-$VERSION-x86_64-pc-windows-msvc.zip"
             "dawe583-nomo-$VERSION.tgz"
-            "nomo-verifier-$VERSION.tgz"
+            "dawe583-nomo-verifier-$VERSION.tgz"
           )
           for f in "${expected[@]}"; do
             test -f "$f" || { echo "::error::missing $f"; exit 1; }
@@ -285,22 +345,32 @@ jobs:
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
-      # Signing placeholder. Not enabled: no key, no secret, no signature file
-      # is produced. When David decides on a signing scheme, enable ONE of:
-      #
-      # Keyless cosign (Sigstore, uses the workflow OIDC identity; needs
-      #   permissions: id-token: write on this job):
-      #   cosign sign-blob --yes dist/SHA256SUMS \
-      #     --bundle dist/SHA256SUMS.bundle
-      #   Verify: cosign verify-blob dist/SHA256SUMS --bundle dist/SHA256SUMS.bundle \
-      #     --certificate-identity-regexp '^https://github.com/Dawe583/nomo/' \
-      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
-      #
-      # minisign (needs a secret MINISIGN_SECRET_KEY, public key published in the repo):
-      #   minisign -S -s minisign.key -m dist/SHA256SUMS -x dist/SHA256SUMS.sig
-      #
-      # Whichever is chosen, add the signature file to the upload steps below
-      # and to SHA256SUMS consumers' verification docs.
+      - name: Sign SHA256SUMS with minisign (only if MINISIGN_SECRET_KEY exists)
+        shell: bash
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "MINISIGN_SECRET_KEY is not configured; skipping minisign signature."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          key="$RUNNER_TEMP/minisign.key"
+          umask 077
+          printf '%s\\n' "$MINISIGN_SECRET_KEY" > "$key"
+          # Works for a password-less key, or with MINISIGN_PASSWORD for a protected one.
+          printf '%s\\n' "${MINISIGN_PASSWORD:-}" | minisign -S -s "$key" -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig
+          rm -f "$key"
+          ls -la dist
+
+      # Build provenance attestations for every dist file (archives, npm
+      # tarballs, SHA256SUMS and, when present, SHA256SUMS.minisig).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -347,12 +417,16 @@ jobs:
 
   # npm publish is intentionally NOT automated.
   #
-  # Publishing is a separate owner decision (docs/RELEASE.md blocker 1: no
-  # npmjs.org scope or credential is decided; the existing manual path is
-  # .github/workflows/publish-nomo-github-package.yml, dispatched from main,
-  # which publishes @dawe583/nomo to GitHub Packages).
+  # Target registry: npmjs.org. Target names: @dawe583/nomo (bundled CLI) and
+  # @dawe583/nomo-verifier (offline verifier). The unscoped npmjs `nomo` name
+  # belongs to someone else, and the npm `@nomo` org does not exist, so the
+  # @dawe583 scope is used. The package.json renames are handled separately
+  # (relay/version-alignment); until then this workflow renames only its
+  # staging copy of the verifier.
   #
-  # If publishing is ever wired in here, it must stay manually gated, e.g.:
+  # Publishing needs David's explicit OK. If it is ever wired in, it stays
+  # manually gated and uses npm trusted publishing (OIDC) with provenance, so
+  # no npm token secret is needed:
   #
   # npm-publish:
   #   needs: [prepare, checksums]
@@ -361,8 +435,14 @@ jobs:
   #   environment: npm-publish        # configure required reviewers in repo settings
   #   permissions:
   #     contents: read
-  #     id-token: write              # npm trusted publishing, if adopted
+  #     id-token: write              # OIDC for npm trusted publishing + provenance
   #   steps:
-  #     - uses: actions/download-artifact@...
+  #     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
   #       with: { name: release-bundle, path: dist }
-  #     - run: npm publish "dist/dawe583-nomo-${{ needs.prepare.outputs.version }}.tgz"
+  #     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+  #       with:
+  #         node-version: 24
+  #         registry-url: https://registry.npmjs.org
+  #     - run: npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1
+  #     - run: npm publish "dist/dawe583-nomo-${{ needs.prepare.outputs.version }}.tgz" --provenance --access public --registry https://registry.npmjs.org
+  #     - run: npm publish "dist/dawe583-nomo-verifier-${{ needs.prepare.outputs.version }}.tgz" --provenance --access public --registry https://registry.npmjs.org
