@@ -815,6 +815,7 @@ pub enum ServerEvent {
     ProjectReviewed {
         message: String,
         all_token: Option<String>,
+        undo: bool,
         token: Option<String>,
     },
     /// The lazy diff-review answer: the viewer builds its hunks from it.
@@ -928,6 +929,7 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::ProjectReviewed {
+                undo: event["undo"].as_bool().unwrap_or(false),
                 all_token: event["allToken"].as_str().map(str::to_owned),
                 message: message.to_string(),
                 token: event["token"].as_str().map(str::to_owned),
@@ -1191,6 +1193,10 @@ pub fn project_review_intent(index: Option<usize>) -> Option<String> {
         intent["index"] = number.into();
     }
     Some(envelope(intent))
+}
+
+pub fn project_undo_intent(seq: u64) -> Option<String> {
+    Some(envelope(serde_json::json!({"type":"project.undo","seq":seq})))
 }
 
 pub fn project_apply_intent(token: &str) -> Option<String> {

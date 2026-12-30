@@ -311,6 +311,12 @@ impl Explorer {
             Page::Window => None,
         }
     }
+    pub fn undo_seq(&self) -> Option<u64> {
+        if self.page != Page::Timeline {
+            return None;
+        }
+        self.selected.as_ref()?.parse().ok()
+    }
     pub fn event(&self, app: &ClientState) -> Option<String> {
         if self.page != Page::Timeline {
             return None;
@@ -625,10 +631,12 @@ impl Explorer {
             Tone::Info,
         ));
         if self.page != Page::Window {
-            let hint = if w < 54 {
+            let hint = if self.page == Page::Timeline && w < 54 {
+                " U Undo  r Review  Esc"
+            } else if w < 54 {
                 " r Review  Enter  Esc"
             } else if self.page == Page::Timeline {
-                " r Review   f pin/clear   Enter detail   Tab   Esc"
+                " U Undo   r Review   f pin/clear   Enter detail   Tab   Esc"
             } else {
                 " r Review latest edit   Enter history   Tab views   Esc"
             };

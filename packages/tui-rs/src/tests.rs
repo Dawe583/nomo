@@ -18134,3 +18134,12 @@ fn separate_batch_approval_never_replaces_the_single_file_token() {
     assert_eq!(token.as_deref(), Some("first"));
     assert_eq!(all_token.as_deref(), Some("batch"));
 }
+
+#[test]
+fn timeline_undo_requests_a_preview_without_write_authority() {
+    let line = crate::protocol::project_undo_intent(17).unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(wire["intent"], serde_json::json!({"type":"project.undo","seq":17}));
+    let preview = r#"{"version":1,"event":{"type":"project.reviewed","message":"reverse","token":"once","undo":true}}"#;
+    assert!(matches!(parse_server_line(preview), ServerLine::Event(ServerEvent::ProjectReviewed { undo:true, .. })));
+}

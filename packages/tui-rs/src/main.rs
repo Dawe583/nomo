@@ -1291,6 +1291,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut project_review_token: Option<String> = None;
     let mut project_all_token: Option<String> = None;
     let mut confirming_all = false;
+    let mut project_undo = false;
     let mut project_review_message = String::new();
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
@@ -1824,7 +1825,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        protocol::ServerEvent::ProjectReviewed { message, token, all_token } => {
+                        protocol::ServerEvent::ProjectReviewed { message, token, all_token, undo } => {
+                            project_undo = *undo;
                             project_all_token = all_token.clone();
                             confirming_all = false;
                             let title = if token.is_some() {
@@ -1833,7 +1835,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 "Project changes"
                             };
                             project_review_token = token.clone();
-                            let rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some());
+                            let mut rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some() && !project_undo);
+                            if project_undo {
+                                rows.push("A  Review undo    Esc  Cancel".into());
+                            }
                             project_review_message = message.clone();
                             detail_panel = Some((title.into(), rows, 0));
                             notice = None;
@@ -5434,7 +5439,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(view) = explorer.as_mut() {
-                    if key.code == KeyCode::Char('r') {
+                    if key.code == KeyCode::Char('U') && view.undo_seq().is_some() {
+                        emit(&mut protocol_out, protocol::project_undo_intent(view.undo_seq().unwrap()))?;
+                        explorer = None;
+                    } else if key.code == KeyCode::Char('r') {
                         review.show(view.selection(&app));
                     } else if key.code == KeyCode::Char('f') {
                         review.pinned = view.event(&app);
@@ -5513,6 +5521,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some((title, content, scroll)) = &detail_panel {
                     if title == "Project diff"
                         && key.code == KeyCode::Char('c')
+                        && !project_undo
                         && project_review_token.is_some()
                     {
                         composer_draft_key = draft_key_for(&app);
@@ -5543,12 +5552,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             notice = Some("Scroll to the end of the diff before applying.".into());
                         } else {
                             confirming_all = key.code == KeyCode::Char('B');
-                            let confirm = if confirming_all {
+                            let confirm = if project_undo {
+                                vec!["Y  Restore all reviewed files    Esc  Cancel".into()]
+                            } else if confirming_all {
                                 let mut rows = vec!["Y  Write ALL reviewed files    Esc  Cancel".into()];
                                 rows.extend(project_review_message.lines()
                                     .filter_map(|line| line.strip_prefix("--- a/"))
                                     .map(|path| format!("  • {}", rail::sanitize_text(path))));
-                                rows.push("Files are written in order. A conflict stops remaining writes.".into());
+                                rows.push("On failure NOMO restores completed writes unless files changed.".into());
                                 rows
                             } else {
                                 let mut rows = content.iter()
@@ -9196,7 +9207,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
                         let actionable = project_review_token.is_some();
                         *title = if actionable { "Project diff" } else { "Project changes" }.into();
-                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable);
+                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable && !project_undo);
+                        if project_undo && actionable {
+                            content.push("A  Review undo    Esc  Cancel".into());
+                        }
                         *scroll = 0;
                     }
                 }
