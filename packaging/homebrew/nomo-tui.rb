@@ -1,9 +1,10 @@
 # Draft Homebrew formula for the NOMO Rust terminal client.
 # Fill in a release with:
 #   node packaging/homebrew/update-formula.mjs <version> <path/to/SHA256SUMS>
-# The Homebrew tap repository has not been chosen. Copy the filled formula to
-# Formula/nomo.rb in that tap only after the release is published.
-class Nomo < Formula
+# Copy the filled formula to Formula/nomo-tui.rb in Dawe583/homebrew-nomo
+# only after the release is published and David approves publishing the formula.
+# Linux uses GNU builds. The tap repository has not been created yet.
+class NomoTui < Formula
   desc "Terminal client for the NOMO AI agent workbench"
   homepage "https://github.com/Dawe583/nomo"
   version "VERSION"

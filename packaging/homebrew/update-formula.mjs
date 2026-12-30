@@ -71,7 +71,7 @@ function main(args) {
   if (args.length < 2 || args.length > 3) {
     throw new Error("Usage: node packaging/homebrew/update-formula.mjs <version> <SHA256SUMS> [formula]");
   }
-  const path = resolve(args[2] || join(here, "nomo.rb"));
+  const path = resolve(args[2] || join(here, "nomo-tui.rb"));
   const output = renderFormula(readFileSync(path, "utf8"), args[0], readFileSync(args[1], "utf8"));
   const temp = path + "." + process.pid + ".tmp";
   try {

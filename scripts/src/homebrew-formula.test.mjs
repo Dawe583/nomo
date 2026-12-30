@@ -7,7 +7,7 @@ import test from "node:test";
 import { renderFormula } from "../../packaging/homebrew/update-formula.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
-const draft = readFileSync(join(root, "packaging/homebrew/nomo.rb"), "utf8");
+const draft = readFileSync(join(root, "packaging/homebrew/nomo-tui.rb"), "utf8");
 const targets = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
@@ -51,7 +51,7 @@ test("CLI leaves the formula unchanged when validation fails", (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const formula = join(dir, "nomo.rb");
   const checksums = join(dir, "SHA256SUMS");
-  copyFileSync(join(root, "packaging/homebrew/nomo.rb"), formula);
+  copyFileSync(join(root, "packaging/homebrew/nomo-tui.rb"), formula);
   const run = () => spawnSync(process.execPath, [
     join(root, "packaging/homebrew/update-formula.mjs"), "1.2.0", checksums, formula,
   ], { encoding: "utf8" });
@@ -62,4 +62,14 @@ test("CLI leaves the formula unchanged when validation fails", (t) => {
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(formula, "utf8"), renderFormula(draft, "1.2.0", sums("1.2.0")));
+});
+
+test("tap formula keeps GNU Linux builds when musl checksums are also present", () => {
+  assert.match(draft, /^class NomoTui < Formula$/m);
+  const mixed = sums("1.2.0")
+    + "b".repeat(64) + "  nomo-1.2.0-x86_64-unknown-linux-musl.tar.gz\n"
+    + "c".repeat(64) + "  nomo-1.2.0-aarch64-unknown-linux-musl.tar.gz\n";
+  const output = renderFormula(draft, "1.2.0", mixed);
+  assert.equal(output, renderFormula(draft, "1.2.0", sums("1.2.0")));
+  assert.doesNotMatch(output, /linux-musl/);
 });
