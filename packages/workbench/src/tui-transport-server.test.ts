@@ -7098,3 +7098,71 @@ test("settings.patch applies a standalone run profile and rejects mixed or unkno
   assert.equal(unknown.accepted, false);
   assert.deepEqual(fixture.app.harnessSettings(), saved);
 });
+
+test("batch approval is single-use, checks every digest before writing and reports partial progress", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("review", "fixture");
+  await fixture.app.settled();
+  const runId = fixture.app.allViews().at(-1)?.runId;
+  assert.ok(runId);
+  for (const mode of ["success", "stale", "partial", "single"]) {
+    const writes: string[] = [];
+    let notify!: () => void;
+    let stale = false;
+    const app: TuiTransportWorkbench = {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      subscribe(listener) {
+        notify = listener;
+        return () => {};
+      },
+      takeProjectPreview: () => ({
+        runId,
+        target: {
+          path: "a.ts",
+          first: 1,
+          last: 1,
+          statement: "x",
+          before: "",
+          after: "",
+          related: [
+            { path: "a.ts", first: 4, last: 4 },
+            { path: "b.ts", first: 1, last: 1 },
+          ],
+        },
+      }),
+      async stageProjectAnswer(_id, path) {
+        return {
+          diff: "diff " + path + "\n",
+          digest: stale && path === "b.ts" ? "changed" : path,
+        };
+      },
+      async applyProjectWorkspaceChange(path) {
+        if (mode === "partial" && path === "b.ts") throw new Error("conflict");
+        writes.push(path);
+        return { alreadyApplied: false };
+      },
+    };
+    const peer = connect(app);
+    t.after(() => peer.close());
+    const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+    notify();
+    await waitFor(() => reviews().length === 1, "preview");
+    const e = reviews()[0]!.event;
+    assert.ok(e.type === "project.reviewed" && e.allToken && e.token);
+    assert.notEqual(e.token, e.allToken);
+    stale = mode === "stale";
+    const token = mode === "single" ? e.token : e.allToken;
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === 2, "apply");
+    const expected =
+      mode === "stale" ? [] : mode === "success" ? ["a.ts", "b.ts"] : ["a.ts"];
+    assert.deepEqual(writes, expected);
+    if (mode === "partial") assert.match(JSON.stringify(reviews()[1]), /1\/2/);
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === 3, "reject replay");
+    assert.deepEqual(writes, expected);
+    peer.close();
+  }
+});

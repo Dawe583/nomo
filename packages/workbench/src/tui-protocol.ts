@@ -673,6 +673,7 @@ export type TuiServerEvent =
     }
   | {
       readonly type: "project.reviewed";
+      readonly allToken?: string;
       readonly message: string;
       readonly token?: string;
     }
@@ -2189,6 +2190,7 @@ function wireServerEvent(event: Record<string, unknown>): void {
   if (type === "project.reviewed") {
     wireText(event.message, "event.message", 65536);
     if (event.token !== undefined) wireText(event.token, "event.token", 36);
+    if (event.allToken !== undefined) wireText(event.allToken, "event.allToken", 36);
     return;
   }
   if (type === "diagnostic") {

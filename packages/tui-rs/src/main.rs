@@ -1289,6 +1289,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // opens at zero.
     let mut detail_panel: Option<(String, Vec<String>, usize)> = None;
     let mut project_review_token: Option<String> = None;
+    let mut project_all_token: Option<String> = None;
+    let mut confirming_all = false;
     let mut project_review_message = String::new();
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
@@ -1822,7 +1824,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        protocol::ServerEvent::ProjectReviewed { message, token } => {
+                        protocol::ServerEvent::ProjectReviewed { message, token, all_token } => {
+                            project_all_token = all_token.clone();
+                            confirming_all = false;
                             let title = if token.is_some() {
                                 "Project diff"
                             } else {
@@ -5528,7 +5532,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if title == "Project diff"
-                        && key.code == KeyCode::Char('A')
+                        && (key.code == KeyCode::Char('A')
+                            || (key.code == KeyCode::Char('B') && project_all_token.is_some()))
                         && project_review_token.is_some()
                     {
                         let visible = (size.1 as usize).saturating_sub(8).max(1);
@@ -5537,20 +5542,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if scroll.saturating_add(visible) < content.len() {
                             notice = Some("Scroll to the end of the diff before applying.".into());
                         } else {
-                            let mut confirm = content.iter()
-                                .take_while(|line| !line.starts_with("--- a/"))
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            confirm.push("Y  Confirm write    Esc  Cancel".into());
+                            confirming_all = key.code == KeyCode::Char('B');
+                            let confirm = if confirming_all {
+                                let mut rows = vec!["Y  Write ALL reviewed files    Esc  Cancel".into()];
+                                rows.extend(project_review_message.lines()
+                                    .filter_map(|line| line.strip_prefix("--- a/"))
+                                    .map(|path| format!("  • {}", rail::sanitize_text(path))));
+                                rows.push("Files are written in order. A conflict stops remaining writes.".into());
+                                rows
+                            } else {
+                                let mut rows = content.iter()
+                                    .take_while(|line| !line.starts_with("--- a/"))
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                rows.push("Y  Confirm write    Esc  Cancel".into());
+                                rows
+                            };
                             detail_panel = Some(("Apply to original?".into(), confirm, 0));
                         }
                         redraw = true;
                         continue;
                     }
                     if title == "Apply to original?" && key.code == KeyCode::Char('Y') {
-                        if let Some(token) = project_review_token.take() {
+                        let token = if confirming_all {
+                            project_review_token = None;
+                            project_all_token.take()
+                        } else {
+                            project_review_token.take()
+                        };
+                        if let Some(token) = token {
                             emit(&mut protocol_out, protocol::project_apply_intent(&token))?;
-                            notice = Some("Applying reviewed file…".into());
+                            notice = Some(if confirming_all { "Applying reviewed files…" } else { "Applying reviewed file…" }.into());
                         }
                         detail_panel = None;
                         redraw = true;

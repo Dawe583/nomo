@@ -18122,3 +18122,15 @@ fn session_views_follow_pin_resize_and_handle_unknown_capacity() {
     }
     assert!(view.key(KeyCode::Esc));
 }
+
+#[test]
+fn separate_batch_approval_never_replaces_the_single_file_token() {
+    let line = r#"{"version":1,"event":{"type":"project.reviewed","message":"review","token":"first","allToken":"batch"}}"#;
+    let ServerLine::Event(ServerEvent::ProjectReviewed { token, all_token, .. }) =
+        parse_server_line(line)
+    else {
+        panic!("missing review");
+    };
+    assert_eq!(token.as_deref(), Some("first"));
+    assert_eq!(all_token.as_deref(), Some("batch"));
+}

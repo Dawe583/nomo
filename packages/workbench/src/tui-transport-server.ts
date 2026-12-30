@@ -646,6 +646,7 @@ export function createTuiTransportServer(
         digest: string;
         token: string;
         sourceSession?: string | undefined;
+        all?: { token:string; files: (import("./project-suggestion.ts").ProjectSpan & {digest:string})[] };
         proposal?: { id: string; first: number; last: number; batch?:AutoReview };
       }
     | undefined;
@@ -3229,12 +3230,82 @@ export function createTuiTransportServer(
       if (intent.type === "project.apply") {
         if (
           !reviewed ||
-          reviewed.token !== intent.token ||
+          (reviewed.token !== intent.token && reviewed.all?.token !== intent.token) ||
           !app.applyProjectWorkspaceChange
         )
           throw new Error("Review the current change again before applying.");
         const change = reviewed;
         reviewed = undefined;
+        if (change.all && intent.token === change.all.token) {
+          const batch = change.proposal?.batch;
+          if (!batch || !app.stageProjectAnswer)
+            throw new Error("Review all files again.");
+          const { id, runId } = batch;
+          const assertCurrent = () => {
+            if (
+              closed ||
+              id !== projectedSessionId() ||
+              !app
+                .allViews()
+                .some(
+                  (v) =>
+                    v.id === id && v.runId === runId && v.status === "idle",
+                )
+            )
+              throw new Error("Session changed. Review again.");
+          };
+          const completed: string[] = [];
+          try {
+            // Recompute every digest and verify every original before the first write.
+            for (const file of change.all.files) {
+              assertCurrent();
+              const check = await app.stageProjectAnswer(
+                id,
+                file.path,
+                file.first,
+                file.last,
+              );
+              if (check.digest !== file.digest)
+                throw new Error("Proposal changed. Review again.");
+            }
+            for (const file of change.all.files) {
+              assertCurrent();
+              const staged = await app.stageProjectAnswer(
+                id,
+                file.path,
+                file.first,
+                file.last,
+                file.digest,
+              );
+              await app.applyProjectWorkspaceChange(
+                file.path,
+                file.digest,
+                id,
+                staged.revision,
+              );
+              completed.push(JSON.stringify(file.path));
+            }
+          } catch (error) {
+            throw new Error(
+              "Batch stopped. Confirmed writes: " +
+                completed.length +
+                "/" +
+                change.all.files.length +
+                (completed.length ? " (" + completed.join(", ") + ")" : "") +
+                ". Check /changes before retrying. " +
+                bounded(error),
+            );
+          }
+          emit({
+            type: "project.reviewed",
+            message:
+              "Applied all " +
+              completed.length +
+              " files to original project\n" +
+              completed.join("\n"),
+          });
+          return;
+        }
         let revision: string | undefined;
         if (change.proposal) {
           const { id, first, last } = change.proposal;
@@ -4140,34 +4211,86 @@ export function createTuiTransportServer(
 
   // Every diff gets its own approval. Cancelling discards the rest of the
   // review. Nothing from a cancelled or hidden run can become a write.
-  async function previewNext(batch: AutoReview, applied?:string) {
-    const {id,runId,remaining,count}=batch;
-    const target=remaining[0];
-    const current=()=>!closed && id===projectedSessionId() && app.allViews().some(v=>v.id===id && v.runId===runId && v.status==="idle");
+  async function previewNext(batch: AutoReview, applied?: string) {
+    const { id, runId, remaining, count } = batch;
+    const target = remaining[0];
+    const current = () =>
+      !closed &&
+      id === projectedSessionId() &&
+      app
+        .allViews()
+        .some((v) => v.id === id && v.runId === runId && v.status === "idle");
     if (!target || !current() || !app.stageProjectAnswer) return;
-    const {path,first,last}=target;
-    const prefix=applied ? "Applied: "+JSON.stringify(applied)+"\n" : "";
+    const { path, first, last } = target;
+    const prefix = applied ? "Applied: " + JSON.stringify(applied) + "\n" : "";
     try {
-      const {diff,digest}=await app.stageProjectAnswer(id,path,first,last);
-      if(!current())return;
-      const position=count>1 ? (count-remaining.length+1)+"/"+count+" · " : "";
+      const { diff, digest } = await app.stageProjectAnswer(
+        id,
+        path,
+        first,
+        last,
+      );
+      if (!current()) return;
+      const position =
+        count > 1 ? count - remaining.length + 1 + "/" + count + " · " : "";
       // Validate every pending replacement before offering the first write.
-      // Keep only the current file's digest and single-use approval token.
+      const files = [{ path, first, last, digest }];
       let diffs = diff;
       for (const peer of remaining.slice(1)) {
-        const next = await app.stageProjectAnswer(id, peer.path, peer.first, peer.last);
+        const next = await app.stageProjectAnswer(
+          id,
+          peer.path,
+          peer.first,
+          peer.last,
+        );
         if (!current()) return;
+        files.push({ ...peer, digest: next.digest });
         diffs += next.diff;
       }
-      const hint = remaining.length > 1
-        ? "c  Revise all " + remaining.length + " files  ·  A  Review write for first file only\n"
-        : "";
-      const message=prefix+hint+position+"Local model: "+JSON.stringify(path)+" · "+first+(first===last?"":"–"+last)+"\n"+diffs;
-      if (message.length > 65536) throw new Error("Diff exceeds the review limit.");
-      reviewed={path,digest,token:randomUUID(),proposal:{id,first,last,batch:{...batch,remaining:remaining.slice(1)}}};
-      emit({type:"project.reviewed",message,token:reviewed.token});
+      const hint =
+        remaining.length > 1
+          ? "B  Apply all " +
+            remaining.length +
+            " files  ·  A  First file only  ·  c  Revise all\n"
+          : "";
+      const message =
+        prefix +
+        hint +
+        position +
+        "Local model: " +
+        JSON.stringify(path) +
+        " · " +
+        first +
+        (first === last ? "" : "–" + last) +
+        "\n" +
+        diffs;
+      if (message.length > 65536)
+        throw new Error("Diff exceeds the review limit.");
+      const all = files.length > 1 ? { token: randomUUID(), files } : undefined;
+      reviewed = {
+        path,
+        digest,
+        token: randomUUID(),
+        ...(all ? { all } : {}),
+        proposal: {
+          id,
+          first,
+          last,
+          batch: { ...batch, remaining: remaining.slice(1) },
+        },
+      };
+      emit({
+        type: "project.reviewed",
+        message,
+        token: reviewed.token,
+        ...(all ? { allToken: all.token } : {}),
+      });
     } catch (error) {
-      if(current())emit({type:"project.reviewed",message:prefix+"No write proposed: "+bounded(error)});
+      if (current())
+        emit({
+          type: "project.reviewed",
+          message: prefix + "No write proposed: " + bounded(error),
+        });
     }
   }
   const unsubscribe = app.subscribe(() => {
@@ -4182,7 +4305,8 @@ export function createTuiTransportServer(
       return;
     }
     const {path,first,last,related}=preview.target;
-    const remaining = [{path,first,last},...(related??[]).map(({path,first,last})=>({path,first,last}))];
+    const spans = [{path,first,last},...(related??[]).map(({path,first,last})=>({path,first,last}))];
+    const remaining = spans.filter((span,i)=>spans.findIndex(p=>p.path===span.path)===i);
     void previewNext({id,runId:preview.runId,remaining,count:remaining.length});
   });
 
