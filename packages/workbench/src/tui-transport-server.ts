@@ -1,3 +1,4 @@
+import { RecoveryConflict, type RecoveryDecision } from "./project-workspace.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -164,6 +165,7 @@ export type TuiTransportWorkbench = {
       lockedHash: string;
       drifted: boolean;
     }[],
+    resolution?: RecoveryDecision,
   ): Promise<{
     readonly rootDigest: string;
     readonly restoredSessions: number;
@@ -655,6 +657,34 @@ export function createTuiTransportServer(
     | undefined;
   // The offer is consumed once. Skill content stays in this process.
   let pendingOffer = options.projectOffer;
+  let recovery:
+    | { offer: NonNullable<typeof pendingOffer>; token: string; preview: string }
+    | undefined;
+  async function openReviewedProject(
+    offer: NonNullable<typeof pendingOffer>,
+    decision?: RecoveryDecision,
+  ) {
+    try {
+      await app.confirmProjectAccess(offer.root, offer.skills, decision);
+    } catch (error) {
+      if (!(error instanceof RecoveryConflict)) throw error;
+      recovery = { offer, token: randomUUID(), preview: error.preview };
+      publish();
+      emit({
+        type: "project.reviewed",
+        recovery: true,
+        token: recovery.token,
+        message: error.review,
+      });
+      return;
+    }
+    publish();
+    if (decision)
+      emit({
+        type: "project.reviewed",
+        message: "Recovery complete. Project ready.",
+      });
+  }
   const offerWire = () =>
     pendingOffer === undefined
       ? undefined
@@ -3355,16 +3385,27 @@ export function createTuiTransportServer(
         pendingOffer = undefined;
         if (intent.decision === "confirmed") {
           try {
-            await app.confirmProjectAccess(offer.root, offer.skills);
+            await openReviewedProject(offer);
           } catch (error) {
-            // A failed confirmation must not pretend the offer is still open:
-            // the operator reads the rejection and can restart with --project
-            // rather than deciding twice on drifted skill material.
             publish();
             throw error;
           }
+        } else publish();
+        return;
+      }
+      if (intent.type === "project.recover") {
+        if (!recovery || recovery.token !== intent.token)
+          throw new Error("Recovery preview expired. Reopen this project.");
+        const { offer, preview } = recovery;
+        recovery = undefined;
+        if (intent.choice === "later") {
+          emit({
+            type: "project.reviewed",
+            message: "Recovery postponed. Reopen the project to continue.",
+          });
+        } else {
+          await openReviewedProject(offer, { preview, choice: intent.choice });
         }
-        publish();
         return;
       }
       if (intent.type === "workspace.undo-preview") {
@@ -4195,6 +4236,7 @@ export function createTuiTransportServer(
       throw new Error(`unsupported intent`);
     } catch (error) {
       if (
+        intent.type === "project.recover" ||
         intent.type === "project.undo" ||
         intent.type === "project.apply" ||
         intent.type === "project.review" ||

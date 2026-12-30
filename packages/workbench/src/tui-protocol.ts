@@ -673,6 +673,7 @@ export type TuiServerEvent =
     }
   | {
       readonly type: "project.reviewed";
+      readonly recovery?: boolean;
       readonly allToken?: string;
       readonly undo?: boolean;
       readonly message: string;
@@ -761,6 +762,7 @@ export type TuiIntent =
       readonly reason?: string;
     }
   | { readonly type: "project.stage"; readonly target: string }
+  | { readonly type: "project.recover"; readonly token: string; readonly choice: "keep"|"restore"|"later" }
   | { readonly type: "project.undo"; readonly seq: number }
   | { readonly type: "project.review"; readonly index?: number }
   | { readonly type: "project.apply"; readonly token: string }
@@ -1136,6 +1138,19 @@ export function parseTuiIntent(
   }
   if (value.type === "project.stage")
     return { type: value.type, target: text(value.target, "target", 4100) };
+  if (value.type === "project.recover") {
+    if (
+      value.choice !== "keep" &&
+      value.choice !== "restore" &&
+      value.choice !== "later"
+    )
+      invalid("Invalid recovery decision");
+    return {
+      type: value.type,
+      choice: value.choice,
+      token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
+    };
+  }
   if (value.type === "project.undo") {
     if (typeof value.seq!=="number" || !Number.isSafeInteger(value.seq) || value.seq<1) invalid("Expected a Timeline event number");
     return { type:value.type,seq:value.seq };
@@ -2196,6 +2211,7 @@ function wireServerEvent(event: Record<string, unknown>): void {
   if (type === "project.reviewed") {
     wireText(event.message, "event.message", 65536);
     if (event.token !== undefined) wireText(event.token, "event.token", 36);
+    if (event.recovery !== undefined && typeof event.recovery!=="boolean") invalidProtocolMessage("Invalid recovery marker");
     if (event.undo !== undefined && typeof event.undo!=="boolean") invalid("Invalid undo marker");
     if (event.allToken !== undefined) wireText(event.allToken, "event.allToken", 36);
     return;

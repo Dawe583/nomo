@@ -10,7 +10,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import type { AgentRunner } from "./agent-runners/agent-runner.ts";
 import { HOST_CLI_LIMITS } from "./agent-runners/host-cli.ts";
-import { PROJECT_CHANGES_TOOL } from "./project-workspace.ts";
+import { RecoveryConflict, PROJECT_CHANGES_TOOL } from "./project-workspace.ts";
 import { isolatedWorkbench } from "./test-fixture.ts";
 import { entryHash, GENESIS_PREV } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
@@ -124,6 +124,7 @@ type Harness = {
  * the test at the parse rather than at a later assertion. */
 const connect = (
   app: Parameters<typeof createTuiTransportServer>[0],
+  projectOffer?: NonNullable<Parameters<typeof createTuiTransportServer>[2]>["projectOffer"],
 ): Harness => {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -152,7 +153,7 @@ const connect = (
   output.on("close", () => {
     serverClosed = true;
   });
-  const server = createTuiTransportServer(app, { input, output });
+  const server = createTuiTransportServer(app, { input, output }, projectOffer ? { projectOffer } : {});
   const harness = {
     envelopes,
     close: () => server.close(),
@@ -7202,4 +7203,48 @@ test("Timeline undo previews a selected event and consumes one approval for its 
     );
   }
   assert.deepEqual(calls, [undefined, "reverse"]);
+});
+
+test("recovery only accepts the current preview once after project consent", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  const calls: string[] = [];
+  const peer = connect(
+    {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      async confirmProjectAccess(_root, _skills, decision) {
+        calls.push(decision?.choice ?? "open");
+        if (!decision)
+          throw new RecoveryConflict(
+            ["a.ts"],
+            "held-hash",
+            "-current\n+backup",
+          );
+        assert.equal(decision.preview, "held-hash");
+        return { rootDigest: "fixture", restoredSessions: 0 };
+      },
+    },
+    { root: "/fixture", skills: [], sandbox: "local-review" },
+  );
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  assert.deepEqual(calls, []);
+  peer.intent({ type: "project.decide", decision: "confirmed" });
+  await waitFor(() => reviews().length === 1, "show conflict");
+  const event = reviews()[0]!.event;
+  assert.ok(event.type === "project.reviewed" && event.token && event.recovery);
+  assert.ok(!JSON.stringify(event).includes("held-hash"));
+  peer.intent({ type: "project.apply", token: event.token });
+  await waitFor(() => reviews().length === 2, "reject normal approval");
+  assert.deepEqual(calls, ["open"]);
+  for (const n of [3, 4]) {
+    peer.intent({
+      type: "project.recover",
+      choice: "keep",
+      token: event.token,
+    });
+    await waitFor(() => reviews().length === n, "consume or reject");
+  }
+  assert.deepEqual(calls, ["open", "keep"]);
 });
