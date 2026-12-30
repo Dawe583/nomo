@@ -99,6 +99,7 @@ import {
   parseOpenAIChatRequest,
 } from "./openai-compatible.ts";
 import { authorizedRemote } from "./auth.ts";
+import { readPolicyView } from "./policy-view.ts";
 import { localApprovals } from "./local-approvals.ts";
 import { desktopSetup, importDesktopProvider } from "./desktop-setup.ts";
 import {
@@ -925,6 +926,15 @@ async function route(
         );
       }
       return sendJson(response, 405, { error: "method_not_allowed" });
+    }
+    // Read-only view of the active class policy. It sits behind the same
+    // origin and token check as every other /api route, and answers any
+    // method but GET with 405 so the browser can never change a policy.
+    if (parsed.pathname === "/api/policy") {
+      if (request.method !== "GET")
+        return sendJson(response, 405, { error: "method_not_allowed" });
+      const view = await readPolicyView(options.env, query.get("profile"));
+      return sendJson(response, 200, view);
     }
     if (parsed.pathname === "/api/tools" && request.method === "GET")
       return sendJson(
