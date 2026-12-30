@@ -140,6 +140,34 @@ From [`docs/RELEASE.md` "Blocks public release"](RELEASE.md) and [`docs/RELEASE-
 - Rust parity decisions still open: `/pet` product scope and model-picker pane split ([`docs/plans/2026-12-06-rust-theme-and-pet-decisions.md`](plans/2026-12-06-rust-theme-and-pet-decisions.md)).
 - BETA remaining roadmap: native Codex/Claude Code/OpenCode process adapters, PTY embedding, product multi-agent orchestration, production KMS.
 
+## Team & ownership
+
+| Area | Agent |
+|---|---|
+| General code | Forge |
+| Web UI and landing page implementation | Pixel |
+| Marketing media | Studio |
+| Deploy, infrastructure and database | Cloud |
+| Review and QA | Sentinel |
+| Architecture and ADRs | Atlas |
+| MCP and OAuth, Milestone A | Vector |
+| Policy engine and wiring `checkPolicy` into the proxy | Warden |
+| Agent identity and revocation, Milestone B | Fleet |
+| Cryptography and audit ledger | Ledger |
+| Rust TUI | Ferro |
+| Swift/Apple | Orbit |
+| Release and distribution (release assets, npm publishing, downloads) | Relay |
+| Developer documentation | Scribe |
+| Landing page product copy and SEO | Beacon |
+| Control-plane dashboard frontend | Prism |
+| Backend/API (e.g. read-only `/api/policy`) | Harbor |
+| Tests | Probe |
+| Security red-team | Breach |
+| Performance and observability | Pulse |
+| Launch and community | Herald |
+
+The Milestone B ADR is in progress by Atlas; Fleet will implement it. **David** retains the decisions only he can make.
+
 ## 4. Ordered next steps
 
 Owners: **Forge** = code, **Pixel** = web UI + landing page, **Studio** = marketing media, **Cloud** = deploy/infra/DB, **Sentinel** = review/QA. **David** marks decisions only he can make.
