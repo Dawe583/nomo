@@ -85,7 +85,7 @@ Replay (`/api/records/:seq/replay`): `GET` = dry-run preview; `POST { digest }` 
 - Matrix **R0–R3 × allow/hold/deny** computed client-side **only by counting** records returned by `/api/feed` for the selected workspace and time range. Counts are labelled "records in this view", never as rates or metrics.
 - Class definitions shown next to the matrix, copied from README.
 - Clicking a cell filters the ledger table to that class and decision.
-- Read-only **active policy** panel: requires a new Forge endpoint (see A.5). Until it exists, the panel is hidden, not faked. It shows rule order (first match wins), match keys, decision, hold seconds, rationale, and the policy digest, so an operator can compare it with `attribution.policyDigest`.
+- Read-only **active policy** panel: requires a new Harbor endpoint (see A.5). Until it exists, the panel is hidden, not faked. It shows rule order (first match wins), match keys, decision, hold seconds, rationale, and the policy digest, so an operator can compare it with `attribution.policyDigest`.
 
 ### A.4.3 Approvals queue (`/approvals`, existing, extended)
 - Pending first, R3/R2 on top (existing behaviour).
@@ -99,7 +99,7 @@ Replay (`/api/records/:seq/replay`): `GET` = dry-run preview; `POST { digest }` 
 - Step 2 Apply (`POST { digest }`) enabled only after a successful preview of the same digest and `canApply !== false`; explicit confirmation naming the record `seq`.
 - Refusals displayed with the server `error`/`message`. Copy states that replay refuses drift and needs captured state, and that a point-in-time restore is not an inverse.
 
-## A.5 API changes (Forge)
+## A.5 API changes (Harbor)
 
 | Change | Why | Contract |
 |---|---|---|
@@ -124,8 +124,8 @@ Replay (`/api/records/:seq/replay`): `GET` = dry-run preview; `POST { digest }` 
 
 | Owner | Work |
 |---|---|
-| Pixel | Ledger drawer attribution, policy-decision view, approvals binding block, replay refusal presentation, responsive/a11y |
-| Forge | Verify/pass through `attribution`/`reversal` in `/api/feed`; read-only `GET /api/policy`; keep hosted entitlement behaviour |
+| Prism (Pixel review) | Ledger drawer attribution, policy-decision view, approvals binding block, replay refusal presentation, responsive/a11y |
+| Harbor | Verify/pass through `attribution`/`reversal` in `/api/feed`; read-only `GET /api/policy`; keep hosted entitlement behaviour |
 | Cloud | Preview deployment of the branch (no production deploy without David); confirm hosted vs local API parity |
 | Studio | Screenshots for docs/marketing from fixture data only, secrets excluded |
 | Sentinel | QA against A.6, invariant wording review, regression check |
@@ -217,14 +217,15 @@ Static content only, copied from README, `docs/BETA.md`, release notes. Optional
 6. `node --test scripts/src/site-origin-links.test.mjs` passes.
 7. Works without JavaScript; responsive at 320–1440 px; keyboard navigable; respects `prefers-reduced-motion`; self-hosted fonts only (as today).
 8. CSP-compatible with the repo's header policy if served from the same project.
-9. Page weight budget agreed with Pixel; images have alt text.
+9. Page weight budget agreed between Pixel and Pulse; images have alt text.
 
 ## B.8 Owner split (b)
 
 | Owner | Work |
 |---|---|
-| Pixel | Page structure, copy layout, styling on existing `site/` tokens, responsive/a11y |
-| Forge | Build-time version injection only if needed; keep link-guard test aligned |
+| Pixel (Beacon copy/SEO) | Page structure, copy layout, styling on existing `site/` tokens, responsive/a11y |
+| Beacon | Product copy and SEO (canonical and Open Graph metadata) |
+| Relay (Probe tests) | Downloads, install commands and release links; build-time version injection only if needed; keep link-guard test aligned |
 | Cloud | Choose and configure host (separate project/static host, free tier), set repo homepage, DNS if any |
 | Studio | Hero visual, OG image, optional teaser cut from `marketing/teaser/` |
 | Sentinel | Link check, install-command verification, claims review against README limits |
