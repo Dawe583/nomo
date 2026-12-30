@@ -802,8 +802,8 @@ test("recovery preserves an external edit, keeps its journal and resumes after r
   const reopen = () => createProjectWorkspace({ projectRoot: root, dataRoot });
   await assert.rejects(reopen(), /Rollback incomplete/);
   assert.equal(await readFile(join(root, "one.ts"), "utf8"), "external");
-  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "old\r\n");
-  await writeFile(join(root, "one.ts"), "new\r\n");
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "new\r\n");
+  await writeFile(join(root, "one.ts"), "old\r\n");
   await reopen();
   await readBoth("old\r\n");
 });
@@ -842,6 +842,12 @@ test("a persisted Timeline receipt closes the commit window before journal remov
   await readBoth("new\r\n");
 });
 
+async function approveRecovery(root:string,dataRoot:string, operation:Promise<unknown>) {
+  const result = await getConflict(operation);
+  assert.match(result.review,/FINAL DIFF/);
+  await createProjectWorkspace({ projectRoot:root,dataRoot,resolution:{preview:result.preview,choice:"commit"} });
+}
+
 async function getConflict(operation: Promise<unknown>) {
   try {
     await operation;
@@ -879,7 +885,7 @@ test("recovery binds each side to reviewed content and remembers keep across reo
   assert.match(second.review, /another/);
   const resumed = await getConflict(reopen());
   assert.equal(resumed.preview, second.preview);
-  await reopen(resumed.preview, "restore");
+  await approveRecovery(root,dataRoot,reopen(resumed.preview, "restore"));
   assert.equal(await readFile(other, "utf8"), "old\r\n");
   assert.equal(await readFile(external, "utf8"), "mine again\n");
   await assert.rejects(
@@ -907,9 +913,10 @@ test("recovery distinguishes project copy and original and allows a missing orig
   assert.match(deleted.review, /missing/);
   const remaining = await getConflict(open(deleted.preview));
   assert.match(remaining.review, /Workspace/);
-  assert.equal(await readFile(original, "utf8"), "old\r\n");
+  await assert.rejects(stat(original), /ENOENT/);
   assert.equal(await readFile(copy, "utf8"), "private copy");
-  await open(remaining.preview);
+  await approveRecovery(root,dataRoot,open(remaining.preview));
+  assert.equal(await readFile(original,"utf8"),"old\r\n");
   assert.equal(await readFile(copy, "utf8"), "old\r\n");
 });
 
@@ -932,7 +939,7 @@ test("recovery hides secrets and terminal controls, rejects symlinks, and can ke
   await unlink(file);
   const missing = await getConflict(open());
   assert.notEqual(first.preview, missing.preview);
-  await open(missing.preview);
+  await approveRecovery(root,dataRoot,open(missing.preview));
   await assert.rejects(stat(file), /ENOENT/);
 });
 
@@ -954,7 +961,7 @@ test("a stale restore may not overwrite a later edit equal to the proposal", asy
   const refreshed = await getConflict(open(first.preview));
   assert.notEqual(refreshed.preview, first.preview);
   assert.equal(await readFile(target, "utf8"), "new\r\n");
-  await open(refreshed.preview);
+  await approveRecovery(root,dataRoot,open(refreshed.preview));
   assert.equal(await readFile(target, "utf8"), "old\r\n");
 });
 
@@ -1047,4 +1054,34 @@ test("recovery requires the result preview and rejects a commit after external d
   const changed = await getConflict(open(result.preview, "commit"));
   assert.match(changed.review, /changed during review/);
   assert.equal(await readFile(target, "utf8"), mine + "!");
+});
+
+test("batch review navigates both ways and invalidates the entire approval on drift", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const a = join(root,"one.ts"), b = join(root,"two.ts");
+  await writeFile(a,"local one");
+  await writeFile(b,"local two");
+  const open = (preview?:string,choice:"fileNext"|"fileBack"|"restore"|"keep"|"commit"="restore") =>
+    createProjectWorkspace({projectRoot:root,dataRoot,...(preview?{resolution:{preview,choice}}:{})});
+  const first = await getConflict(open());
+  const next = await getConflict(open(first.preview,"fileNext"));
+  assert.match(next.review,/-local one/);
+  assert.equal((await getConflict(open())).preview,next.preview);
+  const back = await getConflict(open(next.preview,"fileBack"));
+  assert.match(back.review,/-local two/);
+  const second = await getConflict(open(back.preview));
+  const result = await getConflict(open(second.preview));
+  assert.match(result.review,/-local one/);
+  assert.match(result.review,/-local two/);
+  assert.equal(await readFile(a,"utf8"),"local one");
+  assert.equal(await readFile(b,"utf8"),"local two");
+  await writeFile(a,"changed");
+  const stale = await getConflict(open(result.preview,"commit"));
+  assert.match(stale.review,/changed during review/);
+  assert.equal(await readFile(b,"utf8"),"local two");
+  const ready = await getConflict(open(stale.preview,"keep"));
+  await open(ready.preview,"commit");
+  assert.equal(await readFile(a,"utf8"),"changed");
+  assert.equal(await readFile(b,"utf8"),"old\r\n");
 });

@@ -800,7 +800,14 @@ async function clearJournal(current: ProjectWorkspace) {
 
 export type RecoveryDecision = {
   preview: string;
-  choice: "keep" | "restore" | "previous" | "next" | "commit";
+  choice:
+    | "keep"
+    | "restore"
+    | "previous"
+    | "next"
+    | "commit"
+    | "fileBack"
+    | "fileNext";
 };
 
 export class RecoveryConflict extends BatchRollbackError {
@@ -1046,229 +1053,302 @@ async function recoverPendingBatch(
       backup: await batchBackup(current, row.digest, row.beforeHash),
     });
   }
-  // An interrupted rollback can be replayed. Each side may independently
-  // contain either the original or the proposed content.
-  const conflicts = new Set<string>();
-  const pending = [];
-  let accepted = false;
+  // Read every side before acting. Automatic rollback joins the same write
+  // barrier as manual choices whenever the batch contains conflicts.
+  type Item = {
+    root: string;
+    row: BatchReceipt;
+    backup: Buffer;
+    key: string;
+    file: Awaited<ReturnType<typeof readOriginalProjectFile>>;
+    actual: string | null;
+    base: string;
+    automatic: boolean;
+    plan: ReturnType<typeof recoveryBlocks>;
+    count: number;
+    choices: string;
+    cursor: number;
+    name: string;
+  };
+  const items: Item[] = [];
   for (const { row, backup } of prepared.reverse()) {
     for (const root of [current.root, current.source]) {
-      const file = await readOriginalProjectFile(root, row.path);
-      const actual = file ? hash(file.bytes) : null;
       const side = root === current.root ? "Original" : "Workspace";
       const key = hash(
         Buffer.from(JSON.stringify([transaction, side, row.digest])),
       );
       if (kept.includes(key)) continue;
-      // A stale confirmation must refresh even if the new content now
-      // happens to equal the abandoned model proposal.
-      const index = drafts.findIndex((value) => value.startsWith(key + ":"));
-      const reviewed = index >= 0 || decision?.preview.startsWith(key + ":");
-      if (index >= 0 && actual === row.beforeHash) {
-        drafts.splice(index, 1);
-        await checkpoint();
+      const file = await readOriginalProjectFile(root, row.path);
+      const actual = file ? hash(file.bytes) : null;
+      if (actual === row.beforeHash) continue;
+      const base =
+        key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
+      const saved = drafts.find((v: string) => v.startsWith(key + ":")) as
+        string | undefined;
+      const automatic = actual === row.afterHash && !saved;
+      const plan = automatic ? undefined : recoveryBlocks(file?.bytes, backup);
+      const count = plan?.blocks.length ?? 1;
+      const [confirmed = "", position] =
+        saved?.slice(base.length + 1).split(":") ?? [];
+      let choices = automatic ? "r" : confirmed;
+      let cursor = position === undefined ? choices.length : Number(position);
+      if (
+        saved &&
+        (!saved.startsWith(base + ":") ||
+          choices.length > count ||
+          cursor > choices.length)
+      ) {
+        choices = "";
+        cursor = 0;
+        refreshed = true;
       }
-      if (actual !== row.beforeHash && (actual !== row.afterHash || reviewed)) {
-        const base =
-          key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
-        const plan = recoveryBlocks(file?.bytes, backup);
-        const saved = drafts[index] as string | undefined;
-        let choices = saved?.startsWith(base + ":")
-          ? saved.slice(base.length + 1)
-          : "";
-        const [confirmed = "", position] = choices.split(":");
-        choices = confirmed;
-        let cursor = position === undefined ? choices.length : Number(position);
-        if (
-          saved &&
-          (!saved.startsWith(base + ":") ||
-            choices.length > (plan?.blocks.length ?? 0) ||
-            cursor > choices.length)
-        ) {
-          cursor = 0;
-          refreshed = true;
-          choices = "";
-          // Keep this side under review even if an external edit now
-          // matches the interrupted proposal.
-          drafts[index] = base + ":";
-          await checkpoint();
-        }
-        const snapshot = () => base + ":" + choices + ":" + cursor;
-        const preview = plan ? snapshot() : base;
-        if (!accepted && decision?.preview === preview) {
-          const action = decision.choice;
-          accepted = true;
-          if (index >= 0) drafts.splice(index, 1);
-          if (plan && action !== "commit") {
-            if (action === "previous") cursor = Math.max(0, cursor - 1);
-            else if (action === "next")
-              cursor = Math.min(choices.length, cursor + 1);
-            else if (
-              cursor < plan.blocks.length &&
-              (action === "keep" || action === "restore")
-            ) {
-              choices =
-                choices.slice(0, cursor) +
-                (action === "keep" ? "k" : "r") +
-                choices.slice(cursor + 1);
-              cursor++;
-            } else throw new Error("Review the final result before applying.");
-            drafts.push(snapshot());
-            await checkpoint();
-            pending.unshift({
-              row,
-              side,
-              preview: snapshot(),
-              actual,
-              bytes: file?.bytes,
-              backup,
-              plan,
-              choices,
-              cursor,
-            });
-            continue;
-          }
-          if (plan) {
-            if (
-              cursor !== plan.blocks.length ||
-              plan.resultDiff(choices) ===
-                "Expanded diff exceeds the display limit."
-            )
-              throw new Error("A complete result preview is required.");
-          } else {
-            if (action !== "keep" && action !== "restore")
-              throw new Error("Unknown recovery choice.");
-            choices = action === "keep" ? "k" : "r";
-          }
-          const mixed = choices.includes("k") && choices.includes("r");
-          if (mixed && file) {
-            await replaceBatchFile(
-              root,
-              row.path,
-              actual!,
-              plan!.merge(choices),
-            );
-            await syncDirectory(dirname(join(root, row.path)));
-          }
-          if (choices.includes("k")) {
-            // Persist each keep before advancing. Another crash must not
-            // reinterpret a kept version as an unconfirmed proposal.
-            kept.push(key);
-            await checkpoint();
-            continue;
-          }
-
-          if (!file) {
-            const mode = current.manifest.files.find(
-              (f) => f.path === row.path,
-            )!.mode;
-            await restoreMissing(root, row.path, backup, mode);
-          } else await replaceBatchFile(root, row.path, actual!, backup);
-          await syncDirectory(dirname(join(root, row.path)));
-          continue;
-        }
-        pending.push({
-          row,
-          side,
-          preview,
-          cursor,
-          plan,
-          choices,
-          actual,
-          bytes: file?.bytes,
-          backup,
-        });
-        continue;
-      }
-      try {
-        if (actual === row.afterHash)
-          await replaceBatchFile(root, row.path, row.afterHash, backup);
-        await syncDirectory(dirname(join(root, row.path)));
-      } catch {
-        conflicts.add(JSON.stringify(row.path));
-      }
-    }
-  }
-  if (conflicts.size)
-    throw new BatchRollbackError(
-      [...conflicts],
-      new Error("Interrupted batch"),
-    );
-  if (pending.length) {
-    const first = pending[0]!;
-    const files = pending.map(
-      (item) =>
-        item.side +
+      const name =
+        side +
         "  " +
-        JSON.stringify(item.row.path).replace(
+        JSON.stringify(row.path).replace(
           /[\u202a-\u202e\u2066-\u2069]/g,
           (ch) => "\\u" + ch.charCodeAt(0).toString(16),
-        ),
-    );
+        );
+      items.push({
+        root,
+        row,
+        backup,
+        key,
+        file,
+        actual,
+        base,
+        automatic,
+        plan,
+        count,
+        choices,
+        cursor,
+        name,
+      });
+    }
+  }
+  const pending = items.filter((item) => !item.automatic);
 
-    const part = first.plan?.blocks[first.cursor];
-    const result = first.plan && !part;
-    const label = first.choices[first.cursor];
-    const merged = result ? first.plan!.merge(first.choices) : first.backup;
-    const message = [
-      (result ? "RESULT " : part ? "BLOCK " : "") +
-        "RECOVERY   /   " +
-        pending.length +
-        " remaining",
-      ...files.map((name, i) => (i === 0 ? "▸  " : "   ") + name),
-      ...(refreshed || (decision && !accepted)
-        ? ["File changed during review. Check the refreshed diff."]
-        : []),
-      "",
-      "− Current  " +
-        (first.actual?.slice(0, 12) ?? "deleted") +
-        (result ? "    + Result  " : "    + Backup  ") +
-        hash(merged).slice(0, 12),
-      ...(part && first.plan
-        ? [
-            "BLOCK " +
-              (first.cursor + 1) +
-              " / " +
-              first.plan.blocks.length +
-              "   ·   " +
-              (label
-                ? "Saved: " + (label === "k" ? "Keep" : "Restore")
-                : "Awaiting choice"),
-            "Keep " +
-              (first.choices.split("k").length - 1) +
-              "   Restore " +
-              (first.choices.split("r").length - 1) +
-              "   ·   Saved automatically · Esc later",
-            "@@ -" +
-              (part.from + 1) +
-              "," +
-              (part.end - part.from) +
-              " +" +
-              (part.to + 1) +
-              "," +
-              part.count +
-              " @@",
-            safeRecoveryDiff(
-              blockRows(part.old, "-") + blockRows(part.saved, "+"),
+  const output = (item: Item) =>
+    !item.choices.includes("r")
+      ? item.file?.bytes
+      : item.plan
+        ? item.plan.merge(item.choices)
+        : item.backup;
+  if (pending.length) {
+    const last = drafts.at(-1);
+    let focus = Math.max(
+      0,
+      pending.findIndex((item) => last?.startsWith(item.key + ":")),
+    );
+    const complete = (item: Item) => item.choices.length === item.count;
+    if (
+      pending[focus]!.cursor === pending[focus]!.count &&
+      !pending.every(complete)
+    )
+      focus = pending.findIndex((item) => !complete(item));
+    const finished = () =>
+      pending.every(complete) &&
+      pending[focus]!.cursor === pending[focus]!.count;
+    const snapshot = (item: Item) =>
+      item.base + ":" + item.choices + ":" + item.cursor;
+    const token = () =>
+      JSON.stringify([
+        focus,
+        ...items.map((item) => (item.automatic ? item.base : snapshot(item))),
+      ]);
+    const valid = decision && decision.preview === token() && !refreshed;
+    const action = valid ? decision.choice : undefined;
+    const selected = pending[focus]!;
+    if (action === "commit" && !finished())
+      throw new Error("A complete result preview is required.");
+    if (action && action !== "commit") {
+      if (action === "fileBack" || action === "fileNext") {
+        focus =
+          (focus + (action === "fileBack" ? -1 : 1) + pending.length) %
+          pending.length;
+        const target = pending[focus]!;
+        target.cursor = Math.min(target.cursor, target.count - 1);
+      } else if (action === "previous") {
+        selected.cursor = Math.max(0, selected.cursor - 1);
+      } else {
+        if (action === "next")
+          selected.cursor = Math.min(
+            selected.cursor + 1,
+            selected.choices.length,
+          );
+        else if (
+          (action === "keep" || action === "restore") &&
+          selected.cursor < selected.count
+        ) {
+          const i = selected.cursor++;
+          selected.choices =
+            selected.choices.slice(0, i) +
+            (action === "keep" ? "k" : "r") +
+            selected.choices.slice(i + 1);
+        } else throw new Error("Unknown recovery choice.");
+        if (selected.cursor === selected.count && !pending.every(complete)) {
+          focus = pending.findIndex((item) => !complete(item));
+        }
+      }
+    }
+    const first = pending[focus]!;
+    // Last entry stores focus. Preserve the cursor for every other file.
+    const nextDrafts = [...pending.filter((item) => item !== first), first].map(
+      snapshot,
+    );
+    if (JSON.stringify(nextDrafts) !== JSON.stringify(drafts)) {
+      drafts.splice(0, drafts.length, ...nextDrafts);
+      await checkpoint();
+    }
+    const result = finished();
+    const files = pending.map((item) => item.name);
+    const review = result
+      ? [
+          "RESULT   /   FINAL DIFF",
+          items.length +
+            " file sides · " +
+            pending.length +
+            " conflicts · one approval",
+          ...items.flatMap((item) => {
+            const bytes = output(item);
+            return [
+              "",
+              "▸  " + item.name,
+              item.automatic
+                ? "Automatic rollback"
+                : item.choices
+                    .split("")
+                    .map((c, i) => i + 1 + (c === "k" ? " Keep" : " Restore"))
+                    .join("  "),
+              "− Current " +
+                (item.actual?.slice(0, 12) ?? "deleted") +
+                "   + Result " +
+                (bytes ? hash(bytes).slice(0, 12) : "deleted"),
+              !item.choices.includes("r")
+                ? "No changes. Keep the current file."
+                : item.plan
+                  ? item.plan.resultDiff(item.choices)
+                  : recoveryDiff(item.row.path, item.file?.bytes, item.backup),
+            ];
+          }),
+        ]
+      : [
+          "BLOCK RECOVERY   /   " +
+            pending.filter((item) => !complete(item)).length +
+            " remaining",
+          "▸  " + first.name,
+          "File " +
+            (focus + 1) +
+            " / " +
+            pending.length +
+            "   ·   b/f Files   ·   [ ] Blocks",
+          ...pending
+            .filter((item) => item !== first)
+            .map(
+              (item) =>
+                (complete(item) ? "✓ " : "○ ") +
+                item.name +
+                "   " +
+                item.choices.length +
+                "/" +
+                item.count,
             ),
-          ]
-        : result
-          ? [
-              "FINAL DIFF   ·   " +
-                first.choices
-                  .split("")
-                  .map(
-                    (c, i) =>
-                      String(i + 1) + (c === "k" ? " Keep" : " Restore"),
-                  )
-                  .join("  "),
-              first.plan!.resultDiff(first.choices),
-            ]
-          : [recoveryDiff(first.row.path, first.bytes, first.backup)]),
-    ].join("\n");
-    if (message.length > 65536)
+          "− Current  " +
+            (first.actual?.slice(0, 12) ?? "deleted") +
+            "    + Backup  " +
+            first.row.beforeHash.slice(0, 12),
+          "BLOCK " +
+            (first.cursor + 1) +
+            " / " +
+            first.count +
+            "   ·   " +
+            (first.choices[first.cursor]
+              ? "Saved: " +
+                (first.choices[first.cursor] === "k" ? "Keep" : "Restore")
+              : "Awaiting choice"),
+          "Keep " +
+            (first.choices.split("k").length - 1) +
+            "   Restore " +
+            (first.choices.split("r").length - 1) +
+            "   ·   Saved automatically · Esc later",
+        ];
+    if (!result) {
+      const part = first.plan?.blocks[first.cursor];
+      if (part)
+        review.push(
+          "@@ -" +
+            (part.from + 1) +
+            "," +
+            (part.end - part.from) +
+            " +" +
+            (part.to + 1) +
+            "," +
+            part.count +
+            " @@",
+          safeRecoveryDiff(
+            blockRows(part.old, "-") + blockRows(part.saved, "+"),
+          ),
+        );
+      else
+        review.push(
+          recoveryDiff(first.row.path, first.file?.bytes, first.backup),
+        );
+    }
+    if (refreshed || (decision && !valid))
+      review.splice(
+        2,
+        0,
+        "File changed during review. Check the refreshed diff.",
+      );
+    const message = review.join("\n");
+    if (
+      message.length > 65536 ||
+      (result && review.includes("Expanded diff exceeds the display limit."))
+    )
       throw new Error("Conflict review exceeds its display limit.");
-    throw new RecoveryConflict(files, first.preview, message);
+    if (action !== "commit")
+      throw new RecoveryConflict(files, token(), message);
+  }
+  const applied: Item[] = [];
+  try {
+    for (const item of items) {
+      const { root, row, file, actual } = item;
+      if (!item.choices.includes("r")) continue;
+      const bytes = output(item)!;
+      if (file) await replaceBatchFile(root, row.path, actual!, bytes);
+      else
+        await restoreMissing(
+          root,
+          row.path,
+          bytes,
+          current.manifest.files.find((f) => f.path === row.path)!.mode,
+        );
+      applied.push(item);
+      await syncDirectory(dirname(join(root, row.path)));
+    }
+    if (pending.length) {
+      kept.push(...pending.map((item) => item.key));
+      drafts.length = 0;
+      await checkpoint();
+    }
+  } catch (error) {
+    const failed = [];
+    for (const item of applied.reverse()) {
+      const { root, row, file } = item;
+      try {
+        const expected = hash(output(item)!);
+        if (file) await replaceBatchFile(root, row.path, expected, file.bytes);
+        else {
+          await checkedFile(root, row.path, expected);
+          await rm(join(root, row.path));
+        }
+        await syncDirectory(dirname(join(root, row.path)));
+      } catch {
+        failed.push(item.name);
+      }
+    }
+    if (failed.length) throw new BatchRollbackError(failed, error);
+    throw error;
   }
   await clearJournal(current);
 }
