@@ -778,6 +778,7 @@ function journalBytes(
   transaction: string,
   receipts: readonly BatchReceipt[],
   kept: string[] = [],
+  drafts: string[] = [],
 ) {
   const body = JSON.stringify({
     version: 1,
@@ -785,6 +786,7 @@ function journalBytes(
     transaction,
     receipts,
     ...(kept.length ? { kept } : {}),
+    ...(drafts.length ? { drafts } : {}),
   });
   return Buffer.from(
     JSON.stringify({ body, checksum: hash(Buffer.from(body)) }),
@@ -963,7 +965,7 @@ async function recoverPendingBatch(
   if (info.size > 131072) throw new Error("Oversized recovery journal.");
   const text = await readPrivateRegularFile(path);
   const { body } = JSON.parse(text);
-  const { transaction, receipts, kept = [] } = JSON.parse(body);
+  const { transaction, receipts, kept = [], drafts = [] } = JSON.parse(body);
   if (
     typeof transaction !== "string" ||
     !/^[a-f0-9]{32}$/.test(transaction) ||
@@ -976,7 +978,16 @@ async function recoverPendingBatch(
     kept.some(
       (value) => typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value),
     ) ||
-    journalBytes(current, transaction, receipts, kept).toString() !== text
+    !Array.isArray(drafts) ||
+    drafts.length > 16 ||
+    drafts.some(
+      (value) =>
+        typeof value !== "string" ||
+        !/^[a-f0-9]{64}:[a-f0-9]{64}:[kr]{0,63}$/.test(value),
+    ) ||
+    new Set(drafts.map((value) => value.slice(0, 64))).size !== drafts.length ||
+    journalBytes(current, transaction, receipts, kept, drafts).toString() !==
+      text
   )
     throw new Error("Invalid recovery journal. Inspect project backups.");
   // Timeline may have persisted the successful decision immediately before
@@ -985,6 +996,21 @@ async function recoverPendingBatch(
     await clearJournal(current);
     return;
   }
+  // Publish before showing the next block. Only revision fingerprints and
+  // confirmed choices live in the private journal, never the displayed diff.
+  async function checkpoint() {
+    const record = journalBytes(current, transaction, receipts, kept, drafts);
+    if (record.length > 131072) throw new Error("Oversized recovery journal.");
+    const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
+    try {
+      await writePrivateBytes(temp, record);
+      await rename(temp, path);
+      await syncDirectory(current.control);
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }
+  let refreshed = false;
   const prepared = [];
   for (const row of receipts) {
     checkReceipt(current, row);
@@ -1009,31 +1035,43 @@ async function recoverPendingBatch(
       if (kept.includes(key)) continue;
       // A stale confirmation must refresh even if the new content now
       // happens to equal the abandoned model proposal.
-      const reviewed = decision?.preview.startsWith(key + ":");
+      const index = drafts.findIndex((value) => value.startsWith(key + ":"));
+      const reviewed = index >= 0 || decision?.preview.startsWith(key + ":");
+      if (index >= 0 && actual === row.beforeHash) {
+        drafts.splice(index, 1);
+        await checkpoint();
+      }
       if (actual !== row.beforeHash && (actual !== row.afterHash || reviewed)) {
         const base =
           key + ":" + hash(Buffer.from(JSON.stringify([actual, file?.mode])));
         const plan = recoveryBlocks(file?.bytes, backup);
-        const prior = decision?.preview.startsWith(base + ":")
-          ? decision.preview.slice(base.length + 1)
+        const saved = drafts[index] as string | undefined;
+        let choices = saved?.startsWith(base + ":")
+          ? saved.slice(base.length + 1)
           : "";
-        let choices = "";
-
         if (
-          !accepted &&
-          decision &&
-          (plan
-            ? decision.preview === base + ":" + prior &&
-              /^[kr]*$/.test(prior) &&
-              prior.length < plan.blocks.length
-            : decision.preview === base)
+          saved &&
+          (!saved.startsWith(base + ":") ||
+            choices.length >= (plan?.blocks.length ?? 1))
         ) {
+          refreshed = true;
+          choices = "";
+          // Keep this side under review even if an external edit now
+          // matches the interrupted proposal.
+          drafts[index] = base + ":";
+          await checkpoint();
+        }
+        const preview = plan ? base + ":" + choices : base;
+        if (!accepted && decision?.preview === preview) {
           if (decision.choice !== "keep" && decision.choice !== "restore")
             throw new Error("Unknown recovery choice.");
-          choices = prior + (decision.choice === "keep" ? "k" : "r");
+          if (index >= 0) drafts.splice(index, 1);
+          choices += decision.choice === "keep" ? "k" : "r";
 
           if (plan && choices.length < plan.blocks.length) {
             accepted = true;
+            drafts.push(base + ":" + choices);
+            await checkpoint();
             pending.unshift({
               row,
               side,
@@ -1060,14 +1098,8 @@ async function recoverPendingBatch(
           if (choices.includes("k")) {
             // Persist each keep before advancing. Another crash must not
             // reinterpret a kept version as an unconfirmed proposal.
-            const temp = path + "." + randomBytes(16).toString("hex") + ".tmp";
             kept.push(key);
-            await writePrivateBytes(
-              temp,
-              journalBytes(current, transaction, receipts, kept),
-            );
-            await rename(temp, path);
-            await syncDirectory(current.control);
+            await checkpoint();
             continue;
           }
 
@@ -1083,7 +1115,7 @@ async function recoverPendingBatch(
         pending.push({
           row,
           side,
-          preview: plan ? base + ":" : base,
+          preview,
           plan,
           choices,
           actual,
@@ -1122,7 +1154,7 @@ async function recoverPendingBatch(
     const message = [
       "RECOVERY   /   " + pending.length + " remaining",
       ...files.map((name, i) => (i === 0 ? "▸  " : "   ") + name),
-      ...(decision && !accepted
+      ...(refreshed || (decision && !accepted)
         ? ["File changed during review. Check the refreshed diff."]
         : []),
       "",
@@ -1144,7 +1176,7 @@ async function recoverPendingBatch(
               (first.choices.split("k").length - 1) +
               "   Restore " +
               (first.choices.split("r").length - 1) +
-              "   ·   Esc discards staged choices",
+              "   ·   Saved automatically · Esc later",
             "@@ -" +
               (part.from + 1) +
               "," +

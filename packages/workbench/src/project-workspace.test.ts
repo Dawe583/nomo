@@ -975,7 +975,11 @@ test("recovery stages separated blocks, invalidates stale decisions and preserve
   const second = await getConflict(reopen(first.preview, "restore"));
   assert.match(second.review, /BLOCK 2 \/ 2/);
   assert.equal(await readFile(target, "utf8"), mine);
-  assert.equal((await getConflict(reopen())).preview, first.preview);
+  const resumed = await getConflict(reopen());
+  assert.equal(resumed.preview, second.preview);
+  assert.match(resumed.review, /Keep 0 +Restore 1/);
+  const replay = await getConflict(reopen(first.preview, "keep"));
+  assert.equal(replay.preview, second.preview);
   await writeFile(target, mine+"!");
   const fresh = await getConflict(reopen(second.preview));
   assert.match(fresh.review, /changed during review/);
@@ -984,4 +988,24 @@ test("recovery stages separated blocks, invalidates stale decisions and preserve
   await reopen(final.preview, "keep");
   await reopen();
   assert.equal(await readFile(target, "utf8"), "old\r\nlast!");
+});
+
+test("reopening invalidates saved choices even when the file now matches the interrupted proposal", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const target = join(root, "two.ts");
+  const open = () => createProjectWorkspace({ projectRoot: root, dataRoot });
+  const mine = "first\nold\r\nlast";
+  await writeFile(target, mine);
+  const first = await getConflict(open());
+  await getConflict(createProjectWorkspace({
+    projectRoot: root, dataRoot,
+    resolution: { preview: first.preview, choice: "keep" },
+  }));
+  await writeFile(target, "new\r\n");
+  assert.match((await getConflict(open())).review, /changed during review/);
+  await getConflict(open());
+  assert.equal(await readFile(target, "utf8"), "new\r\n");
+  await writeFile(target, mine);
+  assert.match((await getConflict(open())).review, /BLOCK 1 \/ 2/);
 });
