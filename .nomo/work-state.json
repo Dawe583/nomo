@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T17:13:30.289Z",
+ "updatedAt": "2026-12-30T17:27:24.619Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12243,6 +12243,31 @@
    "evidence": [
     "Local Qwen3.5-0.8B MLX in release TUI, 2 Git clones. Read-only second parent forced an actual mid-write error. Originals and copies restored. Successful B/Y changed four lines across two files. Timeline U/A/Y from batch and from child receipt returned clean Git status. External change and replay refused. Qwen stopped.",
     "Rust 707 passed. Workbench project and TUI tests 197 passed, 2 container skips. Covered failed final persistence, ledger, undo, backup tampering and external conflicts. TypeScript, graph and diff checks passed. In-process rollback only. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "batch-recovery",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "batch-rollback"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts"
+   ],
+   "acceptance": [
+    "Durable journal and re-entry under project lock. SIGKILL on apply and undo with local Qwen fixture. Verify main."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX with nomo tui on an isolated Git clone. SIGKILL after first original rename on Apply restored a clean clone on reopen. SIGKILL during undo recovered both approved files, 2/2 project tests passed. SIGKILL after Timeline persistence and before journal deletion retained committed contents. U/A/Y returned clean Git status. Qwen stopped.",
+    "Workbench project/TUI tests 201 passed, 2 sandbox skips, TypeScript clean. Dead lock, commit boundary, repeat open, external edit, corrupt journal and backup checked. Physical power loss not reproduced. Verify remote main after fast forward."
    ]
   }
  ]
