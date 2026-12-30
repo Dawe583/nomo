@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   link,
   lstat,
@@ -634,7 +634,7 @@ async function batchFixture(t: TestContext) {
       for (const path of files)
         assert.equal(await readFile(join(dir, path), "utf8"), expected);
   };
-  return { workspace, edits, root, readBoth };
+  return { workspace, edits, root, dataRoot, readBoth };
 }
 
 test("batch failure after both writes compensates originals and copies in reverse order", async (t) => {
@@ -734,4 +734,109 @@ test("failed Timeline receipt storage reverses even the last file", async (t) =>
     /rolled back/,
   );
   await readBoth("old\r\n");
+});
+
+// Kill a real child while the workspace lock is held, bypassing catch/finally.
+function crashDuringBatch(
+  workspace: Parameters<typeof writeProjectBatch>[0],
+  edits: BatchEdit[],
+  after: number,
+  committed = false,
+) {
+  const script = `
+    import { readFileSync, writeSync } from "node:fs";
+    import { writeProjectBatch } from ${JSON.stringify(new URL("./project-workspace.ts", import.meta.url).href)};
+    const { workspace, edits } = JSON.parse(readFileSync(0,"utf8"));
+    let files=0;
+    await writeProjectBatch(workspace,edits.map(e=>({...e,bytes:Buffer.from(e.bytes)})),async()=>{
+      if(++files===${after}) process.kill(process.pid,"SIGKILL");
+    },(_,transaction)=>{
+      if(${committed}){
+        writeSync(1,transaction);process.kill(process.pid,"SIGKILL");
+      }
+    });
+  `;
+  const child = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    {
+      input: JSON.stringify({ workspace, edits }),
+      encoding: "utf8",
+      timeout: 10000,
+    },
+  );
+  assert.equal(child.signal, "SIGKILL", child.stderr);
+  assert.equal(child.error, undefined);
+  return child.stdout;
+}
+
+test("reopening recovers a dead writer, and a second open leaves a committed batch intact", async (t) => {
+  const { workspace, edits, root, dataRoot, readBoth } = await batchFixture(t);
+  const reopen = () => createProjectWorkspace({ projectRoot: root, dataRoot });
+  crashDuringBatch(workspace, edits, 1);
+  assert.equal(await readFile(join(root, "one.ts"), "utf8"), "new\r\n");
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "old\r\n");
+  await assert.rejects(
+    deleteProjectWorkspace(dataRoot, workspace.rootDigest),
+    /recovery/,
+  );
+  const restored = await reopen();
+  await readBoth("old\r\n");
+  const receipts = await writeProjectBatch(restored, edits, async () => {});
+  await reopen();
+  await readBoth("new\r\n");
+  const reverse = await reverseProjectBatch(restored, receipts);
+  crashDuringBatch(restored, reverse.edits, 2);
+  await readBoth("old\r\n");
+  await reopen();
+  await readBoth("new\r\n");
+  await writeProjectBatch(restored, reverse.edits, async () => {});
+  await readBoth("old\r\n");
+});
+
+test("recovery preserves an external edit, keeps its journal and resumes after reconciliation", async (t) => {
+  const { workspace, edits, root, dataRoot, readBoth } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  await writeFile(join(root, "one.ts"), "external");
+  const reopen = () => createProjectWorkspace({ projectRoot: root, dataRoot });
+  await assert.rejects(reopen(), /Rollback incomplete/);
+  assert.equal(await readFile(join(root, "one.ts"), "utf8"), "external");
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "old\r\n");
+  await writeFile(join(root, "one.ts"), "new\r\n");
+  await reopen();
+  await readBoth("old\r\n");
+});
+
+test("damaged receipt or backup stops recovery before the first restore", async (t) => {
+  const { workspace, edits, root, dataRoot, readBoth } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const reopen = () => createProjectWorkspace({ projectRoot: root, dataRoot });
+  const journal = join(workspace.control, "pending-batch.json");
+  const text = await readFile(journal, "utf8");
+  assert.ok(!text.includes("old\\r") && !text.includes(root));
+  await writeFile(journal, text.slice(0, -3));
+  await assert.rejects(reopen());
+  await readBoth("new\r\n");
+  await writeFile(journal, text);
+  const backup = join(
+    workspace.backups,
+    createHash("sha256").update(edits[0]!.digest).digest("hex") + ".bak",
+  );
+  await writeFile(backup, "damaged");
+  await assert.rejects(reopen(), /verification/);
+  await readBoth("new\r\n");
+});
+
+test("a persisted Timeline receipt closes the commit window before journal removal", async (t) => {
+  const { workspace, edits, root, dataRoot, readBoth } = await batchFixture(t);
+  const committed = crashDuringBatch(workspace, edits, 3, true);
+  assert.match(committed, /^[0-9a-f]{32}$/);
+  await createProjectWorkspace({
+    projectRoot: root,
+    dataRoot,
+    hasBatchReceipt: (transaction) => transaction === committed,
+  });
+  await readBoth("new\r\n");
+  await createProjectWorkspace({ projectRoot: root, dataRoot });
+  await readBoth("new\r\n");
 });
