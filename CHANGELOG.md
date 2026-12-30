@@ -9,8 +9,12 @@ preserved in [the changelog at 7354a2ef](https://github.com/Dawe583/nomo/blob/73
 
 ## [Unreleased]
 
+Planned for 1.0.2. This release has not been cut and requires David's explicit
+approval. The published 1.0.1 release remains unchanged.
+
 ### Added
 
+- Planned prebuilt terminal client packages for macOS, Linux, and Windows, including static musl builds for Linux alongside the default GNU builds, with installers and a draft Homebrew formula. Release verification is planned with minisign signatures and optional GitHub artifact attestations.
 - Added searchable choice menus, icon sets, and unified navigation for reviewing local projects, sessions, activity history, and usage in the terminal client. (7ce0f17d, 396184ce, f7070d0a, 456b7b41)
 - Added terminal views for verification summaries, ledger chains, and ledger evidence. (683aa0e1)
 - Added review of managed changes by hunk, with feedback composed from timeline and project differences. (cd31ddde)
