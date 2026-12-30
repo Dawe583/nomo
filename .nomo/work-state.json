@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T21:54:31.481Z",
+ "updatedAt": "2026-12-30T22:00:24.660Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12300,6 +12300,38 @@
    "evidence": [
     "Local Qwen3.5-0.8B MLX in release nomo tui on an isolated Git clone. SIGKILL after the first original write. External edits in both files. TUI refreshed a stale restore diff, kept the latest shipping version, postponed via Esc, reopened at 54x21 with one conflict, restored checkout via r/Y. Git verified only the intended local edit remained and journal was cleared. Both modules passed node --check. Qwen stopped.",
     "709 Rust tests passed. Workbench project and TUI tests 206 passed, two container skips. Verified deletion, external drift, separate workspace, masking, replay rejection. TypeScript, release build and diff checks passed. Verify publication separately."
+   ]
+  },
+  {
+   "id": "recovery-blocks",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-conflict-view"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Review independent changes, guard stale choices and apply once per file."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY, Git checkout fixture, SIGKILL during batch, keep first and restore last, cmp and node --check passed. Model stopped.",
+    "709 Rust tests passed, release built. Workbench project and TUI tests 207 passed, two sandbox skips. Typecheck passed. Stale refresh, staged cancellation, CRLF and missing final newline verified."
    ]
   }
  ]
