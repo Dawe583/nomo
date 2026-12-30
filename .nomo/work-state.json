@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T21:21:47.457Z",
+ "updatedAt": "2026-12-30T16:34:02.033Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12114,6 +12114,41 @@
    "stopCondition": "Session workspace only. One targeted repair after diagnosis. Fast-forward only on clean main.",
    "evidence": [
     "Assigned nomo-motion worktree. cargo test --locked --offline: 705 passed, zero failures. Release build OK. PTY synthetic wire fixtures at 112x34: /review, diff, two votes, stale rejection, confirmation and exact selective edit with expected revision, event pin, manual prompt submission. Project feedback fixture: /changes 1 to composer and submit, no project.apply. git diff --check clean. Main publication verified separately through git ls-remote."
+   ]
+  },
+  {
+   "id": "qwen-review-live",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "change-review"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/review.rs",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Clean test project, local Qwen, actual composer feedback, apply, tests and requested main push"
+   ],
+   "verifier": [
+    "Project tests, PTY, focused checks, graph, git remote SHA"
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Observed Qwen repeating the unchanged function around one statement. The locator picked the declaration despite the return-line instruction. Feedback selected that declaration again. Neither candidate applied.",
+    "807eab8a + 874b327c. On an isolated Git clone via nomo tui PTY, loopback Qwen3.5-0.8B MLX: 0/3 passing before confirmation, 3/3 after composer correction and after follow-up via /changes 1. Only retry.mjs changed. Two project.applied events. Identical output refused. Model stopped.",
+    "cargo test --locked --offline: 705 passed. node --test --test-concurrency=1 packages/workbench/src/project-*.test.ts packages/workbench/src/tui-*.test.ts: 183 passed, 2 sandbox skips, zero failures. Workbench tsc --noEmit and git diff --check passed. Verify publication separately with ls-remote."
    ]
   }
  ]
