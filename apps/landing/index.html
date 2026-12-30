@@ -3,36 +3,55 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NOMO — Fail-Closed Write-Path Gate for AI Agents</title>
+    <title>NOMO: MCP Tool Governance for AI Agents</title>
     <meta
       name="description"
-      content="NOMO checks MCP tool calls before they reach your systems. Enforce R0–R3 reversibility policies, pause risky writes for review, verify Ed25519 hash-chained ledgers offline, and run guarded replay."
+      content="NOMO checks AI agent tool calls before they reach your systems. Hold risky writes for human approval, verify signed records, and undo supported changes."
     />
     <meta name="author" content="David Sak (@Dejvyq)" />
     <meta name="theme-color" content="#000000" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="canonical" href="https://dsak.tech/nomo" />
+    <!-- TODO(Cloud/Beacon): Set <link rel="canonical" href="https://<final-host>/" /> once the production host is finalized. -->
 
     <!-- Open Graph / Social -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="NOMO" />
-    <meta property="og:title" content="NOMO — Fail-Closed Write-Path Gate for AI Agents" />
+    <meta property="og:title" content="NOMO: MCP Tool Governance for AI Agents" />
     <meta
       property="og:description"
-      content="R0–R3 reversibility policy, Ed25519 hash-chained ledger, and guarded replay for MCP tool calls. Apache-2.0 open governance spine."
+      content="NOMO checks AI agent tool calls before they reach your systems. Hold risky writes for human approval, verify signed records, and undo supported changes."
     />
-    <meta property="og:url" content="https://dsak.tech/nomo" />
-    <!-- [STUDIO ASSET SLOT: Replace with final 1200x630 OG image from Studio] -->
-    <meta property="og:image" content="https://dsak.tech/nomo/og-placeholder.png" />
+    <!-- TODO(Cloud/Beacon): Set og:url once the production host is finalized. -->
+    <!-- [STUDIO ASSET SLOT: Replace with final 1200x630 OG image URL from Studio] -->
+    <meta property="og:image" content="/og-placeholder.png" />
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:creator" content="@Dejvyq" />
-    <meta name="twitter:title" content="NOMO — Who approves the next AI write?" />
+    <meta name="twitter:title" content="NOMO: MCP Tool Governance for AI Agents" />
     <meta
       name="twitter:description"
-      content="Fail-closed MCP write-path gate: R0–R3 policy, Ed25519 hash-chained ledger, guarded replay. Built by David Sak (@Dejvyq)."
+      content="Fail-closed MCP write-path gate: R0 to R3 reversibility policy, Ed25519 hash-chained ledger, and guarded replay. Built by David Sak (@Dejvyq)."
     />
+
+    <!-- Structured Data (Beacon can expand/refine once host is finalized) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "NOMO",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Linux, Windows",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "description": "NOMO checks MCP tool calls before they reach your systems. Enforce R0 to R3 reversibility policies, hold risky writes for review, verify signed ledgers offline, and run guarded replay.",
+        "codeRepository": "https://github.com/Dawe583/nomo",
+        "author": {
+          "@type": "Person",
+          "name": "David Sak",
+          "url": "https://dsak.tech"
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

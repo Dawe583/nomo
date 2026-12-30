@@ -9,12 +9,12 @@ interface InstallTab {
   command: string;
 }
 
-// Strictly real commands from Dawe583/nomo README.md — zero invented commands.
+// Strictly real commands from Dawe583/nomo README.md.
 const INSTALL_TABS: InstallTab[] = [
   {
     id: "sim",
     label: "Quick simulation",
-    note: "Run the scripted Postgres delete simulation locally — no database connection required. Requires Node.js 24+, pnpm 10, Git.",
+    note: "Run the scripted Postgres delete simulation locally with no database connection required. Prerequisites: Node.js 24+, pnpm 10, and Git.",
     command: `git clone --depth 1 https://github.com/Dawe583/nomo.git
 cd nomo
 pnpm install --frozen-lockfile
@@ -23,7 +23,7 @@ node scripts/src/moment.mjs`,
   {
     id: "cli",
     label: "Install CLI",
-    note: "Installs into ~/.local/share/nomo-cli, builds the Rust TUI when Cargo is available, and writes a launcher at ~/.local/bin/nomo.",
+    note: "Installs into ~/.local/share/nomo-cli, builds the default Rust TUI when Cargo is available, and writes a launcher at ~/.local/bin/nomo.",
     command: `git clone --depth 1 https://github.com/Dawe583/nomo.git "$HOME/.local/share/nomo-cli"
 bash "$HOME/.local/share/nomo-cli/scripts/install-nomo.sh"
 
@@ -34,8 +34,8 @@ nomo`,
   {
     id: "surfaces",
     label: "Rust TUI & Web UI",
-    note: "Run the native Rust terminal workspace (default), TypeScript TUI fallback, or the local Control Plane GUI.",
-    command: `# Native Rust TUI (requires Cargo)
+    note: "Run the native Rust terminal workspace (requires Cargo/Rust), the TypeScript TUI fallback, or the local Control Plane GUI.",
+    command: `# Native Rust TUI (requires Rust / Cargo)
 pnpm tui:rs && pnpm tui
 
 # TypeScript TUI fallback
@@ -53,7 +53,7 @@ pnpm gui`,
   {
     id: "apple",
     label: "Swift companion",
-    note: "macOS only — requires XcodeGen (brew install xcodegen). apps/apple/project.yml is the source of truth.",
+    note: "macOS only, requires XcodeGen (brew install xcodegen). Builds the read-only Apple companion from apps/apple/project.yml.",
     command: `pnpm apple:project
 pnpm apple:project:check`,
   },
@@ -86,7 +86,7 @@ export function InstallSection() {
             Run from source in under a minute
           </h2>
           <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-            Local beta available directly from the public Apache-2.0 repository. No account, no cloud dependency, no telemetry.
+            Local beta available directly from the public Apache-2.0 repository. Prerequisites: Node.js 24+, pnpm 10, Git (plus Rust/Cargo for the default Rust TUI).
           </p>
         </div>
 

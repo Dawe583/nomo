@@ -15,7 +15,6 @@ interface Scenario {
   reason: string;
   opDigest: string;
   policyDigest: string;
-  recommended: "deny" | "approve";
 }
 
 const SCENARIOS: Record<ScenarioId, Scenario> = {
@@ -30,7 +29,6 @@ const SCENARIOS: Record<ScenarioId, Scenario> = {
     reason: "Exceeds policy/default.yaml auto-allow threshold (< 100 rows).",
     opDigest: "sha256:9f4c2a81e7b0...41d8",
     policyDigest: "sha256:3b19e0f2c4a1...77e2",
-    recommended: "deny",
   },
   targeted: {
     id: "targeted",
@@ -40,10 +38,9 @@ const SCENARIOS: Record<ScenarioId, Scenario> = {
     rows: "2 rows",
     rClass: "R3",
     rLabel: "Irreversible (fixture precondition)",
-    reason: "Marked R3 irreversible — requires explicit operator approval.",
+    reason: "Marked R3 irreversible: requires explicit operator approval.",
     opDigest: "sha256:6d81b3f9a2c4...09fa",
     policyDigest: "sha256:3b19e0f2c4a1...77e2",
-    recommended: "approve",
   },
 };
 
@@ -63,7 +60,6 @@ export function HeroDecisionDemo() {
 
   return (
     <div className="rounded-xl border border-border bg-card overflow-hidden">
-      {/* Top chrome */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary/60 px-4 py-2.5">
         <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
           <Lock className="size-3.5 text-brand-teal" />
@@ -88,7 +84,6 @@ export function HeroDecisionDemo() {
         </div>
       </div>
 
-      {/* Body */}
       <div className="flex flex-col gap-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -114,7 +109,7 @@ export function HeroDecisionDemo() {
         <div className="flex flex-col gap-1.5 rounded-lg border border-border/80 bg-secondary/40 p-3 text-xs">
           <div className="flex items-center gap-2 font-medium text-foreground">
             <ShieldAlert className="size-3.5 text-brand-coral shrink-0" />
-            <span>Policy verdict: HOLD — {s.reason}</span>
+            <span>Policy verdict: HOLD. {s.reason}</span>
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
             <span>op: {s.opDigest}</span>
@@ -122,7 +117,6 @@ export function HeroDecisionDemo() {
           </div>
         </div>
 
-        {/* Action / Result bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           {state === "pending" ? (
             <>
