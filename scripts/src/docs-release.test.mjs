@@ -46,7 +46,7 @@ test("SDK docs match the public barrel", () => {
 test("latest Unreleased changelog entry stays user facing", () => {
   const text = readFileSync("CHANGELOG.md", "utf8");
   const unreleased =
-    text.split("## Unreleased\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+    text.split("## [Unreleased]\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
   const entries = unreleased
     .split(/(?=^- )/mu)
     .filter((entry) => entry.startsWith("- "));
