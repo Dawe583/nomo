@@ -798,7 +798,10 @@ async function clearJournal(current: ProjectWorkspace) {
   await syncDirectory(current.control);
 }
 
-export type RecoveryDecision = { preview: string; choice: "keep" | "restore" };
+export type RecoveryDecision = {
+  preview: string;
+  choice: "keep" | "restore" | "previous" | "next" | "commit";
+};
 
 export class RecoveryConflict extends BatchRollbackError {
   constructor(conflicts: string[], preview: string, message: string) {
@@ -876,6 +879,30 @@ function recoveryBlocks(current: Buffer | undefined, backup: Buffer) {
   if (blocks.length < 2) return;
   return {
     blocks,
+    resultDiff(choices: string) {
+      let shift = 0;
+      const rows = [];
+      for (const [k, part] of blocks.entries()) {
+        if (choices[k] !== "r") continue;
+        const removed = part.end - part.from;
+        rows.push(
+          "@@ -" +
+            (part.from + Number(removed > 0)) +
+            "," +
+            removed +
+            " +" +
+            (part.from + shift + Number(part.count > 0)) +
+            "," +
+            part.count +
+            " @@",
+          blockRows(part.old, "-") + blockRows(part.saved, "+"),
+        );
+        shift += part.count - removed;
+      }
+      return rows.length
+        ? safeRecoveryDiff(rows.join("\n"))
+        : "No changes. Keep the current file.";
+    },
     merge(choices: string) {
       const lines = a.slice();
       for (let k = blocks.length - 1; k >= 0; k--) {
@@ -983,7 +1010,7 @@ async function recoverPendingBatch(
     drafts.some(
       (value) =>
         typeof value !== "string" ||
-        !/^[a-f0-9]{64}:[a-f0-9]{64}:[kr]{0,63}$/.test(value),
+        !/^[a-f0-9]{64}:[a-f0-9]{64}:[kr]{0,64}(?::[0-9]{1,2})?$/.test(value),
     ) ||
     new Set(drafts.map((value) => value.slice(0, 64))).size !== drafts.length ||
     journalBytes(current, transaction, receipts, kept, drafts).toString() !==
@@ -1049,11 +1076,16 @@ async function recoverPendingBatch(
         let choices = saved?.startsWith(base + ":")
           ? saved.slice(base.length + 1)
           : "";
+        const [confirmed = "", position] = choices.split(":");
+        choices = confirmed;
+        let cursor = position === undefined ? choices.length : Number(position);
         if (
           saved &&
           (!saved.startsWith(base + ":") ||
-            choices.length >= (plan?.blocks.length ?? 1))
+            choices.length > (plan?.blocks.length ?? 0) ||
+            cursor > choices.length)
         ) {
+          cursor = 0;
           refreshed = true;
           choices = "";
           // Keep this side under review even if an external edit now
@@ -1061,30 +1093,53 @@ async function recoverPendingBatch(
           drafts[index] = base + ":";
           await checkpoint();
         }
-        const preview = plan ? base + ":" + choices : base;
+        const snapshot = () => base + ":" + choices + ":" + cursor;
+        const preview = plan ? snapshot() : base;
         if (!accepted && decision?.preview === preview) {
-          if (decision.choice !== "keep" && decision.choice !== "restore")
-            throw new Error("Unknown recovery choice.");
+          const action = decision.choice;
+          accepted = true;
           if (index >= 0) drafts.splice(index, 1);
-          choices += decision.choice === "keep" ? "k" : "r";
-
-          if (plan && choices.length < plan.blocks.length) {
-            accepted = true;
-            drafts.push(base + ":" + choices);
+          if (plan && action !== "commit") {
+            if (action === "previous") cursor = Math.max(0, cursor - 1);
+            else if (action === "next")
+              cursor = Math.min(choices.length, cursor + 1);
+            else if (
+              cursor < plan.blocks.length &&
+              (action === "keep" || action === "restore")
+            ) {
+              choices =
+                choices.slice(0, cursor) +
+                (action === "keep" ? "k" : "r") +
+                choices.slice(cursor + 1);
+              cursor++;
+            } else throw new Error("Review the final result before applying.");
+            drafts.push(snapshot());
             await checkpoint();
             pending.unshift({
               row,
               side,
-              preview: base + ":" + choices,
+              preview: snapshot(),
               actual,
               bytes: file?.bytes,
               backup,
               plan,
               choices,
+              cursor,
             });
             continue;
           }
-          accepted = true;
+          if (plan) {
+            if (
+              cursor !== plan.blocks.length ||
+              plan.resultDiff(choices) ===
+                "Expanded diff exceeds the display limit."
+            )
+              throw new Error("A complete result preview is required.");
+          } else {
+            if (action !== "keep" && action !== "restore")
+              throw new Error("Unknown recovery choice.");
+            choices = action === "keep" ? "k" : "r";
+          }
           const mixed = choices.includes("k") && choices.includes("r");
           if (mixed && file) {
             await replaceBatchFile(
@@ -1116,6 +1171,7 @@ async function recoverPendingBatch(
           row,
           side,
           preview,
+          cursor,
           plan,
           choices,
           actual,
@@ -1150,9 +1206,15 @@ async function recoverPendingBatch(
         ),
     );
 
-    const part = first.plan?.blocks[first.choices.length];
+    const part = first.plan?.blocks[first.cursor];
+    const result = first.plan && !part;
+    const label = first.choices[first.cursor];
+    const merged = result ? first.plan!.merge(first.choices) : first.backup;
     const message = [
-      "RECOVERY   /   " + pending.length + " remaining",
+      (result ? "RESULT " : part ? "BLOCK " : "") +
+        "RECOVERY   /   " +
+        pending.length +
+        " remaining",
       ...files.map((name, i) => (i === 0 ? "▸  " : "   ") + name),
       ...(refreshed || (decision && !accepted)
         ? ["File changed during review. Check the refreshed diff."]
@@ -1160,18 +1222,18 @@ async function recoverPendingBatch(
       "",
       "− Current  " +
         (first.actual?.slice(0, 12) ?? "deleted") +
-        "    + Backup  " +
-        first.row.beforeHash.slice(0, 12),
+        (result ? "    + Result  " : "    + Backup  ") +
+        hash(merged).slice(0, 12),
       ...(part && first.plan
         ? [
             "BLOCK " +
-              (first.choices.length + 1) +
+              (first.cursor + 1) +
               " / " +
               first.plan.blocks.length +
               "   ·   " +
-              (first.choices.length + 1 === first.plan.blocks.length
-                ? "Final choice writes file"
-                : "Staged until last block"),
+              (label
+                ? "Saved: " + (label === "k" ? "Keep" : "Restore")
+                : "Awaiting choice"),
             "Keep " +
               (first.choices.split("k").length - 1) +
               "   Restore " +
@@ -1190,7 +1252,19 @@ async function recoverPendingBatch(
               blockRows(part.old, "-") + blockRows(part.saved, "+"),
             ),
           ]
-        : [recoveryDiff(first.row.path, first.bytes, first.backup)]),
+        : result
+          ? [
+              "FINAL DIFF   ·   " +
+                first.choices
+                  .split("")
+                  .map(
+                    (c, i) =>
+                      String(i + 1) + (c === "k" ? " Keep" : " Restore"),
+                  )
+                  .join("  "),
+              first.plan!.resultDiff(first.choices),
+            ]
+          : [recoveryDiff(first.row.path, first.bytes, first.backup)]),
     ].join("\n");
     if (message.length > 65536)
       throw new Error("Conflict review exceeds its display limit.");

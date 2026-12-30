@@ -762,7 +762,7 @@ export type TuiIntent =
       readonly reason?: string;
     }
   | { readonly type: "project.stage"; readonly target: string }
-  | { readonly type: "project.recover"; readonly token: string; readonly choice: "keep"|"restore"|"later" }
+  | { readonly type: "project.recover"; readonly token: string; readonly choice: "keep"|"restore"|"later"|"previous"|"next"|"commit" }
   | { readonly type: "project.undo"; readonly seq: number }
   | { readonly type: "project.review"; readonly index?: number }
   | { readonly type: "project.apply"; readonly token: string }
@@ -1142,6 +1142,9 @@ export function parseTuiIntent(
     if (
       value.choice !== "keep" &&
       value.choice !== "restore" &&
+      value.choice !== "previous" &&
+      value.choice !== "next" &&
+      value.choice !== "commit" &&
       value.choice !== "later"
     )
       invalid("Invalid recovery decision");

@@ -962,7 +962,7 @@ test("recovery stages separated blocks, invalidates stale decisions and preserve
   const { workspace, edits, root, dataRoot } = await batchFixture(t);
   crashDuringBatch(workspace, edits, 2);
   const target = join(root, "two.ts");
-  const reopen = (preview?: string, choice: "keep" | "restore" = "keep") =>
+  const reopen = (preview?: string, choice: "keep" | "restore" | "previous" | "next" | "commit" = "keep") =>
     createProjectWorkspace({
       projectRoot: root, dataRoot,
       ...(preview ? { resolution: { preview, choice } } : {}),
@@ -985,7 +985,23 @@ test("recovery stages separated blocks, invalidates stale decisions and preserve
   assert.match(fresh.review, /changed during review/);
   assert.match(fresh.review, /BLOCK 1 \/ 2/);
   const final = await getConflict(reopen(fresh.preview, "restore"));
-  await reopen(final.preview, "keep");
+  const result = await getConflict(reopen(final.preview, "keep"));
+  assert.match(result.review, /FINAL DIFF/);
+  assert.match(result.review, /-first/);
+  assert.doesNotMatch(result.review, /-last/);
+  assert.equal((await getConflict(reopen())).preview, result.preview);
+  const last = await getConflict(reopen(result.preview, "previous"));
+  const back = await getConflict(reopen(last.preview, "previous"));
+  assert.match(back.review, /Saved: Restore/);
+  const changed = await getConflict(reopen(back.preview, "keep"));
+  const allKept = await getConflict(reopen(changed.preview, "next"));
+  assert.match(allKept.review, /No changes/);
+  assert.equal(await readFile(target,"utf8"),mine+"!");
+  const again = await getConflict(reopen(allKept.preview, "previous"));
+  const earlier = await getConflict(reopen(again.preview, "previous"));
+  const edited = await getConflict(reopen(earlier.preview, "restore"));
+  const ready = await getConflict(reopen(edited.preview, "next"));
+  await reopen(ready.preview, "commit");
   await reopen();
   assert.equal(await readFile(target, "utf8"), "old\r\nlast!");
 });
@@ -1008,4 +1024,27 @@ test("reopening invalidates saved choices even when the file now matches the int
   assert.equal(await readFile(target, "utf8"), "new\r\n");
   await writeFile(target, mine);
   assert.match((await getConflict(open())).review, /BLOCK 1 \/ 2/);
+});
+
+test("recovery requires the result preview and rejects a commit after external drift", async (t) => {
+  const { workspace, edits, root, dataRoot } = await batchFixture(t);
+  crashDuringBatch(workspace, edits, 2);
+  const target = join(root, "two.ts");
+  const mine = "first\nold\r\nlast";
+  await writeFile(target, mine);
+  const open = (preview?: string, choice: "restore" | "commit" = "restore") =>
+    createProjectWorkspace({
+      projectRoot: root, dataRoot,
+      ...(preview ? { resolution: { preview, choice } } : {}),
+    });
+  const first = await getConflict(open());
+  await assert.rejects(open(first.preview, "commit"), /complete result preview/);
+  const second = await getConflict(open(first.preview));
+  const result = await getConflict(open(second.preview));
+  assert.match(result.review, /@@ -3,1 \+1,0 @@/);
+  assert.equal(await readFile(target, "utf8"), mine);
+  await writeFile(target, mine + "!");
+  const changed = await getConflict(open(result.preview, "commit"));
+  assert.match(changed.review, /changed during review/);
+  assert.equal(await readFile(target, "utf8"), mine + "!");
 });
