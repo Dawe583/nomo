@@ -86,7 +86,15 @@ export type InterceptDeps = {
   readonly classify: (
     probeFacts: Readonly<Record<string, string>>,
   ) => EvaluationResult;
-  readonly policy: (call: PolicyCall) => PolicyDecision;
+  readonly policy: (
+    call: PolicyCall,
+    /**
+     * The classification this call was decided and recorded under, probe
+     * facts merged. A hook that layers the agent policy on top judges this
+     * same classification instead of recomputing it from no facts.
+     */
+    classification?: EvaluationResult,
+  ) => PolicyDecision;
   readonly hold: (
     seconds: number,
     signal?: AbortSignal,
@@ -154,7 +162,7 @@ export async function interceptCall(
       classification,
       chooseBlastRadius(probeResult),
     );
-    const decision = deps.policy(policyCall);
+    const decision = deps.policy(policyCall, classification);
     const attribution = decisionAttribution(deps, decision);
     // The decision record lands before the verdict, so a crash after the
     // decision still leaves the ledger saying what was about to happen.
@@ -242,6 +250,7 @@ export async function interceptCall(
           policyCall,
           resolution.call,
           attribution,
+          classification,
         );
         if (refusal !== undefined) {
           await writeLedger(
@@ -441,6 +450,7 @@ async function refuseDispatchAfterApproval(
   policyCall: PolicyCall,
   held: HeldCall,
   attribution: LedgerAttribution | undefined,
+  classification: EvaluationResult,
 ): Promise<DispatchRefusal | undefined> {
   const refuse = (decision: string, code: string, reason: string): DispatchRefusal => ({
     decision,
@@ -492,7 +502,7 @@ async function refuseDispatchAfterApproval(
     );
   let rechecked: PolicyDecision;
   try {
-    rechecked = deps.policy(policyCall);
+    rechecked = deps.policy(policyCall, classification);
   } catch {
     return refuse(
       "hold:policy-unavailable",
@@ -573,7 +583,13 @@ function decisionAttribution(
   if (digest === undefined) return undefined;
   // An unmatched call names no rule and that is not a rule zero: the policy
   // file it was decided under is still worth binding.
-  return buildAttribution(digest, "ruleIndex" in decision ? decision : {});
+  if (!("ruleIndex" in decision)) return buildAttribution(digest, {});
+  // -1 marks a decision no numbered rule produced (unmatched, or a named
+  // agent-policy rule). The ledger reader rejects a negative rule index, so
+  // the record binds the policy digest and claims no rule.
+  if (decision.ruleIndex !== undefined && decision.ruleIndex < 0)
+    return buildAttribution(digest, {});
+  return buildAttribution(digest, decision);
 }
 
 function denyError(
@@ -588,7 +604,9 @@ function denyError(
       code: ERROR_CODE,
       message:
         `The call to ${call.tool} (${policyCall.klass}, blast radius ${policyCall.blastRadius ?? "unknown"}) was denied. ` +
-        `Rule ${ruleIndex} denied it${rationale === undefined ? "." : `: ${rationale}.`} ` +
+        (ruleIndex < 0
+          ? `No numbered rule denied it${rationale === undefined ? "." : `: ${rationale}.`} `
+          : `Rule ${ruleIndex} denied it${rationale === undefined ? "." : `: ${rationale}.`} `) +
         "Do not retry the same call; NOMO rejected it.",
       data: {
         tool: call.tool,
