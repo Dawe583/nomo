@@ -484,3 +484,53 @@ test("composer follow-ups bind the current revision, including reverts and racin
   assert.equal((await apply()).alreadyApplied, true);
   assert.equal(await readFile(original, "utf8"), old + "\n");
 });
+
+test("linked composer ranges require all originals and independent, fresh consent", async (t) => {
+  const { fixture, root, dataRoot } = await gitProject(t);
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const files = ["one.ts", "two.ts"];
+  for (const file of files)
+    await writeFile(join(root, file), "old\r\nmore\r\n");
+  const workspace = await createProjectWorkspace({
+    projectRoot: root,
+    dataRoot,
+  });
+  const preview = [];
+  for (const path of files)
+    preview.push(
+      await stageProjectLines(workspace, path, 1, 2, "first\nsecond\nthird"),
+    );
+  const task =
+    "Review the proposed project diff. Preserve unrelated edits.\n" +
+    preview.map((p) => p.diff).join("") +
+    "Requested change: shorten both";
+  const locate = () =>
+    locateProjectEdit(workspace, task, new AbortController().signal);
+  const target = await locate();
+  assert.equal(target?.related?.[0]?.last, 2);
+  const replacement = "changed\nagain";
+  const ready = [];
+  for (const path of files)
+    ready.push(await stageProjectLines(workspace, path, 1, 2, replacement));
+  await stageProjectLines(
+    workspace,
+    "one.ts",
+    1,
+    2,
+    replacement,
+    ready[0]!.digest,
+  );
+  await assert.rejects(locate(), /Cannot match/);
+  await applyProjectWorkspaceChange(workspace, "one.ts", ready[0]!.digest);
+  assert.equal(
+    await readFile(join(root, "one.ts"), "utf8"),
+    "changed\r\nagain\r\n",
+  );
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "old\r\nmore\r\n");
+  await writeFile(join(root, "two.ts"), "external\n");
+  await assert.rejects(
+    stageProjectLines(workspace, "two.ts", 1, 2, replacement, ready[1]!.digest),
+    /changed after review/,
+  );
+  assert.equal(await readFile(join(root, "two.ts"), "utf8"), "external\n");
+});
