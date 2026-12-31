@@ -632,11 +632,11 @@ impl Explorer {
         ));
         if self.page != Page::Window {
             let hint = if self.page == Page::Timeline && w < 54 {
-                " U Undo  r Review  Esc"
+                " E/D Nvim  G Git  U Undo  Esc"
             } else if w < 54 {
                 " r Review  Enter  Esc"
             } else if self.page == Page::Timeline {
-                " U Undo   r Review   f pin/clear   Enter detail   Tab   Esc"
+                " E/D Neovim   G Git   U Undo   r Review   f pin   Enter detail   Tab   Esc"
             } else {
                 " r Review latest edit   Enter history   Tab views   Esc"
             };

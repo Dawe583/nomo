@@ -18176,3 +18176,20 @@ fn recovery_confirmation_distinguishes_staging_from_final_apply() {
     assert!(result.contains("APPLY REVIEWED RESULT"));
     assert!(!result.contains("RESTORE BACKUP"));
 }
+
+#[test]
+fn editor_requests_never_carry_paths_or_source() {
+    use crate::protocol::project_editor_intent as editor;
+    assert!(editor(None, None, false).is_none());
+    assert!(editor(Some("one"), Some(1), true).is_none());
+    let msg: serde_json::Value = serde_json::from_str(&editor(None, Some(7), true).unwrap()).unwrap();
+    assert_eq!(msg["intent"],serde_json::json!({"type":"project.editor","seq":7,"mode":"diff"}));
+}
+
+#[test]
+fn studio_selection_is_request_context_outside_the_patch() {
+    let draft = crate::review::project_prompt("◆ NOMO\n--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-x\n+y\n\nSelected in Neovim · c to ask NOMO\na 1-1\ny", None);
+    let (patch, context) = draft.split_once("\nRequested change: ").unwrap();
+    assert!(patch.trim_end().ends_with("+y"));
+    assert!(context.contains("a 1-1"));
+}

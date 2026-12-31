@@ -1724,3 +1724,17 @@ pub fn documents_diff_intent(operation_id: &str) -> Option<String> {
         "operationId": operation_id,
     })))
 }
+
+pub fn project_editor_intent(token: Option<&str>, seq: Option<u64>, diff: bool) -> Option<String> {
+    let mut request = serde_json::json!({"type":"project.editor", "mode": if diff {"diff"} else {"edit"}});
+    match (token, seq) {
+        (Some(t), None) => request["token"] = t.into(),
+        (None, Some(n)) if n > 0 => request["seq"] = n.into(),
+        _ => return None,
+    }
+    Some(envelope(request))
+}
+
+pub fn project_git_intent() -> Option<String> {
+    Some(envelope(serde_json::json!({"type":"project.git"})))
+}

@@ -6750,7 +6750,11 @@ pub fn overlay_detail_panel(
         .skip(start)
         .take(budget)
         .map(|line| {
-            let tone = if recovery && (line.starts_with("▸") || line.starts_with("RECOVERY")) {
+            let tone = if project && (line.starts_with("◆ NOMO") || line.starts_with("Selected in Neovim")) {
+                Tone::Info
+            } else if project && line.starts_with("▰") {
+                Tone::Success
+            } else if recovery && (line.starts_with("▸") || line.starts_with("RECOVERY")) {
                 Tone::Info
             } else if !project {
                 Tone::Fg

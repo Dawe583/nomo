@@ -298,6 +298,7 @@ fn project_review_rows(
         rows.extend(render::wrap_cells(&safe, width, symbols));
     }
     if actionable {
+        rows.extend(render::wrap_cells("E  Neovim   D  Interactive diff", width, symbols));
         rows.extend(render::wrap_cells(
             "c  Compose feedback   A  Apply to original project   Esc  Cancel",
             width,
@@ -480,6 +481,12 @@ fn install_panic_hook() {
         // alternate screen exists, stderr output is the only honest trace.
         default_hook(info);
     }));
+}
+
+fn suspend_editor_tty() -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = open_ui_output()?;
+    execute!(out, DisableBracketedPaste, DisableMouseCapture, PopKeyboardEnhancementFlags, LeaveAlternateScreen)?;
+    Ok(disable_raw_mode()?)
 }
 
 struct TerminalGuard;
@@ -1258,6 +1265,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     enable_raw_mode()?;
     let guard = TerminalGuard;
+    let mut editing_external = false;
     let mut ui_out = open_ui_output()?;
     execute!(
         ui_out,
@@ -1845,6 +1853,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         protocol::ServerEvent::ProjectReviewed { message, token, all_token, undo, recovery } => {
                             recovery_choice = None;
+                            if editing_external {
+                                editing_external = false;
+                                enable_raw_mode()?;
+                                let mut out = open_ui_output()?;
+                                execute!(out, EnterAlternateScreen, EnableBracketedPaste, EnableMouseCapture,
+                                    PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+                                size = crossterm::terminal::size()?;
+                                terminal.resize(ratatui::layout::Rect::new(0, 0, size.0, size.1))?;
+                                redraw = true;
+                            }
                             project_undo = *undo;
                             project_all_token = all_token.clone();
                             confirming_all = false;
@@ -2797,6 +2815,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         let settings_paused =
             settings_open && !render::settings_fit(size.0 as usize, size.1 as usize);
+        // The CLI lends /dev/tty to Neovim. Keep draining NDJSON without
+        // consuming keys or painting over the editor.
+        if editing_external {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         if redraw || updated {
             let mut decision_count = 0;
             let mut decision_complete = false;
@@ -5460,6 +5484,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(view) = explorer.as_mut() {
+                    if key.code == KeyCode::Char('G') && view.undo_seq().is_some() {
+                        suspend_editor_tty()?;
+                        editing_external = true;
+                        emit(&mut protocol_out, protocol::project_git_intent())?;
+                        explorer = None;
+                        continue;
+                    }
+                    if matches!(key.code, KeyCode::Char('E' | 'D')) && view.undo_seq().is_some() {
+                        suspend_editor_tty()?;
+                        editing_external = true;
+                        emit(&mut protocol_out, protocol::project_editor_intent(None, view.undo_seq(), key.code == KeyCode::Char('D')))?;
+                        explorer = None;
+                        continue;
+                    }
                     if key.code == KeyCode::Char('U') && view.undo_seq().is_some() {
                         emit(&mut protocol_out, protocol::project_undo_intent(view.undo_seq().unwrap()))?;
                         explorer = None;
@@ -5600,6 +5638,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             };
                         }
                         redraw = true;
+                        continue;
+                    }
+                    if title == "Project diff" && !project_undo && matches!(key.code, KeyCode::Char('E' | 'D')) {
+                        if let Some(token) = project_review_token.take() {
+                            suspend_editor_tty()?;
+                            editing_external = true;
+                            emit(&mut protocol_out, protocol::project_editor_intent(Some(&token), None, key.code == KeyCode::Char('D')))?;
+                            detail_panel = None;
+                        }
                         continue;
                     }
                     if title == "Project diff"

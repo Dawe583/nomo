@@ -1,3 +1,4 @@
+import {openNeovim} from "./neovim.ts";
 /**
  * Rust TUI frontend: the default `nomo tui` surface since the 2026-12-03 flip.
  *
@@ -194,6 +195,7 @@ export function runRustFrontend(
       output: child.stdin,
     },
     {
+      projectEditor:openNeovim,
       palette: RUST_PALETTE.map(([command, description]) => ({
         command,
         description,
