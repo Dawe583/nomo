@@ -9,15 +9,50 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="https://nomo.dsak.tech"><strong>nomo.dsak.tech</strong></a> ·
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
   <a href="#the-write-path">Write path</a> ·
   <a href="#verify-a-ledger-offline">Verify</a> ·
   <a href="#rust-tui">Terminal</a> ·
-  <a href="#local-control-plane-gui">Web UI</a> ·
   <a href="#reference">Reference</a> ·
   <a href="#security-model--honest-limits">Security</a> ·
   <a href="docs/HANDBOOK.cs.md">Česky</a>
 </p>
+
+## Install
+
+You need **Node.js 24+**. This installs the `nomo` command with its terminal UI from the latest GitHub release. No npm account or registry is involved.
+
+```sh
+npm install -g https://github.com/Dawe583/nomo/releases/latest/download/nomo-cli.tgz
+nomo
+```
+
+The release carries the terminal client for macOS (Apple silicon and Intel) and Linux (x64 and arm64). On Windows, `nomo` falls back to the TypeScript terminal UI. To remove it, run `npm uninstall -g nomo-cli`.
+
+### Put NOMO in front of an MCP server
+
+Start from a shipped policy (`strict`, `balanced` or `dev`), then point your MCP client at `nomo run` instead of at the server itself:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Dawe583/nomo/main/packages/policy/packs/balanced.yaml
+```
+
+```json
+{
+  "mcpServers": {
+    "files": {
+      "command": "nomo",
+      "args": ["run", "--policy", "/absolute/path/balanced.yaml",
+               "--upstream", "npx",
+               "--args", "-y,@modelcontextprotocol/server-filesystem,/absolute/path/project"]
+    }
+  }
+}
+```
+
+Held calls wait for you. List them with `nomo approvals`, then run `nomo approve <holdId> --by <your-name>`, adding `--deny` to refuse.
 
 ## One tool, two decisions
 
@@ -36,7 +71,7 @@ Run the [simulation](scripts/src/moment.mjs) below to see what the agent receive
 
 ## Quick start
 
-With **Node.js 24+**, **pnpm 10** and Git, run the simulation locally.
+To try the simulation from source, you need **Node.js 24+**, **pnpm 10** and Git.
 
 ```sh
 git clone --depth 1 https://github.com/Dawe583/nomo.git
@@ -49,7 +84,6 @@ node scripts/src/moment.mjs
 |---|---|
 | Open the Rust terminal with Cargo installed | `pnpm tui:rs && pnpm tui` |
 | Open the TypeScript fallback | `pnpm tui --frontend ts` |
-| Start the local web interface | `pnpm gui` |
 | Classify a recorded session | `node packages/cli/bin/nomo.mjs classify --transcript fixtures/session.jsonl --facts fixtures/facts.json` |
 
 ### Review a local model edit in the Rust terminal
@@ -160,14 +194,14 @@ The SQL reports `PASS` only if the row each receipt names is the row the table h
 </details>
 
 > [!IMPORTANT]
-> **Local beta.** The proxy, approval queue, signed ledger, guarded replay, Rust terminal and loopback web UI are available from source. Fleet-wide identity and revocation are still planned. Local fixture checks do not certify a production deployment.
+> **Local beta.** The proxy, approval queue, signed ledger, guarded replay and Rust terminal are available. Fleet-wide identity and revocation are still planned. Local fixture checks do not certify a production deployment.
 
 <details>
 <summary><strong>What is still on the roadmap?</strong></summary>
 
 The goal is an **Agent Identity & Fleet Control Plane**. Each call will bind to a trusted principal, workspace, registered agent and run. The coding-agent Harness is a v1 release requirement.
 
-**Planned, not shipped:** the registered fleet identity runtime and durable revocation acknowledgement, state migration, an inbound HTTP MCP endpoint, short-lived per-run proxy grants, standard MCP OAuth (Protected Resource Metadata, Authorization Server discovery, PKCE, the `resource` parameter, audience and scope validation, expiry and revocation), and distribution. `@nomo/verifier` and the bundled `@dawe583/nomo` CLI remain unpublished.
+**Planned, not shipped:** the registered fleet identity runtime and durable revocation acknowledgement, state migration, an inbound HTTP MCP endpoint, short-lived per-run proxy grants, standard MCP OAuth (Protected Resource Metadata, Authorization Server discovery, PKCE, the `resource` parameter, audience and scope validation, expiry and revocation), and distribution. `@nomo/verifier` is available from source.
 
 See the [MVP specification](docs/superpowers/specs/2026-10-08-nomo-agent-identity-fleet-mvp-spec.md) and [implementation plan](docs/superpowers/plans/2026-10-08-nomo-agent-identity-fleet-mvp-and-roadmap.md).
 
@@ -241,40 +275,9 @@ For Postgres and S3, the [managed runtime](docs/MANAGED-RECOVERY.md) stores capt
 
 Read the [TUI workspace guide](docs/TUI-WORKSPACE.md) and the [TUI wire protocol](docs/TUI-WIRE-PROTOCOL.md).
 
-### Local Control Plane GUI
+### Web UI
 
-```sh
-pnpm gui
-```
-
-`pnpm gui` builds the shared client and starts the local API. For frontend development, run the API and the Vite dev server in separate terminals.
-
-```sh
-node apps/control-plane/api/server.ts
-pnpm dev:web
-```
-
-`pnpm build:web` produces the production assets used by Vercel.
-
-- **No default provider and no default model.** An unconfigured workspace reports **Setup required** and dispatches nothing. Existing conversations keep their original provider and model. NOMO never silently falls back to a different provider.
-- **Local data without a separate tool server.** Managed documents and captured Undo work without one. Connect a provider in Settings to start model generation.
-- **Isolated Project Workspace.** The capability is advertised only to loopback requests. Access, apply and saved-copy delete require the server's `normal` mode and return `403` outside it; diff inspection and revoke remain available in every mode. Apply writes one signed per-root metadata record and makes no commit or push.
-- **Exact consent for agent runs.** Preview returns an `id` and `consentDigest`; start accepts exactly that pair and refuses missing, expired or changed consent.
-- **No desktop application.** `apps/desktop` was removed in December 2026. The local web interface and the CLI are the supported surfaces. See the [GUI rules](docs/GUI-RULES.md) and [GUI commands](docs/GUI-COMMANDS.md).
-
-<details>
-<summary><strong>Build the native iOS companion on macOS</strong></summary>
-
-`apps/apple` is the native companion project. `apps/apple/project.yml` is the source of truth and `apps/apple/NOMO.xcodeproj` is a build artifact. These commands are macOS-only and require XcodeGen (`brew install xcodegen`). Run them from the repository root after changing the yml or adding or removing a source file:
-
-```sh
-pnpm apple:project
-pnpm apple:project:check
-```
-
-Commit the regenerated project with the change. `pnpm apple:project:check` proves the committed project still matches the yml without writing to the working tree. Never hand-edit `project.pbxproj`.
-
-</details>
+The web control plane is a separate premium part. It is not in the release package and not covered by the Apache licence. See [Licence, boundaries and contributing](#licence-boundaries-and-contributing).
 
 ## Reference
 
