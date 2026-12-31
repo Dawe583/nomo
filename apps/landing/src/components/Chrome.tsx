@@ -1,14 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useScroll } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion, useScroll, useSpring, useTransform, type MotionValue } from "motion/react";
 import { Command } from "cmdk";
 import { GithubLogo, List, MagnifyingGlass, Moon, Sun, X } from "@phosphor-icons/react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SITE_LINKS } from "@/content/landingContent";
 import { NomoMark } from "./NomoMark";
 import { copyText, SIM_COMMAND } from "./Rest";
-
-gsap.registerPlugin(ScrollTrigger);
 
 const NAV = [["product", "Product"], ["what", "Architecture"], ["how", "Pipeline"], ["compare", "Comparison"], ["surfaces", "Surfaces"], ["install", "Install"], ["faq", "FAQ"]] as const;
 
@@ -76,24 +72,32 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
   );
 }
 
+// Each letter of the footer wordmark rises in turn as the word scrolls into view.
+const LETTERS = "NOMO".split("");
+const RISE = 0.5, STAGGER = 0.08, TOTAL = RISE + STAGGER * (LETTERS.length - 1);
+
+function Letter({ c, k, progress }: { c: string; k: number; progress: MotionValue<number> }) {
+  const reduce = useReducedMotion();
+  const y = useTransform(progress, (p) => {
+    const t = Math.min(1, Math.max(0, (p * TOTAL - k * STAGGER) / RISE));
+    return `${reduce ? 0 : (1 - t) ** 4 * 110}%`;
+  });
+  return <motion.span className="inline-block" style={{ y }}>{c}</motion.span>;
+}
+
 export function Footer() {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = gsap.context(() => {
-      gsap.from(".word span", { yPercent: 110, stagger: 0.08, ease: "power3.out", scrollTrigger: { trigger: ".word", start: "top bottom", end: "bottom bottom", scrub: 0.6 } });
-    }, ref);
-    return () => ctx.revert();
-  }, []);
+  const word = useRef<HTMLDivElement>(null);
+  const { scrollYProgress } = useScroll({ target: word, offset: ["start end", "end end"] });
+  const progress = useSpring(scrollYProgress, { stiffness: 80, damping: 20, mass: 0.5, restDelta: 0.001 });
   const links = [["GitHub", SITE_LINKS.github], ["Handbook", SITE_LINKS.handbookEn], ["Česky", SITE_LINKS.handbookCs], ["Whitepaper", SITE_LINKS.whitepaper], ["Security", SITE_LINKS.security], ["Apache-2.0", SITE_LINKS.license]];
   return (
-    <footer ref={ref} className="overflow-hidden border-t border-border pt-16">
+    <footer className="overflow-hidden border-t border-border pt-16">
       <div className="wrap flex flex-col gap-8 md:flex-row md:justify-between">
         <p className="max-w-sm text-sm text-muted-foreground">Built by David Sak (<a className="underline" href={SITE_LINKS.founderX}>@Dejvyq</a>, <a className="underline" href={SITE_LINKS.founderSite}>dsak.tech</a>). Open governance spine licensed under Apache-2.0.</p>
         <div className="flex flex-wrap gap-x-6 gap-y-3 text-sm">{links.map(([l, h]) => <a key={l} href={h} target="_blank" rel="noreferrer" className="hover:text-primary">{l}</a>)}</div>
       </div>
-      <div className="word mt-10 flex justify-center overflow-hidden text-[27vw] font-bold leading-[0.8] tracking-[-0.07em]" aria-hidden="true">
-        {"NOMO".split("").map((c, k) => <span key={k} className="inline-block">{c}</span>)}
+      <div ref={word} className="mt-10 flex justify-center overflow-hidden text-[27vw] font-bold leading-[0.8] tracking-[-0.07em]" aria-hidden="true">
+        {LETTERS.map((c, k) => <Letter key={k} c={c} k={k} progress={progress} />)}
       </div>
     </footer>
   );
