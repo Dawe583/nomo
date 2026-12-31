@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-30T22:34:16.249Z",
+ "updatedAt": "2026-12-31T17:14:04.893Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12435,6 +12435,45 @@
    "evidence": [
     "Local Qwen3.5 MLX PTY with interrupted two-file B/Y, external changes, joint recovery, restart, /timeline U, read-only reverse diff, End A/Y. Git diff matched pre-recovery bytes and workspace copy restored separately. MLX stopped. Corrected unique file counts after live run.",
     "710 Rust tests, 211 Workbench project and TUI tests passed. Two container skips. Typecheck and diff checks passed. Verified missing original, divergent copy, redaction, drift, failed history persistence and SIGKILL during undo."
+   ]
+  },
+  {
+   "id": "nomo-neovim",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "undo-recovery"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/project-editor.ts",
+    "packages/workbench/src/project-editor.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/cli/src/tui/neovim.ts",
+    "docs/neovim.md",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "integrations/nomo.nvim/plugin/nomo.lua",
+    "packages/tui-rs/src/review.rs",
+    "packages/tui-rs/src/render.rs"
+   ],
+   "acceptance": [
+    "Review and edit isolated proposals and inspect Timeline diffs in NOMO Neovim"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local MLX Qwen3.5 PTY, Git fixture, E and D two-file edits, T three panes, visual context to composer, no original writes before approval, A/Y, 2/2 fixture tests, Timeline D, U and Git history. Final run exercised cancellation, refreshed +4/-4 review and approval. MLX stopped.",
+    "712 Rust tests, 215 Workbench and 9 CLI tests passed, two sandbox skips, typechecks clean. Optional launcher command checked with echo. External Neovim 0.12.5; native terminal apps not separately tested."
    ]
   }
  ]
