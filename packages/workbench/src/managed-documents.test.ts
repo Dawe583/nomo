@@ -214,3 +214,37 @@ test("each managed document record names the document it read at the revision it
   assert.deepEqual(newer.readSet, ["document:note.md"]);
   assert.notEqual(older.revision, newer.revision);
 });
+
+test("deleting a document this conversation does not have is a tool error, not a failed run", async (t) => {
+  const bodies: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("/models")) return Response.json({ data: [{ id: "test" }] });
+    bodies.push(String(init?.body));
+    // Managed tools reach the provider under positional aliases.
+    const alias = (JSON.parse(bodies[0]!).tools as { function: { name: string; description: string } }[])
+      .find((tool) => tool.function.description.includes("Delete a managed"))!.function.name;
+    const message =
+      bodies.length === 1
+        ? {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call-1",
+                type: "function",
+                function: { name: alias, arguments: JSON.stringify({ path: "missing.md" }) },
+              },
+            ],
+          }
+        : { role: "assistant", content: "there is no such file" };
+    return Response.json({ choices: [{ message, finish_reason: bodies.length === 1 ? "tool_calls" : "stop" }] });
+  };
+  const f = await isolatedWorkbench(t, fetcher, {}, { prefix: "nomo-doc-missing-", configure: false });
+  await f.app.configure({ baseUrl: "https://provider.test/v1", apiKey: "fixture" });
+  const session = await f.app.start("Delete missing.md", "test");
+  await f.app.waitForRun(session.id);
+  assert.equal(f.app.get(session.id)?.status, "idle");
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1]!, /Document does not exist/);
+  assert.equal((await f.app.ledger(session.workspace))?.result.ok, true);
+});
