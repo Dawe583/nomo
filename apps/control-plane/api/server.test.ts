@@ -1859,7 +1859,7 @@ test("registering an agent emits agent_started", async () => {
         id: "fleet-fixture-agent",
         name: "FleetFixture",
         systemPrompt: "fixture",
-        allowedTools: ["void_workspace_list"],
+        allowedTools: ["nomo_workspace_list"],
         policyProfile: "default",
         maxTurns: 5,
         maxContextTokens: 4096,
@@ -3076,7 +3076,7 @@ function writeCallProvider() {
       tools: Array<{ function: { name: string; description: string } }>;
     };
     const write = body.tools.find((item) =>
-      item.function.description.startsWith("void_workspace_write:"),
+      item.function.description.startsWith("nomo_workspace_write:"),
     );
     assert.ok(write, "the write tool must be in the catalog");
     return Response.json({
@@ -3209,7 +3209,7 @@ test("a loopback decision on a Workbench hold records the server-derived local o
     id: "policy-review",
     name: "Policy review",
     systemPrompt: "Write only through the reviewed tool.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "operator",
     maxTurns: 2,
     maxContextTokens: 8192,

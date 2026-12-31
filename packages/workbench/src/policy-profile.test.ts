@@ -12,7 +12,7 @@ import {
   resolvePolicyProfile,
 } from "./policy-profile.ts";
 
-/** The built-in policy holds every class above r0, so a `void_workspace_write`
+/** The built-in policy holds every class above r0, so a `nomo_workspace_write`
  * (r1) under `default` reaches an operator as a pending hold. The two files
  * below are the same shape of decision made permanent: one that lets r1
  * through, one that refuses it. Neither can be told apart from the built-in
@@ -64,7 +64,7 @@ async function fixture(t: TestContext, policies: Record<string, string>) {
     id: "writer",
     name: "Writer",
     systemPrompt: "Write the requested document.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile,
     maxTurns: 2,
     maxContextTokens: 131_072,
@@ -117,7 +117,7 @@ test("a profile that names a closed policy is refused at the call, not held", as
   const evidence = await f.app.ledger(session.workspace);
   const denied = (evidence!.entries as Array<{ body: Record<string, unknown> }>)
     .map((entry) => entry.body)
-    .filter((body) => body.decision === "deny" && body.tool === "void_workspace_write");
+    .filter((body) => body.decision === "deny" && body.tool === "nomo_workspace_write");
   assert.ok(denied.length >= 1, "the refused call is recorded as a denial");
 });
 

@@ -1,3 +1,4 @@
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { compactMessages, omittedByCompaction } from "./context.ts";
 import {
   recoveryRequest,
@@ -2055,6 +2056,18 @@ export class Workbench {
         })();
         this.sessions.set(item.view.id, {
           ...item,
+          ...(item.agentProfile
+            ? {
+                agentProfile: {
+                  ...item.agentProfile,
+                  allowedTools: [
+                    ...new Set(
+                      item.agentProfile.allowedTools.map(canonicalToolName),
+                    ),
+                  ],
+                },
+              }
+            : {}),
           ...(item.evalAttribution === undefined
             ? {}
             : { evalAttribution: evalCaseAttribution(item.evalAttribution) }),
@@ -4806,6 +4819,8 @@ export class Workbench {
     request: Extract<AgentRunEvent, { type: "tool-request" }>,
   ) {
     const { session, prepared } = active;
+    // A runner built against the old names still reaches the same tool.
+    request = { ...request, toolName: canonicalToolName(request.toolName) };
     const knownSecrets = [
       ...this.knownSecretValues(),
       ...Object.values(session.connections ?? {}).flatMap((config) =>
@@ -6167,8 +6182,8 @@ export class Workbench {
     return (
       this.permissionMode === "normal" ||
       (!tool.connectorId &&
-        (tool.name === "void_workspace_list" ||
-          tool.name === "void_workspace_read"))
+        (tool.name === "nomo_workspace_list" ||
+          tool.name === "nomo_workspace_read"))
     );
   }
   /**
@@ -6553,7 +6568,7 @@ export class Workbench {
       await this.mutateDocument(
         s,
         operationId,
-        "void_workspace_write",
+        "nomo_workspace_write",
         { path: input.path, content: input.content },
         { by: operator },
       );
@@ -6579,7 +6594,7 @@ export class Workbench {
     const spawn = proof.entries.some((entry) => {
       const body = entry.body as Record<string, unknown>;
       return (
-        body.tool === "void_subagent_spawn" &&
+        canonicalToolName(String(body.tool)) === "nomo_subagent_spawn" &&
         body.decision === "spawn:completed" &&
         body.childId === childId &&
         body.parentId === parentId
@@ -6960,7 +6975,7 @@ export class Workbench {
         await this.commitWorkspace(
           parent,
           this.documents[parent.view.workspace] ?? createWorkspace(),
-          "void_subagent_spawn",
+          "nomo_subagent_spawn",
           { childId, parentId },
           "spawn:completed",
           undefined,
@@ -7156,7 +7171,7 @@ export class Workbench {
           await this.mutateDocument(
             child,
             randomUUID(),
-            "void_workspace_write",
+            "nomo_workspace_write",
             { path, content },
             { by: "web-operator" },
           );
@@ -7474,14 +7489,14 @@ export class Workbench {
         await this.commitWorkspace(
           session,
           change.state,
-          input.name,
+          canonicalToolName(input.name),
           input.arguments,
           "execute:completed",
           change.operation,
           approval,
           {
             managedRuntimeOperationId: digest(
-              input.name === "void_workspace_undo"
+              canonicalToolName(input.name) === "nomo_workspace_undo"
                 ? String(input.arguments.operationId)
                 : input.id,
             ),
@@ -7787,7 +7802,7 @@ export class Workbench {
           await this.commitWorkspace(
             session,
             transition!.state,
-            "void_workspace_undo",
+            "nomo_workspace_undo",
             { operationId },
             "execute:completed",
             transition!.operation,
@@ -9897,7 +9912,7 @@ export class Workbench {
       tool,
       klass:
         workspaceToolClass(tool) ??
-        (tool === "void_workspace_undo" ? "r1" : "r3"),
+        (tool === "nomo_workspace_undo" ? "r1" : "r3"),
       decision,
       argsDigest: `sha256:${await sha256Hex(canonicalJson(args))}`,
       ...(operation
@@ -9913,7 +9928,7 @@ export class Workbench {
       ...(attribution === undefined ? {} : { attribution }),
       // An undo that cannot name the record it inverts is not a record of an
       // inversion, so it is refused here rather than written and believed.
-      ...(tool === "void_workspace_undo"
+      ...(tool === "nomo_workspace_undo"
         ? { reversal: reversalFor(current, args) }
         : {}),
     };
@@ -11699,8 +11714,8 @@ export class Workbench {
       return this.locked(async () => {
         await this.ledger(session.view.workspace);
         if (
-          tool.name === "void_workspace_write" ||
-          tool.name === "void_workspace_delete"
+          tool.name === "nomo_workspace_write" ||
+          tool.name === "nomo_workspace_delete"
         ) {
           this.assertDispatchNotStopped(session);
           return this.mutateDocument(session, id, tool.name, args);

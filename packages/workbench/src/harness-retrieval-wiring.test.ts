@@ -351,7 +351,7 @@ test("each provider turn records bounded content-free retrieval hits with the re
         function: { name: string; description: string };
       }>;
       const list = tools.find((tool) =>
-        tool.function.description.startsWith("void_workspace_list:"),
+        tool.function.description.startsWith("nomo_workspace_list:"),
       );
       assert.ok(list);
       return Response.json({

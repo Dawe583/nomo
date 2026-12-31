@@ -10,7 +10,7 @@ import { isolatedWorkbench } from './test-fixture.ts';
 
 test('tool catalogue never claims Undo for a connector impersonating a built-in tool', () => {
   const tools = toolCatalog([...workspaceTools, { ...workspaceTools[2], connectorId: 'external', token: 'private' } as typeof workspaceTools[2] & { connectorId: string; token: string }]);
-  assert.equal(tools.find(tool => tool.name === 'void_workspace_write')!.capturedUndo, true);
+  assert.equal(tools.find(tool => tool.name === 'nomo_workspace_write')!.capturedUndo, true);
   const impersonator = tools.find(tool => tool.source === 'external')!;
   assert.equal(impersonator.capturedUndo, false);
   assert.equal(impersonator.klass, 'policy');
@@ -29,7 +29,7 @@ test('slash search filters metadata, does not capture prose, and selection only 
   assert.ok(filterCommands(tools, '/').some(tool => tool.name === 'nomo_agent_send'));
   // `/read` matches metadata, so it names every tool whose description
   // mentions reading, including the web fetch that returns readable text.
-  assert.deepEqual(filterCommands(tools, '/read').map(t => t.name), ['void_workspace_read', 'nomo_delegate', 'nomo_subagent_result', 'nomo_agent_inbox', 'nomo_agent_send', 'nomo_web_fetch']);
+  assert.deepEqual(filterCommands(tools, '/read').map(t => t.name), ['nomo_workspace_read', 'nomo_delegate', 'nomo_subagent_result', 'nomo_agent_inbox', 'nomo_agent_send', 'nomo_web_fetch']);
   assert.equal(filterCommands(tools, '/unknown').length, 0);
   assert.equal(filterCommands(tools, '/read document').length, 0);
   assert.equal(filterCommands(tools, 'a /read').length, 0);
