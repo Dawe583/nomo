@@ -23,7 +23,7 @@ import {
 
 /**
  * Tiny deterministic PRNG (Mulberry32) so every property/fuzz case is
- * reproducible without external dependencies. Override with NOMO_FUZZ_SEED.
+ * reproducible without external dependencies.
  */
 function createRng(seed: number) {
   let state = seed >>> 0;
@@ -53,12 +53,7 @@ function createRng(seed: number) {
 
 type Rng = ReturnType<typeof createRng>;
 
-const BASE_SEED = (() => {
-  const raw = process.env.NOMO_FUZZ_SEED;
-  if (!raw) return 0x5eeda11d;
-  const parsed = Number.parseInt(raw, 0);
-  return Number.isFinite(parsed) ? parsed >>> 0 : 0x5eeda11d;
-})();
+const BASE_SEED = 0x5eeda11d;
 
 const SAMPLE_CHARS = [
   "a", "b", "Z", "0", "9", "_", "-", "/", ".", " ", "\t", "\n", "\"", "\\",
