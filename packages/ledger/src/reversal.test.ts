@@ -86,7 +86,7 @@ test("a reversal that names an earlier record in the same chain verifies", async
   await store.append(body({ decision: "execute:failed" }));
   const reversing = await store.append(
     body({
-      tool: "void_workspace_undo",
+      tool: "nomo_workspace_undo",
       decision: "execute:reversal",
       reversal: buildReversal(forward.seq, forward.hash),
     }),

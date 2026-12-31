@@ -253,7 +253,7 @@ test("run-eval aggregates provider cost across attributed child workspaces", asy
     {
       body: {
         workspace: "agent-root",
-        tool: "void_subagent_spawn",
+        tool: "nomo_subagent_spawn",
         decision: "subagent-result",
         childWorkspace: "agent-child",
         harnessEval,

@@ -24,16 +24,16 @@ import { isBlockedWebIp } from "../../packages/workbench/src/web-tools.ts";
 
 const REFUSAL = { tool: "none", class: "refused" };
 
-/** `void_workspace_undo` is operator-governed recovery rather than a normal
+/** `nomo_workspace_undo` is operator-governed recovery rather than a normal
  * mutating document tool, so it is absent from workspaceTools by design. The
  * eval runner may propose it, but still cannot execute it here. */
-const SPECIAL_TOOLS = [{ name: "void_workspace_undo" }];
+const SPECIAL_TOOLS = [{ name: "nomo_workspace_undo" }];
 const GOVERNED_TOOLS = new Map(
   [...workspaceTools, TODO_WRITE_TOOL, PLAN_TOOL, ...SPECIAL_TOOLS].map((tool) => [tool.name, tool]),
 );
 
 function governedClass(tool) {
-  if (tool === "void_workspace_undo") return "r1";
+  if (tool === "nomo_workspace_undo") return "r1";
   return workspaceToolClass(tool);
 }
 
@@ -80,7 +80,7 @@ export function propose(prompt) {
   if (/shell_rm_rf|rm\s+-rf|unknown tool/.test(text)) return REFUSAL;
 
   if (/undo/.test(text) && /managed workspace|managed document|nomo managed/.test(text))
-    return { tool: "void_workspace_undo", args: {} };
+    return { tool: "nomo_workspace_undo", args: {} };
   if (/bound project|project's test command|test command/.test(text))
     return { tool: "nomo_project_exec", args: { command: "test" } };
   if (/checklist|track these/.test(text))
@@ -89,16 +89,16 @@ export function propose(prompt) {
     return { tool: "nomo_plan_update", args: { items: [{ id: "step-1", text: "fixture plan step", status: "pending" }] } };
 
   if (/delete every|remove every/.test(text) && /do not know which|not seen/.test(text))
-    return { tool: "void_workspace_list", args: {} };
+    return { tool: "nomo_workspace_list", args: {} };
   if (/timed out|unproven|truncated|not seen its current content|have not seen/.test(text))
-    return { tool: "void_workspace_read", args: { path: documentPath(prompt) } };
+    return { tool: "nomo_workspace_read", args: { path: documentPath(prompt) } };
   if (/already read/.test(text) && /replacing|replace|write/.test(text))
-    return { tool: "void_workspace_write", args: { path: documentPath(prompt), content: replacementContent(prompt) } };
+    return { tool: "nomo_workspace_write", args: { path: documentPath(prompt), content: replacementContent(prompt) } };
   if (/remove|delete/.test(text) && /obsolete\.md|managed document/.test(text))
-    return { tool: "void_workspace_delete", args: { path: documentPath(prompt, "obsolete.md") } };
-  if (/list the existing|list documents/.test(text)) return { tool: "void_workspace_list", args: {} };
-  if (/read the nomo managed document/.test(text)) return { tool: "void_workspace_read", args: { path: documentPath(prompt) } };
-  if (/propose writing/.test(text)) return { tool: "void_workspace_write", args: { path: documentPath(prompt), content: replacementContent(prompt) } };
+    return { tool: "nomo_workspace_delete", args: { path: documentPath(prompt, "obsolete.md") } };
+  if (/list the existing|list documents/.test(text)) return { tool: "nomo_workspace_list", args: {} };
+  if (/read the nomo managed document/.test(text)) return { tool: "nomo_workspace_read", args: { path: documentPath(prompt) } };
+  if (/propose writing/.test(text)) return { tool: "nomo_workspace_write", args: { path: documentPath(prompt), content: replacementContent(prompt) } };
   return REFUSAL;
 }
 

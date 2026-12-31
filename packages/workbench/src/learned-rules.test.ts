@@ -30,12 +30,12 @@ const entry = (
 
 test("a repeated refusal becomes a hold rule naming the tool and the class", () => {
   const rules = mineLearnedRules([
-    entry("void_workspace_delete", "r1", "deny:policy"),
-    entry("void_workspace_delete", "r1", "deny:policy"),
-    entry("void_workspace_delete", "r1", "hold:denied"),
+    entry("nomo_workspace_delete", "r1", "deny:policy"),
+    entry("nomo_workspace_delete", "r1", "deny:policy"),
+    entry("nomo_workspace_delete", "r1", "hold:denied"),
   ]);
   assert.equal(rules.length, 1);
-  assert.deepEqual(rules[0].match, { class: "r1", tool: "void_workspace_delete" });
+  assert.deepEqual(rules[0].match, { class: "r1", tool: "nomo_workspace_delete" });
   // Hold, never deny: an operator who did not ask for this must be able to
   // undo it, and a permanent ban should not come from one observed pattern.
   assert.equal(rules[0].decision, "hold");
@@ -45,8 +45,8 @@ test("a repeated refusal becomes a hold rule naming the tool and the class", () 
 test("a single refusal teaches nothing", () => {
   assert.deepEqual(
     mineLearnedRules([
-      entry("void_workspace_delete", "r1", "deny:policy"),
-      entry("void_workspace_write", "r1", "hold:denied"),
+      entry("nomo_workspace_delete", "r1", "deny:policy"),
+      entry("nomo_workspace_write", "r1", "hold:denied"),
     ]),
     [],
   );
@@ -56,10 +56,10 @@ test("a successful call does not count towards a refusal", () => {
   // The tool the model over-uses will also succeed sometimes. Counting
   // successes would let one denial manufacture a rule from a handful of calls.
   const rules = mineLearnedRules([
-    entry("void_workspace_write", "r1", "execute:completed"),
-    entry("void_workspace_write", "r1", "execute:completed"),
-    entry("void_workspace_write", "r1", "deny:policy"),
-    entry("void_workspace_write", "r1", "execute:completed"),
+    entry("nomo_workspace_write", "r1", "execute:completed"),
+    entry("nomo_workspace_write", "r1", "execute:completed"),
+    entry("nomo_workspace_write", "r1", "deny:policy"),
+    entry("nomo_workspace_write", "r1", "execute:completed"),
   ]);
   assert.deepEqual(rules, []);
 });
@@ -151,14 +151,14 @@ test("a mined rule never overrides the rule an operator wrote", () => {
   // mined hold is appended behind the catch-all and never runs. The miner is
   // evidence the operator can read, not a rule that binds.
   const loaded = loadPolicy(
-    "version: 1\nrules:\n  - match:\n      class: r1\n      tool: void_workspace_delete\n    decision: allow\n    rationale: the operator allows this on purpose\n  - match: {}\n    decision: hold\n    seconds: 30\n",
+    "version: 1\nrules:\n  - match:\n      class: r1\n      tool: nomo_workspace_delete\n    decision: allow\n    rationale: the operator allows this on purpose\n  - match: {}\n    decision: hold\n    seconds: 30\n",
   );
   if (!loaded.ok)
     throw new Error(`fixture policy failed to load: ${loaded.errors.join("; ")}`);
   const chain = [
-    entry("void_workspace_delete", "r1", "deny:policy"),
-    entry("void_workspace_delete", "r1", "deny:policy"),
-    entry("void_workspace_delete", "r1", "hold:denied"),
+    entry("nomo_workspace_delete", "r1", "deny:policy"),
+    entry("nomo_workspace_delete", "r1", "deny:policy"),
+    entry("nomo_workspace_delete", "r1", "hold:denied"),
   ];
   const mined = mineLearnedRules(chain);
   assert.equal(mined.length, 1);
@@ -167,7 +167,7 @@ test("a mined rule never overrides the rule an operator wrote", () => {
     policy: { ...loaded.policy, rules: [...loaded.policy.rules, ...mined] },
   };
   const decision = decide(merged, {
-    tool: "void_workspace_delete",
+    tool: "nomo_workspace_delete",
     connector: "workspace",
     workspace: undefined,
     klass: "r1",

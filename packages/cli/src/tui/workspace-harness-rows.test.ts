@@ -186,7 +186,7 @@ test("a saved profile row shows the full panel, with the system prompt bounded",
     id: "auditor-custom",
     name: "Custom auditor",
     systemPrompt: "x".repeat(300),
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
     policyProfile: "default",
     maxTurns: 5,
     maxContextTokens: 8192,
@@ -199,7 +199,7 @@ test("a saved profile row shows the full panel, with the system prompt bounded",
     body,
     /Profile auditor-custom: policy default, max turns 5, max context tokens 8192/,
   );
-  assert.match(body, /Allowed tools: void_workspace_list/);
+  assert.match(body, /Allowed tools: nomo_workspace_list/);
   assert.match(body, /System prompt: x{160}… \(\+140 chars\)/);
 });
 

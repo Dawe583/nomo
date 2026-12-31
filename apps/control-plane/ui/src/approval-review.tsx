@@ -125,7 +125,7 @@ export function ApprovalReview({
         }
       />
       <p className="approval-plain">
-        <strong>{plainAction(record)}</strong>
+        <strong>{plainAction(record, t)}</strong>
       </p>
       <div className="approval-facts">
         <span>

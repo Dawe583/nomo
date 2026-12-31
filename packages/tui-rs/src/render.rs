@@ -2335,6 +2335,22 @@ fn status_strip_layout(
         state.status.clone()
     };
     let mut parts: Vec<String> = vec![format!("{lead} {}", state.model)];
+    if state.status == "running" && running_width.is_some_and(|w| w >= 76) {
+        let calls = state
+            .transcript
+            .iter()
+            .rev()
+            .take_while(|r| r.kind != "user")
+            .filter(|r| r.wire_type == "tool.started")
+            .count();
+        parts.push(format!(
+            "Ctrl+O {} / {calls} calls",
+            state.activity_mode.word()
+        ));
+        if let Some(speed) = state.stream.summary() {
+            parts.push(speed);
+        }
+    }
     // The active mode prints in the strip exactly like the TS mode word: an
     // invisible prefixing mode would surprise the operator at send time, and
     // accept mode must be visible even though it never bypasses approvals.
@@ -2811,6 +2827,9 @@ pub fn tool_block_body(
     expanded: bool,
 ) -> Vec<String> {
     let max_chars = if expanded { 16 * 1024 } else { 1200 };
+    if row.payload_capped {
+        return vec!["Payload exceeded 16 KiB · details unavailable".into()];
+    }
     let max_lines = if expanded { 24 } else { 6 };
     let tool = tool_name_of(row);
     if row.wire_type == "tool.started" {
@@ -3435,26 +3454,47 @@ fn transcript_rich_lines_impl(
                 tool_name_of(event),
                 tool_status_word(event)
             );
-            let mut block: Vec<(String, Tone)> = vec![(heading, Tone::Warning)];
-            for line in tool_block_body(event, &pairing, expanded) {
-                block.push((line, Tone::Fg));
+            let tone = match tool_status_word(event) {
+                "failed" => Tone::Error,
+                "completed" => Tone::Success,
+                _ => Tone::Info,
+            };
+            let mut block: Vec<(String, Tone)> = vec![(heading, tone)];
+            let body = tool_block_body(event, &pairing, expanded);
+            let count = body.len();
+            for (index, line) in body.into_iter().enumerate() {
+                if expanded && !symbols.ascii {
+                    let edge = if index + 1 == count { "╰─" } else { "│ " };
+                    block.push((format!("{edge} {line}"), Tone::Fg));
+                } else {
+                    block.push((line, Tone::Fg));
+                }
             }
             if let Some(ms) = paired_duration_ms(event, &pairing) {
                 block.push((duration_label(ms), Tone::Muted));
             }
-            // Block rows fit-to-width rather than wrap: the fence gutters,
-            // diff signs and numbered lines are positional structure that
-            // rewrapping would destroy, exactly why TypeScript fits them.
+            // Only the condensed preview fits to width. In expanded mode the
+            // continuation rows retain the event anchor so scrolling through
+            // long code lines keeps the original event selected.
             let total_width = width.max(1);
             for (text, tone) in block {
-                for piece in [fit(&text, total_width, symbols)] {
+                let pieces = if expanded {
+                    wrap_cells(&text, total_width, symbols)
+                } else {
+                    vec![fit(&text, total_width, symbols)]
+                };
+                for piece in pieces {
                     let mut row = FrameRow::plain(piece.clone());
                     row.source = Some(event.seq);
                     let style = if tone == Tone::Fg {
                         // Positional styling exactly the TypeScript paint
                         // ladder: diff signs, fence rows and omission notes
                         // read by content, everything else body-colored.
-                        let trimmed = piece.trim_start();
+                        let trimmed = piece
+                            .strip_prefix("│  ")
+                            .or_else(|| piece.strip_prefix("╰─ "))
+                            .unwrap_or(&piece)
+                            .trim_start();
                         if trimmed.starts_with("+ ")
                             || trimmed.starts_with("+")
                                 && trimmed[1..]
@@ -5959,7 +5999,9 @@ fn render_panel_with_coverage(
     lines.extend(content);
     lines.push(chrome.bottom());
     let total = lines.len();
-    let top = if extra {
+    let top = if extra && title.starts_with("SESSIONS") {
+        ((rows_count - total - 1) / 2).min(18)
+    } else if extra {
         (rows_count - total - 1) / 2
     } else {
         rows_count.saturating_sub(total) / 2
@@ -6733,12 +6775,13 @@ pub fn overlay_detail_panel(
             .paint(frame, columns, rows_count, scroll, symbols, theme);
         return;
     }
-    let project = matches!(
+    let recovery = matches!(title,"Recovery conflict" | "Confirm recovery?");
+    let project = recovery || matches!(
         title,
         "Project diff" | "Project changes" | "Apply to original?"
     );
     let inner_width = (if project { 100usize } else { 56 }).min(columns.saturating_sub(6));
-    let budget = rows_count.saturating_sub(8).max(1);
+    let budget = rows_count.saturating_sub(if recovery { 9 } else { 8 }).max(1);
     // Top-anchored, clamped so an out-of-range scroll can never panic or
     // blank: at the very end the last budget rows stay visible.
     let max_start = content.len().saturating_sub(budget);
@@ -6749,7 +6792,13 @@ pub fn overlay_detail_panel(
         .skip(start)
         .take(budget)
         .map(|line| {
-            let tone = if !project {
+            let tone = if project && (line.starts_with("◆ NOMO") || line.starts_with("Selected in Neovim")) {
+                Tone::Info
+            } else if project && line.starts_with("▰") {
+                Tone::Success
+            } else if recovery && (line.starts_with("▸") || line.starts_with("RECOVERY")) {
+                Tone::Info
+            } else if !project {
                 Tone::Fg
             } else if line.starts_with("@@") || line.starts_with("+++ ") || line.starts_with("--- ")
             {
@@ -6787,6 +6836,21 @@ pub fn overlay_detail_panel(
     }
     if rows.is_empty() {
         rows.push(chrome.plain(" no content on the wire", Tone::Muted));
+    }
+    if recovery {
+        let keys = if title == "Confirm recovery?" {
+            "Y Confirm   Esc Back"
+        } else if content.first().is_some_and(|s| s.trim_start().starts_with("RESULT ")) {
+            if inner_width < 52 { "b/f Files  A Apply all" } else { "b/f Files   [ Back   A Apply all   Esc Later" }
+        } else if content.first().is_some_and(|s| s.trim_start().starts_with("BLOCK ")) {
+            if inner_width < 60 { "b/f Files  [ ] Blocks  k/r" }
+            else { "b/f Files   [ ] Blocks   k Keep   r Restore   Esc Later" }
+        } else if inner_width < 68 {
+            "k Keep  r Restore  Esc Later"
+        } else {
+            "k Keep current   r Restore backup   ↑↓ Scroll   End   Esc Later"
+        };
+        rows.push(chrome.plain(&format!(" {keys}"), Tone::Info));
     }
     let position = if content.len() > budget {
         format!(" {}/{}", (start + budget).min(content.len()), content.len())
@@ -10860,6 +10924,48 @@ pub fn overlay_browser_panel(
                     let arrow = session_section_chevron(expanded(id), symbols.ascii);
                     (format!("{arrow} {} ({count})", id.word()), Tone::Info)
                 }
+                BrowserRow::Entry(entry) if width >= 74 => {
+                    let title =
+                        if entry.title == entry.id && entry.id.len() >= 24 && entry.id.is_ascii() {
+                            format!(
+                                "Session {}{}",
+                                &entry.id[..8],
+                                if symbols.ascii { "..." } else { "…" }
+                            )
+                        } else {
+                            entry.title.clone()
+                        };
+                    let alert = entry.section == SessionSection::Attention;
+                    let mark = if symbols.ascii {
+                        '>'
+                    } else if alert {
+                        '◆'
+                    } else {
+                        entry.glyph
+                    };
+                    let model = if symbols.ascii {
+                        "m"
+                    } else if crate::preferences::nerd() {
+                        ""
+                    } else {
+                        "◐"
+                    };
+                    let children = if entry.children > 0 {
+                        format!(" +{}", entry.children)
+                    } else {
+                        String::new()
+                    };
+                    (
+                        format!(
+                            "{mark} {} {model} {}  {}{}",
+                            pad(&title, width - 46, symbols),
+                            pad(&entry.model, 21, symbols),
+                            entry.tokens,
+                            children
+                        ),
+                        if alert { Tone::Warning } else { Tone::Fg },
+                    )
+                }
                 BrowserRow::Entry(entry) => (
                     browser_row_line(entry, width - 2, symbols.ascii, symbols),
                     Tone::Fg,
@@ -10927,7 +11033,20 @@ pub fn overlay_browser_panel(
         }
         // Keep the search and key rows stationary as groups fold and
         // queries narrow. No placeholder page count for a fixed cursor.
-        rows.resize(2 + available.min(state.sessions.len() + 4), chrome.blank());
+        let target = 2 + available.min(state.sessions.len() + 4);
+        let spare = target.saturating_sub(rows.len());
+        if let Some(BrowserRow::Entry(entry)) = current {
+            if spare >= 4 && width >= 48 {
+                rows.push(studio::section(&chrome, " Inspector"));
+                for line in session_inspector_lines(state, &entry.id, width, spare - 1, symbols)
+                    .iter()
+                    .take(spare - 1)
+                {
+                    rows.push(chrome.plain(&format!("  {line}"), Tone::Info));
+                }
+            }
+        }
+        rows.resize(target, chrome.blank());
     }
     rows.push(chrome.divider());
     rows.push(studio::page_line(&chrome, &hint));

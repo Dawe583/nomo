@@ -56,9 +56,15 @@ const keyIsSensitive = (key: string): boolean => {
 // fully visible.
 const redactInline = (value: string): string =>
   value
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:]+:[^@\s/]+@/g, "$1[redacted]@")
-    .replace(/Bearer\s+\S+/g, "Bearer [redacted]")
-    .replace(/Authorization:\s*\S+/gi, "Authorization: [redacted]")
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:]*:[^@\s/]+@/g, "$1[redacted]@")
+    // A token alone in the userinfo position is still a credential.
+    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:@?#[\]]+@/g, "$1[redacted]@")
+    .replace(/\b(Bearer)\s+[^\s"']+/gi, "$1 [redacted]")
+    // The scheme word is not the secret; the credential after it is.
+    .replace(
+      /(Authorization:\s*)(?:(?:Basic|Bearer|Token|ApiKey)\s+)?[^\s"']+/gi,
+      "$1[redacted]",
+    )
     .replace(
       /\b((?:token|key|password|passwd|secret|pwd|passphrase|credential|api[-_]?key)=)(\S+)/gi,
       "$1[redacted]",

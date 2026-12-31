@@ -15,6 +15,8 @@ use crate::state::ClientState;
 pub enum SlashAction {
     /// Not a slash command (or a bare `/`): submit normally.
     Passthrough,
+    /// Open the provider connect overlay, optionally on one preset.
+    OpenConnect(String),
     /// Show a one-line notice in the composer row; nothing else happens.
     Notice(String),
     /// Arm or report the fresh-start flag for `/new` and `/clear`.
@@ -54,6 +56,10 @@ pub enum SlashAction {
     /// /harness scores, the descriptive scoring detail over the same
     /// server-mined wire surface the ledger score row reads (r46).
     OpenHarnessScores,
+    /// /harness list, approve and reject. The target is a list number or digest.
+    HarnessAdmin { verb: &'static str, target: Option<String> },
+    /// /harness style: status, add, start, use, off and clear.
+    HarnessStyle { command: &'static str, value: Option<String> },
     /// Open the documents/operations overlay.
     OpenDocuments,
     /// /undo, opens the documents panel with guidance to select an
@@ -629,27 +635,47 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         // surface). The refusal names the boundary honestly instead of the
         // generic "not available yet", because "yet" would be a lie: these
         // are classified permanently out of scope.
-        "login" | "connect" | "logout" | "providers" => SlashAction::Notice(format!(
-            "/{canonical} is provider administration, TS-only by design (R27 administration boundary), use nomo tui (TypeScript) for it"
-        )),
+        "login" | "connect" | "providers" => SlashAction::OpenConnect(
+            text.split_whitespace().nth(1).unwrap_or("").to_string(),
+        ),
+        "logout" => SlashAction::Notice(
+            "/logout is not available here yet, use nomo tui --frontend ts".to_string(),
+        ),
         "learned" => SlashAction::OpenLearned,
         "harness" => {
-            // Only the scores verb crosses: it reads the server-mined wire
-            // surface exactly like /learned. The administration verbs
-            // (review, approve, reject, harness switching) mutate harness
-            // state and stay refused honestly rather than faked.
-            let verb = text.split_whitespace().nth(1).unwrap_or("");
-            if verb == "scores" {
-                SlashAction::OpenHarnessScores
-            } else if verb.is_empty() {
-                // Bare /harness names the one supported verb instead of
-                // pretending the command does not exist at all.
-                SlashAction::Notice(
-                    "/harness scores opens the learned wire; /harness is not available in the Rust frontend yet, use nomo tui (TypeScript) for it"
+            // scores reads the mined wire surface like /learned; list, approve
+            // and reject are the proposal gate. Review and harness switching
+            // stay in the TypeScript frontend.
+            if let Some(action) = harness_style_action(text) {
+                return action;
+            }
+            let mut words = text.split_whitespace().skip(1);
+            let verb = words.next().unwrap_or("");
+            let target = words.next().map(str::to_string);
+            let extra = words.next().is_some();
+            match (verb, target, extra) {
+                ("scores", None, false) => SlashAction::OpenHarnessScores,
+                ("" | "list", None, false) => SlashAction::HarnessAdmin {
+                    verb: "list",
+                    target: None,
+                },
+                ("progress", None, false) => SlashAction::HarnessAdmin {
+                    verb: "progress",
+                    target: None,
+                },
+                ("approve", Some(target), false) => SlashAction::HarnessAdmin {
+                    verb: "approve",
+                    target: Some(target),
+                },
+                ("reject", Some(target), false) => SlashAction::HarnessAdmin {
+                    verb: "reject",
+                    target: Some(target),
+                },
+                ("approve" | "reject", _, _) => SlashAction::Notice(
+                    "Use /harness approve <number> or /harness reject <number> from /harness list"
                         .to_string(),
-                )
-            } else {
-                SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}"))
+                ),
+                _ => SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}")),
             }
         }
         "documents" => SlashAction::OpenDocuments,
@@ -5277,10 +5303,10 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/vim", "Refused: no NOMO equivalent"),
     ("/terminal-setup", "Refused: no NOMO equivalent"),
     ("/output-style", "Refused: no NOMO equivalent"),
-    ("/login", "Refused: provider administration is TS-only"),
-    ("/connect", "Refused: provider administration is TS-only"),
-    ("/logout", "Refused: provider administration is TS-only"),
-    ("/providers", "Refused: provider administration is TS-only"),
+    ("/login", "Connect a model provider"),
+    ("/connect", "Connect a model provider"),
+    ("/logout", "Refused: not available here yet"),
+    ("/providers", "Connect a model provider"),
 ];
 
 /// The slash completion candidates for a composer draft, mirroring TS
@@ -5704,4 +5730,107 @@ pub fn theme_command(
         preset,
         notice,
     }
+}
+
+/// The digest behind `/harness approve|reject <target>`. Only a proposal that
+/// was listed for this conversation qualifies, and approval needs it in full.
+pub fn resolve_harness_target(
+    listed: Option<&crate::protocol::WireHarnessAdmin>,
+    session_id: &str,
+    verb: &str,
+    target: &str,
+) -> Result<String, &'static str> {
+    let listed = listed
+        .filter(|result| result.session_id == session_id)
+        .ok_or("Run /harness list first, then approve or reject by number")?;
+    let item = match target.parse::<usize>() {
+        Ok(number) if number >= 1 && number <= listed.items.len() => &listed.items[number - 1],
+        _ => listed
+            .items
+            .iter()
+            .find(|item| item.digest == target)
+            .ok_or("No listed proposal matches, run /harness list")?,
+    };
+    if verb == "approve" && !item.complete {
+        return Err("That proposal is too large to show here, approve it from the CLI");
+    }
+    Ok(item.digest.clone())
+}
+
+/// The proposal panel. Text is wrapped, never cut, to the panel width.
+pub fn harness_proposal_lines(result: &crate::protocol::WireHarnessAdmin, width: usize) -> Vec<String> {
+    let width = width.max(16);
+    let mut rows = Vec::new();
+    let mut push = |text: &str| {
+        for line in text.split('\n') {
+            let chars: Vec<char> = line.chars().collect();
+            for chunk in chars.chunks(width) {
+                rows.push(chunk.iter().collect::<String>());
+            }
+        }
+    };
+    if !result.notice.is_empty() {
+        push(&result.notice);
+    }
+    if result.style {
+        for line in result.items.iter().flat_map(|item| &item.lines) {
+            push(line);
+        }
+        return rows;
+    }
+    for (index, item) in result.items.iter().enumerate() {
+        push(&format!("[{}] {}", index + 1, &item.digest[..item.digest.len().min(12)]));
+        for line in &item.lines {
+            push(line);
+        }
+        if !item.complete {
+            push("(cut off: approve from the CLI)");
+        }
+    }
+    if !result.items.is_empty() {
+        push("/harness approve <number> | reject <number>");
+    }
+    rows
+}
+
+/// The newest "Lesson proposed" row a snapshot carries, as (session, seq).
+pub fn proposal_row(event: &crate::protocol::ServerEvent) -> Option<(String, u64)> {
+    let crate::protocol::ServerEvent::Snapshot(snapshot) = event else {
+        return None;
+    };
+    let page = snapshot.transcript.as_ref()?;
+    page.events
+        .iter()
+        .rev()
+        .find(|row| row.text.starts_with("Lesson proposed"))
+        .map(|row| (page.session_id.clone(), row.seq))
+}
+
+/// `/harness style ...`, None when the command is something else.
+fn harness_style_action(text: &str) -> Option<SlashAction> {
+    let rest = text.split_once(char::is_whitespace)?.1.trim_start();
+    let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if word != "style" {
+        return None;
+    }
+    let tail = tail.trim();
+    let (command, value) = tail.split_once(char::is_whitespace).unwrap_or((tail, ""));
+    let value = value.trim();
+    let command = match (command, value.is_empty()) {
+        ("" | "status", true) => "status",
+        ("add", false) => "add",
+        ("start", true) => "start",
+        ("use", true) => "use",
+        ("off", true) => "off",
+        ("clear", true) => "clear",
+        _ => {
+            return Some(SlashAction::Notice(
+                "Use /harness style, or style add <text>, start, use, off, clear".to_string(),
+            ))
+        }
+    };
+    Some(SlashAction::HarnessStyle {
+        command,
+        value: (!value.is_empty()).then(|| value.to_string()),
+    })
 }

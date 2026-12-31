@@ -145,13 +145,13 @@ function buildEvents(turns: number): SessionEvent[] {
     push("assistant", "reasoning.delta", REASONING_TWO, {
       text: REASONING_TWO,
     });
-    push("tool", "tool.started", "Requested void_workspace_read.", {
-      tool: "void_workspace_read",
+    push("tool", "tool.started", "Requested nomo_workspace_read.", {
+      tool: "nomo_workspace_read",
       callId,
       arguments: { path: `packages/cli/src/tui/block-${turn}.ts` },
     });
-    push("tool", "tool.result", "void_workspace_read: result received", {
-      tool: "void_workspace_read",
+    push("tool", "tool.result", "nomo_workspace_read: result received", {
+      tool: "nomo_workspace_read",
       callId,
       result: {
         isError: false,

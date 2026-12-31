@@ -205,6 +205,7 @@
 
 mod charts;
 mod clipboard;
+mod connect;
 mod draft_store;
 mod icons;
 mod ledger;
@@ -225,6 +226,7 @@ mod tests;
 mod theme;
 mod review;
 mod views;
+mod orbit;
 pub mod toast;
 
 use crossterm::{
@@ -261,6 +263,23 @@ use slash::SlashAction;
 use state::ClientState;
 
 const APPROVAL_OPERATOR: &str = "tui-rust-operator";
+fn recovery_confirmation(message: &str, keep: bool, width: usize, symbols: &render::Symbols) -> Vec<String> {
+    let path = message.lines().nth(1).unwrap_or_default();
+    if message.starts_with("RESULT ") {
+        return project_review_rows(&format!("APPLY REVIEWED RESULT · ENTIRE BATCH\n{path}"), width, symbols, false);
+    }
+    if let Some(block) = message.lines().skip(1).find(|line| line.starts_with("BLOCK ")) {
+        let action = if keep { "KEEP CURRENT BLOCK" } else { "RESTORE BACKUP BLOCK" };
+        return project_review_rows(&format!("{action}\n{block}\n{path}"), width, symbols, false);
+    }
+    let action = if keep {
+        "KEEP CURRENT   ·   Preserve this version, including any deletion."
+    } else {
+        "RESTORE BACKUP   ·   Replace this file with its pre-batch version."
+    };
+    project_review_rows(&format!("{action}\n\n{path}"), width, symbols, false)
+}
+
 fn project_review_rows(
     message: &str,
     columns: usize,
@@ -281,6 +300,7 @@ fn project_review_rows(
         rows.extend(render::wrap_cells(&safe, width, symbols));
     }
     if actionable {
+        rows.extend(render::wrap_cells("E  Neovim   D  Interactive diff", width, symbols));
         rows.extend(render::wrap_cells(
             "c  Compose feedback   A  Apply to original project   Esc  Cancel",
             width,
@@ -463,6 +483,12 @@ fn install_panic_hook() {
         // alternate screen exists, stderr output is the only honest trace.
         default_hook(info);
     }));
+}
+
+fn suspend_editor_tty() -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = open_ui_output()?;
+    execute!(out, DisableBracketedPaste, DisableMouseCapture, PopKeyboardEnhancementFlags, LeaveAlternateScreen)?;
+    Ok(disable_raw_mode()?)
 }
 
 struct TerminalGuard;
@@ -1241,6 +1267,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     enable_raw_mode()?;
     let guard = TerminalGuard;
+    let mut editing_external = false;
     let mut ui_out = open_ui_output()?;
     execute!(
         ui_out,
@@ -1289,6 +1316,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // opens at zero.
     let mut detail_panel: Option<(String, Vec<String>, usize)> = None;
     let mut project_review_token: Option<String> = None;
+    let mut project_all_token: Option<String> = None;
+    let mut confirming_all = false;
+    let mut project_undo = false;
+    let mut recovery_choice: Option<&str> = None;
     let mut project_review_message = String::new();
     let mut usage_panel_scroll: Option<usize> = None;
     // The /todos checklist overlay (r41): None means closed, Some is the
@@ -1481,9 +1512,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // /settings can send while an edit prompt patch is already away.
     let mut settings_patches_pending: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // The key of the last harness intent, so a refusal is said out loud.
+    let mut harness_pending: Option<String> = None;
+    // The proposal row already announced, per conversation and seq.
+    let mut lesson_announced: Option<(String, u64)> = None;
     // In-flight session.model.select keys: key -> the model id requested,
     // so the acceptance notice can name what actually applied and the
     // rejection surfaces the server's verbatim refusal text.
+    let mut connect_overlay: Option<connect::Connect> = None;
+    let mut connect_pending: Option<(String, &'static str)> = None;
     let mut model_select_pending: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     // Fresh-start flag armed by /new or /clear: the next plain prompt
@@ -1569,6 +1606,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut quit = false;
     let mut prompt_history = PromptHistory::default();
     let mut markdown_cache = render::MarkdownCache::new();
+    let mut git_target: Option<String> = None;
+    let mut pr_job: Option<std::thread::JoinHandle<Vec<String>>> = None;
+    let mut git_job: Option<std::thread::JoinHandle<orbit::Snapshot>> = None;
+    let mut next_git = std::time::Instant::now();
+    let mut git_open = false;
     let mut redraw = true;
     // Motion frame counter and run-clock origin: the tick loop advances the
     // frame only while a run is active, so idle sessions never repaint and
@@ -1822,14 +1864,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
-                        protocol::ServerEvent::ProjectReviewed { message, token } => {
-                            let title = if token.is_some() {
+                        protocol::ServerEvent::ProjectReviewed { message, token, all_token, undo, recovery } => {
+                            recovery_choice = None;
+                            if editing_external {
+                                editing_external = false;
+                                enable_raw_mode()?;
+                                let mut out = open_ui_output()?;
+                                execute!(out, EnterAlternateScreen, EnableBracketedPaste, EnableMouseCapture,
+                                    PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES))?;
+                                size = crossterm::terminal::size()?;
+                                terminal.resize(ratatui::layout::Rect::new(0, 0, size.0, size.1))?;
+                                redraw = true;
+                            }
+                            project_undo = *undo;
+                            project_all_token = all_token.clone();
+                            confirming_all = false;
+                            let title = if *recovery {
+                                "Recovery conflict"
+                            } else if token.is_some() {
                                 "Project diff"
                             } else {
                                 "Project changes"
                             };
                             project_review_token = token.clone();
-                            let rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some());
+                            let mut rows = project_review_rows(message, size.0 as usize, &symbols, token.is_some() && !project_undo && !*recovery);
+                            if project_undo {
+                                rows.push("A  Review undo    Esc  Cancel".into());
+                            }
                             project_review_message = message.clone();
                             detail_panel = Some((title.into(), rows, 0));
                             notice = None;
@@ -2029,6 +2090,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // it, the result carries no idempotency key.
                             export_last_result = Some(result.clone());
                         }
+                        protocol::ServerEvent::HarnessAdminResult(result) => {
+                            // Only the conversation on screen may open a panel.
+                            if result.session_id == app.session_id {
+                                let width = 56usize.min((size.0 as usize).saturating_sub(6));
+                                detail_panel = Some((
+                                    if result.style { "harness style" } else { "harness proposals" }.to_string(),
+                                    slash::harness_proposal_lines(result, width.saturating_sub(3)),
+                                    0,
+                                ));
+                                browser = None;
+                                approvals_panel = None;
+                                help_scroll = None;
+                                usage_panel_scroll = None;
+                            }
+                        }
                         protocol::ServerEvent::CompactResult(result) => {
                             // The outcome closes the confirmation and opens
                             // the result surface, counts the operator reads
@@ -2113,6 +2189,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     "settings patch applied, the panel echoes the resolved value"
                                         .to_string()
                                 );
+                            }
+                            if connect_pending.as_ref().is_some_and(|p| p.0 == key.as_str()) {
+                                if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                    connect_overlay = None;
+                                }
+                                if let Some((_, label)) = connect_pending.take() {
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "provider-connect",
+                                        crate::toast::ToastKind::Success,
+                                        format!("{label} connected. Pick a model with /model")
+                                    );
+                                }
                             }
                             if let Some(model_id) = model_select_pending.remove(key.as_str()) {
                                 // The session row echoes the new model on the
@@ -2237,6 +2327,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        protocol::ServerEvent::ProviderSignIn(url) => {
+                            connect_overlay = Some(connect::Connect::signing_in(url.clone()));
+                        }
                         protocol::ServerEvent::IntentRejected {
                             idempotency_key,
                             message,
@@ -2263,6 +2356,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     format!("undo refused: {message}")
                                 );
                             }
+                            if harness_pending.is_some()
+                                && harness_pending.as_deref() == idempotency_key.as_deref()
+                            {
+                                harness_pending = None;
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "harness",
+                                    crate::toast::ToastKind::Danger,
+                                    format!("harness: {message}")
+                                );
+                            }
                             if let Some(key) = idempotency_key.as_deref() {
                                 prompt_history.resolve_creation(key, None);
                                 if settings_patches_pending.remove(key) {
@@ -2274,6 +2379,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         "settings-patch",
                                         crate::toast::ToastKind::Danger,
                                         format!("settings patch refused: {message}")
+                                    );
+                                }
+                                if connect_pending.as_ref().is_some_and(|p| p.0 == key) {
+                                    connect_pending = None;
+                                    if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                        connect_overlay = None;
+                                    }
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "provider-connect",
+                                        crate::toast::ToastKind::Danger,
+                                        message.clone()
                                     );
                                 }
                                 if model_select_pending.remove(key).is_some() {
@@ -2466,6 +2584,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     String::new()
                                 };
                             let _ = writeln!(log, "{name}{detail}");
+                        }
+                    }
+                    // Tool rows stay out of the chat, so a proposal made from
+                    // a correction is announced here or it goes unseen.
+                    if let Some(found) = slash::proposal_row(&event) {
+                        if lesson_announced.as_ref() != Some(&found) {
+                            lesson_announced = Some(found);
+                            announce!(
+                                notice,
+                                toasts,
+                                "harness",
+                                crate::toast::ToastKind::Info,
+                                "Lesson: /harness list".to_string()
+                            );
                         }
                     }
                     if app.apply(event) {
@@ -2767,6 +2899,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
         let settings_paused =
             settings_open && !render::settings_fit(size.0 as usize, size.1 as usize);
+        // The CLI lends /dev/tty to Neovim. Keep draining NDJSON without
+        // consuming keys or painting over the editor.
+        if editing_external {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if pr_job.as_ref().is_some_and(|job| job.is_finished()) {
+            app.github_pulls = pr_job.take().unwrap().join().unwrap_or_default();
+            redraw = true;
+        }
+        if git_job.as_ref().is_some_and(|job| job.is_finished()) {
+            app.checkout = git_job.take().unwrap().join().unwrap_or_default();
+            redraw = true;
+        }
+        let visible_git = browser.is_some() || explorer.as_ref().is_some_and(|v| v.needs_checkout());
+        if visible_git && !git_open {
+            next_git = std::time::Instant::now();
+        }
+        git_open = visible_git;
+        if visible_git && git_job.is_none() && std::time::Instant::now() >= next_git {
+            next_git = std::time::Instant::now() + Duration::from_secs(20);
+            let target = git_target.clone();
+            let full = explorer.as_ref().is_some_and(|v| v.needs_checkout());
+            git_job = std::thread::Builder::new()
+                .name("orbit-local".into())
+                .spawn(move || orbit::snapshot(target, full))
+                .ok();
+        }
         if redraw || updated {
             let mut decision_count = 0;
             let mut decision_complete = false;
@@ -3504,8 +3664,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             painted_overlays =
                 render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
-            let frame =
-                terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
+            let frame = terminal.draw(|frame| {
+                draw_lines(frame, &lines, ui_theme, Some(strip_row));
+                if let Some(overlay) = &connect_overlay {
+                    overlay.draw(frame);
+                }
+            })?;
             let frame_matches = (frame.area.width, frame.area.height) == size;
             compact_yielding = compact_takeover && frame_matches;
             let front_ready = frame_matches && decision_count == 1 && decision_complete;
@@ -3597,6 +3761,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Resolve physical input before translating dashboard clicks to navigation keys.
         let input = event::read()?;
+        // The connect overlay owns keys, paste and mouse while open, so a key
+        // can never reach the composer or a decision underneath it.
+        if let Some(overlay) = connect_overlay.as_mut() {
+            if !matches!(input, Event::Resize(..)) {
+                match overlay.handle(&input) {
+                    connect::Outcome::Stay => {}
+                    connect::Outcome::Close => connect_overlay = None,
+                    connect::Outcome::Submit {
+                        provider_id,
+                        label,
+                        api_key,
+                    } => {
+                        connect_overlay = None;
+                        let key_out = next_idempotency_key();
+                        match protocol::provider_connect_intent(provider_id, &api_key, &key_out) {
+                            Some(line) => {
+                                connect_pending = Some((key_out, label));
+                                notice = Some(format!("connecting to {label}..."));
+                                emit(&mut protocol_out, Some(line))?;
+                            }
+                            None => notice = Some("that key is too long, nothing sent".to_string()),
+                        }
+                    }
+                }
+                redraw = true;
+                continue;
+            }
+        }
         // A tab change never sends the draft or confirms a pending choice.
         if let Some(current) = workspace_page.filter(|_| app.connected) {
             let target = match &input {
@@ -3751,7 +3943,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             other => other,
         };
         if motion_enabled && matches!(input, Event::Key(_) | Event::Paste(_)) {
-            intro_ticks = 7;
+            intro_ticks = if settings_open || browser.is_some() { 40 } else { 7 };
         }
         if let Some(row) = prompt_row {
             let margin = render::chat_panel_margin_x(size.0 as usize);
@@ -5430,7 +5622,50 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(view) = explorer.as_mut() {
-                    if key.code == KeyCode::Char('r') {
+                    if view.git_page() && key.code == KeyCode::Char('P') {
+                        if pr_job.is_none() {
+                            pr_job = std::thread::Builder::new().name("orbit-pr".into()).spawn(orbit::pull_requests).ok();
+                            app.github_pulls = vec![if pr_job.is_some() {"Loading pull requests…"} else {"Cannot start gh"}.into()];
+                        }
+                        redraw = true;
+                        continue;
+                    }
+                    if view.git_page() && matches!(key.code, KeyCode::Char('W' | '0')) {
+                        let target = view.worktree(&app);
+                        if git_job.is_some() {
+                            notice = Some("Local Git is refreshing".into());
+                        } else if key.code == KeyCode::Char('0') || target.is_some() {
+                            git_target = if key.code == KeyCode::Char('0') {
+                                None
+                            } else {
+                                target
+                            };
+                            next_git = std::time::Instant::now();
+                            notice = Some("Git view only · session directory unchanged".into());
+                        } else {
+                            notice = Some("Select a worktree first".into());
+                        }
+                        redraw = true;
+                        continue;
+                    }
+                    if key.code == KeyCode::Char('G') && view.undo_seq().is_some() {
+                        suspend_editor_tty()?;
+                        editing_external = true;
+                        emit(&mut protocol_out, protocol::project_git_intent())?;
+                        explorer = None;
+                        continue;
+                    }
+                    if matches!(key.code, KeyCode::Char('E' | 'D')) && view.undo_seq().is_some() {
+                        suspend_editor_tty()?;
+                        editing_external = true;
+                        emit(&mut protocol_out, protocol::project_editor_intent(None, view.undo_seq(), key.code == KeyCode::Char('D')))?;
+                        explorer = None;
+                        continue;
+                    }
+                    if key.code == KeyCode::Char('U') && view.undo_seq().is_some() {
+                        emit(&mut protocol_out, protocol::project_undo_intent(view.undo_seq().unwrap()))?;
+                        explorer = None;
+                    } else if key.code == KeyCode::Char('r') {
                         review.show(view.selection(&app));
                     } else if key.code == KeyCode::Char('f') {
                         review.pinned = view.event(&app);
@@ -5507,8 +5742,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // Esc or Enter closes a read-only detail. For /status,
                 // page by its wrapped, painted rows, not Chat's budget.
                 if let Some((title, content, scroll)) = &detail_panel {
+                    if matches!(title.as_str(), "Recovery conflict" | "Confirm recovery?") {
+                        let page = (size.1 as usize).saturating_sub(9).max(1);
+                        let last = content.len().saturating_sub(page);
+                        if let Some(choice) = recovery_choice {
+                            if key.code == KeyCode::Char('Y') && content.len() > page {
+                                notice = Some("Enlarge the terminal to see the full confirmation.".into());
+                            } else if key.code == KeyCode::Char('Y') {
+                                if let Some(token) = project_review_token.take() {
+                                    emit(&mut protocol_out, protocol::project_recover_intent(&token, choice))?;
+                                }
+                                detail_panel = None;
+                                recovery_choice = None;
+                                notice = Some("Checking current file and backup…".into());
+                            } else if key.code == KeyCode::Esc {
+                                recovery_choice = None;
+                                let rows = project_review_rows(&project_review_message, size.0 as usize, &symbols, false);
+                                let end = rows.len().saturating_sub(page);
+                                detail_panel = Some(("Recovery conflict".into(), rows, end));
+                            }
+                        } else if key.code == KeyCode::Esc {
+                            if let Some(token) = project_review_token.take() {
+                                emit(&mut protocol_out, protocol::project_recover_intent(&token, "later"))?;
+                            }
+                            detail_panel = None;
+                        } else if matches!(key.code, KeyCode::Char('[' | ']' | 'b' | 'f')) {
+                            let action = match key.code {
+                                KeyCode::Char('b') => "fileBack",
+                                KeyCode::Char('f') => "fileNext",
+                                KeyCode::Char('[') => "previous",
+                                _ => "next",
+                            };
+                            if let Some(token) = project_review_token.take() {
+                                emit(&mut protocol_out, protocol::project_recover_intent(&token, action))?;
+                            }
+                            detail_panel = None;
+                        } else if (project_review_message.starts_with("RESULT ") && key.code == KeyCode::Char('A'))
+                            || (!project_review_message.starts_with("RESULT ") && matches!(key.code, KeyCode::Char('k' | 'r'))) {
+                            if size.0 < 34 || size.1 < 11 {
+                                notice = Some("Enlarge the terminal to review this conflict.".into());
+                            } else if *scroll < last {
+                                notice = Some("Scroll to the end of the recovery diff first.".into());
+                            } else {
+                                let keep = key.code == KeyCode::Char('k');
+                                notice = None;
+                                recovery_choice = Some(if project_review_message.starts_with("RESULT ") { "commit" } else if keep { "keep" } else { "restore" });
+                                let rows = recovery_confirmation(&project_review_message, keep, size.0 as usize, &symbols);
+                                detail_panel = Some(("Confirm recovery?".into(), rows, 0));
+                            }
+                        } else if let Some((_, _, offset)) = detail_panel.as_mut() {
+                            *offset = match key.code {
+                                KeyCode::Down => offset.saturating_add(1).min(last),
+                                KeyCode::Up => offset.saturating_sub(1),
+                                KeyCode::PageDown => offset.saturating_add(page).min(last),
+                                KeyCode::PageUp => offset.saturating_sub(page),
+                                KeyCode::End => last,
+                                KeyCode::Home => 0,
+                                _ => *offset,
+                            };
+                        }
+                        redraw = true;
+                        continue;
+                    }
+                    if title == "Project diff" && !project_undo && matches!(key.code, KeyCode::Char('E' | 'D')) {
+                        if let Some(token) = project_review_token.take() {
+                            suspend_editor_tty()?;
+                            editing_external = true;
+                            emit(&mut protocol_out, protocol::project_editor_intent(Some(&token), None, key.code == KeyCode::Char('D')))?;
+                            detail_panel = None;
+                        }
+                        continue;
+                    }
                     if title == "Project diff"
                         && key.code == KeyCode::Char('c')
+                        && !project_undo
                         && project_review_token.is_some()
                     {
                         composer_draft_key = draft_key_for(&app);
@@ -5528,7 +5835,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         continue;
                     }
                     if title == "Project diff"
-                        && key.code == KeyCode::Char('A')
+                        && (key.code == KeyCode::Char('A')
+                            || (key.code == KeyCode::Char('B') && project_all_token.is_some()))
                         && project_review_token.is_some()
                     {
                         let visible = (size.1 as usize).saturating_sub(8).max(1);
@@ -5537,20 +5845,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if scroll.saturating_add(visible) < content.len() {
                             notice = Some("Scroll to the end of the diff before applying.".into());
                         } else {
-                            let mut confirm = content.iter()
-                                .take_while(|line| !line.starts_with("--- a/"))
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            confirm.push("Y  Confirm write    Esc  Cancel".into());
+                            confirming_all = key.code == KeyCode::Char('B');
+                            let confirm = if project_undo {
+                                vec!["Y  Restore all reviewed files    Esc  Cancel".into()]
+                            } else if confirming_all {
+                                let mut rows = vec!["Y  Write ALL reviewed files    Esc  Cancel".into()];
+                                rows.extend(project_review_message.lines()
+                                    .filter_map(|line| line.strip_prefix("--- a/"))
+                                    .map(|path| format!("  • {}", rail::sanitize_text(path))));
+                                rows.push("On failure NOMO restores completed writes unless files changed.".into());
+                                rows
+                            } else {
+                                let mut rows = content.iter()
+                                    .take_while(|line| !line.starts_with("--- a/"))
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                rows.push("Y  Confirm write    Esc  Cancel".into());
+                                rows
+                            };
                             detail_panel = Some(("Apply to original?".into(), confirm, 0));
                         }
                         redraw = true;
                         continue;
                     }
                     if title == "Apply to original?" && key.code == KeyCode::Char('Y') {
-                        if let Some(token) = project_review_token.take() {
+                        let token = if confirming_all {
+                            project_review_token = None;
+                            project_all_token.take()
+                        } else {
+                            project_review_token.take()
+                        };
+                        if let Some(token) = token {
                             emit(&mut protocol_out, protocol::project_apply_intent(&token))?;
-                            notice = Some("Applying reviewed file…".into());
+                            notice = Some(if confirming_all { "Applying reviewed files…" } else { "Applying reviewed file…" }.into());
                         }
                         detail_panel = None;
                         redraw = true;
@@ -6819,6 +7146,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         usage_panel_scroll = None;
                                         palette_panel = None;
                                     }
+                                    SlashAction::OpenConnect(argument) => {
+                                        connect_overlay = Some(connect::Connect::open(&argument));
+                                    }
                                     SlashAction::OpenLearned => {
                                         // Server-mined surface: the wire
                                         // panel rows render verbatim in the
@@ -6833,6 +7163,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::HarnessAdmin { verb, target } => {
+                                        let digest = match target.as_deref() {
+                                            Some(target) => slash::resolve_harness_target(
+                                                app.harness_proposals.as_ref(),
+                                                &app.session_id,
+                                                verb,
+                                                target,
+                                            )
+                                            .map(Some),
+                                            None => Ok(None),
+                                        };
+                                        match digest {
+                                            Ok(digest) => match {
+                                                let key = protocol::next_idempotency_key();
+                                                harness_pending = Some(key.clone());
+                                                protocol::harness_admin_intent(
+                                                    &app.session_id,
+                                                    verb,
+                                                    digest.as_deref(),
+                                                    &key,
+                                                )
+                                            } {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "Select a conversation first".to_string(),
+                                                    )
+                                                }
+                                            },
+                                            Err(problem) => notice = Some(problem.to_string()),
+                                        }
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::HarnessStyle { command, value } => {
+                                        // start and use approve what was on
+                                        // screen, so they send its digest.
+                                        let value = if matches!(command, "start" | "use") {
+                                            app.harness_style
+                                                .as_ref()
+                                                .and_then(|shown| shown.items.first())
+                                                .map(|item| item.digest.clone())
+                                                .filter(|digest| !digest.is_empty())
+                                        } else {
+                                            value
+                                        };
+                                        if matches!(command, "start" | "use") && value.is_none() {
+                                            notice = Some("Run /harness style first".to_string());
+                                        } else {
+                                            let key = protocol::next_idempotency_key();
+                                            harness_pending = Some(key.clone());
+                                            match protocol::harness_style_intent(
+                                                &app.session_id,
+                                                command,
+                                                value.as_deref(),
+                                                &key,
+                                            ) {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "Select a conversation first".to_string(),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         palette_panel = None;
                                     }
                                     SlashAction::OpenHarnessScores => {
@@ -9171,10 +9575,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         viewport.capture(&app, body_width, &symbols, ui_theme, &mut markdown_cache);
                 }
                 if let Some((title, content, scroll)) = detail_panel.as_mut() {
-                    if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
+                    if matches!(title.as_str(), "Recovery conflict" | "Confirm recovery?") {
+                        recovery_choice = None;
+                        *title = "Recovery conflict".into();
+                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, false);
+                        *scroll = 0;
+                    } else if matches!(title.as_str(), "Project diff" | "Project changes" | "Apply to original?") {
                         let actionable = project_review_token.is_some();
                         *title = if actionable { "Project diff" } else { "Project changes" }.into();
-                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable);
+                        *content = project_review_rows(&project_review_message, columns as usize, &symbols, actionable && !project_undo);
+                        if project_undo && actionable {
+                            content.push("A  Review undo    Esc  Cancel".into());
+                        }
                         *scroll = 0;
                     }
                 }

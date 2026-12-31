@@ -12,7 +12,7 @@ fn tint(theme: UiTheme, phase: f32) -> Style {
             (65, 209, 198),
             (164, 244, 241),
             (142, 165, 255),
-            (255, 131, 109),
+            (255, 116, 214),
         ]
     } else {
         [
@@ -75,6 +75,27 @@ fn orbit(tick: u64) -> [String; 4] {
     }
     pixels.map(|row| {
         row.map(|dots| char::from_u32(0x2800 + dots).unwrap())
+            .into_iter()
+            .collect()
+    })
+}
+
+// Six rows of braille form a 52 by 24 dot projection of a twisted torus.
+fn torus(tick: u64) -> [String; 6] {
+    let mut dots = [[0u32; 26]; 6];
+    let phase = (tick % 80) as f32 * std::f32::consts::TAU / 80.;
+    for i in 0..96 {
+        let u = i as f32 * std::f32::consts::TAU / 96.;
+        let (sy, cx) = u.sin_cos();
+        for j in 0..5 {
+            let (z, r) = (phase + 2. * u + j as f32 * std::f32::consts::TAU / 5.).sin_cos();
+            let x = (25.5 + cx * (19. + 5. * r)).round() as usize;
+            let y = (11.5 + sy * (7. + r) + 3. * z).round() as usize;
+            dots[y / 4][x / 2] |= 1 << [[0, 1, 2, 6], [3, 4, 5, 7]][x % 2][y % 4];
+        }
+    }
+    dots.map(|row| {
+        row.map(|cell| char::from_u32(0x2800 + cell).unwrap())
             .into_iter()
             .collect()
     })
@@ -239,12 +260,15 @@ pub(super) fn header(
         &format!(" {}  NOMO  ", icon(s, "◈", "\u{eabe}")),
         if t.color && t.name == ColorTheme::Default {
             Style::default()
-                .fg(Color::Indexed(215))
+                .fg(Color::Rgb(90, 242, 255))
                 .add_modifier(Modifier::BOLD)
         } else {
             strong(t, Tone::Accent)
         },
     );
+    if !s.ascii && width >= 74 {
+        push(&mut row, "ORBIT   ", tint(t, 0.94));
+    }
     let right = format!("{light} {status} ");
     let label = if wide && !project.is_empty() {
         format!("{project}  /  {name}")
@@ -462,7 +486,7 @@ pub(super) fn sidebar(state: &ClientState, opt: &FrameOptions, limit: usize) -> 
             &state
                 .model_catalog
                 .as_ref()
-                .map_or_else(|| "—".into(), |p| p.len().to_string()),
+                .map_or_else(|| "-".into(), |p| p.len().to_string()),
             ink,
         );
         if let Some(p) = &state.model_catalog {
@@ -569,16 +593,34 @@ pub(super) fn launch(body: &mut [FrameRow], width: usize, opt: &FrameOptions, st
     }
     let n = n.min(body.len().saturating_sub(at));
     if body.len() >= n + 6 && width >= 52 && !s.ascii {
-        let glyph = orbit(tick);
+        let big = width >= 64 && body.len() >= n + 12;
+        let glyph = if big {
+            torus(tick).to_vec()
+        } else {
+            orbit(tick).to_vec()
+        };
+        if big {
+            at = 1;
+        }
         for (i, piece) in glyph.iter().enumerate() {
             let mut r = FrameRow::plain(" ".into());
             push(&mut r, piece, tint(t, 0.12 + i as f32 * 0.16));
             match i {
+                0 if big => push(&mut r, "   ◈  NOMO   /   ORBIT", tint(t, 0.9)),
                 1 => push(&mut r, "   Start a conversation", strong(t, Tone::Fg)),
+                4 if big => push(
+                    &mut r,
+                    &format!(
+                        "   ◐  {}",
+                        fit(&display_model(state).unwrap_or_default(), width - 34, s)
+                    ),
+                    tint(t, 0.1),
+                ),
+                5 if big => push(&mut r, "   /map   /timeline   /window", tint(t, 0.65)),
                 2 => push(&mut r, "   Type a prompt or browse commands", muted),
                 _ => {}
             }
-            body[at] = r;
+            body[at] = pad_rich(&r, width, s);
             at += 1;
         }
     }
@@ -833,7 +875,7 @@ pub(super) fn caption(
     }
     let room = width - 4 - stats.len();
     let signal = if !s.ascii && room >= visible_len(label) + 14 {
-        format!("{}   ", pulse(tick))
+        format!("ORBIT {}   ", indicator(tick, s))
     } else {
         String::new()
     };
@@ -1306,53 +1348,155 @@ impl Surface {
         if free == 0 {
             return;
         }
-        let mid = start + (free - 1) / 2;
-        let boxed = free >= 5 && w >= 86;
-        let mut card = FrameRow::plain("  ".into());
-        let width = (w - 4) / 3;
+        // Keep the summary with the panel, leaving the tab hit targets untouched.
+        let inset = if w > 106 { (w - 102) / 2 } else { 2 };
+        let gap = if free >= 12 { 2 } else { 0 };
+        let start = start + gap;
+        let free = free - gap;
+        let mut ribbon = FrameRow::plain(" ".repeat(inset));
         for (i, (label, value)) in data.iter().enumerate() {
-            let tone = match (*label, value.as_str()) {
-                (_, "n/a") => Tone::Muted,
-                ("Failures" | "Reconcile in view", n) if n != "0" => Tone::Error,
-                ("Pending approvals" | "Warnings", n) if n != "0" => Tone::Warning,
-                _ => Tone::Info,
+            let mark = match *label {
+                "Pinned" => icon(s, "☆", ""),
+                "Archived" => icon(s, "▤", ""),
+                "Sessions" => icon(s, "◫", ""),
+                "Theme" => icon(s, "◐", ""),
+                _ => icon(s, ["◈", "◇", "◉"][i], ["", "", ""][i]),
             };
-            if boxed {
-                let col = 2 + i * width;
-                let chrome = PanelChrome::new(width - 3, s, t);
-                let name = pad(label, (width - 6).saturating_sub(visible_len(value)), s);
-                let inner = chrome.row_styled(&[
-                    (" ", Style::default()),
-                    (&name, t.style(Tone::Muted)),
-                    (" ", Style::default()),
-                    (value, strong(t, tone)),
-                ]);
-                // Join complete styled cells, preserving the previous cards' color spans.
-                for (offset, part) in [chrome.top("", ""), inner, chrome.bottom()]
-                    .iter()
-                    .enumerate()
-                {
-                    let row = &mut rows[mid - 1 + offset];
-                    let left = pad_rich(row, col, s);
-                    *row = pad_rich(&join(left, part), w, s);
-                }
-                continue;
-            }
-            let space = width.saturating_sub(visible_len(value) + 4);
-            push(
-                &mut card,
-                if s.ascii { "| " } else { "▎ " },
-                tint(t, 0.15 + 0.35 * i as f32),
-            );
-            push(&mut card, &pad(label, space, s), t.style(Tone::Muted));
-            push(
-                &mut card,
-                &format!("{}  ", fit(value, width - 4, s)),
-                strong(t, tone),
-            );
+            let tone = match (*label, value.as_str()) {
+                (_, "n/a" | "0") => Tone::Muted,
+                ("Failures" | "Reconcile in view", _) => Tone::Error,
+                ("Pending approvals" | "Warnings", _) => Tone::Warning,
+                _ => [Tone::Accent, Tone::Info, Tone::Success][i],
+            };
+            let target = inset + i * ((w - inset * 2) / 3);
+            let spaces = target.saturating_sub(visible_len(&ribbon.text));
+            push(&mut ribbon, &" ".repeat(spaces), Style::default());
+            push(&mut ribbon, &format!("{mark} "), strong(t, tone));
+            push(&mut ribbon, &format!("{label} "), t.style(Tone::Fg));
+            push(&mut ribbon, &format!("{value}    "), strong(t, tone));
         }
-        if !boxed {
-            rows[mid] = pad_rich(&card, w, s);
+        rows[start] = pad_rich(&ribbon, w, s);
+        if free < 2 {
+            return;
+        }
+        let mut slot = start + if free >= 10 { 2 } else { 1 };
+        let git = &a.checkout;
+        if matches!(self, Self::Sessions) && !git.branch.is_empty() {
+            let mut repo = FrameRow::plain("  Local  ".into());
+            push(
+                &mut repo,
+                &format!(
+                    "{} {}   ",
+                    icon(s, "⑂", ""),
+                    fit(&crate::rail::sanitize_text(&git.branch), w / 4, s)
+                ),
+                strong(t, Tone::Success),
+            );
+            if !git.trees.is_empty() {
+                push(
+                    &mut repo,
+                    &format!("{} {} worktrees   ", icon(s, "▤", ""), git.trees.len()),
+                    strong(t, Tone::Info),
+                );
+            }
+            push(&mut repo, &git.status, t.style(Tone::Fg));
+            rows[slot] = pad_rich(&repo, w, s);
+            slot += 1;
+        }
+        if start + free >= slot + 4 && !s.ascii {
+            let recent = &a.transcript[a.transcript.len().saturating_sub(100)..];
+            let marks = activity_strip_row(recent, w - 29, false);
+            let calls = recent
+                .iter()
+                .filter(|e| e.wire_type == "tool.started")
+                .count();
+            let errors = recent.iter().filter(|e| e.kind == "error").count();
+            let large = w >= 94 && start + free >= slot + 6;
+            let art = if large {
+                torus(tick).to_vec()
+            } else {
+                orbit(tick).to_vec()
+            };
+            let mut stats = [
+                format!("ORBIT   /   Current chat   ·   {}", a.status),
+                format!(
+                    "{} recent events   ·   {calls} tool calls   ·   {errors} errors",
+                    recent.len()
+                ),
+                if recent.is_empty() {
+                    "Waiting for activity".into()
+                } else {
+                    marks
+                },
+                format!("Activity   {}   ·   Ctrl+O in chat", a.activity_mode.word()),
+                a.usage.as_ref().map_or_else(
+                    || "Token usage unavailable".to_string(),
+                    |u| {
+                        format!(
+                            "{} run tokens   ·   {} context messages",
+                            u.run_token_count, u.context_messages
+                        )
+                    },
+                ),
+                format!("{} pending approvals", a.pending_approvals().len()),
+            ];
+            if matches!(self, Self::Settings) {
+                stats = [
+                    "ORBIT   /   Preferences".into(),
+                    format!("{}   ·   {}", data[0].1, data[1].1),
+                    "◆  Focus      ◇  Choice      ✓  Active".into(),
+                    format!("{} icons   ·   Enter to change", data[2].1),
+                    "↑↓  Navigate    /  Filter".into(),
+                    "Esc  Return to workspace".into(),
+                ];
+            }
+            for (i, pixels) in art.iter().enumerate() {
+                rows[slot + i] = pad_rich(
+                    &styled_segments(&[
+                        (&" ".repeat(inset), Style::default()),
+                        (
+                            pixels,
+                            tint(t, (i as f32 / 4. + (tick % 64) as f32 / 64.) % 1.),
+                        ),
+                        ("     ", Style::default()),
+                        (
+                            &stats[i],
+                            strong(
+                                t,
+                                [
+                                    Tone::Accent,
+                                    Tone::Fg,
+                                    Tone::Info,
+                                    Tone::Muted,
+                                    Tone::Success,
+                                    Tone::Info,
+                                ][i],
+                            ),
+                        ),
+                    ]),
+                    w,
+                    s,
+                );
+            }
+            slot += art.len();
+        }
+        if matches!(self, Self::Sessions) {
+            for (line, (mark, text)) in rows[slot..start + free].iter_mut().zip(
+                git.trees
+                    .iter()
+                    .take(3)
+                    .map(|v| (icon(s, "⑂", ""), v))
+                    .chain(git.history.iter().take(6).map(|v| (icon(s, "◇", ""), v))),
+            ) {
+                *line = pad_rich(
+                    &styled_segments(&[
+                        (&format!("  {mark}  "), strong(t, Tone::Info)),
+                        (&crate::rail::sanitize_text(text), t.style(Tone::Fg)),
+                    ]),
+                    w,
+                    s,
+                );
+            }
         }
     }
 }

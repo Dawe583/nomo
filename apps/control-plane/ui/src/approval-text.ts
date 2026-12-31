@@ -3,12 +3,15 @@
 import type { Row } from "./api";
 
 /** Plain-language action for an approval record. */
-export function plainAction(record: Row): string {
+export function plainAction(
+  record: Row,
+  t: (cs: string, en: string) => string = (_cs, en) => en,
+): string {
   const tool = record.call?.tool ?? record.tool ?? "unknown tool";
   const decision = record.decision ?? record.status;
-  if (decision === "denied" || record.status === "denied") return `NOMO denied ${tool}`;
-  if (decision === "approved" || record.status === "approved") return `Approve ${tool}`;
-  return `Run ${tool}`;
+  if (decision === "denied" || record.status === "denied") return t(`NOMO zamítlo ${tool}`, `NOMO denied ${tool}`);
+  if (decision === "approved" || record.status === "approved") return t(`Schváleno: ${tool}`, `Approved ${tool}`);
+  return t(`Spustit ${tool}`, `Run ${tool}`);
 }
 
 /** Highest risk class of a record; unknown stays unknown. */
