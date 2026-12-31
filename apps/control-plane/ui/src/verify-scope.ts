@@ -18,7 +18,7 @@ export type VerifyScope = {
   readonly verified: boolean | undefined;
   readonly signed: boolean | undefined;
   readonly integrity: boolean | undefined;
-  readonly proof: "verified" | "partial" | "failed" | "unknown";
+  readonly proof: "verified" | "partial" | "failed" | "unknown" | "empty";
 };
 
 export function verifyScope(data: Row | undefined): VerifyScope | undefined {
@@ -49,8 +49,12 @@ export function verifyScope(data: Row | undefined): VerifyScope | undefined {
   const signed = typeof data.signed === "boolean" ? data.signed : undefined;
   const integrity =
     typeof data.integrity === "boolean" ? data.integrity : undefined;
+  // The server answers setup:true when no ledger file exists yet. That is a
+  // fresh install, not a failed check, so it gets its own state.
   const proof =
-    verified === true && signed === true && integrity === true
+    data.setup === true
+      ? "empty"
+      : verified === true && signed === true && integrity === true
       ? "verified"
       : verified === false || signed === false || integrity === false
         ? "failed"

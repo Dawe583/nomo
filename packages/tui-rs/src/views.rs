@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 pub enum Page {
     Timeline,
     Map,
+    Git,
     Window,
 }
 
@@ -145,6 +146,34 @@ fn project(app: &ClientState, ascii: bool) -> Vec<Item<'_>> {
             files.entry(&file.path).or_default().context = Some(file.bytes);
         }
     }
+    let local = files.is_empty();
+    if local {
+        for file in &app.checkout.tracked {
+            files.entry(file.as_str()).or_default();
+        }
+    }
+    let mut languages = BTreeMap::new();
+    for path in files.keys() {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or("other");
+        *languages.entry(ext).or_insert(0usize) += 1;
+    }
+    let mut distribution: Vec<_> = languages.into_iter().collect();
+    distribution.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let breakdown = distribution
+        .iter()
+        .take(6)
+        .map(|(ext, n)| format!("{ext} {n}"))
+        .collect::<Vec<_>>()
+        .join("   ");
+    let mut frequency: Vec<_> = files
+        .iter()
+        .filter(|(_, f)| !f.edits.is_empty())
+        .map(|(path, f)| (f.edits.len(), *path))
+        .collect();
+    frequency.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     let peak = files
         .values()
         .map(|f| f.edits.len())
@@ -152,54 +181,154 @@ fn project(app: &ClientState, ascii: bool) -> Vec<Item<'_>> {
         .unwrap_or(0)
         .max(1);
 
-    files
-        .into_iter()
-        .map(|(path, file)| {
-            let count = file.edits.len();
-            let meter = if ascii { "#" } else { "▰" }.repeat((count * 6).div_ceil(peak));
-            let badge = match (file.context, file.bytes) {
-                (Some(_), Some(_)) => "DOC+CTX",
-                (Some(_), _) => "CTX",
-                (_, Some(_)) => "DOC",
-                _ => "HISTORY",
+    // Sort by components to keep a directory together even beside foo.rs.
+    let mut paths: Vec<_> = files.into_iter().collect();
+    paths.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
+    let mut result = Vec::new();
+    if !paths.is_empty() {
+        let summary = format!("File types   {breakdown}");
+        result.push(Item {
+            id: String::new(),
+            tone: Tone::Info,
+            label: summary.clone(),
+            details: Box::new(move |_| {
+                let mut rows = vec![
+                    summary.clone(),
+                    "Most edited  /  recorded operations".to_string(),
+                ];
+                rows.extend(
+                    frequency
+                        .iter()
+                        .take(12)
+                        .map(|(n, path)| format!("{n:>3}   {path}")),
+                );
+                rows
+            }),
+        });
+    }
+    let mut prev = Vec::new();
+    let mut last_child = BTreeMap::new();
+    for (path, _) in &paths {
+        for (i, _) in path
+            .match_indices('/')
+            .chain(std::iter::once((path.len(), "")))
+        {
+            let full = &path[..i];
+            last_child.insert(full.rsplit_once('/').map_or("", |p| p.0), full);
+        }
+    }
+    for (path, file) in paths {
+        let parts: Vec<_> = path.split('/').collect();
+        let same = parts.iter().zip(&prev).take_while(|(a, b)| a == b).count();
+        let mut prefix = String::new();
+        let mut parent = String::new();
+        for (i, name) in parts.iter().enumerate() {
+            let full = parts[..=i].join("/");
+            let last = last_child.get(parent.as_str()).copied() == Some(full.as_str());
+            let edge = match (ascii, last) {
+                (true, true) => "`-",
+                (true, false) => "+-",
+                (false, true) => "╰─",
+                _ => "├─",
             };
-            let tone = if count > 0 {
-                Tone::Warning
-            } else if file.context.is_some() {
-                Tone::Info
-            } else {
-                Tone::Fg
-            };
-            let branch = if ascii { "+-" } else { "├─" };
-            Item {
-                id: path.to_string(),
-                tone,
-                label: format!("{badge:<7} {meter:<6} {count:>2}  {branch} {path}"),
-                details: Box::new(move |_| {
-                    let mut rows = vec![path.to_owned()];
-                    if let Some(bytes) = file.bytes {
-                        rows.push(format!("Managed document   {bytes} bytes"));
-                    }
-                    if let Some(bytes) = file.context {
-                        rows.push(format!("Workspace file   {bytes} bytes"));
-                    }
-                    rows.push(format!("{count} recorded operations"));
-                    for op in file.edits.iter().rev() {
-                        rows.push(format!("{}   {}   {}", op.at, op.kind, op.digest_short));
-                        if let Some(diff) = &op.diff {
-                            rows.extend(diff.iter().cloned());
-                            if op.diff_truncated == Some(true) {
-                                rows.push("Preview truncated".into());
-                            }
-                        } else {
-                            rows.push("No diff preview supplied".into());
-                        }
-                    }
-                    rows
-                }),
+            if i + 1 == parts.len() {
+                prefix.push_str(edge);
+                break;
             }
-        })
-        .collect()
+            if i >= same {
+                let folder = full.clone();
+                let glyph = if ascii {
+                    "+"
+                } else if crate::preferences::nerd() {
+                    ""
+                } else {
+                    "▾"
+                };
+                result.push(Item {
+                    id: format!("{full}/"),
+                    tone: Tone::Accent,
+                    label: format!("{prefix}{edge} {glyph} {name}/"),
+                    details: Box::new(move |_| vec![folder.clone()]),
+                });
+            }
+            prefix.push_str(if last {
+                "   "
+            } else if ascii {
+                "|  "
+            } else {
+                "│  "
+            });
+            parent = full;
+        }
+        let leaf = parts.last().copied().unwrap_or(path);
+        prev = parts;
+        let count = file.edits.len();
+        let meter = if ascii { "#" } else { "▰" }.repeat((count * 6).div_ceil(peak));
+        let badge = match (file.context, file.bytes) {
+            (Some(_), Some(_)) => "DOC+CTX",
+            (Some(_), _) => "CTX",
+            (_, Some(_)) => "DOC",
+            _ if local => "GIT",
+            _ => "HISTORY",
+        };
+        let tone = if count > 0 {
+            Tone::Warning
+        } else if file.context.is_some() {
+            Tone::Info
+        } else {
+            Tone::Fg
+        };
+        let glyph = if ascii {
+            "-"
+        } else if crate::preferences::nerd() {
+            match leaf.rsplit('.').next() {
+                Some("rs") => "",
+                Some("ts") => "",
+                _ => "",
+            }
+        } else {
+            "◇"
+        };
+        result.push(Item {
+            id: path.to_string(),
+            tone,
+            label: format!("{prefix} {glyph} {leaf}  {badge} {count} {meter}"),
+            details: Box::new(move |_| {
+                let mut rows = vec![path.to_owned()];
+                if let Some(bytes) = file.bytes {
+                    rows.push(format!("Managed document   {bytes} bytes"));
+                }
+                if let Some(bytes) = file.context {
+                    rows.push(format!("Workspace file   {bytes} bytes"));
+                }
+                if local {
+                    rows.push("Local Git index · first 1000 paths".into());
+                    rows.extend(
+                        app.checkout
+                            .imports
+                            .iter()
+                            .filter(|line| line.starts_with(&format!("{path} -> ")))
+                            .cloned(),
+                    );
+                } else {
+                    rows.push(format!("{count} recorded operations"));
+                }
+                for op in file.edits.iter().rev() {
+                    rows.push(format!("{}   {}   {}", op.at, op.kind, op.digest_short));
+                    if let Some(diff) = &op.diff {
+                        rows.extend(diff.iter().cloned());
+                        if op.diff_truncated == Some(true) {
+                            rows.push("Preview truncated".into());
+                        }
+                    } else {
+                        rows.push("No diff preview supplied".into());
+                    }
+                }
+                rows
+            }),
+        });
+    }
+    result
 }
 
 fn window(app: &ClientState, width: usize, ascii: bool) -> Vec<String> {
@@ -263,11 +392,47 @@ fn window(app: &ClientState, width: usize, ascii: bool) -> Vec<String> {
             rows.push(format!("{chart}   peak {peak:.0}"));
         }
     }
+    if let Some(rate) = app.stream.summary() {
+        rows.push(rate);
+    }
+    let pairing = scan_tool_pairing(&app.transcript);
+    let elapsed: Vec<_> = app
+        .transcript
+        .iter()
+        .filter_map(|row| paired_duration_ms(row, &pairing))
+        .collect();
+    let calls = app
+        .transcript
+        .iter()
+        .filter(|row| row.wire_type == "tool.started")
+        .count();
+    rows.push(format!(
+        "Activity in view   {calls} calls   {} timed",
+        elapsed.len()
+    ));
+    if let Some(peak) = elapsed.iter().max() {
+        let bars: String = elapsed
+            .iter()
+            .rev()
+            .take(width.saturating_sub(24))
+            .rev()
+            .map(|ms| {
+                let level = (*ms as f64 / (*peak).max(1) as f64 * 7.).round() as usize;
+                if ascii {
+                    b".:-=+*#@"[level] as char
+                } else {
+                    char::from_u32(0x2581 + level as u32).unwrap()
+                }
+            })
+            .collect();
+        rows.push(format!("{bars}   peak {peak} ms"));
+    }
     rows.extend(crate::slash::context_panel_render(app).into_iter().skip(2));
     rows
 }
 
 pub struct Explorer {
+    folded: std::collections::BTreeSet<String>,
     page: Page,
     selected: Option<String>,
     index: usize,
@@ -281,6 +446,7 @@ pub struct Explorer {
 impl Explorer {
     pub fn new(page: Page) -> Self {
         Self {
+            folded: Default::default(),
             page,
             selected: None,
             index: 0,
@@ -308,8 +474,26 @@ impl Explorer {
                 .rev()
                 .find(|o| o.path == id)
                 .map(|o| o.id.clone()),
-            Page::Window => None,
+            Page::Git | Page::Window => None,
         }
+    }
+    pub fn needs_checkout(&self) -> bool {
+        matches!(self.page, Page::Map | Page::Git)
+    }
+    pub fn git_page(&self) -> bool {
+        self.page == Page::Git
+    }
+    pub fn worktree(&self, app: &ClientState) -> Option<String> {
+        if self.page != Page::Git || self.detail {
+            return None;
+        }
+        app.checkout.paths.get(self.index).cloned()
+    }
+    pub fn undo_seq(&self) -> Option<u64> {
+        if self.page != Page::Timeline {
+            return None;
+        }
+        self.selected.as_ref()?.parse().ok()
     }
     pub fn event(&self, app: &ClientState) -> Option<String> {
         if self.page != Page::Timeline {
@@ -347,10 +531,23 @@ impl Explorer {
             }
             Esc => return true,
             Tab | BackTab | Left | Right => {
-                let pages = [Page::Timeline, Page::Map, Page::Window];
-                let delta = if matches!(key, Left | BackTab) { 2 } else { 1 };
+                let pages = [Page::Timeline, Page::Map, Page::Window, Page::Git];
+                let delta = if matches!(key, Left | BackTab) {
+                    pages.len() - 1
+                } else {
+                    1
+                };
                 let index = pages.iter().position(|p| *p == self.page).unwrap();
-                *self = Self::new(pages[(index + delta) % 3]);
+                *self = Self::new(pages[(index + delta) % pages.len()]);
+            }
+            Enter
+                if self.page == Page::Map
+                    && self.selected.as_ref().is_some_and(|id| id.ends_with('/')) =>
+            {
+                let id = self.selected.clone().unwrap();
+                if !self.folded.remove(&id) {
+                    self.folded.insert(id);
+                }
             }
             Enter if !reading && self.selected.is_some() => {
                 self.detail = true;
@@ -399,9 +596,10 @@ impl Explorer {
             (Page::Timeline, "Timeline", "◉"),
             (Page::Map, "Project map", "⌘"),
             (Page::Window, "Context window", "◒"),
+            (Page::Git, "Local Git", "⑂"),
         ] {
             let active = self.page == page;
-            if w < 49 && !active {
+            if w < 65 && !active {
                 continue;
             }
             let mark = if s.ascii {
@@ -429,7 +627,47 @@ impl Explorer {
         rows.push(c.divider());
         let items = match self.page {
             Page::Timeline => timeline(app),
-            Page::Map => project(app, s.ascii),
+            Page::Map => {
+                let mut tree = project(app, s.ascii);
+                tree.retain_mut(|item| {
+                    if self.folded.contains(&item.id) {
+                        item.label.push_str("  [+]");
+                    }
+                    !item
+                        .id
+                        .match_indices('/')
+                        .any(|(i, _)| i + 1 < item.id.len() && self.folded.contains(&item.id[..=i]))
+                });
+                tree
+            }
+            Page::Git => {
+                let git = &app.checkout;
+                [
+                    ("Worktrees", &git.trees),
+                    ("GitHub", &app.github_pulls),
+                    ("PR refs", &git.pull_refs),
+                    ("Branches", &git.refs),
+                    ("History", &git.history),
+                    ("Changes", &git.changes),
+                    ("Imports", &git.imports),
+                ]
+                .into_iter()
+                .flat_map(|(group, entries)| {
+                    entries.iter().map(move |line| Item {
+                        id: format!("{group}/{line}"),
+                        label: format!("{group:<10} {line}"),
+                        tone: match group {
+                            "Worktrees" => Tone::Success,
+                            "Changes" => Tone::Warning,
+                            _ => Tone::Info,
+                        },
+                        details: Box::new(move |_| {
+                            vec![group.to_string(), line.clone(), git.status.clone()]
+                        }),
+                    })
+                })
+                .collect()
+            }
             Page::Window => vec![],
         };
         self.last = items.len().saturating_sub(1);
@@ -458,6 +696,24 @@ impl Explorer {
                     .collect::<std::collections::HashSet<_>>()
                     .len()
             ),
+            Page::Map
+                if !app.checkout.tracked.is_empty()
+                    && app
+                        .context_panel
+                        .as_ref()
+                        .and_then(|c| c.files.as_ref())
+                        .is_none_or(|f| f.is_empty())
+                    && app
+                        .documents_panel
+                        .as_ref()
+                        .is_none_or(|d| d.files.is_empty() && d.operations.is_empty()) =>
+            {
+                format!(
+                    "Local Git index · {} paths shown (max 1000) · {}",
+                    app.checkout.tracked.len(),
+                    clean(&app.checkout.branch)
+                )
+            }
             Page::Map => {
                 let ops = app
                     .documents_panel
@@ -473,9 +729,16 @@ impl Explorer {
                     );
                 format!(
                     "{} paths   {ops} ops   {coverage}   DOC managed",
-                    items.len()
+                    items
+                        .iter()
+                        .filter(|v| !v.id.is_empty() && !v.id.ends_with('/'))
+                        .count()
                 )
             }
+            Page::Git if app.checkout.branch.is_empty() => {
+                "Local checkout unavailable or loading".into()
+            }
+            Page::Git => format!("{}  {}", clean(&app.checkout.branch), app.checkout.status),
             Page::Window => "Last reported prompt  /  model capacity".into(),
         };
         rows.push(c.plain(&format!(" {heading}"), Tone::Info));
@@ -514,6 +777,8 @@ impl Explorer {
                 window(app, w - 2, s.ascii)
             } else if let Some(item) = current {
                 (item.details)(w - 2)
+            } else if self.page == Page::Git {
+                vec!["No local Git snapshot".into()]
             } else if self.page == Page::Timeline {
                 vec!["Waiting for session events".into()]
             } else {
@@ -625,10 +890,16 @@ impl Explorer {
             Tone::Info,
         ));
         if self.page != Page::Window {
-            let hint = if w < 54 {
+            let hint = if self.page == Page::Map {
+                " Enter fold / inspect   r Review   Tab views   Esc"
+            } else if self.page == Page::Git {
+                " W worktree   0 reset   P GitHub PRs   Enter detail   Tab   Esc"
+            } else if self.page == Page::Timeline && w < 54 {
+                " E/D Nvim  G Git  U Undo  Esc"
+            } else if w < 54 {
                 " r Review  Enter  Esc"
             } else if self.page == Page::Timeline {
-                " r Review   f pin/clear   Enter detail   Tab   Esc"
+                " E/D Neovim   G Git   U Undo   r Review   f pin   Enter detail   Tab   Esc"
             } else {
                 " r Review latest edit   Enter history   Tab views   Esc"
             };
@@ -645,5 +916,31 @@ impl Explorer {
             (frame.len() - h) / 2,
             s,
         );
+    }
+}
+
+#[cfg(test)]
+mod orbit_tests {
+    use super::*;
+    #[test]
+    fn local_tree_keeps_sibling_paths_and_folds_directories() {
+        let mut app = ClientState::new();
+        app.checkout.tracked = ["src/ui/tree.rs", "src/ui/chat.rs", "src.rs"]
+            .map(str::to_owned)
+            .to_vec();
+        let tree = project(&app, false);
+        assert!(tree
+            .iter()
+            .any(|r| r.id == "src/ui/" && r.label.contains("ui/")));
+        assert!(tree
+            .iter()
+            .any(|r| r.id == "src/ui/tree.rs" && r.label.contains("╰─")));
+        assert!(tree.iter().any(|r| r.id == "src.rs"));
+        let mut explorer = Explorer::new(Page::Map);
+        explorer.selected = Some("src/ui/".into());
+        explorer.key(KeyCode::Enter);
+        assert!(explorer.folded.contains("src/ui/"));
+        explorer.key(KeyCode::Enter);
+        assert!(explorer.folded.is_empty());
     }
 }

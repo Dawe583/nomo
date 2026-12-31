@@ -271,7 +271,7 @@ test("only a confirmed connector reaches a new conversation", async (t) => {
   const started = app
     .availableTools(ui.sessionId!)
     .tools.map((tool) => tool.name);
-  assert.ok(started.includes("void_workspace_list"));
+  assert.ok(started.includes("nomo_workspace_list"));
   assert.ok(!started.includes("fixture_send"));
   assert.deepEqual(server.hits, [], "a staged connector is never connected");
 

@@ -725,6 +725,13 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
             return;
           }
         }
+        // MCP names every notification notifications/*. Anything else without
+        // an id is a request that skipped the gate: no policy, no ledger, so
+        // it must not reach an upstream that might still execute it.
+        if (!message.method.startsWith("notifications/")) {
+          writeError(`agent request without an id dropped: ${JSON.stringify(message.method.slice(0, 64))}`);
+          return;
+        }
         const cancel = cancellationFromAgent(message, session);
         if (cancel !== null) {
           try {
@@ -748,6 +755,15 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
           // untranslatable id must not pass through verbatim - a guessed
           // minted id could otherwise retire the wrong in-flight request.
           writeError("agent cancellation without a live outbound request dropped");
+          return;
+        }
+        if (message.method === "notifications/progress") {
+          const progress = session.translateAgentProgress(message);
+          if (progress === null) {
+            writeError("agent progress without a live server request dropped");
+            return;
+          }
+          sendUpstream(progress);
           return;
         }
         sendUpstream(relayNotification(message, session.maps).notification);

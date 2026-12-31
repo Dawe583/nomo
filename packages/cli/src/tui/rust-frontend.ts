@@ -1,3 +1,4 @@
+import {openNeovim} from "./neovim.ts";
 /**
  * Rust TUI frontend: the default `nomo tui` surface since the 2026-12-03 flip.
  *
@@ -62,6 +63,9 @@ const RUST_PALETTE = [
   ["documents", "Workspace documents and operations"],
   ["learned", "Rules mined from the verified chain"],
   ["harness scores", "Verified harness score detail"],
+  ["harness list", "Lessons awaiting your approval"],
+  ["harness style", "Compare style instructions on new conversations"],
+  ["harness progress", "Corrections and refusals before and after lessons"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
   ["models", "Open the model catalog picker"],
@@ -135,6 +139,18 @@ export function rustBinaryPaths(
  * `root` defaults to the checkout's crate root and exists for tests, which
  * need to point the search at a fixture tree.
  */
+/** The prebuilt client a release package carries beside its bundle. */
+function packagedRustBinary(): string | undefined {
+  const binary = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "native",
+    `${process.platform}-${process.arch}`,
+    "nomo-tui",
+  );
+  return existsSync(binary) ? binary : undefined;
+}
+
 export function resolveRustBinary(
   env: NodeJS.ProcessEnv,
   root: string = crateRoot,
@@ -145,9 +161,22 @@ export function resolveRustBinary(
   const { debug, release } = rustBinaryPaths(root, suffix);
   const hasDebug = existsSync(debug);
   const hasRelease = existsSync(release);
-  if (!hasDebug) return hasRelease ? release : undefined;
+  if (!hasDebug && !hasRelease) return packagedRustBinary();
+  if (!hasDebug) return release;
   if (!hasRelease) return debug;
   return statSync(release).mtimeMs >= statSync(debug).mtimeMs ? release : debug;
+}
+
+/** True when a binary exists, is named by the operator, or can be built here. */
+export function rustFrontendBuildable(
+  env: NodeJS.ProcessEnv,
+  root: string = crateRoot,
+): boolean {
+  return Boolean(
+    env.NOMO_TUI_RS_BIN ||
+      resolveRustBinary(env, root) ||
+      existsSync(join(root, "Cargo.toml")),
+  );
 }
 
 export type RustFrontendResult = {
@@ -210,6 +239,7 @@ export function runRustFrontend(
       output: child.stdin,
     },
     {
+      projectEditor:openNeovim,
       palette: RUST_PALETTE.map(([command, description]) => ({
         command,
         description,

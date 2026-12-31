@@ -180,7 +180,7 @@ try:
     check("header carries workspace and connector counts",
           "workspace" in text and "connector" in text, tui.dump()[-1200:])
     check("workspace tool rows render grouped under their source",
-          "void_workspace_read" in text, tui.dump()[-1200:])
+          "nomo_workspace_read" in text, tui.dump()[-1200:])
     check("klass marking rides the rows",
           "(r1)" in text or "(r0)" in text or "(r3)" in text or "(policy)" in text,
           tui.dump()[-1200:])
@@ -220,11 +220,11 @@ try:
     tui.pump(1.0)
     text = tui.text()
     check("/tools read opens the filtered TOOLS panel",
-          "TOOLS" in text and "void_workspace_read" in text, tui.dump()[-1200:])
+          "TOOLS" in text and "nomo_workspace_read" in text, tui.dump()[-1200:])
     check("the filter rides the header honestly",
           "filter" in text and "read" in text, tui.dump()[-1200:])
     check("non-matching rows are filtered out client-side",
-          "void_workspace_delete" not in text, tui.dump()[-1200:])
+          "nomo_workspace_delete" not in text, tui.dump()[-1200:])
     # Expand the read row: its schema carries the required path property.
     tui.send("\r")
     tui.pump(0.8)
@@ -242,7 +242,7 @@ try:
     tui.pump(1.0)
     text = tui.text()
     check("/tools bare re-opens the unfiltered panel",
-          "TOOLS" in text and "void_workspace_delete" in text, tui.dump()[-1200:])
+          "TOOLS" in text and "nomo_workspace_delete" in text, tui.dump()[-1200:])
     tui.send("\x1b")
     tui.pump(0.5)
 

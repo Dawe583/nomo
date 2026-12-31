@@ -1,3 +1,4 @@
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { compactMessages, omittedByCompaction } from "./context.ts";
 import {
   recoveryRequest,
@@ -189,6 +190,10 @@ import type {
 } from "./project-sandbox.ts";
 import {
   applyProjectWorkspaceChange as applyWorkspaceProjectChange,
+  writeProjectBatch,
+  reverseProjectBatch, editorSource, editorHistory, editedProposal,
+  BatchRollbackError,
+  type BatchEdit,
   createProjectWorkspace,
   deleteProjectWorkspace as deleteStoredProjectWorkspace,
   listProjectWorkspaces as listSavedProjectWorkspaces,
@@ -203,7 +208,7 @@ import {
   withProjectWorkspaceLock,
   type ProjectWorkspace,
 } from "./project-workspace.ts";
-import { editRequest, type ProjectExcerpt } from "./project-suggestion.ts";
+import { batchReplacement, editRequest, feedbackStatement, replacementForExcerpt, type ProjectExcerpt } from "./project-suggestion.ts";
 import type { ProjectSkillSnapshot } from "./project-skills.ts";
 import {
   devKeyProvider,
@@ -217,6 +222,7 @@ import {
 } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
 import { dataDir } from "../../ledger/src/paths.ts";
+import { CHATGPT_BASE_URL, CHATGPT_PLACEHOLDER_KEY, signInWithChatGpt } from "./chatgpt.ts";
 import { envValue, normalizeOwnedEnv } from "../../ledger/src/env-compat.ts";
 import {
   resolveVerificationKey,
@@ -277,6 +283,9 @@ import {
   type RefinementEdit,
   type RefinementProposal,
 } from "./refine-pass.ts";
+import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
+import { measureProgress, progressText } from "./harness-progress.ts";
+import { StyleSearch, type StyleStatus } from "./style-search.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -587,6 +596,15 @@ export function denialText(
       : "Change the connector policy or ask the operator to approve this class.";
   return `NOMO denied ${tool} (${klass}) by ${basis}.${why} ${remedy} Do not retry with reworded arguments.`;
 }
+const STYLE_HEADER = "NOMO style instruction, approved by the operator:";
+/** Text an operator approved, as opposed to something mined from the chain. */
+function isApprovedLesson(entry: HarnessEntry): boolean {
+  return (
+    entry.kind === "lesson" &&
+    entry.decidedByOperator !== false &&
+    !entry.content.includes("Not written by an operator")
+  );
+}
 /**
  * The learned-entry block for one prompt, or "" when there is nothing to add.
  *
@@ -605,10 +623,33 @@ function retrievalPrompt(
   query: string,
   settings: HarnessSettings,
 ) {
-  const ranked = rankEntries(entries, queryTermsFrom({ user: query }), {
+  let ranked = rankEntries(entries, queryTermsFrom({ user: query }), {
     perKindLimit: settings.contextEntryLimit,
     contentChars: settings.contextCharsPerEntry,
   });
+  // An approved lesson is a standing instruction: it takes the lesson slots
+  // first, even when the latest message shares no word with it.
+  const limit = settings.contextEntryLimit;
+  const matched = ranked.filter((row) => isApprovedLesson(row.entry));
+  const carried = new Set(matched.map((row) => row.entry.id));
+  const standing = entries
+    .filter((item) => isApprovedLesson(item) && !carried.has(item.id))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((entry) => ({
+      entry: {
+        ...entry,
+        content: entry.content.slice(0, settings.contextCharsPerEntry),
+      },
+      score: 0,
+    }));
+  const lessons = [
+    ...matched,
+    ...standing,
+    ...ranked.filter(
+      (row) => row.entry.kind === "lesson" && !isApprovedLesson(row.entry),
+    ),
+  ].slice(0, limit);
+  ranked = [...lessons, ...ranked.filter((row) => row.entry.kind !== "lesson")];
   const rendered = renderPromptBlock(ranked, new Date().toISOString());
   return {
     text: rendered.block,
@@ -875,7 +916,7 @@ type Session = {
   projectBinding?: ProjectAccess;
   // Bound to a live, operator-confirmed project and run, never restored.
   editPreview?: {runId:string; target?:ProjectExcerpt};
-  linkedEdits?: {runId:string; target: ProjectExcerpt};
+  reviewedExcerpt?: { runId: string; target: ProjectExcerpt };
   config?: ProviderSessionIdentity;
   controller: AbortController;
   provider?: ProviderClient;
@@ -1461,6 +1502,7 @@ export class ProjectWorkspaceEvidenceError extends Error {
 }
 
 export class Workbench {
+  private readonly corrections = new Map<string, string>();
   private readonly noTools: boolean;
   private readonly localEditPort: number | undefined;
   private readonly env: Readonly<NodeJS.ProcessEnv>;
@@ -1670,6 +1712,7 @@ export class Workbench {
   }> = [];
   private readonly fetcher: typeof fetch;
   private readonly providerDependencies: ProviderAdapterDependencies;
+  private readonly chatGptDirectory: string;
   constructor(
     env: Readonly<NodeJS.ProcessEnv> = process.env,
     fetcher: typeof fetch = fetch,
@@ -1678,7 +1721,6 @@ export class Workbench {
   ) {
     this.noTools = options.noTools === true;
     this.localEditPort = options.localEditPort;
-    this.providerDependencies = providerDependencies;
     for (const runner of options.agentRunners ?? []) {
       const id = runner.describe().id;
       if (!id || this.agentRunners.has(id))
@@ -1725,6 +1767,12 @@ export class Workbench {
           )
         : undefined;
     this.fetcher = fetcher;
+    this.chatGptDirectory = join(
+      envValue(this.env, "NOMO_DATA_DIR") ??
+        join(envValue(this.env, "NOMO_LEDGER_DIR") ?? join(dataDir(homedir())), "workbench"),
+      "chatgpt",
+    );
+    this.providerDependencies = { ...providerDependencies, chatGptDirectory: this.chatGptDirectory };
     this.storage = new LocalStorage(
       envValue(this.env, "NOMO_DATA_DIR") ??
         join(
@@ -2051,6 +2099,18 @@ export class Workbench {
         })();
         this.sessions.set(item.view.id, {
           ...item,
+          ...(item.agentProfile
+            ? {
+                agentProfile: {
+                  ...item.agentProfile,
+                  allowedTools: [
+                    ...new Set(
+                      item.agentProfile.allowedTools.map(canonicalToolName),
+                    ),
+                  ],
+                },
+              }
+            : {}),
           ...(item.evalAttribution === undefined
             ? {}
             : { evalAttribution: evalCaseAttribution(item.evalAttribution) }),
@@ -2253,6 +2313,16 @@ export class Workbench {
       this.providerDependencies,
     );
     return catalogFor(provider, config);
+  }
+  /** Browser sign-in, then the same catalog check and save as any provider. */
+  async connectChatGpt(onUrl: (url: string) => void): Promise<void> {
+    await signInWithChatGpt(this.chatGptDirectory, onUrl, { request: this.fetcher });
+    await this.configure({
+      baseUrl: CHATGPT_BASE_URL,
+      apiKey: CHATGPT_PLACEHOLDER_KEY,
+      kind: "compatible",
+      providerId: "chatgpt",
+    });
   }
   async configure(
     input: WorkbenchProviderConfig,
@@ -2969,6 +3039,7 @@ export class Workbench {
   async confirmProjectAccess(
     projectRoot: string,
     skills: readonly ProjectSkillSnapshot[],
+    resolution?: import("./project-workspace.ts").RecoveryDecision,
   ): Promise<{
     readonly rootDigest: string;
     readonly restoredSessions: number;
@@ -2988,6 +3059,46 @@ export class Workbench {
     return this.runProjectOperationSerial(async () => {
       const workspace = await createProjectWorkspace({
         projectRoot,
+        ...(resolution ? { resolution } : {}),
+        onRecovery: (rootDigest, transaction, receipts, owner) => {
+          const candidates = [...this.sessions.values()].filter(
+            (session) =>
+              session.projectRootDigest === rootDigest &&
+              session.projectAccessRequired &&
+              canonicalJson(session.projectSkillDigests ?? []) ===
+                canonicalJson(skillDigests),
+          );
+          const session =
+            candidates.find((s) => s.view.id === owner) ?? candidates.at(-1);
+          if (!session)
+            throw new Error(
+              "No matching project session for recovery history.",
+            );
+          const before = session.view;
+          try {
+            const batchId = randomUUID();
+            this.event(
+              session,
+              "tool",
+              "Recovered " +
+                new Set(receipts.map((r) => r.path)).size +
+                " files · U to review undo",
+              { batchId, transaction, rootDigest, receipts, recovery: true },
+              "project.batch",
+            );
+            this.persist();
+          } catch (error) {
+            session.view = before;
+            throw error;
+          }
+        },
+        hasBatchReceipt: transaction =>
+          [...this.sessions.values()].some(session =>
+            session.view.events.some(event =>
+              (event.type === "project.batch" || event.type === "project.undone") &&
+              event.payload?.transaction === transaction,
+            ),
+          ),
         dataRoot: this.storage.directory,
       });
       const contextFiles = await readProjectContextFiles({
@@ -3093,7 +3204,7 @@ export class Workbench {
     const { runId, target } = session.editPreview;
     delete session.editPreview;
     if (!session.projectBinding || this.projectAccess !== session.projectBinding || runId !== session.view.runId) return;
-    if (target?.related?.length) session.linkedEdits={runId,target};
+    if (target) session.reviewedExcerpt = { runId, target };
     return {runId,target};
   }
   async stageProjectAnswer(
@@ -3102,6 +3213,7 @@ export class Workbench {
     first: number,
     last: number,
     confirmedDigest?: string,
+    prepare?: (edit: BatchEdit) => void,
   ) {
     this.assertNormalMutation("stage project answer");
     const binding = this.projectAccess;
@@ -3127,24 +3239,41 @@ export class Workbench {
           /^```[^\n`]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm,
         ),
       ];
-      if (blocks.length !== 1)
+      const active = session.reviewedExcerpt;
+      const target = active && active.runId === session.view.runId ? active.target : undefined;
+      const sameRange = target && path === target.path &&
+        first === target.first && last === target.last;
+      let replacement = blocks.length === 1 ? blocks[0]![1] : undefined;
+      if (!blocks.length && sameRange && !target.related?.length) {
+        const task = session.messages.slice().reverse().find(m => m.role === "user")?.content;
+        if (typeof task === "string")
+          replacement = feedbackStatement(task, target, answer.text);
+      }
+      if (target?.batch)
+        replacement = batchReplacement(target, {path, first, last}, answer.text);
+      if (replacement === undefined)
         throw new Error(
           "Ask for exactly one fenced code block with the replacement lines.",
         );
-      let replacement = blocks[0]![1]!;
-      const linked = session.linkedEdits;
-      if (linked && linked.runId === session.view.runId) {
-        const primary = linked.target;
+      if (target?.expected !== undefined) {
+        const primary = target;
         if (replacement.trim() !== primary.expected?.trim())
           throw new Error("The model changed more than the requested phrase. Review stopped.");
-        if (path === primary.path && first === primary.first && last === primary.last) {
-          replacement=primary.expected;
+        if (sameRange) {
+          replacement=primary.expected!;
         } else {
           const peer = primary.related?.find(entry=>entry.path === path && entry.first === first && entry.last === last);
-          if (!peer) throw new Error("This range is outside the proposed changes.");
+          if (!peer?.replacement) throw new Error("This range is outside the proposed changes.");
           replacement=peer.replacement;
         }
+      } else if (sameRange && !target.batch && first === last) {
+        replacement = replacementForExcerpt(target, replacement);
       }
+      const siblings = target?.related?.filter(p => p.path === path) ?? [];
+      const extra = siblings.filter(p => p.first > first).map(p => ({
+        first: p.first, last: p.last,
+        replacement: target!.batch ? batchReplacement(target!,p,answer.text) : p.replacement!,
+      }));
       return stageProjectLines(
         binding.workspace,
         path,
@@ -3152,10 +3281,320 @@ export class Workbench {
         last,
         replacement,
         confirmedDigest,
+        sameRange ? target.revision : siblings.find(p => p.first === first && p.last === last)?.revision,
+        extra,
+        prepare,
       );
     });
   }
-  async applyProjectWorkspaceChange(path: string, digest: string) {
+  async applyProjectBatch(
+    id: string,
+    runId: string,
+    files: readonly (import("./project-suggestion.ts").ProjectSpan & {
+      digest: string;
+    })[],
+  ) {
+    const session = this.sessions.get(id);
+    const binding = this.projectAccess;
+    if (
+      !session ||
+      !binding ||
+      session.projectBinding !== binding ||
+      !files.length ||
+      files.length > 8
+    )
+      throw new Error("Review in the confirmed project first.");
+    const edits: BatchEdit[] = [];
+    for (const file of files) {
+      const preview = await this.stageProjectAnswer(
+        id,
+        file.path,
+        file.first,
+        file.last,
+        undefined,
+        (edit) => edits.push(edit),
+      );
+      if (preview.digest !== file.digest)
+        throw new Error("Proposal changed. Review again.");
+    }
+    return this.runProjectOperationSerial(async () => {
+      if (
+        session.view.runId !== runId ||
+        session.projectBinding !== binding ||
+        edits.length !== files.length
+      )
+        throw new Error("Run changed. Review again.");
+      await this.writeReviewedBatch(session, binding, edits);
+    });
+  }
+
+  async editorChange(id: string, path: string, expected: string) {
+    const binding = this.projectAccess;
+    if (!binding || this.sessions.get(id)?.projectBinding !== binding)
+      throw new Error("Confirm this session’s project first.");
+    const files: import("./project-editor.ts").EditorFile[] = [];
+    const { digest } = await projectWorkspaceDiff(
+      binding.workspace,
+      path,
+      32768,
+      (file) => files.push(file),
+    );
+    if (this.projectAccess !== binding || digest !== expected)
+      throw new Error("Change is stale. Review again.");
+    return files;
+  }
+  async editorGit(id: string) {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!session || !binding || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const { gitReview } = await import("./project-editor.ts");
+    return gitReview(binding.workspace);
+  }
+
+  async editorHistory(id: string, seq: number) {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!session || !binding || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const selected = session.view.events.find((e) => e.seq === seq);
+    const batch = session.view.events.find(
+      (e) =>
+        e.type === "project.batch" &&
+        e.payload?.batchId === selected?.payload?.batchId,
+    );
+    if (
+      !batch ||
+      batch.payload?.rootDigest !== binding.rootDigest ||
+      !Array.isArray(batch.payload.receipts)
+    )
+      throw new Error(
+        "Select an applied or recovered project batch in Timeline.",
+      );
+    return editorHistory(binding.workspace, batch.payload.receipts);
+  }
+
+  async editorProposal(
+    id: string,
+    targets: readonly import("./project-editor.ts").EditorTarget[],
+  ): Promise<import("./project-editor.ts").EditorReview> {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!binding || !session || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const run = session.view.runId;
+    const check = () => {
+      if (
+        this.sessions.get(id) !== session ||
+        this.projectAccess !== binding ||
+        session.projectBinding !== binding ||
+        session.view.runId !== run ||
+        session.view.status !== "idle"
+      )
+        throw new Error("Session changed. Review again.");
+    };
+    const files: import("./project-editor.ts").EditorFile[] = [];
+    for (const target of targets) {
+      let edit: BatchEdit | undefined;
+      const staged = await this.stageProjectAnswer(
+        id,
+        target.path,
+        target.first,
+        target.last,
+        undefined,
+        (e) => {
+          edit = e;
+        },
+      );
+      if (!edit || staged.digest !== target.digest)
+        throw new Error("Proposal changed. Review again.");
+      files.push(await editorSource(binding.workspace, edit));
+    }
+    check();
+    return {
+      files,
+      prepare: async (drafts) => {
+        check();
+        if (drafts.length !== files.length)
+          throw new Error("Missing editor buffers.");
+        const edits: BatchEdit[] = [];
+        let diff = "";
+        for (const [i, file] of files.entries()) {
+          const proposal = editedProposal(
+            binding.rootDigest,
+            file.path,
+            file.base,
+            drafts[i]!,
+          );
+          if (!proposal) continue;
+          await editorSource(binding.workspace, proposal.edit);
+          edits.push(proposal.edit);
+          diff += proposal.diff;
+        }
+        if (!edits.length) throw new Error("No changes left after editing.");
+        if (diff.length > 64000)
+          throw new Error("Edited diff exceeds review limit.");
+        let added = 0, removed = 0;
+        for (const line of diff.split("\n")) {
+          if (line.startsWith("+")) added++;
+          if (line.startsWith("-")) removed++;
+        }
+        added -= edits.length;
+        removed -= edits.length;
+        const span = Math.round(16 * added / Math.max(1, added + removed));
+        return {
+          message: [
+            "◆ NOMO  /  STUDIO     ·     REVIEW",
+            "▰".repeat(span) + "▱".repeat(16 - span) + "   +" + added + "   −" + removed,
+            "A  Review all " + edits.length + " edited files together",
+            "",
+            diff,
+          ].join("\n"),
+          apply: () =>
+            this.runProjectOperationSerial(async () => {
+              check();
+              await this.writeReviewedBatch(session, binding, edits);
+            }),
+        };
+      },
+    };
+  }
+
+  async projectBatchUndo(id: string, seq: number, confirmed?: string) {
+    return this.runProjectOperationSerial(async () => {
+      const session = this.sessions.get(id);
+      const binding = this.projectAccess;
+      if (
+        !session ||
+        !binding ||
+        session.projectBinding !== binding ||
+        session.view.status !== "idle"
+      )
+        throw new Error(
+          "Open an idle session with its original project confirmed.",
+        );
+      const events = session.view.events;
+      const selected = events.find(
+        (e) =>
+          e.seq === seq &&
+          (e.type === "project.batch" || e.type === "project.applied"),
+      );
+      const batchId = selected?.payload?.batchId;
+      const batch = events.find(
+        (e) => e.type === "project.batch" && e.payload?.batchId === batchId,
+      );
+      if (
+        typeof batchId !== "string" ||
+        batch?.payload?.rootDigest !== binding.rootDigest ||
+        !Array.isArray(batch.payload.receipts)
+      )
+        throw new Error("Select a project.batch event with a verified backup.");
+      if (
+        events.some(
+          (e) => e.type === "project.undone" && e.payload?.batchId === batchId,
+        )
+      )
+        throw new Error("This batch has already been undone.");
+      const { edits, diff } = await reverseProjectBatch(
+        binding.workspace,
+        batch.payload.receipts,
+      );
+      const digest = createHash("sha256")
+        .update(JSON.stringify([batchId, ...edits.map((e) => e.digest)]))
+        .digest("hex");
+      if (confirmed !== undefined) {
+        if (confirmed !== digest)
+          throw new Error("Undo changed. Review again.");
+        await this.writeReviewedBatch(session, binding, edits, batchId);
+      }
+      return { digest, diff, count: new Set(edits.map(e => e.path)).size };
+    });
+  }
+
+  private async writeReviewedBatch(
+    session: Session,
+    binding: ProjectAccess,
+    edits: BatchEdit[],
+    undo?: string,
+  ) {
+    this.assertNormalMutation("project batch write");
+    if (
+      this.projectAccess !== binding ||
+      session.projectBinding !== binding ||
+      session.view.status !== "idle"
+    )
+      throw new Error("Project or session changed. Review again.");
+    const batchId = undo ?? randomUUID();
+    try {
+      await writeProjectBatch(
+        binding.workspace,
+        edits,
+        (path, digest, operation) =>
+          this.commitProjectApplyEvidence(
+            binding,
+            path,
+            digest,
+            "applied",
+            operation ?? "update",
+          ),
+        (receipts, transaction) => {
+          const before = session.view;
+          try {
+            if (undo) {
+              this.event(
+                session,
+                "tool",
+                "Restored " + new Set(edits.map(e => e.path)).size + " files from backup.",
+                { batchId, transaction },
+                "project.undone",
+              );
+            } else {
+              for (const { path } of receipts)
+                this.event(
+                  session,
+                  "tool",
+                  "Applied to original: " + JSON.stringify(path),
+                  { path, batchId, operation: "update" },
+                  "project.applied",
+                );
+              this.event(
+                session,
+                "tool",
+                "Applied " + edits.length + " files · U to review undo",
+                { batchId, transaction, rootDigest: binding.rootDigest, receipts },
+                "project.batch",
+              );
+            }
+            this.persist();
+          } catch (error) {
+            session.view = before;
+            throw error;
+          }
+        },
+        session.view.id,
+      );
+    } catch (error) {
+      if (error instanceof BatchRollbackError) {
+        this.event(
+          session,
+          "tool",
+          error.message,
+          { batchId },
+          error.conflicts.length
+            ? "project.rollback_failed"
+            : "project.rolled_back",
+        );
+        try {
+          this.persist();
+        } catch {
+          throw new Error(error.message + " Timeline could not be saved.");
+        }
+      }
+      throw error;
+    }
+  }
+
+  async applyProjectWorkspaceChange(path: string, digest: string, sessionId?: string, revision?: string) {
     this.assertNormalMutation("project workspace apply");
     const binding = this.projectAccess;
     if (!binding)
@@ -3169,6 +3608,7 @@ export class Workbench {
           binding.workspace,
           path,
           digest,
+          revision,
         );
       } catch (error) {
         // A conflict is a decided outcome with no source write, so it is
@@ -3208,6 +3648,19 @@ export class Workbench {
           result.alreadyApplied ? "already-applied" : "applied",
           !result.alreadyApplied,
         );
+      }
+      // Bind the receipt to the session that requested the preview, even
+      // if focus moved while the original file was being written.
+      const owner = sessionId ? this.sessions.get(sessionId) : undefined;
+      if (owner?.projectBinding === binding) {
+        this.event(
+          owner,
+          "tool",
+          (result.alreadyApplied ? "Already applied: " : "Applied to original: ") + JSON.stringify(path),
+          { path, operation: result.operation },
+          result.alreadyApplied ? "project.unchanged" : "project.applied",
+        );
+        this.persist();
       }
       return result;
     });
@@ -4419,6 +4872,8 @@ export class Workbench {
     request: Extract<AgentRunEvent, { type: "tool-request" }>,
   ) {
     const { session, prepared } = active;
+    // A runner built against the old names still reaches the same tool.
+    request = { ...request, toolName: canonicalToolName(request.toolName) };
     const knownSecrets = [
       ...this.knownSecretValues(),
       ...Object.values(session.connections ?? {}).flatMap((config) =>
@@ -5050,12 +5505,21 @@ export class Workbench {
     key?: string,
     images?: readonly ModelImageInput[],
   ): void {
+    const answered =
+      this.sessions.get(id)?.messages.some((m) => m.role === "assistant") ?? false;
     this.sendTurn(
       id,
       prompt,
       key,
       (images ?? []).map((image) => ({ ...image, id: randomUUID() })),
     );
+    // Only what the operator typed is read for corrections, never a goal or
+    // continuation prompt the workbench wrote itself.
+    const text = correctionText(prompt, answered);
+    const session = this.sessions.get(id);
+    if (answered && session) this.scoreStyle(session, !text);
+    if (text) this.corrections.set(id, text);
+    else this.corrections.delete(id);
   }
   private sendTurn(
     id: string,
@@ -5780,8 +6244,8 @@ export class Workbench {
     return (
       this.permissionMode === "normal" ||
       (!tool.connectorId &&
-        (tool.name === "void_workspace_list" ||
-          tool.name === "void_workspace_read"))
+        (tool.name === "nomo_workspace_list" ||
+          tool.name === "nomo_workspace_read"))
     );
   }
   /**
@@ -6166,7 +6630,7 @@ export class Workbench {
       await this.mutateDocument(
         s,
         operationId,
-        "void_workspace_write",
+        "nomo_workspace_write",
         { path: input.path, content: input.content },
         { by: operator },
       );
@@ -6192,7 +6656,7 @@ export class Workbench {
     const spawn = proof.entries.some((entry) => {
       const body = entry.body as Record<string, unknown>;
       return (
-        body.tool === "void_subagent_spawn" &&
+        canonicalToolName(String(body.tool)) === "nomo_subagent_spawn" &&
         body.decision === "spawn:completed" &&
         body.childId === childId &&
         body.parentId === parentId
@@ -6573,7 +7037,7 @@ export class Workbench {
         await this.commitWorkspace(
           parent,
           this.documents[parent.view.workspace] ?? createWorkspace(),
-          "void_subagent_spawn",
+          "nomo_subagent_spawn",
           { childId, parentId },
           "spawn:completed",
           undefined,
@@ -6769,7 +7233,7 @@ export class Workbench {
           await this.mutateDocument(
             child,
             randomUUID(),
-            "void_workspace_write",
+            "nomo_workspace_write",
             { path, content },
             { by: "web-operator" },
           );
@@ -7087,14 +7551,14 @@ export class Workbench {
         await this.commitWorkspace(
           session,
           change.state,
-          input.name,
+          canonicalToolName(input.name),
           input.arguments,
           "execute:completed",
           change.operation,
           approval,
           {
             managedRuntimeOperationId: digest(
-              input.name === "void_workspace_undo"
+              canonicalToolName(input.name) === "nomo_workspace_undo"
                 ? String(input.arguments.operationId)
                 : input.id,
             ),
@@ -7122,6 +7586,25 @@ export class Workbench {
     args: Record<string, unknown>,
     approval?: { by?: string; reason?: string },
   ) {
+    // A request the document tools refuse, such as deleting a file this
+    // conversation does not have, is an answer to the model. Nothing can be
+    // dispatched for it, so it is recorded like any refused document call and
+    // returned, never thrown as an operation that needs reconciling.
+    const refused = executeWorkspaceTool(this.workspace(session.view.id), {
+      id,
+      name,
+      arguments: args,
+    });
+    if (refused.result.isError) {
+      await this.commitWorkspace(
+        session,
+        refused.state,
+        name,
+        args,
+        "execute:failed",
+      );
+      return refused.result;
+    }
     const runtime = await this.documentRuntime(session, approval);
     const result = await runtime.execute({
       workspace: session.view.workspace,
@@ -7400,7 +7883,7 @@ export class Workbench {
           await this.commitWorkspace(
             session,
             transition!.state,
-            "void_workspace_undo",
+            "nomo_workspace_undo",
             { operationId },
             "execute:completed",
             transition!.operation,
@@ -7480,15 +7963,18 @@ export class Workbench {
       (name) => name !== workspace,
     );
     const operatorEntries = await this.operatorHarnessEntries();
+    const approved = await this.approvedLessons(workspace);
     // A brand-new session's own chain cannot hold an entry yet (mining runs
     // after dispatch), so with no shared or operator scope there is nothing
     // to read. The fast path matters: an extra await before the first
     // provider call widens the window in which a Stop can arrive before the
     // run registers.
     if (firstTurn && shared.length === 0 && operatorEntries.length === 0)
-      return [];
+      return approved;
     const entries = await this.harnessEntries(workspace);
-    const byId = new Map(operatorEntries.map((entry) => [entry.id, entry]));
+    const byId = new Map(
+      [...approved, ...operatorEntries].map((entry) => [entry.id, entry]),
+    );
     for (const name of shared)
       for (const entry of await this.harnessEntries(name))
         if (!byId.has(entry.id)) byId.set(entry.id, entry);
@@ -7496,6 +7982,156 @@ export class Workbench {
     // id: the local chain is the narrower and newer statement.
     for (const entry of entries) byId.set(entry.id, entry);
     return [...byId.values()];
+  }
+
+  /**
+   * Lessons the operator approved in other conversations.
+   *
+   * Read from each source chain at prompt time rather than copied, so a
+   * rollback or a removal there takes effect everywhere at once. Mined rules
+   * and observations stay where they were mined.
+   * `NOMO_SHARE_APPROVED_LESSONS=0` keeps every conversation isolated.
+   */
+  private async approvedLessons(current: string): Promise<HarnessEntry[]> {
+    if (this.env.NOMO_SHARE_APPROVED_LESSONS === "0") return [];
+    // Demoting a promotion also stops those entries from being shared.
+    const promotions = (await this.ledger(OPERATOR_HARNESS_WORKSPACE))?.entries ?? [];
+    const demoted = new Set<string>();
+    const sent = new Map<unknown, readonly HarnessEntry[]>();
+    for (const entry of promotions) {
+      const body = entry.body as Record<string, unknown>;
+      const record = body.harnessPromotion as Record<string, unknown> | undefined;
+      if (!record) continue;
+      if (body.decision === "promotion:activated") {
+        const list = (record.entries ?? []) as readonly HarnessEntry[];
+        sent.set(record.digest, list);
+        for (const item of list) demoted.delete(item.id);
+      } else if (body.decision === "promotion:demoted")
+        for (const item of sent.get(record.digest) ?? []) demoted.add(item.id);
+    }
+    const out: HarnessEntry[] = [];
+    for (const [name, chain] of Object.entries(this.evidence)) {
+      if (name === current || name === OPERATOR_HARNESS_WORKSPACE) continue;
+      if (
+        !chain.some(
+          (entry) =>
+            (entry.body as Record<string, unknown>).decision ===
+            "proposal:activated",
+        )
+      )
+        continue;
+      out.push(
+        ...(await this.harnessEntries(name)).filter(
+          (entry) => isApprovedLesson(entry) && !demoted.has(entry.id),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Turn a correction typed in chat into a pending proposal. It changes
+   * nothing until the operator approves that exact text.
+   * `NOMO_LEARN_FROM_CORRECTIONS=0` turns this off.
+   */
+  private async proposeFromCorrection(session: Session): Promise<void> {
+    if (this.env.NOMO_LEARN_FROM_CORRECTIONS === "0" || this.closing) return;
+    const content = session.messages.find((m) => m.role === "user")?.content;
+    const opening =
+      session.messages.filter((m) => m.role === "user").length === 1 &&
+      typeof content === "string";
+    const text =
+      this.corrections.get(session.view.id) ??
+      (opening ? correctionText(content as string, false) : null);
+    this.corrections.delete(session.view.id);
+    if (!text || secretLikeText(text, this.knownSecretValues())) return;
+    const workspace = session.view.workspace;
+    const lesson = `The operator said: "${text}"`;
+    // The same words already proposed, approved or rejected are not repeated.
+    const seen = (this.evidence[workspace] ?? []).some((entry) =>
+      JSON.stringify(
+        (entry.body as Record<string, unknown>).harnessProposal ?? "",
+      ).includes(JSON.stringify(lesson).slice(1, -1)),
+    );
+    if (seen) return;
+    await this.locked(async () => {
+      await this.ledger(workspace);
+      const state = this.documents[workspace] ?? createWorkspace();
+      this.documents[workspace] ??= state;
+      await this.commitWorkspace(
+        session,
+        state,
+        "harness.correction",
+        { text },
+        "correction:noted",
+        undefined,
+        { by: "operator" },
+      );
+    });
+    const created = await this.refineHarness(session.view.id, {
+      summary: CORRECTION_SUMMARY,
+      rationale: "The operator corrected the agent in chat.",
+      expectedOutcome: "Later answers follow the correction.",
+      edits: [
+        {
+          action: "create",
+          kind: "memory",
+          title: text.slice(0, 80),
+          content: lesson,
+          reason: "operator correction",
+          derivedFromSeq: this.chainHead(workspace),
+        },
+      ],
+    });
+    if (created.proposalDigest)
+      this.event(
+        session,
+        "tool",
+        `Lesson proposed from your correction. Nothing changes until you approve it. Review it with /harness list, or approve ${created.proposalDigest}`,
+        { digest: created.proposalDigest },
+        "harness.review",
+      );
+  }
+
+  private styles(): StyleSearch {
+    return new StyleSearch(this.storage.directory);
+  }
+
+  /** The operator's side of the style search. `value` is the instruction for
+   * add, and the digest that was shown for start and use. */
+  harnessStyle(command: string, value = ""): StyleStatus {
+    const search = this.styles();
+    if (command !== "status") this.assertNormalMutation("harness style");
+    if (command === "add") {
+      if (secretLikeText(value, this.knownSecretValues()))
+        throw new Error("Instruction contains secret-like content and was not saved.");
+      search.add(value);
+    } else if (command === "start") search.start(value);
+    else if (command === "use") search.use(value);
+    else if (command === "off") search.off();
+    else if (command === "clear") search.clear();
+    else if (command !== "status") throw new Error("Unknown style command.");
+    return search.status();
+  }
+
+  /** A failed score only costs a data point, never the run. */
+  private scoreStyle(session: Session, success: boolean): void {
+    try {
+      const note = this.styles().record(session.view.id, success);
+      if (note) this.event(session, "tool", note, {}, "harness.review");
+    } catch (error) {
+      this.reportHarnessFailure(session, error);
+    }
+  }
+
+  /** What your own use shows before and after the first approved lesson. */
+  harnessProgress(): string {
+    return progressText(
+      measureProgress(
+        this.allViews().map((view) => view.events),
+        Object.values(this.evidence),
+      ),
+    );
   }
 
   async harnessEntries(workspace: string): Promise<HarnessEntry[]> {
@@ -7630,8 +8266,12 @@ export class Workbench {
         throw new Error(
           "That activation created or updated no promotable harness entry.",
         );
-      const entries = refinement.overrides.map((item) => promotionEntry(item));
-      if (entries.some((entry) => entry.kind !== "lesson"))
+      // An activation's overrides can also carry mined rules from the same
+      // conversation. Those stay behind; the approved lessons travel.
+      const entries = refinement.overrides
+        .filter((item) => isApprovedLesson(item as HarnessEntry))
+        .map((item) => promotionEntry(item));
+      if (entries.length === 0)
         throw new Error(
           "Only harness lessons can be promoted; mined observations and rules stay in their conversation chain.",
         );
@@ -8110,7 +8750,12 @@ export class Workbench {
       );
       if (!pending)
         throw new Error("No pending refinement matches that digest.");
-      if (proof.entries.length !== pending.atSeq)
+      // A new memory line is exactly the text shown, whatever was logged since.
+      // Edits, deletions, prompts, skills and profiles still need a fresh review.
+      const additive = pending.proposal.edits.every(
+        (edit) => edit.action === "create" && edit.kind === "memory",
+      );
+      if (!additive && proof.entries.length !== pending.atSeq)
         throw new Error(
           "The chain moved after the proposal was reviewed. Ask for a new proposal.",
         );
@@ -9510,7 +10155,7 @@ export class Workbench {
       tool,
       klass:
         workspaceToolClass(tool) ??
-        (tool === "void_workspace_undo" ? "r1" : "r3"),
+        (tool === "nomo_workspace_undo" ? "r1" : "r3"),
       decision,
       argsDigest: `sha256:${await sha256Hex(canonicalJson(args))}`,
       ...(operation
@@ -9526,7 +10171,7 @@ export class Workbench {
       ...(attribution === undefined ? {} : { attribution }),
       // An undo that cannot name the record it inverts is not a record of an
       // inversion, so it is refused here rather than written and believed.
-      ...(tool === "void_workspace_undo"
+      ...(tool === "nomo_workspace_undo"
         ? { reversal: reversalFor(current, args) }
         : {}),
     };
@@ -11312,8 +11957,8 @@ export class Workbench {
       return this.locked(async () => {
         await this.ledger(session.view.workspace);
         if (
-          tool.name === "void_workspace_write" ||
-          tool.name === "void_workspace_delete"
+          tool.name === "nomo_workspace_write" ||
+          tool.name === "nomo_workspace_delete"
         ) {
           this.assertDispatchNotStopped(session);
           return this.mutateDocument(session, id, tool.name, args);
@@ -11487,7 +12132,7 @@ export class Workbench {
   }
   private async run(session: Session): Promise<void> {
     delete session.editPreview;
-    delete session.linkedEdits;
+    delete session.reviewedExcerpt;
     const provider = session.provider;
     // A run that outruns its ceiling is stopped here rather than left to the
     // provider's own per-request timeout, which bounds one request and not the
@@ -11613,7 +12258,8 @@ export class Workbench {
         (message) =>
           message.role !== "system" ||
           typeof message.content !== "string" ||
-          !message.content.startsWith("NOMO learned-entry digest,"),
+          (!message.content.startsWith("NOMO learned-entry digest,") &&
+            !message.content.startsWith(STYLE_HEADER)),
       );
       // A promoted markdown skill is workspace-scoped signed guidance (H4b), so
       // it applies from the conversation's first turn on, exactly as an
@@ -11625,6 +12271,20 @@ export class Workbench {
         session.view.workspace,
         session.messages.length <= 2,
       );
+      // The style search draws once per conversation and only for a new one.
+      let style = "";
+      try {
+        style = this.styles().instruction(
+          session.view.id,
+          !session.messages.some((message) => message.role === "assistant"),
+        );
+      } catch (error) {
+        this.reportHarnessFailure(session, error);
+      }
+      if (style !== "" && entriesForPrompt.length === 0 && promotedSkills.length === 0) {
+        digestMarker = { role: "system", content: `${STYLE_HEADER}\n${style}` };
+        session.messages.push(digestMarker);
+      }
       if (entriesForPrompt.length > 0 || promotedSkills.length > 0) {
         const latestUser = [...session.messages]
           .reverse()
@@ -11645,12 +12305,13 @@ export class Workbench {
           promotedSkills,
           Math.max(0, Math.floor(this.harness.maxPromptCharacters / 4)),
         );
-        const block =
-          retrieved === ""
-            ? skillsBlock
-            : skillsBlock === ""
-              ? retrieved
-              : `${retrieved}\n\n${skillsBlock}`;
+        const block = [
+          style === "" ? "" : `${STYLE_HEADER}\n${style}`,
+          retrieved,
+          skillsBlock,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         if (block !== "") {
           digestMarker = { role: "system", content: block };
           session.messages.push(digestMarker);
@@ -12299,6 +12960,17 @@ export class Workbench {
       // that failed is not settled: there is nothing to learn from an outcome
       // nobody knows.
       if (session.view.status === "idle") {
+        // Before anything else appends a turn: a correction is only a proposal.
+        if (
+          (this.evidence[session.view.workspace] ?? []).some((entry) => {
+            const decision = String((entry.body as Record<string, unknown>).decision);
+            return decision.startsWith("deny") || decision === "hold:denied";
+          })
+        )
+          this.scoreStyle(session, false);
+        await this.proposeFromCorrection(session).catch((error) =>
+          this.reportHarnessFailure(session, error),
+        );
         // A goal continuation is the operator's own next step, so it is
         // serviced before the harness spends a call on learning.
         await this.serviceGoal(session).catch(() => {});

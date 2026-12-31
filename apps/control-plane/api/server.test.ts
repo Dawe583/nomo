@@ -556,14 +556,14 @@ describe("control plane API", () => {
         ).sort(),
         [
           "omp:google-vertex/anthropic-messages:blocked:13:true",
-          "omp:google-vertex/openai-completions:blocked:7:true",
+          "omp:google-vertex/openai-completions:blocked:6:true",
           "omp:kimi-code/openai-completions:blocked:7:true",
           "omp:muse-code/openai-responses:blocked:5:true",
         ].sort(),
       );
       assert.equal(
         blockedModelGroups?.reduce((sum, group) => sum + group.modelIds.length, 0),
-        32,
+        31,
       );
       assert.ok(
         blockedModelGroups?.every(group => group.reason.length > 0 && group.evidence.length > 0),
@@ -1439,7 +1439,7 @@ describe("control plane API", () => {
       const response = await fetch(`${origin}/feed.html`);
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
-      assert.match(await response.text(), /VOID Call Feed/);
+      assert.match(await response.text(), /NOMO Call Feed/);
     });
   });
 
@@ -1859,7 +1859,7 @@ test("registering an agent emits agent_started", async () => {
         id: "fleet-fixture-agent",
         name: "FleetFixture",
         systemPrompt: "fixture",
-        allowedTools: ["void_workspace_list"],
+        allowedTools: ["nomo_workspace_list"],
         policyProfile: "default",
         maxTurns: 5,
         maxContextTokens: 4096,
@@ -3076,7 +3076,7 @@ function writeCallProvider() {
       tools: Array<{ function: { name: string; description: string } }>;
     };
     const write = body.tools.find((item) =>
-      item.function.description.startsWith("void_workspace_write:"),
+      item.function.description.startsWith("nomo_workspace_write:"),
     );
     assert.ok(write, "the write tool must be in the catalog");
     return Response.json({
@@ -3209,7 +3209,7 @@ test("a loopback decision on a Workbench hold records the server-derived local o
     id: "policy-review",
     name: "Policy review",
     systemPrompt: "Write only through the reviewed tool.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "operator",
     maxTurns: 2,
     maxContextTokens: 8192,
@@ -3294,4 +3294,18 @@ test("apply evidence failures return the outcome and whether bytes were written"
       { workbench: failing },
     );
   }
+});
+
+test("overview counts pending proxy holds, and an unreadable queue reads unknown", async () => {
+  const ledger = await seedLedger();
+  const hold = (holdId: string) => ({ holdId, call: { tool: "postgres.row.delete", klass: "r3" }, expiresAt: Date.now() + 60_000, status: "pending" }) as unknown as PendingApproval;
+  await withServer(ledger, async (origin) => {
+    const overview = await fetch(origin + "/api/overview").then((r) => r.json()) as { pendingApprovals: unknown };
+    assert.equal(overview.pendingApprovals, 2);
+  }, { approvals: { pending: () => [hold("hold-a"), hold("hold-b")], decide: () => ({}) } });
+  await withServer(ledger, async (origin) => {
+    const response = await fetch(origin + "/api/overview");
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { pendingApprovals: unknown }).pendingApprovals, null);
+  }, { approvals: { pending: () => { throw new Error("unreadable"); }, decide: () => ({}) } });
 });

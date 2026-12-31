@@ -257,7 +257,7 @@ test("ingest-eval writes attributed tool measurements and rewards once after who
     caseId: "read-existing-document",
     variantId,
     run: 1,
-    toolName: "void_workspace_read",
+    toolName: "nomo_workspace_read",
     toolClass: "r0",
     ok: true,
     execution: "managed-workspace-fixture",
@@ -307,6 +307,6 @@ test("ingest-eval writes attributed tool measurements and rewards once after who
   const exported = exportTrajectories(proof.entries.map((entry) => JSON.stringify(entry)).join("\n"));
   assert.equal(exported.trajectories.length, 1);
   assert.deepEqual(exported.trajectories[0].toolCalls, [
-    { name: "void_workspace_read", klass: "r0", ok: true },
+    { name: "nomo_workspace_read", klass: "r0", ok: true },
   ]);
 });
