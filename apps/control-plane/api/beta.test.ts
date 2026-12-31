@@ -52,7 +52,7 @@ test('standalone HTTP decision reaches the proxy broker through durable state', 
     const pending = await (await fetch(`${origin}/api/approvals`)).json() as { approvals: unknown[] };
     assert.equal(pending.approvals.length, 1);
     assert.doesNotMatch(JSON.stringify(pending), /decisionToken/);
-    const response = await fetch(`${origin}/api/approvals/${hold.holdId}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'denied', by: 'beta-test' }) });
+    const response = await fetch(`${origin}/api/approvals/${hold.holdId}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'denied', by: 'beta-test', reason: 'beta denial' }) });
     assert.deepEqual(await response.json(), { ok: true, result: { queued: true } });
     assert.equal(queue.list().length, 1);
     broker.consumeDecisions();
