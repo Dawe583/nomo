@@ -14420,18 +14420,18 @@ fn vim_terminal_setup_output_style_refusals_verbatim() {
 }
 
 #[test]
-fn provider_administration_refusals_name_the_boundary() {
+fn connect_commands_open_the_provider_overlay() {
     let state = fixture_state();
-    for command in ["login", "connect", "logout", "providers"] {
-        match interpret(&format!("/{command}"), &state, false) {
-            SlashAction::Notice(note) => {
-                assert!(note.contains("provider administration"), "{note}");
-                assert!(note.contains("TS-only by design"), "{note}");
-                assert!(!note.contains("yet"), "never a false promise: {note}");
-            }
-            _ => panic!("/{command} must refuse honestly"),
+    for command in ["login", "connect", "providers"] {
+        match interpret(&format!("/{command} anthropic"), &state, false) {
+            SlashAction::OpenConnect(argument) => assert_eq!(argument, "anthropic"),
+            _ => panic!("/{command} must open the connect overlay"),
         }
     }
+    assert!(matches!(
+        interpret("/logout", &state, false),
+        SlashAction::Notice(_)
+    ));
 }
 
 fn learned_wire_panel(
