@@ -695,6 +695,7 @@ export type TuiServerEvent =
         readonly sessionId: string;
         readonly notice: string;
         readonly items: readonly import("./tui-harness-admin.ts").TuiHarnessItem[];
+        readonly style?: boolean;
       };
     }
   | {
@@ -821,7 +822,9 @@ export type TuiIntent =
   | {
       readonly type: "harness.admin";
       readonly sessionId: string;
-      readonly verb: "list" | "approve" | "reject" | "progress";
+      readonly verb: "list" | "approve" | "reject" | "progress" | "style";
+      readonly command?: "status" | "add" | "start" | "use" | "off" | "clear";
+      readonly value?: string;
       readonly digest?: string;
       readonly idempotencyKey: string;
     }
@@ -1315,6 +1318,20 @@ export function parseTuiIntent(
   if (value.type === "harness.admin") {
     const sessionId = text(value.sessionId, "sessionId", 160);
     const verb = value.verb;
+    if (verb === "style") {
+      const command = value.command;
+      if (command !== "status" && command !== "add" && command !== "start" &&
+          command !== "use" && command !== "off" && command !== "clear")
+        invalid("command must be status, add, start, use, off or clear");
+      return {
+        type: "harness.admin",
+        sessionId,
+        verb,
+        command,
+        ...(value.value === undefined ? {} : { value: text(value.value, "value", 400) }),
+        idempotencyKey: idempotencyKey(value.idempotencyKey),
+      };
+    }
     if (verb !== "list" && verb !== "approve" && verb !== "reject" && verb !== "progress")
       invalid("verb must be list, approve, reject or progress");
     const digest = value.digest;

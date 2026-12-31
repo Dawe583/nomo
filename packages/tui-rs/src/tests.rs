@@ -18215,6 +18215,7 @@ fn harness_approval_needs_a_listed_and_complete_proposal() {
     let cut = "b".repeat(64);
     let listed = WireHarnessAdmin {
         session_id: "s1".into(),
+        style: false,
         notice: String::new(),
         items: vec![
             WireHarnessItem {
@@ -18240,4 +18241,22 @@ fn harness_approval_needs_a_listed_and_complete_proposal() {
     assert_eq!(rows.iter().map(|row| row.matches('x').count()).sum::<usize>(), 130);
     assert!(harness_admin_intent("s1", "approve", Some(&digest), "cli-12345678").is_some());
     assert!(harness_admin_intent("s1", "approve", None, "cli-12345678").is_none());
+}
+
+#[test]
+fn harness_style_commands_keep_the_whole_instruction() {
+    let state = fixture_state();
+    match interpret("/harness style add Answer in Czech, briefly.", &state, false) {
+        SlashAction::HarnessStyle { command, value } => {
+            assert_eq!((command, value.as_deref()), ("add", Some("Answer in Czech, briefly.")));
+        }
+        other => panic!("style add, got {other:?}"),
+    }
+    for (input, expected) in [("/harness style", "status"), ("/harness style start", "start"), ("/harness style off", "off")] {
+        match interpret(input, &state, false) {
+            SlashAction::HarnessStyle { command, value } => assert_eq!((command, value), (expected, None)),
+            other => panic!("{input}, got {other:?}"),
+        }
+    }
+    assert!(matches!(interpret("/harness style start now", &state, false), SlashAction::Notice(_)));
 }

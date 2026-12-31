@@ -64,6 +64,7 @@ const RUST_PALETTE = [
   ["learned", "Rules mined from the verified chain"],
   ["harness scores", "Verified harness score detail"],
   ["harness list", "Lessons awaiting your approval"],
+  ["harness style", "Compare style instructions on new conversations"],
   ["harness progress", "Corrections and refusals before and after lessons"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],

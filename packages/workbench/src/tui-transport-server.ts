@@ -439,6 +439,11 @@ export type TuiTransportWorkbench = {
   patchHarnessSettings?(body: Record<string, unknown>): unknown;
   /** The harness proposal gate. Absent on a workbench without a harness. */
   harnessProgress?(): string;
+  harnessStyle?(command: string, value?: string): {
+    readonly digest: string;
+    readonly notice: string;
+    readonly lines: readonly string[];
+  };
   pendingApprovalsFor?(sessionId: string): Promise<Parameters<typeof harnessItems>[0]>;
   approveHarnessProposal?(sessionId: string, digest: string): Promise<unknown>;
   rejectHarnessProposal?(sessionId: string, digest: string, reason?: string): Promise<unknown>;
@@ -4376,6 +4381,21 @@ export function createTuiTransportServer(
         if (!app.allViews().some((view) => view.id === intent.sessionId))
           throw new Error(`unknown session ${intent.sessionId}`);
         let notice = "";
+        if (intent.verb === "style") {
+          if (!app.harnessStyle) throw new Error("this workbench has no style search");
+          const status = app.harnessStyle(intent.command!, intent.value);
+          emit({
+            type: "harness.admin-result",
+            result: {
+              sessionId: intent.sessionId,
+              notice: status.notice,
+              items: [{ digest: status.digest, complete: true, lines: status.lines }],
+              style: true,
+            },
+          });
+          emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+          return;
+        }
         if (intent.verb === "approve") {
           const item = harnessItems(await app.pendingApprovalsFor(intent.sessionId))
             .find((candidate) => candidate.digest === intent.digest);
