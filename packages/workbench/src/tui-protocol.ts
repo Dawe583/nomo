@@ -821,7 +821,7 @@ export type TuiIntent =
   | {
       readonly type: "harness.admin";
       readonly sessionId: string;
-      readonly verb: "list" | "approve" | "reject";
+      readonly verb: "list" | "approve" | "reject" | "progress";
       readonly digest?: string;
       readonly idempotencyKey: string;
     }
@@ -1315,10 +1315,10 @@ export function parseTuiIntent(
   if (value.type === "harness.admin") {
     const sessionId = text(value.sessionId, "sessionId", 160);
     const verb = value.verb;
-    if (verb !== "list" && verb !== "approve" && verb !== "reject")
-      invalid("verb must be list, approve or reject");
+    if (verb !== "list" && verb !== "approve" && verb !== "reject" && verb !== "progress")
+      invalid("verb must be list, approve, reject or progress");
     const digest = value.digest;
-    if (verb === "list" ? digest !== undefined : typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
+    if (verb === "list" || verb === "progress" ? digest !== undefined : typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
       invalid("digest must be a full sha256 for approve and reject only");
     return {
       type: "harness.admin",
