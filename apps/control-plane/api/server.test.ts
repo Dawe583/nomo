@@ -1439,7 +1439,7 @@ describe("control plane API", () => {
       const response = await fetch(`${origin}/feed.html`);
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
-      assert.match(await response.text(), /VOID Call Feed/);
+      assert.match(await response.text(), /NOMO Call Feed/);
     });
   });
 
