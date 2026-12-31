@@ -486,7 +486,7 @@ pub(super) fn sidebar(state: &ClientState, opt: &FrameOptions, limit: usize) -> 
             &state
                 .model_catalog
                 .as_ref()
-                .map_or_else(|| "—".into(), |p| p.len().to_string()),
+                .map_or_else(|| "-".into(), |p| p.len().to_string()),
             ink,
         );
         if let Some(p) = &state.model_catalog {

@@ -4450,7 +4450,7 @@ export function createTuiTransportServer(
         JSON.stringify(path) +
         " · " +
         first +
-        (first === last ? "" : "–" + last) +
+        (first === last ? "" : "-" + last) +
         "\n" +
         diffs;
       if (message.length > 65536)
