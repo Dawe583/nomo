@@ -255,10 +255,10 @@ store. `/settings key value` remains
 available for direct setting updates. Only settings with a live NOMO consumer
 are shown.
 
-## Experimental Rust frontend
+## Rust frontend (default)
 
-`nomo tui --frontend rust` renders through the Rust client (`packages/tui-rs`)
-instead of the TypeScript workspace. The Node process keeps owning the
+`nomo tui` renders through the Rust client (`packages/tui-rs`); the TypeScript
+workspace runs with `nomo tui --frontend ts`. The Node process keeps owning the
 workbench and runs the production transport server; the client speaks the
 versioned R0 protocol over its stdin/stdout pipes and owns the terminal
 itself through `/dev/tty`. The binary resolves from `NOMO_TUI_RS_BIN` when
@@ -268,8 +268,10 @@ and `nomo update` build it with `cargo build --release` in `packages/tui-rs`;
 
 Flags: `--project PATH` and `--skill ID` are supported (the project-access
 offer arrives over the wire and the client renders the confirmation panel).
-`--import-provider` and `--once` are refused with an explicit error directing
-the operator to `--frontend ts`. `--session ID` projects that conversation
+With an explicit `--frontend rust`, `--import-provider`, `--once` and
+`--view mcp` are refused with an error directing the operator to `--frontend ts`;
+without the flag NOMO prints a note and runs the TypeScript client.
+`--session ID` projects that conversation
 from the start, falling back to the newest session when the id no longer
 exists. The full key, panel and slash-command surface is documented in the
 crate header of `packages/tui-rs/src/main.rs` - kept canonical there because
@@ -291,10 +293,11 @@ digest, and writes only after operator confirmation against the server digest.
 
 Permanently client-local (no wire by design): `terminal.*`, `theme.*` and
 `chat.*` render settings, keybindings, clipboard copy (OS clipboard with
-OSC52 fallback). Permanently TS-only: provider/harness administration
-surfaces (mcp, conformance, agent-file, policy-file, hook-file,
-connector-file, project-file, role, subagent, harness cloud); hitting them
-in the Rust client surfaces an honest refusal pointing at `--frontend ts`.
+OSC52 fallback). Provider connect is available here: `/connect`, `/login` and `/providers` open a
+picker with a masked key field, and the server checks the key before saving it.
+Still TS-only: `/logout` and the administration surfaces (mcp, conformance,
+agent-file, policy-file, hook-file, connector-file, project-file, role,
+subagent, harness cloud); the Rust client answers them with a notice.
 The operator-facing parity report lives in
 `docs/plans/2026-12-02-rust-tui-parity-report.md`; the migration decision
 log in `docs/plans/2026-11-26-tui-protocol-boundary.md`.

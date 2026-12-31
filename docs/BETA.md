@@ -6,9 +6,9 @@
 
 **Scope update (2026-10-27):** No desktop application is part of the current
 Harness goal. Use the local web interface or CLI from a source checkout.
-Do not run historical desktop build or install steps below. Existing
-`apps/desktop` files and historical evidence remain unchanged; they are not part
-of the remaining acceptance plan. OpenAI compatibility means outbound provider
+Do not run historical desktop build or install steps below. `apps/desktop` was
+removed from the repository in December 2026; the historical evidence below is
+kept as a record and is not part of the remaining acceptance plan. OpenAI compatibility means outbound provider
 connections, not an inbound OpenAI API server.
 
 
