@@ -436,7 +436,7 @@ export function Approvals() {
                   {t("vyprší", "expires")}{" "}
                   {r.expiresAt
                     ? new Date(r.expiresAt).toLocaleString(t("cs-CZ", "en-GB"))
-                    : ", "}
+                    : t("neznámé", "unknown")}
                 </p>
                 {(r.reason ?? r.rationale) && (
                   <p className="approval-rationale">{r.reason ?? r.rationale}</p>
@@ -667,7 +667,7 @@ export function Models({ navigate }: { navigate: (path: string) => void }) {
                 <p className="muted">
                   {t("Cena", "Price")}:{" "}
                   {m.pricing ? json(m.pricing) : t("neověřena", "unverified")} ·{" "}
-                  {t("Kontext", "Context")}: {m.contextLength ?? ", "}
+                  {t("Kontext", "Context")}: {m.contextLength ?? t("neznámý", "unknown")}
                 </p>
               </div>
               <button
