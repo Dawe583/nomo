@@ -340,12 +340,17 @@ const SWIFT_FLAKE_ATTEMPTS = 5;
 
 function runSwiftSuite(suite) {
   const started = Date.now();
-  const available = spawnSync("swift", ["--version"], { encoding: "utf8" });
+  // These packages need Apple frameworks, so a Swift toolchain on Linux (the
+  // hosted runners ship one) cannot run them. That is UNRUN, not a failure.
+  const available =
+    process.platform === "darwin"
+      ? spawnSync("swift", ["--version"], { encoding: "utf8" })
+      : { status: 1 };
   const attempted = !available.error && available.status === 0;
   if (!attempted) {
     return {
       ...unrunResult(suite.name, "swift"),
-      tried: ["swift (not a working toolchain)"],
+      tried: ["swift (no working Apple toolchain)"],
       elapsed: Date.now() - started,
     };
   }
