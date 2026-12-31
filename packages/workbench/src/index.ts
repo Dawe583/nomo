@@ -222,6 +222,7 @@ import {
 } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
 import { dataDir } from "../../ledger/src/paths.ts";
+import { CHATGPT_BASE_URL, CHATGPT_PLACEHOLDER_KEY, signInWithChatGpt } from "./chatgpt.ts";
 import { envValue, normalizeOwnedEnv } from "../../ledger/src/env-compat.ts";
 import {
   resolveVerificationKey,
@@ -283,6 +284,7 @@ import {
   type RefinementProposal,
 } from "./refine-pass.ts";
 import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
+import { measureProgress, progressText } from "./harness-progress.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -1708,6 +1710,7 @@ export class Workbench {
   }> = [];
   private readonly fetcher: typeof fetch;
   private readonly providerDependencies: ProviderAdapterDependencies;
+  private readonly chatGptDirectory: string;
   constructor(
     env: Readonly<NodeJS.ProcessEnv> = process.env,
     fetcher: typeof fetch = fetch,
@@ -1716,7 +1719,6 @@ export class Workbench {
   ) {
     this.noTools = options.noTools === true;
     this.localEditPort = options.localEditPort;
-    this.providerDependencies = providerDependencies;
     for (const runner of options.agentRunners ?? []) {
       const id = runner.describe().id;
       if (!id || this.agentRunners.has(id))
@@ -1763,6 +1765,12 @@ export class Workbench {
           )
         : undefined;
     this.fetcher = fetcher;
+    this.chatGptDirectory = join(
+      envValue(this.env, "NOMO_DATA_DIR") ??
+        join(envValue(this.env, "NOMO_LEDGER_DIR") ?? join(dataDir(homedir())), "workbench"),
+      "chatgpt",
+    );
+    this.providerDependencies = { ...providerDependencies, chatGptDirectory: this.chatGptDirectory };
     this.storage = new LocalStorage(
       envValue(this.env, "NOMO_DATA_DIR") ??
         join(
@@ -2303,6 +2311,16 @@ export class Workbench {
       this.providerDependencies,
     );
     return catalogFor(provider, config);
+  }
+  /** Browser sign-in, then the same catalog check and save as any provider. */
+  async connectChatGpt(onUrl: (url: string) => void): Promise<void> {
+    await signInWithChatGpt(this.chatGptDirectory, onUrl, { request: this.fetcher });
+    await this.configure({
+      baseUrl: CHATGPT_BASE_URL,
+      apiKey: CHATGPT_PLACEHOLDER_KEY,
+      kind: "compatible",
+      providerId: "chatgpt",
+    });
   }
   async configure(
     input: WorkbenchProviderConfig,
@@ -8065,10 +8083,20 @@ export class Workbench {
       this.event(
         session,
         "tool",
-        `Lesson proposed from your correction. Nothing changes until you approve it: /harness approve ${created.proposalDigest}`,
+        `Lesson proposed from your correction. Nothing changes until you approve it. Review it with /harness list, or approve ${created.proposalDigest}`,
         { digest: created.proposalDigest },
         "harness.review",
       );
+  }
+
+  /** What your own use shows before and after the first approved lesson. */
+  harnessProgress(): string {
+    return progressText(
+      measureProgress(
+        this.allViews().map((view) => view.events),
+        Object.values(this.evidence),
+      ),
+    );
   }
 
   async harnessEntries(workspace: string): Promise<HarnessEntry[]> {
