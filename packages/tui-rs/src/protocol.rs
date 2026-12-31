@@ -1354,6 +1354,24 @@ pub fn session_patch_intent(
     })))
 }
 
+/// provider.connect: the server maps the preset id to its endpoint, checks
+/// the key by reading the model catalog and saves it on success.
+pub fn provider_connect_intent(provider_id: &str, api_key: &str, idempotency_key: &str) -> Option<String> {
+    if provider_id.trim().is_empty()
+        || provider_id.len() > 80
+        || api_key.len() > 4096
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "provider.connect",
+        "providerId": provider_id,
+        "apiKey": api_key,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
 /// session.model.select, the TS session-scoped model override. Naturally
 /// convergent like settings.patch: applying the same model twice converges,
 /// so the key dedupes retries only; settle-state and catalog refusals are

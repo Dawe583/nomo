@@ -15,6 +15,8 @@ use crate::state::ClientState;
 pub enum SlashAction {
     /// Not a slash command (or a bare `/`): submit normally.
     Passthrough,
+    /// Open the provider connect overlay, optionally on one preset.
+    OpenConnect(String),
     /// Show a one-line notice in the composer row; nothing else happens.
     Notice(String),
     /// Arm or report the fresh-start flag for `/new` and `/clear`.
@@ -629,9 +631,12 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         // surface). The refusal names the boundary honestly instead of the
         // generic "not available yet", because "yet" would be a lie: these
         // are classified permanently out of scope.
-        "login" | "connect" | "logout" | "providers" => SlashAction::Notice(format!(
-            "/{canonical} is provider administration, TS-only by design (R27 administration boundary), use nomo tui (TypeScript) for it"
-        )),
+        "login" | "connect" | "providers" => SlashAction::OpenConnect(
+            text.split_whitespace().nth(1).unwrap_or("").to_string(),
+        ),
+        "logout" => SlashAction::Notice(
+            "/logout is not available here yet, use nomo tui --frontend ts".to_string(),
+        ),
         "learned" => SlashAction::OpenLearned,
         "harness" => {
             // Only the scores verb crosses: it reads the server-mined wire
@@ -5277,10 +5282,10 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
     ("/vim", "Refused: no NOMO equivalent"),
     ("/terminal-setup", "Refused: no NOMO equivalent"),
     ("/output-style", "Refused: no NOMO equivalent"),
-    ("/login", "Refused: provider administration is TS-only"),
-    ("/connect", "Refused: provider administration is TS-only"),
-    ("/logout", "Refused: provider administration is TS-only"),
-    ("/providers", "Refused: provider administration is TS-only"),
+    ("/login", "Connect a model provider"),
+    ("/connect", "Connect a model provider"),
+    ("/logout", "Refused: not available here yet"),
+    ("/providers", "Connect a model provider"),
 ];
 
 /// The slash completion candidates for a composer draft, mirroring TS
