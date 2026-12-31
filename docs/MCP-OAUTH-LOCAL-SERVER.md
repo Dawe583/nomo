@@ -23,6 +23,12 @@ The server advertises RFC 8414 authorization-server metadata at `/.well-known/oa
 
 The metadata advertises only implemented endpoints: authorization, token and RFC 7009 revocation. It does not advertise introspection, dynamic registration or refresh.
 
+## Clients
+
+The server has no client registry and no `/register` endpoint. Any client that presents a well-formed `client_id` (a non-empty string of at most 256 characters, without leading or trailing whitespace or control characters) and a valid redirect URI is passed to the host consent callback. Redirect URIs may be any absolute HTTP or HTTPS URL without credentials or a fragment; they are not limited to loopback addresses and are not pre-bound to a client.
+
+The host consent callback receives the client ID, normalized redirect URI, resource and requested scopes, and must decide whether to trust that client and redirect URI for each request. The client ID itself is not authenticated. Once approved, the authorization code is bound to that client ID and redirect URI, and the token endpoint rejects a mismatch.
+
 ## Endpoints
 
 ### `GET /authorize`
@@ -96,7 +102,7 @@ await close();
 ## Honest Limitations
 
 - **Not wired into the Workbench product entrypoint yet**: this slice is not invoked by any hosted or shipped UI.
-- **No dynamic client registration**: clients and their allowed resources must be configured manually at server start.
+- **No dynamic client registration or client allowlist**: only allowed resources and supported scopes are configured at server start. Clients are not registered or configured in advance; every well-formed authorization request depends on the host consent callback (see [Clients](#clients)).
 - **No refresh tokens**: tokens are opaque bearer tokens with a TTL; there is no refresh grant.
 - **No token introspection**: no `/introspect` endpoint is provided.
 - **No persistent registry**: grants and codes exist only in process memory.
