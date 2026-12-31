@@ -285,6 +285,7 @@ import {
 } from "./refine-pass.ts";
 import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
 import { measureProgress, progressText } from "./harness-progress.ts";
+import { StyleSearch, type StyleStatus } from "./style-search.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -595,6 +596,7 @@ export function denialText(
       : "Change the connector policy or ask the operator to approve this class.";
   return `NOMO denied ${tool} (${klass}) by ${basis}.${why} ${remedy} Do not retry with reworded arguments.`;
 }
+const STYLE_HEADER = "NOMO style instruction, approved by the operator:";
 /** Text an operator approved, as opposed to something mined from the chain. */
 function isApprovedLesson(entry: HarnessEntry): boolean {
   return (
@@ -5514,6 +5516,8 @@ export class Workbench {
     // Only what the operator typed is read for corrections, never a goal or
     // continuation prompt the workbench wrote itself.
     const text = correctionText(prompt, answered);
+    const session = this.sessions.get(id);
+    if (answered && session) this.scoreStyle(session, !text);
     if (text) this.corrections.set(id, text);
     else this.corrections.delete(id);
   }
@@ -8087,6 +8091,37 @@ export class Workbench {
         { digest: created.proposalDigest },
         "harness.review",
       );
+  }
+
+  private styles(): StyleSearch {
+    return new StyleSearch(this.storage.directory);
+  }
+
+  /** The operator's side of the style search. `value` is the instruction for
+   * add, and the digest that was shown for start and use. */
+  harnessStyle(command: string, value = ""): StyleStatus {
+    const search = this.styles();
+    if (command !== "status") this.assertNormalMutation("harness style");
+    if (command === "add") {
+      if (secretLikeText(value, this.knownSecretValues()))
+        throw new Error("Instruction contains secret-like content and was not saved.");
+      search.add(value);
+    } else if (command === "start") search.start(value);
+    else if (command === "use") search.use(value);
+    else if (command === "off") search.off();
+    else if (command === "clear") search.clear();
+    else if (command !== "status") throw new Error("Unknown style command.");
+    return search.status();
+  }
+
+  /** A failed score only costs a data point, never the run. */
+  private scoreStyle(session: Session, success: boolean): void {
+    try {
+      const note = this.styles().record(session.view.id, success);
+      if (note) this.event(session, "tool", note, {}, "harness.review");
+    } catch (error) {
+      this.reportHarnessFailure(session, error);
+    }
   }
 
   /** What your own use shows before and after the first approved lesson. */
@@ -12223,7 +12258,8 @@ export class Workbench {
         (message) =>
           message.role !== "system" ||
           typeof message.content !== "string" ||
-          !message.content.startsWith("NOMO learned-entry digest,"),
+          (!message.content.startsWith("NOMO learned-entry digest,") &&
+            !message.content.startsWith(STYLE_HEADER)),
       );
       // A promoted markdown skill is workspace-scoped signed guidance (H4b), so
       // it applies from the conversation's first turn on, exactly as an
@@ -12235,6 +12271,20 @@ export class Workbench {
         session.view.workspace,
         session.messages.length <= 2,
       );
+      // The style search draws once per conversation and only for a new one.
+      let style = "";
+      try {
+        style = this.styles().instruction(
+          session.view.id,
+          !session.messages.some((message) => message.role === "assistant"),
+        );
+      } catch (error) {
+        this.reportHarnessFailure(session, error);
+      }
+      if (style !== "" && entriesForPrompt.length === 0 && promotedSkills.length === 0) {
+        digestMarker = { role: "system", content: `${STYLE_HEADER}\n${style}` };
+        session.messages.push(digestMarker);
+      }
       if (entriesForPrompt.length > 0 || promotedSkills.length > 0) {
         const latestUser = [...session.messages]
           .reverse()
@@ -12255,12 +12305,13 @@ export class Workbench {
           promotedSkills,
           Math.max(0, Math.floor(this.harness.maxPromptCharacters / 4)),
         );
-        const block =
-          retrieved === ""
-            ? skillsBlock
-            : skillsBlock === ""
-              ? retrieved
-              : `${retrieved}\n\n${skillsBlock}`;
+        const block = [
+          style === "" ? "" : `${STYLE_HEADER}\n${style}`,
+          retrieved,
+          skillsBlock,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         if (block !== "") {
           digestMarker = { role: "system", content: block };
           session.messages.push(digestMarker);
@@ -12910,6 +12961,13 @@ export class Workbench {
       // nobody knows.
       if (session.view.status === "idle") {
         // Before anything else appends a turn: a correction is only a proposal.
+        if (
+          (this.evidence[session.view.workspace] ?? []).some((entry) => {
+            const decision = String((entry.body as Record<string, unknown>).decision);
+            return decision.startsWith("deny") || decision === "hold:denied";
+          })
+        )
+          this.scoreStyle(session, false);
         await this.proposeFromCorrection(session).catch((error) =>
           this.reportHarnessFailure(session, error),
         );
