@@ -219,7 +219,7 @@ describe("trajectory-export", () => {
       caseId: "read-before-write",
       variantId: "sha256:fixture",
       run: 1,
-      toolName: "void_workspace_read",
+      toolName: "nomo_workspace_read",
       toolClass: "r0",
       ok: true,
       execution: "managed-workspace-fixture",
@@ -240,7 +240,7 @@ describe("trajectory-export", () => {
     const report = exportTrajectories(chain);
     assert.equal(report.trajectories.length, 1);
     assert.deepEqual(report.trajectories[0].toolCalls, [
-      { name: "void_workspace_read", klass: "r0", ok: true },
+      { name: "nomo_workspace_read", klass: "r0", ok: true },
     ]);
     assert.equal(report.unattributed, 1);
     assert.ok(!JSON.stringify(report.trajectories).includes("unrelated"));
@@ -337,7 +337,7 @@ describe("trajectory-export", () => {
       caseId: "read-before-write",
       variantId: "sha256:fixture",
       run: 1,
-      toolName: "void_workspace_read",
+      toolName: "nomo_workspace_read",
       toolClass: "r0",
       ok: true,
       execution: "managed-workspace-fixture",
@@ -355,7 +355,7 @@ describe("trajectory-export", () => {
       caseId: PROMPT,
       variantId: "sha256:fixture",
       run: 1,
-      toolName: "void_workspace_read",
+      toolName: "nomo_workspace_read",
       toolClass: "r0",
       ok: true,
       execution: "managed-workspace-fixture",

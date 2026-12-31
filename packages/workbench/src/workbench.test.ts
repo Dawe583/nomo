@@ -256,7 +256,7 @@ test("model tool calls cross a real NOMO proxy and produce a ledger", async (t) 
       );
       const document = request.tools.find(
         (item: { function: { description: string } }) =>
-          item.function.description.startsWith("void_workspace_write:"),
+          item.function.description.startsWith("nomo_workspace_write:"),
       );
       return reply({ choices: [{ message: { role: "assistant",
       content: null, tool_calls: [
@@ -330,7 +330,7 @@ test("model tool calls cross a real NOMO proxy and produce a ledger", async (t) 
   const managed = await workbench.ledger(started.workspace);
   assert.ok(
     managed?.entries.some(
-      (e) => (e.body as { tool: string }).tool === "void_workspace_write",
+      (e) => (e.body as { tool: string }).tool === "nomo_workspace_write",
     ),
   );
   assert.ok(

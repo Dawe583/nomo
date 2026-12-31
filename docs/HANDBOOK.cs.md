@@ -170,6 +170,16 @@ pnpm link --global
 nomo doctor
 ```
 
+Výchozí terminálový klient je napsaný v Rustu a `pnpm install` ho nesestaví.
+S nainstalovaným Rust toolchainem (`cargo`) ho jednou sestav z kořene
+repozitáře:
+
+```sh
+pnpm tui:rs
+```
+
+Bez `cargo` použij TypeScriptového klienta: `nomo tui --frontend ts`.
+
 Po přesunu checkoutu nebo výběru jiného klonu link spusť znovu.
 Z kořene repozitáře funguje také `pnpm nomo`, `./nomo` na macOS/Linux nebo
 `.\nomo.cmd` na Windows, bez globálního linku. `nomo doctor` hlásí terminál,
@@ -241,6 +251,9 @@ smí jen to, co je odemčeno a staré podle politiky.
 pnpm tui
 ```
 
+Potřebuje Rustového klienta z oddílu 4. Bez něj příkaz skončí hláškou
+`Rust frontend unavailable`; spusť místo toho `pnpm tui --frontend ts`.
+
 Napiš `/help` pro seznam příkazů, `?` pro kartu nápovědy a `/status`, abys viděl,
 co NOMO rozřešil. Ukazatel režimu ve stavovém řádku vždy čte
 `local only, not enforced`; kapitola 9 vysvětluje, proč to není chyba tvého
@@ -271,19 +284,24 @@ export NVIDIA_API_KEY=...
 nomo tui
 ```
 
-NOMO nečte žádný přihlašovací údaj před tím, kterého si operátor zvolil. Preset
-TUI bere z hostitelského prostředí `NVIDIA_API_KEY` a preset Qwen v GUI bere
-`DASHSCOPE_API_KEY`; žádný jiný klíč se k provideru v žádné ploše nedostane.
-Je to volba operátora, ne default NOMO. TUI to říká přímo: `Set
-NVIDIA_API_KEY in the host environment, then reopen NOMO. No key is accepted in
-chat.`
+Poskytovatel, kterého připojíš sám, má vždy přednost. Když žádný připojený není,
+NOMO zkusí z prostředí hostitele postupně `NVIDIA_API_KEY`, `DASHSCOPE_API_KEY`
+(Qwen) a `OPENAI_API_KEY`. S `OPENROUTER_API_KEY` se OpenRouter objeví mezi
+nastavenými poskytovateli, ale sám se nepřipojí.
+
+**V terminálu.** Ve výchozím klientovi napiš `/connect` (nebo `/login` či
+`/providers`), vyber poskytovatele a zadej klíč do maskovaného pole.
+`/connect anthropic` to pole otevře rovnou. Klíč se před uložením ověří u
+poskytovatele a neúspěšný pokus ponechá předchozí nastavení. Anthropic se
+připojuje jen API klíčem. `/logout` v tomto klientovi zatím není; použij
+`nomo tui --frontend ts`.
 
 **Uložený, pro operátora.** V GUI otevři **Nastavení**, pak **Poskytovatel
 modelu**. Vyber preset, vlož klíč do heslového pole a stiskni **Připojit a
 ověřit**. Klíč se na serveru zašifruje a pole se vymaže. Úspěšné hlášení zní
 `Provider connected. The key is encrypted on the server.`
 
-**Nikdy netipuj klíč do chatu.** TUI odmítne příkazy, které vypadají jako
+**Nikdy nepiš klíč do chatu.** Maskované pole `/connect` není chat. TUI odmítne příkazy, které vypadají jako
 přihlašovací materiál, a GUI nemá v composeru žádné pole na klíč.
 
 Když se nerozřeší žádné přihlášení, odznak stavu říká **Vyžaduje nastavení** a
@@ -291,11 +309,12 @@ nic nevyšle. To je záměr: NOMO nepřepíná na jiného poskytovatele, protož
 přepínaje poskytovatele je přesně ta chyba, které operátor nevidí.
 
 Presety dostupné v GUI: NVIDIA NIM (`https://integrate.api.nvidia.com/v1`),
-OpenCode Zen, Pollinations (zdarma, bez klíče), TokenRouter, Puter (zdarma, bez
-klíče), Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google Gemini, Groq,
-DeepSeek a Vercel AI Gateway, plus lokální Ollama a LM Studio a vlastní
-OpenAI-kompatibilní endpoint. Obě plochy vypisují tentýž seznam; připojí ten,
-koho vyberete.
+OpenCode Zen, OpenCode Go, Pollinations (zdarma, bez klíče), TokenRouter, Puter
+(zdarma, bez klíče), Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google
+Gemini, Groq, DeepSeek, Vercel AI Gateway, Mistral, xAI, Together AI, Cerebras a
+Fireworks, plus lokální Ollama a LM Studio a vlastní OpenAI-kompatibilní
+endpoint. Nabídka `/connect` v terminálu má tentýž seznam bez NVIDIA NIM, Puter a
+vlastního endpointu a navíc OpenAI s API klíčem.
 Stav poskytovatele je jeden z: `Připraven`, `Vyžaduje nastavení`, `Limit
 poskytovatele` (s nejčasnějším zkušením s retry), `Nedostupný`.
 
@@ -320,7 +339,16 @@ dokumentů, kterou TUI nemá.
 `pnpm tui`, nebo `nomo tui`. Možnosti: `--once` vykreslí jeden statický snímek a
 skončí (jednorázový výkres je vždy bez barev), `--view <karta>`, `--session <id>`,
 `--data-dir <cesta>`, `--import-provider opencode:zen|opencode:tokenrouter`,
-`--project <cesta>`, `--skill <id>` (opakovatelně) a `--help`.
+`--project <cesta>`, `--skill <id>` (opakovatelně), `--frontend ts|rust` a
+`--help`.
+
+Terminálové klienty jsou dva. Výchozí je Rustový. TypeScriptový se spouští s
+`--frontend ts` a pro `--once`, `--import-provider` a `--view mcp` na něj NOMO
+přepne samo. **Oddíly 8.1 až 8.6 popisují TypeScriptového klienta.** Rustový
+klient místo karet ukazuje panely nad chatem a má vlastní klávesy: viz
+`/keybindings` a `/discover` přímo v něm, nebo hlavičku
+`packages/tui-rs/src/main.rs`. Na některé správní příkazy níže odpoví, že v něm
+nejsou dostupné.
 
 `--project` otevře jeden operátorem schválený projekt: pracovní prostor ho
 vidí přes `nomo_project_exec`, příkaz, který běží v jednorázovém kontejneru
@@ -928,8 +956,10 @@ AND. Seznam v jednom klíči je OR.
    té třídy.
 3. Protože se klíče spojují AND, přidání šestého klíče později je aditivní a
    nemůže změnit význam existujícího souboru.
-4. Každé pravidlo má stabilní `id` a ledger zapisuje shodnuté pravidlo spolu s
-   digestem textu policy, takže audit umí říct, který soubor rozhodnutí vyrobil.
+4. Pravidla nemají klíč `id`: jeho přidání je chyba načtení. Shodnuté pravidlo
+   se určuje pořadím v souboru, počítaným od nuly, a ledger ho zapisuje spolu s
+   otiskem textu policy, takže audit umí říct, který soubor rozhodnutí
+   vydal.
 
 **Defaulty, a rozlišení dvou různých selhání:**
 

@@ -115,3 +115,9 @@ test("key IDs support legacy aliases without displaying malformed values", () =>
     assert.equal(verifyScope({ verificationKey: { keyId } })?.keyId, undefined);
   }
 });
+
+test("a fresh install with no ledger is empty, not failed", () => {
+  const scope = verifyScope({ setup: true, ok: false, verified: false, signed: false, integrity: false, checked: 0, head: "0" });
+  assert.equal(scope?.proof, "empty");
+  assert.equal(verifyScope({ setup: false, ok: false, checked: 0, head: "0" })?.proof, "failed");
+});
