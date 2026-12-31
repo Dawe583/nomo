@@ -510,7 +510,7 @@ test("tools show actual managed capabilities, searchable schemas and no executio
   assert.ok(
     rows.some(
       (row) =>
-        row.label.includes("void_workspace_write") &&
+        row.label.includes("nomo_workspace_write") &&
         row.label.includes("captured Undo"),
     ),
   );
@@ -697,7 +697,7 @@ test("TUI real document lifecycle: model tool, edit, conflict, reviewed Undo, si
       return Response.json({ data: [{ id: "fixture" }] });
     const body = JSON.parse(String(options?.body));
     const tool = body.tools.find((t: { function: { description: string } }) =>
-      t.function.description.startsWith("void_workspace_write:"),
+      t.function.description.startsWith("nomo_workspace_write:"),
     );
     return Response.json({
       choices: [
@@ -2451,7 +2451,7 @@ test("rewind selects the latest recoverable operation", async (t) => {
       return Response.json({ data: [{ id: "fixture" }] });
     const body = JSON.parse(String(options?.body));
     const tool = body.tools.find((t: { function: { description: string } }) =>
-      t.function.description.startsWith("void_workspace_write:"),
+      t.function.description.startsWith("nomo_workspace_write:"),
     );
     return Response.json({
       choices: [
@@ -4239,12 +4239,12 @@ test("the run receipt reports real metrics and n/a for the missing ones", () => 
     event(0, "user", "message.completed", {}),
     event(1, "tool", "run.status", { status: "running" }),
     event(2, "tool", "tool.started", {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       callId: "w1",
       arguments: { path: "plan.md", content: "first" },
     }),
     event(3, "tool", "tool.result", {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       callId: "w1",
       result: { content: [{ type: "text", text: '{"completed":true}' }] },
     }),
@@ -4354,7 +4354,7 @@ test("a settled run prints its real receipt and n/a where nothing was measured",
       return Response.json({ data: [{ id: "fixture" }] });
     const body = JSON.parse(String(options?.body));
     const tool = body.tools.find((entry: { function: { description: string } }) =>
-      entry.function.description.startsWith("void_workspace_write:"),
+      entry.function.description.startsWith("nomo_workspace_write:"),
     );
     const second = body.messages.at(-1).role === "tool";
     return Response.json({
@@ -5623,7 +5623,7 @@ test("the attachment chip is drawn only for a managed path in the draft", async 
         return Response.json({ data: [{ id: "fixture-model" }] });
       const body = JSON.parse(String(options?.body));
       const tool = body.tools.find((entry: { function: { description: string } }) =>
-        entry.function.description.startsWith("void_workspace_write:"),
+        entry.function.description.startsWith("nomo_workspace_write:"),
       );
       return Response.json({
         choices: [

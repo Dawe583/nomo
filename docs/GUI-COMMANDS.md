@@ -1,7 +1,6 @@
 # GUI commands and tools
 
-The same command menu is available in the browser workspace and packaged desktop
-GUI. Type `/` at the start of a message that contains no space yet, then search by
+This is the command menu of the browser workspace. Type `/` at the start of a message that contains no space yet, then search by
 name, description, or connector. Adding a space closes the menu again, so a command
 cannot be a prefix of something longer. Arrow keys move the selection, Enter/Tab
 selects, and Escape closes the menu while preserving the draft. On mobile, tap a
@@ -34,5 +33,5 @@ workspace state. Connected private accounts are not exposed in the demo.
 
 Verified with a disposable provider fixture: menu selection, an actual managed
 write and captured history, session catalogue, keyboard filtering and Escape,
-light/dark appearance, and no horizontal overflow at 320 and 390 px. Native
-Windows installation verification is recorded separately in WINDOWS-DESKTOP.md.
+light/dark appearance, and no horizontal overflow at 320 and 390 px. The
+historical Windows desktop record is in WINDOWS-DESKTOP.md.

@@ -313,6 +313,7 @@ small,
   border-right: 1px solid var(--line);
   padding: 16px 12px 12px;
   gap: 8px;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -426,8 +427,10 @@ kbd {
   border-radius: var(--radius-inline);
 }
 .recent {
-  flex: 1;
-  min-height: 60px;
+  /* Room for the heading and a few rows; on short screens the sidebar scrolls
+     instead of squeezing this list to a single clipped line. */
+  flex: 1 0 96px;
+  min-height: 96px;
   overflow: auto;
   padding-top: 12px;
 }

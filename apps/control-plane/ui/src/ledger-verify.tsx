@@ -42,9 +42,13 @@ export function LedgerVerify({ query }: { query: string }) {
     writeCachedVerify(localStorage, entry);
     setCached(entry);
   }, [query, verify.data]);
-  const verified = scope?.verified;
+  // A missing ledger that used to have records is still a failure.
+  const empty = scope?.proof === "empty" && !(cached?.checked ?? 0);
+  const proof = scope?.proof === "empty" && !empty ? "failed" : scope?.proof;
+  const verified = empty ? undefined : scope?.verified;
   const fresh = scope !== undefined && scope.head !== "";
   const staleCache =
+    !empty &&
     cached !== undefined &&
     (!fresh || !cacheMatchesHead(cached, scope?.head ?? ""));
   return (
@@ -69,23 +73,33 @@ export function LedgerVerify({ query }: { query: string }) {
         </p>
       )}
       {scope && (
-        <section className="trust-proof" data-proof={scope.proof} aria-live="polite">
-          <Icon name={scope.proof === "verified" ? "verified" : scope.proof === "failed" ? "warning" : "more"} />
+        <section className="trust-proof" data-proof={proof} aria-live="polite">
+          <Icon name={proof === "verified" ? "verified" : proof === "failed" ? "warning" : "more"} />
           <div>
             <span>{t("Důkaz integrity", "Integrity proof")}</span>
             <strong>
-              {scope.proof === "verified"
+              {proof === "verified"
                 ? t("Podpis a integrita ověřeny", "Signature and integrity verified")
-                : scope.proof === "failed"
+                : proof === "failed"
                   ? t("Ověření se nezdařilo", "Verification failed")
-                  : scope.proof === "partial"
+                  : proof === "partial"
                     ? t("Rozsah důkazu je neúplný", "Proof scope is incomplete")
-                    : t("Důkaz není dostupný", "Proof unavailable")}
+                    : empty
+                      ? t("Zatím žádné záznamy", "No records yet")
+                      : t("Důkaz není dostupný", "Proof unavailable")}
             </strong>
+            {empty && (
+              <small>
+                {t(
+                  "Ledger vznikne s prvním podepsaným záznamem.",
+                  "The ledger starts with the first signed record.",
+                )}
+              </small>
+            )}
           </div>
         </section>
       )}
-      {fresh && (
+      {fresh && !empty && (
         <dl className="ledger-verify-scope" data-verified={String(verified)}>
           <div>
             <dt>{t("Zkontrolováno", "Checked")}</dt>

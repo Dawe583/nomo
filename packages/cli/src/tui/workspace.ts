@@ -2069,7 +2069,7 @@ function isFileWriteTool(toolName: string): boolean {
   const kind = toolCardKind(toolName);
   if (kind === "write" || kind === "edit") return true;
   // A namespaced tool keeps its operation as the last token, for example
-  // void_workspace_write, so a write is counted even when the name is not one
+  // nomo_workspace_write, so a write is counted even when the name is not one
   // of the bare verbs the card map knows.
   const operation = toolName
     .trim()

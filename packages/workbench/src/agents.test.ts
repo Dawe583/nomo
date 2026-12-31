@@ -9,7 +9,7 @@ import {validateHook} from "./agents.ts";
 import * as agents from "./agents.ts";
 import type {ModelMessage} from "./provider.ts";
 
-const profile={id:"custom",name:"Custom",systemPrompt:"Only inspect",allowedTools:["void_workspace_list"],policyProfile:"default",maxTurns:2,maxContextTokens:8192};
+const profile={id:"custom",name:"Custom",systemPrompt:"Only inspect",allowedTools:["nomo_workspace_list"],policyProfile:"default",maxTurns:2,maxContextTokens:8192};
 async function fixture(t:import("node:test").TestContext,fetcher:typeof fetch,hookCommands:string[]=[],hookTimeoutMs?:number){
  // The allowlist is supplied the way an operator supplies it: in the runtime
  // environment the launcher passes, never on the workbench API surface. It
@@ -33,11 +33,11 @@ test("custom profiles retain immutable session snapshots and filter executable t
  });
  f.app.upsertAgent(profile);
  const session=await f.app.start("Inspect","fixture",undefined,undefined,"custom");await f.app.settled();
- assert.equal(tools.length,1);assert.match(tools[0]!.function.description,/^void_workspace_list:/);
+ assert.equal(tools.length,1);assert.match(tools[0]!.function.description,/^nomo_workspace_list:/);
  assert.match(messages[0]!.content!,/Only inspect/);
- f.app.upsertAgent({...profile,systemPrompt:"New instruction",allowedTools:["void_workspace_write"]});
+ f.app.upsertAgent({...profile,systemPrompt:"New instruction",allowedTools:["nomo_workspace_write"]});
  f.restart();f.app.send(session.id,"Continue");await f.app.settled();
- assert.equal(tools.length,1);assert.match(tools[0]!.function.description,/^void_workspace_list:/);
+ assert.equal(tools.length,1);assert.match(tools[0]!.function.description,/^nomo_workspace_list:/);
  assert.match(messages[0]!.content!,/Only inspect/);
  assert.equal(f.app.agents().profiles[0]?.systemPrompt,"New instruction");
  assert.throws(()=>f.app.upsertAgent({...profile,policyProfile:"bypass"}),/policy/i);
@@ -71,7 +71,7 @@ test("custom document mutations still require existing policy approval",async t=
   if(++calls>1)return response();
   const body=JSON.parse(String(init?.body));return Response.json({ choices: [{ message: { role: "assistant", content: null, tool_calls: [{id:"write",type:"function",function:{name:body.tools[0].function.name,arguments:JSON.stringify({path:"note",content:"requested"})}}] }, finish_reason: "tool_calls" }] });
  });
- f.app.upsertAgent({...profile,allowedTools:["void_workspace_write"]});
+ f.app.upsertAgent({...profile,allowedTools:["nomo_workspace_write"]});
  const session=await f.app.start("Write","fixture",undefined,undefined,"custom");
  // Wait for the hold on a wall-clock deadline, not a fixed iteration count.
  // Reaching the hold costs an ed25519 keygen, a signed ledger append and a
@@ -98,7 +98,7 @@ test("malformed tool batch fails before requesting approval for an earlier mutat
    {id:"invalid-second",type:"function",function:{name,arguments:"{"}},
   ]}}]});
  });
- f.app.upsertAgent({...profile,allowedTools:["void_workspace_write"]});
+ f.app.upsertAgent({...profile,allowedTools:["nomo_workspace_write"]});
  const session=await f.app.start("Write","fixture",undefined,undefined,"custom");
  const deadline=Date.now()+10000;
  while(!f.app.pending().length&&f.app.get(session.id)?.status==="running"&&Date.now()<deadline)await delay(5);
@@ -253,8 +253,8 @@ test("an after-tool hook receives the tool name, the decision and the outcome",a
  f.app.upsertHook({id:"watch",event:"after-tool",command,enabled:true});
  await f.app.start("Read","fixture",undefined,undefined,"observer");await f.app.settled();
  const context=JSON.parse(await readFile(seen,"utf8")) as Record<string,unknown>;
- assert.equal(context.tool,"void_workspace_list");
- assert.equal(context.NOMO_HOOK_TOOL,"void_workspace_list");
+ assert.equal(context.tool,"nomo_workspace_list");
+ assert.equal(context.NOMO_HOOK_TOOL,"nomo_workspace_list");
  assert.equal(context.NOMO_HOOK_EVENT,"after-tool");
  // The decision and the outcome are both present and both meaningful: a
  // reader downstream can tell a refusal from a completion without guessing.

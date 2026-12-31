@@ -165,7 +165,7 @@ async function startFixture() {
     const messages = Array.isArray(input.messages) ? input.messages : [];
     const last = messages.at(-1) ?? { role: "user" };
     const write = (Array.isArray(input.tools) ? input.tools : []).find((tool) =>
-      (tool.function?.description ?? "").startsWith("void_workspace_write:"),
+      (tool.function?.description ?? "").startsWith("nomo_workspace_write:"),
     );
     // A slow reply keeps a real "running" state observable for Stop and cancel.
     if (process.env.NOMO_QA_SLOW) await new Promise((r) => setTimeout(r, 8000));
@@ -1053,7 +1053,7 @@ async function measureApproval(page, origin) {
     set("id", "qa-approver");
     set("name", "QA approver");
     set("systemPrompt", "Write the plan document through the managed workspace tool.");
-    set("allowedTools", "void_workspace_write\\nvoid_workspace_read");
+    set("allowedTools", "nomo_workspace_write\\nnomo_workspace_read");
     set("maxTurns", "4");
     set("maxContextTokens", "32768");
     form.requestSubmit();
