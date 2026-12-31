@@ -66,9 +66,10 @@ describe("runVerifyCommand", () => {
     assert.match(out.join("\n"), /chain: 2 entries ok/);
 
   test("standalone rechecks without importing the repository", async () => {
-    const { dir, file, publicKey } = await seedLedger();
+    const { dir, file, publicKey, key } = await seedLedger();
     const spki = Buffer.from(publicKey).toString("base64");
-    const keyId = "standalone-test-key";
+    // --key-id pins the id the entries were signed with.
+    const keyId = await key.currentKeyId();
     const out: string[] = [];
     const err: string[] = [];
     const code = await runVerifyCommand(
