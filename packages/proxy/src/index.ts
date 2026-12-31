@@ -52,3 +52,13 @@ export type {
   LocalOAuthConsentDecision,
   LocalOAuthConsentRequest,
 } from "./transport/local-oauth-authorization-server.ts";
+export {
+  createInMemoryLocalOAuthClientStore,
+  isSafeLocalOAuthRedirectUri,
+  validateLocalOAuthClient,
+} from "./oauth/clients.ts";
+export type {
+  LocalOAuthClient,
+  LocalOAuthClientMode,
+  LocalOAuthClientStore,
+} from "./oauth/clients.ts";

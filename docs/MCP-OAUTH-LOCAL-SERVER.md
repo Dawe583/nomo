@@ -25,9 +25,41 @@ The metadata advertises only implemented endpoints: authorization, token and RFC
 
 ## Clients
 
-The server has no client registry and no `/register` endpoint. Any client that presents a well-formed `client_id` (a non-empty string of at most 256 characters, without leading or trailing whitespace or control characters) and a valid redirect URI is passed to the host consent callback. Redirect URIs may be any absolute HTTP or HTTPS URL without credentials or a fragment; they are not limited to loopback addresses and are not pre-bound to a client.
+### Registered clients
 
-The host consent callback receives the client ID, normalized redirect URI, resource and requested scopes, and must decide whether to trust that client and redirect URI for each request. The client ID itself is not authenticated. Once approved, the authorization code is bound to that client ID and redirect URI, and the token endpoint rejects a mismatch.
+Use registered-client mode to restrict which public clients may request authorization. Supply either an initial `clients` array (stored in memory) or a `clientStore`, or set `clientMode: "registered"` to start with no clients:
+
+```ts
+import {
+  createInMemoryLocalOAuthClientStore,
+  startLocalOAuthAuthorizationServer,
+} from "@nomo/proxy";
+
+const clientStore = createInMemoryLocalOAuthClientStore([
+  {
+    clientId: "local-mcp-client",
+    clientName: "Local MCP client",
+    redirectUris: ["http://127.0.0.1:43123/callback"],
+  },
+]);
+
+// Pass clientStore to startLocalOAuthAuthorizationServer together with
+// scopesSupported, allowedResources and consent.
+```
+
+Before calling the host consent callback, the server rejects unknown client IDs and any redirect URI that is not exactly one of that client's registered redirect URIs. Matching is a simple string comparison, including for loopback ports. Registered redirect URIs must use HTTPS, or HTTP on `127.0.0.1`, `[::1]` or `localhost`, and must not contain credentials, fragments or a wildcard host. Rejections return HTTP 400 without redirecting to the client.
+
+The same binding is checked again after consent and at the token endpoint. The token request must present the exact client ID and exact redirect URI used for authorization. Each authorization code and access token is bound to that client ID; grants from registered clients include `clientId`. Deleting a client from the store invalidates its pending authorization codes and access tokens. If the store fails or returns an invalid record, requests fail closed with HTTP 503 and existing grants are refused.
+
+`LocalOAuthClientStore` is a synchronous interface (`get`, `register`, `delete`) that a future local persistent store can implement. Only the in-memory implementation, `createInMemoryLocalOAuthClientStore`, is provided now. It holds up to 1024 clients with up to 16 redirect URIs each. A host-provided store remains owned by the host when the server closes.
+
+Registered clients are public clients and still use PKCE; host consent is required for every request. There is no dynamic registration `/register` endpoint.
+
+### Legacy compatibility
+
+When neither a client mode, `clients`, nor `clientStore` is supplied, the server currently keeps the legacy behavior so that existing callers continue to work. This transitional default is deprecated; new hosts should use registered clients. Callers that need to retain the old behavior should set `clientMode: "legacy"` explicitly. Legacy mode cannot be combined with a client registry.
+
+In legacy mode, any client that presents a well-formed `client_id` (a non-empty string of at most 256 characters, without leading or trailing whitespace or control characters) and an absolute HTTP or HTTPS redirect URI without credentials or a fragment is passed to the host consent callback. Redirect URIs are not pre-bound to a client. The host consent callback must decide whether to trust that client and redirect URI for each request. The client ID itself is not authenticated.
 
 ## Endpoints
 
@@ -37,7 +69,7 @@ Full parameter validation including:
 
 - `response_type` must be `code`
 - `client_id` must be well-formed
-- `redirect_uri` must be an absolute `http(s)` URL without credentials or fragment
+- `redirect_uri` must be an absolute `http(s)` URL without credentials or fragment; in registered-client mode it must exactly match a safe redirect URI registered for that client
 - `code_challenge` must be a base64url SHA-256 digest of 43 characters
 - `code_challenge_method` must be `S256`
 - `resource` must be a configured resource identifier
@@ -102,7 +134,7 @@ await close();
 ## Honest Limitations
 
 - **Not wired into the Workbench product entrypoint yet**: this slice is not invoked by any hosted or shipped UI.
-- **No dynamic client registration or client allowlist**: only allowed resources and supported scopes are configured at server start. Clients are not registered or configured in advance; every well-formed authorization request depends on the host consent callback (see [Clients](#clients)).
+- **No dynamic client registration**: registered clients are supplied at server start or through a host-provided in-memory store. The default remains legacy mode for compatibility; enable registered clients explicitly (see [Clients](#clients)).
 - **No refresh tokens**: tokens are opaque bearer tokens with a TTL; there is no refresh grant.
 - **No token introspection**: no `/introspect` endpoint is provided.
 - **No persistent registry**: grants and codes exist only in process memory.
