@@ -69,6 +69,10 @@ const LICENCE_LINE = new Map([
     { status: "closed", why: "the hosted control plane, paid and closed" },
   ],
   [
+    "apps/landing",
+    { status: "open", why: "the static marketing landing page, covered by the root licence" },
+  ],
+  [
     "apps/tui-preview",
     { status: "open", why: "a static preview of the TUI with no paid decision in it" },
   ],
@@ -108,6 +112,13 @@ const LICENCE_LINE = new Map([
     {
       status: "open",
       why: "the browser front end for the local workbench, and it makes no paid decision",
+    },
+  ],
+  [
+    "integrations",
+    {
+      status: "open",
+      why: "editor integrations (the Neovim launcher), covered by the root licence",
     },
   ],
   ["marketing", { status: "open", why: "site assets, covered by the root licence" }],
