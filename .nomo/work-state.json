@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-31T17:14:04.893Z",
+ "updatedAt": "2026-12-31T18:01:06.211Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12474,6 +12474,47 @@
    "evidence": [
     "Local MLX Qwen3.5 PTY, Git fixture, E and D two-file edits, T three panes, visual context to composer, no original writes before approval, A/Y, 2/2 fixture tests, Timeline D, U and Git history. Final run exercised cancellation, refreshed +4/-4 review and approval. MLX stopped.",
     "712 Rust tests, 215 Workbench and 9 CLI tests passed, two sandbox skips, typechecks clean. Optional launcher command checked with echo. External Neovim 0.12.5; native terminal apps not separately tested."
+   ]
+  },
+  {
+   "id": "orbit-studio",
+   "owner": "codex-nomo-motion",
+   "status": "done",
+   "dependsOn": [
+    "nomo-neovim"
+   ],
+   "scope": [
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/orbit.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/theme.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts"
+   ],
+   "acceptance": [
+    "Orbit Sessions, project tree and tool detail from local state",
+    "Default Orbit chat, settings alignment, reviewed fixture edit and main publication"
+   ],
+   "verifier": [
+    "cargo check --offline --locked",
+    "cargo build --release --offline --locked",
+    "git diff --check",
+    "node scripts/src/work-graph-check.mjs",
+    "Ghostty Qwen",
+    "cargo test --locked --offline",
+    "node --test",
+    "origin/main equality"
+   ],
+   "stopCondition": "Isolated nomo-motion checkout only. One repair per check.",
+   "evidence": [
+    "Debug compilation surfaced scope and formatter issues. Restored module registrations and used running_width. Final cargo check and optimized offline build passed with 10 warnings. git diff --check and graph validation clean. No runtime tests, remote PR query, merge or publication. Bounded wire previews only.",
+    "4a811930 62a8d591. Ghostty 107x74 via PTY, loopback MLX Qwen3.5 0.8B thinking disabled, Neovim original and draft 42 to 49, A then Y, node check.mjs exit 0. Five tabs, Timeline, Git W view, project map local fallback confirmed. Initial slow model connection closed. GitHub gh list worked in normal CLI, isolated home showed unavailable (401). No authenticated panel verification.",
+    "cargo test --locked --offline: 715 passed, release built. Workbench and CLI selected suites: 224 passed, 2 sandbox skips. Workbench tsc --noEmit, git diff --check, graph clean. MLX stopped."
    ]
   }
  ]
