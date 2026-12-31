@@ -1,3 +1,3 @@
-# TODO(Cloud/Beacon): Update Sitemap URL once the production host is finalized.
 User-agent: *
 Allow: /
+Sitemap: https://nomo.dsak.tech/sitemap.xml

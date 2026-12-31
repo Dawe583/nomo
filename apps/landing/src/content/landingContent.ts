@@ -10,10 +10,9 @@ export const SITE_LINKS = {
   github: "https://github.com/Dawe583/nomo",
   handbookEn: "https://github.com/Dawe583/nomo/blob/main/docs/HANDBOOK.md",
   handbookCs: "https://github.com/Dawe583/nomo/blob/main/docs/HANDBOOK.cs.md",
-  whitepaper: "https://github.com/Dawe583/nomo/blob/main/site/whitepaper/index.html",
+  whitepaper: "/whitepaper/",
   security: "https://github.com/Dawe583/nomo/blob/main/SECURITY.md",
   license: "https://github.com/Dawe583/nomo/blob/main/LICENSE",
-  webDemo: "https://nomo-vercel-services.vercel.app/",
   founderX: "https://x.com/Dejvyq",
   founderSite: "https://dsak.tech",
 } as const;
@@ -32,10 +31,6 @@ export const HERO_COPY = {
     "Zero-dep offline verifier",
     "Rust TUI, Web UI, read-only iOS companion",
   ],
-  studioHeroSlotTitle: "[STUDIO ASSET SLOT · HERO VISUAL]",
-  studioHeroSlotSpec: "16:9 · MP4 / WebM / Poster",
-  studioHeroSlotNote:
-    "Reserved for Studio's hero visual / MCP write-path motion loop (dark and light poster frames).",
 } as const;
 
 export const PILLARS_COPY = {
@@ -216,9 +211,6 @@ export const SURFACES_COPY = {
       desc: "Native read-only companion in apps/apple sharing NOMO's canonical WCAG 2.1 AA design token contract. Built on macOS with XcodeGen.",
     },
   ],
-  studioSlotTitle: "[STUDIO ASSET SLOT · OPERATOR SURFACES SHOWCASE]",
-  studioSlotNote:
-    "Reserved for Studio's annotated screenshots and walkthrough clips of the Rust TUI hold card, Web Control Plane ledger inspector, and read-only Swift companion.",
 } as const;
 
 export const FAQ_COPY = {
@@ -248,8 +240,7 @@ export const CLOSING_CTA_COPY = {
   eyebrow: "Get Started",
   title: "Run the local simulation or inspect the source",
   subtitle:
-    "No account, no newsletter gate, and no cloud dependency. Clone the Apache-2.0 repository and run the scripted Postgres hold simulation in under a minute.",
+    "No account, no newsletter gate, and no cloud dependency. Clone the Apache-2.0 repository and run the scripted Postgres hold simulation.",
   primaryLabel: "Jump to install commands",
   secondaryLabel: "Browse Dawe583/nomo on GitHub",
-  tertiaryLabel: "Open hosted web demo (isolated demo docs)",
 } as const;
