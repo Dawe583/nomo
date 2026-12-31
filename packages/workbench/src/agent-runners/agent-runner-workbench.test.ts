@@ -453,7 +453,7 @@ test("a policy changed during runner approval denies the write before dispatch",
       return {
         id: "policy-run",
         events: (async function* () {
-          yield { type: "tool-request", runId: "policy-run", sequence: 1, requestId: "write-1", toolName: "void_workspace_write", argsJson: '{"path":"note","content":"must not be written"}' } as AgentRunEvent;
+          yield { type: "tool-request", runId: "policy-run", sequence: 1, requestId: "write-1", toolName: "nomo_workspace_write", argsJson: '{"path":"note","content":"must not be written"}' } as AgentRunEvent;
           const result = await response;
           yield { type: "tool-result", runId: "policy-run", sequence: 2, requestId: "write-1", resultJson: result.kind === "result" ? result.resultJson : result.message } as AgentRunEvent;
           yield { type: "terminal", runId: "policy-run", sequence: 3, status: "completed" } as AgentRunEvent;
@@ -475,7 +475,7 @@ test("a policy changed during runner approval denies the write before dispatch",
   fixture.app.upsertAgent({
     ...profile,
     id: "policy-writer",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "mutable",
   });
   const projectRoot = await mkdtemp(join(tmpdir(), "nomo-agent-runner-policy-project-"));

@@ -1,3 +1,4 @@
+import { shortId, toolLabel } from "./format";
 import * as m from "motion/react-m";
 import {
   createContext,
@@ -136,10 +137,13 @@ export function ErrorBox({ error }: { error: unknown }) {
   ) : null;
 }
 export { HarnessPresets } from "./harness-presets.tsx";
+import { Icon } from "./icons";
 export function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="empty">
-      <span aria-hidden="true">[ · ]</span>
+      <span className="empty-icon" aria-hidden="true">
+        <Icon name="sessions" />
+      </span>
       <p>{children}</p>
     </div>
   );
@@ -544,7 +548,11 @@ export function DataTable({
                               ? new Intl.NumberFormat(
                                   t("cs-CZ", "en-GB"),
                                 ).format(row[c.key])
-                              : String(row[c.key])}
+                              : /^(id|.*Id|revision)$/.test(c.key)
+                                ? <code title={String(row[c.key])}>{shortId(row[c.key])}</code>
+                                : c.key === "tool"
+                                  ? <code title={String(row[c.key])}>{toolLabel(row[c.key])}</code>
+                                  : String(row[c.key])}
                     </td>
                   ))}
                   <td>

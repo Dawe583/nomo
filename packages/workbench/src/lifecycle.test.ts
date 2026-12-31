@@ -142,7 +142,7 @@ test("queued work keeps one run identity and retained prompt without restart dis
   app.upsertAgent({
     ...profile,
     systemPrompt: "Changed queued instruction",
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
   });
   await app.configure({
     baseUrl: "https://changed.test/v1",

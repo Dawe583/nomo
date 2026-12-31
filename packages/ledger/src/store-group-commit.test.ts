@@ -289,3 +289,22 @@ process.send({ type: "returned" });
   }
   assert.equal(prev, acks[acknowledged - 1]!.hash);
 }
+
+test("a trailing blank line does not restart the chain at seq 1", async () => {
+  for (const blank of ["\n", "  \r\n\n"]) {
+    const dir = await mkdtemp(join(tmpdir(), "nomo-ledger-blank-"));
+    try {
+      const signer = await devKeyProvider({ dir: join(dir, "keys") });
+      const ledger = join(dir, "ledger");
+      const store = jsonlStore(signer, { dir: ledger });
+      await store.append(body(0));
+      const path = join(ledger, `${workspace}.jsonl`);
+      await writeFile(path, (await readFile(path, "utf8")) + blank);
+      const next = await jsonlStore(signer, { dir: ledger }).append(body(1));
+      assert.equal(next.seq, 2);
+      assert.deepEqual(await store.verify(workspace), { ok: true, checked: 2 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});

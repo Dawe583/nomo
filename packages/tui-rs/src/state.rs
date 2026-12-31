@@ -246,6 +246,9 @@ impl Mode {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub stream: crate::orbit::Stream,
+    pub github_pulls: Vec<String>,
+    pub checkout: crate::orbit::Snapshot,
     /// True once the first snapshot has arrived; before that the UI shows a
     /// waiting surface rather than fabricated session facts.
     pub connected: bool,
@@ -315,6 +318,10 @@ pub struct ClientState {
     /// ledger surface's scoping: a session switch never drops evidence.
     /// Absent when the wire carries no panel, never fabricated rules.
     pub learned_panel: Option<WireLearnedPanel>,
+    /// The proposals last listed, what approve and reject numbers refer to.
+    pub harness_proposals: Option<crate::protocol::WireHarnessAdmin>,
+    /// The style status last shown, what start and use approve.
+    pub harness_style: Option<crate::protocol::WireHarnessAdmin>,
     /// Session-scoped documents surface; cloned per snapshot, dropped when
     /// the wire omits it. Session-scoped like the usage panel: documents
     /// belong to the session workspace, so the panel resets on session
@@ -569,6 +576,9 @@ impl ClientState {
                 // the transient deltas: the operator saw them even though
                 // they never became rows. Synthesized rows never come
                 // through here.
+                if event.seq > self.latest_wire_seq {
+                    self.stream.record(&event);
+                }
                 self.latest_wire_seq = self.latest_wire_seq.max(event.seq);
                 let wire_type = event.event_type.clone().unwrap_or_default();
                 if wire_type == "reasoning.delta" {
@@ -689,6 +699,7 @@ impl ClientState {
             ServerEvent::ProviderChanged(provider) => {
                 self.provider_status = provider.status;
             }
+            ServerEvent::ProviderSignIn(_) => {}
             ServerEvent::IntentAccepted(_) => {}
             ServerEvent::IntentRejected { code, message, .. } => {
                 self.server_diagnostics
@@ -728,6 +739,13 @@ impl ClientState {
                 // Export outcomes are transient UI state owned by the event
                 // loop, the notice there consumes path and bytes.
             }
+            ServerEvent::HarnessAdminResult(result) => {
+                if result.style {
+                    self.harness_style = Some(result);
+                } else {
+                    self.harness_proposals = Some(result);
+                }
+            }
             ServerEvent::CompactResult(_) => {
                 // The compact outcome is UI state owned by the event loop ,
                 // the confirmation overlay there consumes the counts.
@@ -739,6 +757,9 @@ impl ClientState {
                     self.server_diagnostics.drain(..drop);
                 }
             }
+        }
+        if self.session_id != previous_session {
+            self.stream = Default::default();
         }
         self.session_id != previous_session
     }

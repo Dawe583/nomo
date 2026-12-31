@@ -2157,3 +2157,66 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   }
   throw new Error(`timed out waiting for ${label}`);
 }
+
+async function runAgentLines(
+  agentLines: readonly string[],
+  onUpstream: (message: Record<string, unknown>, events: UpstreamEvents) => void,
+): Promise<{ upstream: Record<string, unknown>[] }> {
+  const directory = await mkdtemp(join(tmpdir(), "nomo-proxy-notify-"));
+  const policyPath = join(directory, "policy.yml");
+  await writeFile(policyPath, policyText("deny"));
+  const upstream: Record<string, unknown>[] = [];
+  async function* input(): AsyncIterable<string> {
+    for (const line of agentLines) {
+      yield line;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  try {
+    await runProxy({
+      upstreamCommand: ["fake"],
+      policyPath,
+      posture: "fail-closed",
+      ledgerDir: join(directory, "ledger"),
+      input: input(),
+      output: () => {},
+      error: () => {},
+      shutdownSignals: false,
+      upstreamSpawn: (events) => ({
+        send(line) {
+          const message = JSON.parse(line) as Record<string, unknown>;
+          upstream.push(message);
+          onUpstream(message, events);
+        },
+        close() { events.onClose(0, null); },
+        onStderr: () => () => {},
+      }),
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  return { upstream };
+}
+
+test("a tools/call sent without an id never reaches the upstream", { timeout: 5_000 }, async () => {
+  const { upstream } = await runAgentLines([
+    JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "aws.s3.bucket.delete", arguments: {} } }),
+    JSON.stringify({ jsonrpc: "2.0", method: "resources/read", params: { uri: "file:///secret" } }),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+  ], () => {});
+  assert.deepEqual(upstream.map((message) => message.method), ["notifications/initialized"]);
+});
+
+test("agent progress on a server request carries the upstream's own token", { timeout: 5_000 }, async () => {
+  // The relay mints agent id 2 for the server request (1 went to initialize).
+  const { upstream } = await runAgentLines([
+    JSON.stringify({ jsonrpc: "2.0", id: "init", method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: 2, progress: 1 } }),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: 999, progress: 1 } }),
+  ], (message, events) => {
+    if (message.method === "initialize")
+      events.onMessage(JSON.stringify({ jsonrpc: "2.0", id: "srv", method: "sampling/createMessage", params: { _meta: { progressToken: "upstream-token" } } }));
+  });
+  const progress = upstream.filter((message) => message.method === "notifications/progress");
+  assert.deepEqual(progress.map((message) => (message.params as { progressToken: unknown }).progressToken), ["upstream-token"]);
+});

@@ -20,8 +20,8 @@
  */
 import type { RefinementProposal } from "./refine-pass.ts";
 
-export const HARNESS_ADD_TOOL = "void_harness_add";
-export const HARNESS_FORGET_TOOL = "void_harness_forget";
+export const HARNESS_ADD_TOOL = "nomo_harness_add";
+export const HARNESS_FORGET_TOOL = "nomo_harness_forget";
 
 export const HARNESS_TOOLS = [
   {

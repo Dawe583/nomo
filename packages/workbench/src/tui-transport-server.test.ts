@@ -10,7 +10,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import type { AgentRunner } from "./agent-runners/agent-runner.ts";
 import { HOST_CLI_LIMITS } from "./agent-runners/host-cli.ts";
-import { PROJECT_CHANGES_TOOL } from "./project-workspace.ts";
+import { RecoveryConflict, PROJECT_CHANGES_TOOL } from "./project-workspace.ts";
 import { isolatedWorkbench } from "./test-fixture.ts";
 import { entryHash, GENESIS_PREV } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
@@ -124,6 +124,8 @@ type Harness = {
  * the test at the parse rather than at a later assertion. */
 const connect = (
   app: Parameters<typeof createTuiTransportServer>[0],
+  projectOffer?: NonNullable<Parameters<typeof createTuiTransportServer>[2]>["projectOffer"],
+  projectEditor?:import("./project-editor.ts").ProjectEditor,
 ): Harness => {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -152,7 +154,7 @@ const connect = (
   output.on("close", () => {
     serverClosed = true;
   });
-  const server = createTuiTransportServer(app, { input, output });
+  const server = createTuiTransportServer(app, { input, output }, {...(projectOffer?{projectOffer}:{}),...(projectEditor?{projectEditor}:{})});
   const harness = {
     envelopes,
     close: () => server.close(),
@@ -849,7 +851,7 @@ test("approval.decide accepts truthfully and rejects a decided or unknown hold",
     id: "custom",
     name: "Custom",
     systemPrompt: "Only inspect",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "default",
     maxTurns: 2,
     maxContextTokens: 8192,
@@ -7097,4 +7099,212 @@ test("settings.patch applies a standalone run profile and rejects mixed or unkno
   const unknown = await patchOutcome(peer, { preset: "missing" }, "profile-patch-bad001");
   assert.equal(unknown.accepted, false);
   assert.deepEqual(fixture.app.harnessSettings(), saved);
+});
+
+test("batch approval is single-use and submits exactly the reviewed file digests", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("review", "fixture");
+  await fixture.app.settled();
+  const runId = fixture.app.allViews().at(-1)?.runId;
+  assert.ok(runId);
+  for (const mode of ["success", "failure", "single"]) {
+    const writes: string[] = [];
+    let notify!: () => void;
+    const app: TuiTransportWorkbench = {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      subscribe(listener) {
+        notify = listener;
+        return () => {};
+      },
+      takeProjectPreview: () => ({
+        runId,
+        target: {
+          path: "a.ts",
+          first: 1,
+          last: 1,
+          statement: "x",
+          before: "",
+          after: "",
+          related: [
+            { path: "a.ts", first: 4, last: 4 },
+            { path: "b.ts", first: 1, last: 1 },
+          ],
+        },
+      }),
+      async stageProjectAnswer(_id, path) {
+        return {
+          diff: "diff " + path + "\n",
+          digest: "reviewed-"+path,
+        };
+      },
+      async applyProjectBatch(_id,run,files) {
+        assert.equal(run,runId);
+        for (const file of files) assert.equal(file.digest,"reviewed-"+file.path);
+        if(mode==="failure") throw new Error("Batch rolled back");
+        writes.push(...files.map(file=>file.path));
+      },
+      async applyProjectWorkspaceChange(){throw new Error("unbatched write");},
+    };
+    const peer = connect(app);
+    t.after(() => peer.close());
+    const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+    notify();
+    await waitFor(() => reviews().length === 1, "preview");
+    const e = reviews()[0]!.event;
+    assert.ok(e.type === "project.reviewed" && e.allToken && e.token);
+    assert.notEqual(e.token, e.allToken);
+
+    const token = mode === "single" ? e.token : e.allToken;
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === 2, "apply");
+    const expected =
+      mode === "failure" ? [] : mode === "success" ? ["a.ts", "b.ts"] : ["a.ts"];
+    assert.deepEqual(writes, expected);
+    if (mode === "failure") assert.match(JSON.stringify(reviews()[1]), /Batch rolled back/);
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === 3, "reject replay");
+    assert.deepEqual(writes, expected);
+    peer.close();
+  }
+});
+
+test("Timeline undo previews a selected event and consumes one approval for its reverse digest", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("undo", "fixture");
+  await fixture.app.settled();
+  const calls: (string | undefined)[] = [];
+  const peer = connect({
+    ...recoveryCountingApp(fixture.app, { applies: 0 }),
+    async applyProjectWorkspaceChange() {
+      throw new Error("not a forward write");
+    },
+    async projectBatchUndo(id, seq, digest) {
+      assert.equal(id, fixture.app.allViews().at(-1)?.id);
+      assert.equal(seq, 17);
+      calls.push(digest);
+      return { digest: "reverse", diff: "-after\n+before", count: 2 };
+    },
+  });
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  peer.intent({ type: "project.undo", seq: 17 });
+  await waitFor(() => reviews().length === 1, "reverse preview");
+  const event = reviews()[0]!.event;
+  assert.ok(event.type === "project.reviewed" && event.undo && event.token);
+  assert.deepEqual(calls, [undefined]);
+  for (const n of [2, 3]) {
+    peer.intent({ type: "project.apply", token: event.token });
+    await waitFor(
+      () => reviews().length === n,
+      "undo result or replay rejection",
+    );
+  }
+  assert.deepEqual(calls, [undefined, "reverse"]);
+});
+
+test("recovery only accepts the current preview once after project consent", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  const calls: string[] = [];
+  const peer = connect(
+    {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      async confirmProjectAccess(_root, _skills, decision) {
+        calls.push(decision?.choice ?? "open");
+        if (!decision)
+          throw new RecoveryConflict(
+            ["a.ts"],
+            "held-hash",
+            "-current\n+backup",
+          );
+        assert.equal(decision.preview, "held-hash");
+        return { rootDigest: "fixture", restoredSessions: 0 };
+      },
+    },
+    { root: "/fixture", skills: [], sandbox: "local-review" },
+  );
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  assert.deepEqual(calls, []);
+  peer.intent({ type: "project.decide", decision: "confirmed" });
+  await waitFor(() => reviews().length === 1, "show conflict");
+  const event = reviews()[0]!.event;
+  assert.ok(event.type === "project.reviewed" && event.token && event.recovery);
+  assert.ok(!JSON.stringify(event).includes("held-hash"));
+  peer.intent({ type: "project.apply", token: event.token });
+  await waitFor(() => reviews().length === 2, "reject normal approval");
+  assert.deepEqual(calls, ["open"]);
+  for (const n of [3, 4]) {
+    peer.intent({
+      type: "project.recover",
+      choice: "keep",
+      token: event.token,
+    });
+    await waitFor(() => reviews().length === n, "consume or reject");
+  }
+  assert.deepEqual(calls, ["open", "keep"]);
+});
+
+test("Neovim replaces review capabilities, never applies on exit and consumes approval once", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("review", "fixture");
+  await fixture.app.settled();
+  let writes = 0;
+  const peer = connect(
+    {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      async stageProjectAnswer() {
+        return { diff: "-original\n+draft", digest: "one" };
+      },
+      async editorProposal() {
+        return {
+          files: [
+            {
+              path: "a.ts",
+              base: Buffer.from("original"),
+              draft: Buffer.from("draft"),
+            },
+          ],
+          async prepare(drafts) {
+            assert.equal(drafts[0]?.toString(), "edited");
+            return {
+              message: "-original\n+edited",
+              async apply() {
+                writes++;
+              },
+            };
+          },
+        };
+      },
+      async applyProjectWorkspaceChange() {
+        throw new Error("unreviewed write");
+      },
+    },
+    undefined,
+    async () => ({ drafts: [Buffer.from("edited")] }),
+  );
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  peer.intent({ type: "project.stage", target: "a.ts:1" });
+  await waitFor(() => reviews().length === 1, "proposal");
+  const a = reviews()[0]!.event;
+  assert.ok(a.type === "project.reviewed" && a.token);
+  peer.intent({ type: "project.editor", mode: "diff", token: a.token });
+  await waitFor(() => reviews().length === 2, "editor");
+  const b = reviews()[1]!.event;
+  assert.ok(b.type === "project.reviewed" && b.token);
+  assert.notEqual(a.token, b.token);
+  assert.equal(writes, 0);
+  for (const [i, token] of [a.token, b.token, b.token].entries()) {
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === i + 3, "apply");
+    assert.equal(writes, i === 0 ? 0 : 1);
+  }
 });

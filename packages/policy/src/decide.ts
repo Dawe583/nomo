@@ -9,6 +9,7 @@
  * the policy stay dumb about transports.
  */
 
+import { canonicalToolName } from "./tool-names.ts";
 import { UNMATCHED_DECISION, UNKNOWN_CLASS, type MatchKey } from "./grammar.ts";
 import type { BlastRadiusCondition, LoadedPolicy, Rule, RuleMatch } from "./rules.ts";
 
@@ -78,7 +79,7 @@ function matchesOne(rule: Rule, call: PolicyCall): boolean {
         if (!classMatches(rule, rawValue, call)) return false;
         break;
       case "tool":
-        if (!valueMatches(rawValue, call.tool)) return false;
+        if (!toolMatches(rawValue, call.tool)) return false;
         break;
       case "connector":
         if (!valueMatches(rawValue, call.connector)) return false;
@@ -131,6 +132,19 @@ function radiusMatches(rawValue: unknown, radius: number | undefined): boolean {
  * caller claimed.
  */
 const MEASURED_CLASSES: readonly string[] = ["r0", "r1", "r2", "r3"];
+
+/**
+ * A rule written for `void_workspace_delete` must keep denying the same tool
+ * after its rename, so both sides are compared under the current spelling.
+ */
+function toolMatches(expected: unknown, actual: string): boolean {
+  const name = (value: unknown) =>
+    typeof value === "string" ? canonicalToolName(value) : value;
+  return valueMatches(
+    Array.isArray(expected) ? expected.map(name) : name(expected),
+    canonicalToolName(actual),
+  );
+}
 
 function valueMatches(expected: unknown, actual: string): boolean {
   if (Array.isArray(expected)) return expected.includes(actual);
@@ -190,7 +204,7 @@ function matchesExceptClass(rule: Rule, call: PolicyCall): boolean {
       case "class":
         break;
       case "tool":
-        if (!valueMatches(rawValue, call.tool)) return false;
+        if (!toolMatches(rawValue, call.tool)) return false;
         break;
       case "connector":
         if (!valueMatches(rawValue, call.connector)) return false;

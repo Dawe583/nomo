@@ -157,7 +157,12 @@ impl View<'_> {
 static NERD: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
 fn choice() -> &'static std::sync::atomic::AtomicBool {
     NERD.get_or_init(|| {
-        std::sync::atomic::AtomicBool::new(std::env::var("NOMO_TUI_ICONS").as_deref() == Ok("nerd"))
+        std::sync::atomic::AtomicBool::new(match std::env::var("NOMO_TUI_ICONS").as_deref() {
+            Ok(value) => value == "nerd",
+            Err(_) => {
+                std::env::var("TERM_PROGRAM").is_ok_and(|v| v.eq_ignore_ascii_case("ghostty"))
+            }
+        })
     })
 }
 pub fn nerd() -> bool {
@@ -261,7 +266,7 @@ impl Menu {
         }
         let s = v.symbols;
         let t = v.theme;
-        let width = (w - 6).min(84);
+        let width = (w - 6).min(100);
         let chrome = PanelChrome::new(width, s, t);
         let mut items = v.items(self.field, &self.query);
         self.cursor = self.cursor.min(items.len().saturating_sub(1));
@@ -328,6 +333,7 @@ impl Menu {
             Tone::Muted,
         ));
         lines.push(chrome.divider());
+        let chosen = items.get(self.cursor).map(|item| item.field);
         self.hits.clear();
         if items.is_empty() {
             lines.push(chrome.plain("  No matches", Tone::Warning));
@@ -454,9 +460,48 @@ impl Menu {
         } else {
             "  ↑↓  Move     ↵  Select     Esc  Back"
         };
+        if !self.editing() && self.query.is_empty() && width >= 62 && h >= 51 {
+            if let Some(field) = chosen {
+                let choices = v.items(Some(field), "");
+                if !choices.is_empty()
+                    && choices.len() <= 10
+                    && lines.len() + choices.len() + 20 < h
+                {
+                    lines.push(
+                        chrome.plain("  Available choices    ·    Enter to edit", Tone::Info),
+                    );
+                    for option in choices {
+                        let mark = if option.active {
+                            if s.ascii {
+                                "*"
+                            } else {
+                                "◆"
+                            }
+                        } else if s.ascii {
+                            "-"
+                        } else {
+                            "◇"
+                        };
+                        let label = pad(&option.name, 20, s);
+                        let text =
+                            format!("  {mark}  {label}  {}", fit(&option.hint, width - 28, s));
+                        lines.push(chrome.plain(
+                            &text,
+                            if option.active {
+                                Tone::Success
+                            } else {
+                                Tone::Muted
+                            },
+                        ));
+                    }
+                    lines.push(chrome.divider());
+                }
+            }
+        }
         lines.push(chrome.plain(keys, Tone::Info));
         lines.push(chrome.bottom());
-        let top = (h - 1).saturating_sub(lines.len()) / 2;
+        let spare = (h - 1).saturating_sub(lines.len());
+        let top = (spare / 2).min(14);
         self.left = (w - width - 2) / 2;
         self.right = self.left + width + 1;
         for (y, _) in &mut self.hits {

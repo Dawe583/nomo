@@ -135,7 +135,7 @@ test("a real document change allows one continuation and a later passing gate co
       if (/Work toward the operator goal/.test(latest)) goalTurn = true;
       if (goalTurn && !wrote) {
         wrote = true;
-        const tool = body.tools.find((entry: any) => entry.function.description.startsWith("void_workspace_write:"));
+        const tool = body.tools.find((entry: any) => entry.function.description.startsWith("nomo_workspace_write:"));
         assert.ok(tool);
         return Response.json({
           choices: [{

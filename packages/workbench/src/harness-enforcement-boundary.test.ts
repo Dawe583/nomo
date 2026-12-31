@@ -319,7 +319,7 @@ test("an entry approved under normal cannot lift a read-only mode on restart", a
     const offered = app.availableTools(restored).tools.map((tool) => tool.name).sort();
     assert.deepEqual(
       offered,
-      ["void_workspace_list", "void_workspace_read"],
+      ["nomo_workspace_list", "nomo_workspace_read"],
       "a read-only workbench offered a tool it must not run",
     );
     assert.equal(server.methods.includes("tools/call"), false);
