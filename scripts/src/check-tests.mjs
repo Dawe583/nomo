@@ -530,6 +530,18 @@ const scriptSuites = [
 
 function runScriptSuite(suite) {
   const started = Date.now();
+  // The hosted gate leaves the Rust terminal battery to its own manual job: on
+  // GitHub's runners it has not finished inside the suite budget.
+  if (
+    suite.name === "rust-tui-battery" &&
+    process.env.NOMO_SKIP_RUST_BATTERY === "1"
+  ) {
+    return {
+      ...unrunResult(suite.name, "script", "skipped by NOMO_SKIP_RUST_BATTERY"),
+      tried: ["run it with: bash scripts/rust-tui-pty/parallel_battery.sh"],
+      elapsed: 0,
+    };
+  }
   const [command, ...args] = suite.command ?? [
     process.execPath,
     join(root, suite.file),
