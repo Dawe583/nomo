@@ -117,6 +117,7 @@ export type TuiProviderModelsProjection = {
  * protocol depends on is visible in one place. */
 export type TuiTransportWorkbench = {
   configure?: import("./index.ts").Workbench["configure"];
+  connectChatGpt?: import("./index.ts").Workbench["connectChatGpt"];
   start(
     prompt: string,
     model?: string,
@@ -4259,7 +4260,13 @@ export function createTuiTransportServer(
         return;
       }
       if (intent.type === "provider.connect") {
-        await connectPreset(app, intent.providerId, intent.apiKey);
+        if (intent.providerId === "chatgpt") {
+          if (typeof app.connectChatGpt !== "function")
+            throw new Error("this workbench cannot sign in with ChatGPT");
+          await app.connectChatGpt((url) => emit({ type: "provider.signin", url }));
+        } else {
+          await connectPreset(app, intent.providerId, intent.apiKey);
+        }
         publish();
         emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;

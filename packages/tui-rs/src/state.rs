@@ -695,6 +695,7 @@ impl ClientState {
             ServerEvent::ProviderChanged(provider) => {
                 self.provider_status = provider.status;
             }
+            ServerEvent::ProviderSignIn(_) => {}
             ServerEvent::IntentAccepted(_) => {}
             ServerEvent::IntentRejected { code, message, .. } => {
                 self.server_diagnostics
