@@ -1,0 +1,59 @@
+name: ci
+
+# The hosted run of the local gate. The older workflows stay as *.disabled.
+# No secrets, no deploys.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # `pnpm test` already runs the package, app, script, cloud, paid and python
+  # suites, the typecheck, both web builds and the terminal PTY batteries.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
+      - run: pnpm test
+        timeout-minutes: 60
+
+  # The Rust terminal is the default frontend and the gate only drives its
+  # binary, so its unit tests need their own run.
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path packages/tui-rs/Cargo.toml
+        timeout-minutes: 25
+
+  # The Swift packages only build on an Apple toolchain.
+  swift:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test -j 1 --package-path apps/apple/CompanionProtocolKit
+        timeout-minutes: 15
+      - run: swift test -j 1 --package-path apps/apple/NomoDesignSystem
+        timeout-minutes: 15
