@@ -29,7 +29,7 @@ catalog:
   tailwind-merge: ^3.3.1
   tailwindcss: ^4.1.14
   tsx: ^4.21.0
-  vite: ^7.3.2
+  vite: ^7.3.8
   wouter: ^3.3.5
   zod: ^3.25.76
 # ============================================================================
@@ -156,3 +156,8 @@ overrides:
   # Advisory floor: GHSA-8436-99hf-9mmv and nine other undici advisories are
   # fixed in 7.29.1, so 7.29.0 is no longer a safe pin.
   undici: "7.29.1"
+  # Advisory floors for transitive dependencies (pnpm audit, 2026-12-31).
+  # Each stays inside the major version its dependents already ask for.
+  # Critical: GHSA-jqcg-44mw-7w3h (proxy-addr), GHSA-ghv9-86vm-4v8m (cross-spawn).
+  "proxy-addr@2": "^2.0.8"
+  "cross-spawn@7": "^7.1.1"
