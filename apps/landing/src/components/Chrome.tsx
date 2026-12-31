@@ -1,14 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useScroll } from "motion/react";
-import { Command } from "cmdk";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion, useScroll, useSpring, useTransform, type MotionValue } from "motion/react";
 import { GithubLogo, List, MagnifyingGlass, Moon, Sun, X } from "@phosphor-icons/react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SITE_LINKS } from "@/content/landingContent";
 import { NomoMark } from "./NomoMark";
-import { copyText, SIM_COMMAND } from "./Rest";
 
-gsap.registerPlugin(ScrollTrigger);
+// The command menu (cmdk and its dialog) is fetched the first time it is wanted.
+const loadCommandMenu = () => import("./CommandMenu");
+const CommandMenu = lazy(loadCommandMenu);
 
 const NAV = [["product", "Product"], ["what", "Architecture"], ["how", "Pipeline"], ["compare", "Comparison"], ["surfaces", "Surfaces"], ["install", "Install"], ["faq", "FAQ"]] as const;
 
@@ -18,6 +16,8 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
   const [menu, setMenu] = useState(false);
   const [cmd, setCmd] = useState(false);
   const [current, setCurrent] = useState("");
+  const [used, setUsed] = useState(false);
+  if (cmd && !used) setUsed(true);
   const { scrollYProgress } = useScroll();
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmd((o) => !o); } };
@@ -41,7 +41,7 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
           ))}
         </nav>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setCmd(true)} aria-label="Open command menu" className={btn}><MagnifyingGlass size={17} /></button>
+          <button type="button" onClick={() => setCmd(true)} onPointerEnter={loadCommandMenu} onFocus={loadCommandMenu} aria-label="Open command menu" className={btn}><MagnifyingGlass size={17} /></button>
           <button type="button" onClick={toggle} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} className={btn}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
           <a href={SITE_LINKS.github} target="_blank" rel="noreferrer" aria-label="NOMO on GitHub" className={`${btn} max-sm:hidden`}><GithubLogo size={18} weight="fill" /></a>
           <button type="button" onClick={() => setMenu((m) => !m)} aria-label="Toggle menu" aria-expanded={menu} className={`${btn} lg:hidden`}>{menu ? <X size={18} /> : <List size={18} />}</button>
@@ -60,40 +60,41 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
           </motion.div>
         )}
       </AnimatePresence>
-      <Command.Dialog open={cmd} onOpenChange={setCmd} label="Command menu">
-        <div className="overflow-hidden rounded-lg border border-border bg-card shadow-2xl">
-          <Command.Input placeholder="Jump to a section or run an action" className="w-full border-b border-border bg-transparent px-4 py-4 outline-none" />
-          <Command.List className="max-h-72 overflow-auto p-2 text-sm text-muted-foreground">
-            <Command.Empty className="p-4">No match.</Command.Empty>
-            {NAV.map(([id, l]) => <Command.Item key={id} onSelect={() => run(() => jump(id))} className="cursor-pointer rounded-lg px-3 py-2.5">{l}</Command.Item>)}
-            <Command.Item onSelect={() => run(() => copyText(SIM_COMMAND))} className="cursor-pointer rounded-lg px-3 py-2.5">Copy simulation commands</Command.Item>
-            <Command.Item onSelect={() => run(toggle)} className="cursor-pointer rounded-lg px-3 py-2.5">Switch theme</Command.Item>
-            <Command.Item onSelect={() => run(() => { location.href = SITE_LINKS.github; })} className="cursor-pointer rounded-lg px-3 py-2.5">Open GitHub</Command.Item>
-          </Command.List>
-        </div>
-      </Command.Dialog>
+      {used && (
+        <Suspense fallback={null}>
+          <CommandMenu open={cmd} onOpenChange={setCmd} sections={NAV} run={run} toggle={toggle} />
+        </Suspense>
+      )}
     </header>
   );
 }
 
+// Each letter of the footer wordmark rises in turn as the word scrolls into view.
+const LETTERS = "NOMO".split("");
+const RISE = 0.5, STAGGER = 0.08, TOTAL = RISE + STAGGER * (LETTERS.length - 1);
+
+function Letter({ c, k, progress }: { c: string; k: number; progress: MotionValue<number> }) {
+  const reduce = useReducedMotion();
+  const y = useTransform(progress, (p) => {
+    const t = Math.min(1, Math.max(0, (p * TOTAL - k * STAGGER) / RISE));
+    return `${reduce ? 0 : (1 - t) ** 4 * 110}%`;
+  });
+  return <motion.span className="inline-block" style={{ y }}>{c}</motion.span>;
+}
+
 export function Footer() {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const ctx = gsap.context(() => {
-      gsap.from(".word span", { yPercent: 110, stagger: 0.08, ease: "power3.out", scrollTrigger: { trigger: ".word", start: "top bottom", end: "bottom bottom", scrub: 0.6 } });
-    }, ref);
-    return () => ctx.revert();
-  }, []);
+  const word = useRef<HTMLDivElement>(null);
+  const { scrollYProgress } = useScroll({ target: word, offset: ["start end", "end end"] });
+  const progress = useSpring(scrollYProgress, { stiffness: 80, damping: 20, mass: 0.5, restDelta: 0.001 });
   const links = [["GitHub", SITE_LINKS.github], ["Handbook", SITE_LINKS.handbookEn], ["Česky", SITE_LINKS.handbookCs], ["Whitepaper", SITE_LINKS.whitepaper], ["Security", SITE_LINKS.security], ["Apache-2.0", SITE_LINKS.license]];
   return (
-    <footer ref={ref} className="overflow-hidden border-t border-border pt-16">
+    <footer className="overflow-hidden border-t border-border pt-16">
       <div className="wrap flex flex-col gap-8 md:flex-row md:justify-between">
         <p className="max-w-sm text-sm text-muted-foreground">Built by David Sak (<a className="underline" href={SITE_LINKS.founderX}>@Dejvyq</a>, <a className="underline" href={SITE_LINKS.founderSite}>dsak.tech</a>). Open governance spine licensed under Apache-2.0.</p>
         <div className="flex flex-wrap gap-x-6 gap-y-3 text-sm">{links.map(([l, h]) => <a key={l} href={h} target="_blank" rel="noreferrer" className="hover:text-primary">{l}</a>)}</div>
       </div>
-      <div className="word mt-10 flex justify-center overflow-hidden text-[27vw] font-bold leading-[0.8] tracking-[-0.07em]" aria-hidden="true">
-        {"NOMO".split("").map((c, k) => <span key={k} className="inline-block">{c}</span>)}
+      <div ref={word} className="mt-10 flex justify-center overflow-hidden text-[27vw] font-bold leading-[0.8] tracking-[-0.07em]" aria-hidden="true">
+        {LETTERS.map((c, k) => <Letter key={k} c={c} k={k} progress={progress} />)}
       </div>
     </footer>
   );
