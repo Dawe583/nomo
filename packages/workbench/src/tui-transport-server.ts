@@ -1,4 +1,5 @@
 import { PROVIDER_PRESETS } from "./provider-defaults.ts";
+import { harnessItems } from "./tui-harness-admin.ts";
 import { CONFIGURABLE_PROVIDER_DESCRIPTORS } from "./provider-catalog.ts";
 import { RecoveryConflict, type RecoveryDecision } from "./project-workspace.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -435,6 +436,10 @@ export type TuiTransportWorkbench = {
    * rejected rather than clamped into a different value than the operator
    * typed. Absent on a workbench that cannot mutate harness state. */
   patchHarnessSettings?(body: Record<string, unknown>): unknown;
+  /** The harness proposal gate. Absent on a workbench without a harness. */
+  pendingApprovalsFor?(sessionId: string): Promise<Parameters<typeof harnessItems>[0]>;
+  approveHarnessProposal?(sessionId: string, digest: string): Promise<unknown>;
+  rejectHarnessProposal?(sessionId: string, digest: string, reason?: string): Promise<unknown>;
   /** Text selection patch (currently refinementModel). Validates strictly ,
    * empty string is the honest unset selection, never a rejection. Absent
    * under the same rule as patchHarnessSettings. */
@@ -4355,6 +4360,34 @@ export function createTuiTransportServer(
           type: "intent.accepted",
           idempotencyKey: intent.idempotencyKey,
         });
+        return;
+      }
+      if (intent.type === "harness.admin") {
+        if (!app.pendingApprovalsFor || !app.approveHarnessProposal || !app.rejectHarnessProposal)
+          throw new Error("this workbench has no harness to administer");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        let notice = "";
+        if (intent.verb === "approve") {
+          const item = harnessItems(await app.pendingApprovalsFor(intent.sessionId))
+            .find((candidate) => candidate.digest === intent.digest);
+          if (!item?.complete)
+            throw new Error("No proposal shown in full matches that digest. Use /harness list, or the CLI for a very large one.");
+          await app.approveHarnessProposal(intent.sessionId, intent.digest!);
+          notice = "Approved. The lesson applies from the next turn.";
+          publish();
+        } else if (intent.verb === "reject") {
+          await app.rejectHarnessProposal(intent.sessionId, intent.digest!, "rejected in the terminal");
+          notice = "Rejected. Nothing changed.";
+          publish();
+        }
+        const items = harnessItems(await app.pendingApprovalsFor(intent.sessionId));
+        notice ||= `${items.length} awaiting a decision in this conversation.`;
+        emit({
+          type: "harness.admin-result",
+          result: { sessionId: intent.sessionId, notice, items },
+        });
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
       if (intent.type === "session.compact") {

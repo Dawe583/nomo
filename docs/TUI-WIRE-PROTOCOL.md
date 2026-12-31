@@ -31,6 +31,7 @@ Server → client:
 | `provider.changed` | provider status transitions |
 | `session.updated` / `session.branched` | session metadata + branch events |
 | `session.compact-result` / `session.export-result` | mutation outcomes |
+| `harness.admin-result` | pending harness proposals in full, after a list or decision |
 | `workspace.document-content` | document read result |
 | `workspace.recovery-plan-result` / `recovery-outcome` / `recovery-status-result` | recovery answers |
 | `workspace.undo-preview` / `undo-result` | undo preview + application outcome |
@@ -45,6 +46,7 @@ Client → server:
 | `run.stop` | stop the active run |
 | `approval.decide` / `project.decide` | hold decisions |
 | `session.create` / `session.select` / `session.patch` / `session.branch` / `session.compact` / `session.export` | session lifecycle |
+| `harness.admin` | list, approve or reject harness proposals; approve and reject name the full digest |
 | `settings.patch` | harness settings writes |
 | `workspace.document-read` / `document-edit` / `undo` / `recovery-plan` / `recovery-apply` / `recovery-status` | document + recovery mutations |
 | `palette.execute` / `view.select` | navigation |

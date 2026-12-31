@@ -318,6 +318,8 @@ pub struct ClientState {
     /// ledger surface's scoping: a session switch never drops evidence.
     /// Absent when the wire carries no panel, never fabricated rules.
     pub learned_panel: Option<WireLearnedPanel>,
+    /// The proposals last listed, what approve and reject numbers refer to.
+    pub harness_proposals: Option<crate::protocol::WireHarnessAdmin>,
     /// Session-scoped documents surface; cloned per snapshot, dropped when
     /// the wire omits it. Session-scoped like the usage panel: documents
     /// belong to the session workspace, so the panel resets on session
@@ -733,6 +735,9 @@ impl ClientState {
             ServerEvent::ExportResult(_) => {
                 // Export outcomes are transient UI state owned by the event
                 // loop, the notice there consumes path and bytes.
+            }
+            ServerEvent::HarnessAdminResult(result) => {
+                self.harness_proposals = Some(result);
             }
             ServerEvent::CompactResult(_) => {
                 // The compact outcome is UI state owned by the event loop ,

@@ -14491,12 +14491,21 @@ fn learned_and_harness_scores_open_the_wire_surfaces() {
         SlashAction::OpenHarnessScores => {}
         other => panic!("/harness scores opens the wire detail surface, got {other:?}"),
     }
-    for input in [
-        "/harness review",
-        "/harness approve abc",
-        "/harness cloud",
-        "/harness",
-    ] {
+    for (input, expected) in [("/harness", "list"), ("/harness list", "list")] {
+        match interpret(input, &state, false) {
+            SlashAction::HarnessAdmin { verb, target } => {
+                assert_eq!((verb, target), (expected, None));
+            }
+            other => panic!("{input} lists proposals, got {other:?}"),
+        }
+    }
+    match interpret("/harness approve 1", &state, false) {
+        SlashAction::HarnessAdmin { verb, target } => {
+            assert_eq!((verb, target.as_deref()), ("approve", Some("1")));
+        }
+        other => panic!("approve takes a listed number, got {other:?}"),
+    }
+    for input in ["/harness review", "/harness cloud"] {
         match interpret(input, &state, false) {
             SlashAction::Notice(note) => assert!(note.contains("not available"), "{note}"),
             other => panic!("{input} stays refused, got {other:?}"),
@@ -18192,4 +18201,39 @@ fn studio_selection_is_request_context_outside_the_patch() {
     let (patch, context) = draft.split_once("\nRequested change: ").unwrap();
     assert!(patch.trim_end().ends_with("+y"));
     assert!(context.contains("a 1-1"));
+}
+
+#[test]
+fn harness_approval_needs_a_listed_and_complete_proposal() {
+    use crate::protocol::{harness_admin_intent, WireHarnessAdmin, WireHarnessItem};
+    use crate::slash::{harness_proposal_lines, resolve_harness_target};
+    let digest = "a".repeat(64);
+    let cut = "b".repeat(64);
+    let listed = WireHarnessAdmin {
+        session_id: "s1".into(),
+        notice: String::new(),
+        items: vec![
+            WireHarnessItem {
+                digest: digest.clone(),
+                complete: true,
+                lines: vec!["x".repeat(130)],
+            },
+            WireHarnessItem {
+                digest: cut.clone(),
+                complete: false,
+                lines: vec![],
+            },
+        ],
+    };
+    assert_eq!(resolve_harness_target(Some(&listed), "s1", "approve", "1"), Ok(digest.clone()));
+    assert!(resolve_harness_target(Some(&listed), "s1", "approve", "2").is_err());
+    assert_eq!(resolve_harness_target(Some(&listed), "s1", "reject", "2"), Ok(cut));
+    assert!(resolve_harness_target(Some(&listed), "s2", "approve", "1").is_err());
+    assert!(resolve_harness_target(None, "s1", "approve", &digest).is_err());
+    assert!(resolve_harness_target(Some(&listed), "s1", "approve", "3").is_err());
+    let rows = harness_proposal_lines(&listed, 50);
+    assert!(rows.iter().all(|row| row.chars().count() <= 50));
+    assert_eq!(rows.iter().map(|row| row.matches('x').count()).sum::<usize>(), 130);
+    assert!(harness_admin_intent("s1", "approve", Some(&digest), "cli-12345678").is_some());
+    assert!(harness_admin_intent("s1", "approve", None, "cli-12345678").is_none());
 }

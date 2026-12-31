@@ -8050,7 +8050,7 @@ export class Workbench {
       this.event(
         session,
         "tool",
-        `Lesson proposed from your correction. Nothing changes until you approve it: /harness approve ${created.proposalDigest}`,
+        `Lesson proposed from your correction. Nothing changes until you approve it. Review it with /harness list, or approve ${created.proposalDigest}`,
         { digest: created.proposalDigest },
         "harness.review",
       );

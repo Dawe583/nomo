@@ -63,6 +63,7 @@ const RUST_PALETTE = [
   ["documents", "Workspace documents and operations"],
   ["learned", "Rules mined from the verified chain"],
   ["harness scores", "Verified harness score detail"],
+  ["harness list", "Lessons awaiting your approval"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
   ["models", "Open the model catalog picker"],
