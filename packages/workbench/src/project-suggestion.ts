@@ -217,6 +217,37 @@ export function feedbackStatement(
 // A small model may echo the surrounding source even when asked for one line.
 // Accept only an exact match of the adjacent context, never a guessed range.
 export function replacementForExcerpt(target: ProjectExcerpt, block: string) {
+  // Small local models sometimes return a JSON envelope inside the fence.
+  // Only unwrap an unambiguous single declaration matching the selected binding.
+  const binding =
+    /^(?:export\s+)?(?:const|let|var)\s+[$A-Z_a-z][$\w]*\s*=/.exec(
+      target.statement.trim(),
+    );
+  if (
+    binding &&
+    target.first === target.last &&
+    /\.[mc]?[jt]sx?$/.test(target.path) &&
+    /^\s*\{/.test(block)
+  ) {
+    let value: unknown;
+    try {
+      value = JSON.parse(block);
+    } catch {
+      /* ordinary source block */
+    }
+    if (value && typeof value === "object" && "output" in value) {
+      if (
+        Object.keys(value).length !== 1 ||
+        typeof value.output !== "string" ||
+        /[\r\n]/.test(value.output) ||
+        !value.output.trim().startsWith(binding[0])
+      )
+        throw new Error(
+          "Ambiguous model output. Request only the replacement declaration.",
+        );
+      return target.statement.match(/^\s*/)![0] + value.output.trim();
+    }
+  }
   const lines = block.split(/\r?\n/);
   if (lines.length === 1) return block;
   const left = target.before.split("\n").at(-1);

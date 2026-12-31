@@ -210,3 +210,26 @@ test("disjoint blocks bind one complete side and track shifted line numbers", ()
       /Cannot match/,
     );
 });
+test("Qwen output envelope preserves the selected binding, indentation and JSON data", () => {
+  const target = {
+    path: "price.mjs",
+    first: 1,
+    last: 1,
+    before: "",
+    after: "",
+    statement: "  export const price = 42;",
+  };
+  const block = JSON.stringify({ output: "export const price = 49;" }, null, 2);
+  assert.equal(
+    replacementForExcerpt(target, block),
+    "  export const price = 49;",
+  );
+  assert.throws(
+    () => replacementForExcerpt(target, block.replace("price", "other")),
+    /Ambiguous/,
+  );
+  assert.equal(
+    replacementForExcerpt({ ...target, path: "fixture.json" }, block),
+    block,
+  );
+});
