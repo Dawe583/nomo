@@ -556,14 +556,14 @@ describe("control plane API", () => {
         ).sort(),
         [
           "omp:google-vertex/anthropic-messages:blocked:13:true",
-          "omp:google-vertex/openai-completions:blocked:7:true",
+          "omp:google-vertex/openai-completions:blocked:6:true",
           "omp:kimi-code/openai-completions:blocked:7:true",
           "omp:muse-code/openai-responses:blocked:5:true",
         ].sort(),
       );
       assert.equal(
         blockedModelGroups?.reduce((sum, group) => sum + group.modelIds.length, 0),
-        32,
+        31,
       );
       assert.ok(
         blockedModelGroups?.every(group => group.reason.length > 0 && group.evidence.length > 0),
@@ -1439,7 +1439,7 @@ describe("control plane API", () => {
       const response = await fetch(`${origin}/feed.html`);
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
-      assert.match(await response.text(), /VOID Call Feed/);
+      assert.match(await response.text(), /NOMO Call Feed/);
     });
   });
 
@@ -1594,7 +1594,7 @@ test("local API rejects rebinding and cross-origin reads and decisions", async (
     assert.equal(decisions, 0);
     const allowed = await fetch(`${origin}/api/approvals/h1/decision`, {
       method: "POST", headers: { origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
-      body: JSON.stringify({ kind: "denied", by: "local operator" }),
+      body: JSON.stringify({ kind: "denied", by: "local operator", reason: "same-origin denial" }),
     });
     assert.equal(allowed.status, 200);
     assert.equal(decisions, 1);
@@ -1859,7 +1859,7 @@ test("registering an agent emits agent_started", async () => {
         id: "fleet-fixture-agent",
         name: "FleetFixture",
         systemPrompt: "fixture",
-        allowedTools: ["void_workspace_list"],
+        allowedTools: ["nomo_workspace_list"],
         policyProfile: "default",
         maxTurns: 5,
         maxContextTokens: 4096,
@@ -2982,6 +2982,42 @@ test("decision input is bounded before it reaches durable evidence", async () =>
   }, { approvals });
 });
 
+test("a local denial without a reason is refused before it reaches the broker", async () => {
+  const ledgerPath = await seedLedger(1);
+  const decideCalls: unknown[] = [];
+  const approvals: ApprovalBroker = {
+    pending: () => [],
+    decide(holdId, decision) {
+      decideCalls.push({ holdId, decision });
+      return { status: "denied" };
+    },
+  };
+  await withServer(ledgerPath, async (origin) => {
+    const post = (body: unknown) =>
+      fetch(`${origin}/api/approvals/hold-1/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    for (const body of [
+      { kind: "denied", by: "operator" },
+      { kind: "denied", by: "operator", reason: "" },
+      { kind: "denied", by: "operator", reason: "   " },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.deepEqual(await response.json(), { error: "invalid_decision" });
+    }
+    assert.deepEqual(decideCalls, [], "a denial without a reason reached the broker");
+    const denied = await post({ kind: "denied", by: "operator", reason: "wrong file" });
+    assert.equal(denied.status, 200);
+    assert.deepEqual(decideCalls, [{
+      holdId: "hold-1",
+      decision: { kind: "denied", by: "local-operator", reason: "wrong file" },
+    }]);
+  }, { approvals });
+});
+
 test("a malformed hold id encoding is a bad request, not a server fault", async () => {
   const ledgerPath = await seedLedger(1);
   await withServer(ledgerPath, async (origin) => {
@@ -3076,7 +3112,7 @@ function writeCallProvider() {
       tools: Array<{ function: { name: string; description: string } }>;
     };
     const write = body.tools.find((item) =>
-      item.function.description.startsWith("void_workspace_write:"),
+      item.function.description.startsWith("nomo_workspace_write:"),
     );
     assert.ok(write, "the write tool must be in the catalog");
     return Response.json({
@@ -3209,7 +3245,7 @@ test("a loopback decision on a Workbench hold records the server-derived local o
     id: "policy-review",
     name: "Policy review",
     systemPrompt: "Write only through the reviewed tool.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "operator",
     maxTurns: 2,
     maxContextTokens: 8192,

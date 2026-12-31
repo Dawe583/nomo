@@ -43,7 +43,7 @@ const fixture = createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk;
     const input = JSON.parse(raw);
     turns++;
-    const tool = input.tools.find(item => item.function.description.startsWith('void_workspace_write:'));
+    const tool = input.tools.find(item => item.function.description.startsWith('nomo_workspace_write:'));
     assert.ok(tool);
     const message = input.messages.at(-1).role === 'tool'
       ? { role: 'assistant', content: `No document was created. ${secret}` }
@@ -81,7 +81,7 @@ try {
   assert.equal(await read(OPERATOR_OWNER, `workspace:${id}`), undefined);
   const hold = await read(OPERATOR_OWNER, `hold:${pending.pending.id}`);
   assert.equal((await api(`/api/approvals/${hold.holdId}/decision`, 'POST', {
-    kind: 'denied', token: hold.decisionToken,
+    kind: 'denied', token: hold.decisionToken, reason: 'managed cloud fixture denial',
   })).status, 200);
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
   assert.equal(await advance(OPERATOR_OWNER, id, 1), 'next');
@@ -124,7 +124,7 @@ try {
   assert.deepEqual(decrypt(await read(OPERATOR_OWNER, `workspace:${id}`)).files, {});
   const after = await ledger(OPERATOR_OWNER, workspace);
   assert.equal(after.result.ok, true);
-  assert.equal(after.entries.filter(entry => entry.body.tool === 'void_workspace_undo').length, 1);
+  assert.equal(after.entries.filter(entry => entry.body.tool === 'nomo_workspace_undo').length, 1);
   assert.equal((await api(path, 'POST', { confirm: operation.id })).status, 200);
   assert.equal((await ledger(OPERATOR_OWNER, workspace)).entries.length, after.entries.length);
   assert.equal((await api(`/api/sessions/${id}/workspace`)).body.workspace.operations.length, 2);

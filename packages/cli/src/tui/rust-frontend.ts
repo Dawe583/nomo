@@ -64,6 +64,7 @@ const RUST_PALETTE = [
   ["learned", "Rules mined from the verified chain"],
   ["harness scores", "Verified harness score detail"],
   ["harness list", "Lessons awaiting your approval"],
+  ["harness style", "Compare style instructions on new conversations"],
   ["harness progress", "Corrections and refusals before and after lessons"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
@@ -110,6 +111,22 @@ const RUST_PALETTE = [
   ["revoke-agent", "Revoke a local agent identity"],
 ] as const;
 
+/** Cargo's executable suffix for the given platform. */
+const executableSuffix = (platform: NodeJS.Platform): string =>
+  platform === "win32" ? ".exe" : "";
+
+/** Default build locations of the Rust client for the given executable suffix. */
+export function rustBinaryPaths(
+  root: string,
+  suffix: string,
+): { debug: string; release: string } {
+  const name = `nomo-tui${suffix}`;
+  return {
+    debug: join(root, "target", "debug", name),
+    release: join(root, "target", "release", name),
+  };
+}
+
 /**
  * Locate the Rust client binary. `NOMO_TUI_RS_BIN` wins whenever it names an
  * existing file, including a file outside the crate tree. Otherwise both
@@ -137,11 +154,11 @@ function packagedRustBinary(): string | undefined {
 export function resolveRustBinary(
   env: NodeJS.ProcessEnv,
   root: string = crateRoot,
+  suffix: string = executableSuffix(process.platform),
 ): string | undefined {
   const override = env.NOMO_TUI_RS_BIN;
   if (override) return existsSync(override) ? override : undefined;
-  const debug = join(root, "target", "debug", "nomo-tui");
-  const release = join(root, "target", "release", "nomo-tui");
+  const { debug, release } = rustBinaryPaths(root, suffix);
   const hasDebug = existsSync(debug);
   const hasRelease = existsSync(release);
   if (!hasDebug && !hasRelease) return packagedRustBinary();
@@ -197,7 +214,7 @@ export function runRustFrontend(
   if (!binary) {
     const reason = env.NOMO_TUI_RS_BIN
       ? `NOMO_TUI_RS_BIN points at ${env.NOMO_TUI_RS_BIN}, which does not exist`
-      : `no nomo-tui binary under ${crateRoot}/target; the installer and nomo update build it with cargo build --release in packages/tui-rs (--offline cannot work on a machine whose dependency cache is empty)`;
+      : `no nomo-tui${executableSuffix(process.platform)} binary under ${crateRoot}/target; the installer and nomo update build it with cargo build --release in packages/tui-rs (--offline cannot work on a machine whose dependency cache is empty)`;
     throw new Error(
       `Rust frontend unavailable: ${reason}; or run with --frontend ts`,
     );

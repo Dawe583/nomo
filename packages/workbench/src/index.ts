@@ -1,3 +1,4 @@
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { compactMessages, omittedByCompaction } from "./context.ts";
 import {
   recoveryRequest,
@@ -284,6 +285,7 @@ import {
 } from "./refine-pass.ts";
 import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
 import { measureProgress, progressText } from "./harness-progress.ts";
+import { StyleSearch, type StyleStatus } from "./style-search.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -594,6 +596,7 @@ export function denialText(
       : "Change the connector policy or ask the operator to approve this class.";
   return `NOMO denied ${tool} (${klass}) by ${basis}.${why} ${remedy} Do not retry with reworded arguments.`;
 }
+const STYLE_HEADER = "NOMO style instruction, approved by the operator:";
 /** Text an operator approved, as opposed to something mined from the chain. */
 function isApprovedLesson(entry: HarnessEntry): boolean {
   return (
@@ -2096,6 +2099,18 @@ export class Workbench {
         })();
         this.sessions.set(item.view.id, {
           ...item,
+          ...(item.agentProfile
+            ? {
+                agentProfile: {
+                  ...item.agentProfile,
+                  allowedTools: [
+                    ...new Set(
+                      item.agentProfile.allowedTools.map(canonicalToolName),
+                    ),
+                  ],
+                },
+              }
+            : {}),
           ...(item.evalAttribution === undefined
             ? {}
             : { evalAttribution: evalCaseAttribution(item.evalAttribution) }),
@@ -4857,6 +4872,8 @@ export class Workbench {
     request: Extract<AgentRunEvent, { type: "tool-request" }>,
   ) {
     const { session, prepared } = active;
+    // A runner built against the old names still reaches the same tool.
+    request = { ...request, toolName: canonicalToolName(request.toolName) };
     const knownSecrets = [
       ...this.knownSecretValues(),
       ...Object.values(session.connections ?? {}).flatMap((config) =>
@@ -5499,6 +5516,8 @@ export class Workbench {
     // Only what the operator typed is read for corrections, never a goal or
     // continuation prompt the workbench wrote itself.
     const text = correctionText(prompt, answered);
+    const session = this.sessions.get(id);
+    if (answered && session) this.scoreStyle(session, !text);
     if (text) this.corrections.set(id, text);
     else this.corrections.delete(id);
   }
@@ -6225,8 +6244,8 @@ export class Workbench {
     return (
       this.permissionMode === "normal" ||
       (!tool.connectorId &&
-        (tool.name === "void_workspace_list" ||
-          tool.name === "void_workspace_read"))
+        (tool.name === "nomo_workspace_list" ||
+          tool.name === "nomo_workspace_read"))
     );
   }
   /**
@@ -6611,7 +6630,7 @@ export class Workbench {
       await this.mutateDocument(
         s,
         operationId,
-        "void_workspace_write",
+        "nomo_workspace_write",
         { path: input.path, content: input.content },
         { by: operator },
       );
@@ -6637,7 +6656,7 @@ export class Workbench {
     const spawn = proof.entries.some((entry) => {
       const body = entry.body as Record<string, unknown>;
       return (
-        body.tool === "void_subagent_spawn" &&
+        canonicalToolName(String(body.tool)) === "nomo_subagent_spawn" &&
         body.decision === "spawn:completed" &&
         body.childId === childId &&
         body.parentId === parentId
@@ -7018,7 +7037,7 @@ export class Workbench {
         await this.commitWorkspace(
           parent,
           this.documents[parent.view.workspace] ?? createWorkspace(),
-          "void_subagent_spawn",
+          "nomo_subagent_spawn",
           { childId, parentId },
           "spawn:completed",
           undefined,
@@ -7214,7 +7233,7 @@ export class Workbench {
           await this.mutateDocument(
             child,
             randomUUID(),
-            "void_workspace_write",
+            "nomo_workspace_write",
             { path, content },
             { by: "web-operator" },
           );
@@ -7532,14 +7551,14 @@ export class Workbench {
         await this.commitWorkspace(
           session,
           change.state,
-          input.name,
+          canonicalToolName(input.name),
           input.arguments,
           "execute:completed",
           change.operation,
           approval,
           {
             managedRuntimeOperationId: digest(
-              input.name === "void_workspace_undo"
+              canonicalToolName(input.name) === "nomo_workspace_undo"
                 ? String(input.arguments.operationId)
                 : input.id,
             ),
@@ -7864,7 +7883,7 @@ export class Workbench {
           await this.commitWorkspace(
             session,
             transition!.state,
-            "void_workspace_undo",
+            "nomo_workspace_undo",
             { operationId },
             "execute:completed",
             transition!.operation,
@@ -8072,6 +8091,37 @@ export class Workbench {
         { digest: created.proposalDigest },
         "harness.review",
       );
+  }
+
+  private styles(): StyleSearch {
+    return new StyleSearch(this.storage.directory);
+  }
+
+  /** The operator's side of the style search. `value` is the instruction for
+   * add, and the digest that was shown for start and use. */
+  harnessStyle(command: string, value = ""): StyleStatus {
+    const search = this.styles();
+    if (command !== "status") this.assertNormalMutation("harness style");
+    if (command === "add") {
+      if (secretLikeText(value, this.knownSecretValues()))
+        throw new Error("Instruction contains secret-like content and was not saved.");
+      search.add(value);
+    } else if (command === "start") search.start(value);
+    else if (command === "use") search.use(value);
+    else if (command === "off") search.off();
+    else if (command === "clear") search.clear();
+    else if (command !== "status") throw new Error("Unknown style command.");
+    return search.status();
+  }
+
+  /** A failed score only costs a data point, never the run. */
+  private scoreStyle(session: Session, success: boolean): void {
+    try {
+      const note = this.styles().record(session.view.id, success);
+      if (note) this.event(session, "tool", note, {}, "harness.review");
+    } catch (error) {
+      this.reportHarnessFailure(session, error);
+    }
   }
 
   /** What your own use shows before and after the first approved lesson. */
@@ -10105,7 +10155,7 @@ export class Workbench {
       tool,
       klass:
         workspaceToolClass(tool) ??
-        (tool === "void_workspace_undo" ? "r1" : "r3"),
+        (tool === "nomo_workspace_undo" ? "r1" : "r3"),
       decision,
       argsDigest: `sha256:${await sha256Hex(canonicalJson(args))}`,
       ...(operation
@@ -10121,7 +10171,7 @@ export class Workbench {
       ...(attribution === undefined ? {} : { attribution }),
       // An undo that cannot name the record it inverts is not a record of an
       // inversion, so it is refused here rather than written and believed.
-      ...(tool === "void_workspace_undo"
+      ...(tool === "nomo_workspace_undo"
         ? { reversal: reversalFor(current, args) }
         : {}),
     };
@@ -11907,8 +11957,8 @@ export class Workbench {
       return this.locked(async () => {
         await this.ledger(session.view.workspace);
         if (
-          tool.name === "void_workspace_write" ||
-          tool.name === "void_workspace_delete"
+          tool.name === "nomo_workspace_write" ||
+          tool.name === "nomo_workspace_delete"
         ) {
           this.assertDispatchNotStopped(session);
           return this.mutateDocument(session, id, tool.name, args);
@@ -12208,7 +12258,8 @@ export class Workbench {
         (message) =>
           message.role !== "system" ||
           typeof message.content !== "string" ||
-          !message.content.startsWith("NOMO learned-entry digest,"),
+          (!message.content.startsWith("NOMO learned-entry digest,") &&
+            !message.content.startsWith(STYLE_HEADER)),
       );
       // A promoted markdown skill is workspace-scoped signed guidance (H4b), so
       // it applies from the conversation's first turn on, exactly as an
@@ -12220,6 +12271,20 @@ export class Workbench {
         session.view.workspace,
         session.messages.length <= 2,
       );
+      // The style search draws once per conversation and only for a new one.
+      let style = "";
+      try {
+        style = this.styles().instruction(
+          session.view.id,
+          !session.messages.some((message) => message.role === "assistant"),
+        );
+      } catch (error) {
+        this.reportHarnessFailure(session, error);
+      }
+      if (style !== "" && entriesForPrompt.length === 0 && promotedSkills.length === 0) {
+        digestMarker = { role: "system", content: `${STYLE_HEADER}\n${style}` };
+        session.messages.push(digestMarker);
+      }
       if (entriesForPrompt.length > 0 || promotedSkills.length > 0) {
         const latestUser = [...session.messages]
           .reverse()
@@ -12240,12 +12305,13 @@ export class Workbench {
           promotedSkills,
           Math.max(0, Math.floor(this.harness.maxPromptCharacters / 4)),
         );
-        const block =
-          retrieved === ""
-            ? skillsBlock
-            : skillsBlock === ""
-              ? retrieved
-              : `${retrieved}\n\n${skillsBlock}`;
+        const block = [
+          style === "" ? "" : `${STYLE_HEADER}\n${style}`,
+          retrieved,
+          skillsBlock,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
         if (block !== "") {
           digestMarker = { role: "system", content: block };
           session.messages.push(digestMarker);
@@ -12895,6 +12961,13 @@ export class Workbench {
       // nobody knows.
       if (session.view.status === "idle") {
         // Before anything else appends a turn: a correction is only a proposal.
+        if (
+          (this.evidence[session.view.workspace] ?? []).some((entry) => {
+            const decision = String((entry.body as Record<string, unknown>).decision);
+            return decision.startsWith("deny") || decision === "hold:denied";
+          })
+        )
+          this.scoreStyle(session, false);
         await this.proposeFromCorrection(session).catch((error) =>
           this.reportHarnessFailure(session, error),
         );

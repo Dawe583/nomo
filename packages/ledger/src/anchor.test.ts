@@ -1,12 +1,13 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { appendAnchor, checkAnchors, readAnchors } from "./anchor.ts";
-import { attestLedger, verifyAnchor, type AttestationDocument } from "./attest.ts";
+import { attestLedger, verifyAnchor, verifyAttestation, type AttestationDocument } from "./attest.ts";
 import { entryHash } from "./canonical.ts";
+import { signingPreimage } from "./index.ts";
 import { devKeyProvider, sha256Hex } from "./sign.ts";
 import { jsonlStore } from "./store.ts";
 import { readLedgerEntries, verifyChain } from "./verify.ts";
@@ -97,12 +98,63 @@ describe("verifyAnchor", () => {
     for (const [index, entry] of lines.entries()) {
       entry["prev_hash"] = index === 0 ? entry["prev_hash"] : lines[index - 1]!["hash"];
       entry["hash"] = await entryHash(entry["body"]!, String(entry["prev_hash"]), sha256Hex);
+      // Re-sign as well, so the entry signatures verify and the anchored head
+      // is the only check that can still tell.
+      const keyId = String(entry["key_id"]);
+      const signature = await key.sign(signingPreimage("ed25519", keyId, String(entry["hash"])), keyId);
+      entry["signature"] = `ed25519:${Buffer.from(signature).toString("base64")}`;
     }
     await writeFile(file, `${lines.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
     const checked = await verifyAnchor(doc, await readLedgerEntries(file), { publicKey: lookup(key) });
     assert.equal(checked.ok, false);
     assert.match(checked.ok === false ? checked.reason : "", /the anchored head was/);
+  });
+
+  test("a grown record with a forged signature fails the anchor check", async (t) => {
+    const dir = await scratch(t, "nomo-anchor-forged-growth-");
+    const { key, file } = await seed(dir, 3);
+    const doc = await attestLedger(dir, workspace, key);
+    const tail = (await readLedgerEntries(file)).at(-1)!;
+    // Someone who can write the file but does not hold the signing key can
+    // still extend a correct hash chain. Only the entry signature exposes it.
+    const body = { workspace, tool: "fixture.forged", klass: "r0", decision: "allow" };
+    const hash = await entryHash(body, tail.hash, sha256Hex);
+    await appendFile(
+      file,
+      `${JSON.stringify({
+        workspace,
+        seq: tail.seq + 1,
+        body,
+        prev_hash: tail.hash,
+        hash,
+        key_id: tail.key_id,
+        alg: "ed25519",
+        signature: `ed25519:${Buffer.alloc(64).toString("base64")}`,
+      })}\n`,
+    );
+    const entries = await readLedgerEntries(file);
+    assert.equal((await verifyChain(entries)).ok, true);
+    const checked = await verifyAnchor(doc, entries, { publicKey: lookup(key) });
+    assert.equal(checked.ok, false);
+    assert.match(checked.ok === false ? checked.reason : "", /fails signature verification/);
+    const anchors = await checkAnchors([doc], entries, { publicKey: lookup(key) });
+    assert.equal(anchors.ok, false);
+  });
+
+  test("an attested ledger whose entry signatures were replaced fails", async (t) => {
+    const dir = await scratch(t, "nomo-attest-forged-signature-");
+    const { key, file } = await seed(dir, 3);
+    const doc = await attestLedger(dir, workspace, key);
+    const lines = (await readFile(file, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    lines[1]!["signature"] = `ed25519:${Buffer.alloc(64).toString("base64")}`;
+    await writeFile(file, `${lines.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    const checked = await verifyAttestation(doc, await readLedgerEntries(file), { publicKey: lookup(key) });
+    assert.equal(checked.ok, false);
+    assert.match(checked.ok === false ? checked.reason : "", /fails signature verification/);
   });
 
   test("an anchor signed by another key is not evidence of anything", async (t) => {
@@ -113,7 +165,9 @@ describe("verifyAnchor", () => {
     const entries = await readLedgerEntries(file);
     const checked = await verifyAnchor(doc, entries, { publicKey: lookup(other) });
     assert.equal(checked.ok, false);
-    assert.match(checked.ok === false ? checked.reason : "", /no public key for attestation key/);
+    // The entries were signed by `key`, which this lookup does not hold, so the
+    // refusal now names the entry key before the attestation signature is read.
+    assert.match(checked.ok === false ? checked.reason : "", /no public key for/);
   });
 });
 

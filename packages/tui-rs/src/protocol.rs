@@ -751,6 +751,9 @@ pub struct WireHarnessAdmin {
     pub session_id: String,
     pub notice: String,
     pub items: Vec<WireHarnessItem>,
+    /// A style search status, shown without proposal numbers.
+    #[serde(default)]
+    pub style: bool,
 }
 
 #[allow(dead_code)]
@@ -1455,6 +1458,34 @@ pub fn harness_admin_intent(
     });
     if let Some(value) = digest {
         intent["digest"] = value.into();
+    }
+    Some(envelope(intent))
+}
+
+/// harness.admin for the style search. The value is the instruction for add
+/// and the shown digest for start and use.
+pub fn harness_style_intent(
+    session_id: &str,
+    command: &str,
+    value: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if !matches!(command, "status" | "add" | "start" | "use" | "off" | "clear")
+        || value.is_some_and(|text| text.is_empty() || text.chars().count() > 400)
+        || !valid_session_id(session_id)
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "harness.admin",
+        "sessionId": session_id,
+        "verb": "style",
+        "command": command,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(text) = value {
+        intent["value"] = text.into();
     }
     Some(envelope(intent))
 }

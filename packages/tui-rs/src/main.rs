@@ -2095,7 +2095,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if result.session_id == app.session_id {
                                 let width = 56usize.min((size.0 as usize).saturating_sub(6));
                                 detail_panel = Some((
-                                    "harness proposals".to_string(),
+                                    if result.style { "harness style" } else { "harness proposals" }.to_string(),
                                     slash::harness_proposal_lines(result, width.saturating_sub(3)),
                                     0,
                                 ));
@@ -7199,6 +7199,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                                 }
                                             },
                                             Err(problem) => notice = Some(problem.to_string()),
+                                        }
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::HarnessStyle { command, value } => {
+                                        // start and use approve what was on
+                                        // screen, so they send its digest.
+                                        let value = if matches!(command, "start" | "use") {
+                                            app.harness_style
+                                                .as_ref()
+                                                .and_then(|shown| shown.items.first())
+                                                .map(|item| item.digest.clone())
+                                                .filter(|digest| !digest.is_empty())
+                                        } else {
+                                            value
+                                        };
+                                        if matches!(command, "start" | "use") && value.is_none() {
+                                            notice = Some("Run /harness style first".to_string());
+                                        } else {
+                                            let key = protocol::next_idempotency_key();
+                                            harness_pending = Some(key.clone());
+                                            match protocol::harness_style_intent(
+                                                &app.session_id,
+                                                command,
+                                                value.as_deref(),
+                                                &key,
+                                            ) {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "Select a conversation first".to_string(),
+                                                    )
+                                                }
+                                            }
                                         }
                                         palette_panel = None;
                                     }

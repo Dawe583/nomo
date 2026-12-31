@@ -483,7 +483,7 @@ app.patch("/api/sessions/:id/documents", async (req, res) => {
       c,
       {
         id: randomUUID(),
-        name: "void_workspace_write",
+        name: "nomo_workspace_write",
         arguments: input,
       },
       "web-operator",
@@ -600,7 +600,7 @@ app.post("/api/sessions/:id/branches", async (req, res) => {
           c,
           {
             id: randomUUID(),
-            name: "void_workspace_write",
+            name: "nomo_workspace_write",
             arguments: { path, content },
           },
           "web-operator",
@@ -945,7 +945,7 @@ async function applyManagedUndo(req, id, operationId) {
       {
         workspace: s.workspace,
         at: new Date().toISOString(),
-        tool: "void_workspace_undo",
+        tool: "nomo_workspace_undo",
         klass: "r1",
         decision: "execute:completed",
         argsDigest: await sha256Hex(
@@ -1260,31 +1260,87 @@ app.get("/api/approvals", async (req, res) => {
   const result = page(filterRows(filtered, queryOf(req)), queryOf(req));
   res.json({ ...result, approvals: result.items });
 });
+/** Longest denial reason the decision route stores, matching the local
+ * control plane's bound on durable decision evidence. */
+const MAX_DECISION_REASON = 2000;
+const decisionReasonProblem = (kind, reason) => {
+  if (reason === undefined) return kind === "denied" ? "missing" : undefined;
+  if (typeof reason !== "string" || reason.length > MAX_DECISION_REASON)
+    return "invalid";
+  for (const char of reason) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code === 9 || code === 10 || code === 13) continue;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return "invalid";
+  }
+  return kind === "denied" && reason.trim() === "" ? "missing" : undefined;
+};
+/** Who a hosted decision is recorded as. The owner was verified by the auth
+ * middleware, so the record names that principal instead of one label shared
+ * by every caller: the operator's control token, or the signed-in account. */
+const decisionActor = (req) =>
+  req.owner === OPERATOR_OWNER ? "operator" : `account:${req.owner}`;
 app.post("/api/approvals/:id/decision", async (req, res) => {
   const decision = req.body?.kind;
   if (!["approved", "denied"].includes(decision))
-    return res.status(400).json({ message: "Choose approved or denied." });
+    return res
+      .status(400)
+      .json({ error: "invalid_decision", message: "Choose approved or denied." });
+  // PR #156 A.6.5: a denial without a reason is blocked server-side, not only
+  // by the dashboard, because the reason is part of the audit record.
+  const reason = req.body?.reason;
+  const problem = decisionReasonProblem(decision, reason);
+  if (problem === "missing")
+    return res.status(400).json({
+      error: "denial_reason_required",
+      message: "Denials require a short reason for the audit record.",
+    });
+  if (problem === "invalid")
+    return res.status(400).json({
+      error: "invalid_reason",
+      message: "The decision reason must be text of at most 2000 characters without control characters.",
+    });
   const hold = await read(req.owner, `hold:${req.params.id}`);
-  if (!hold) return res.status(404).json({ message: "Hold not found." });
+  if (!hold)
+    return res
+      .status(404)
+      .json({ error: "hold_not_found", message: "Hold not found." });
   // A hold identifier is derived from public session counters, so a decision
   // must also present the unguessable token minted with the hold. This is the
   // same possession factor `packages/policy/src/approvals.ts` requires.
   if (!holdTokenMatches(hold, req.body?.token))
-    return res.status(403).json({ message: "Approval token does not match this hold." });
-  await transaction(req.owner, hold.sessionId, async (c) => {
+    return res.status(403).json({
+      error: "approval_token_mismatch",
+      message: "Approval token does not match this hold.",
+    });
+  const outcome = await transaction(req.owner, hold.sessionId, async (c) => {
     const h = await read(req.owner, `hold:${req.params.id}`, c);
+    if (!h) return "missing";
     const s = await read(req.owner, `session:${h.sessionId}`, c);
+    // A late or repeated decision conflicts with the recorded state. The
+    // dashboard shows a conflict and refreshes on 409, so this is not a 400.
     if (
       h.status !== "pending" ||
       h.expiresAt <= Date.now() ||
-      s.status !== "running"
+      s?.status !== "running"
     )
-      throw new Error("Hold already resolved or expired.");
+      return "conflict";
     h.status = decision;
     h.decidedAt = Date.now();
-    h.by = "web-operator";
+    h.by = decisionActor(req);
+    if (typeof reason === "string" && reason.trim() !== "")
+      h.reason = reason.trim();
     await write(req.owner, `hold:${h.holdId}`, h, c);
+    return "recorded";
   });
+  if (outcome === "missing")
+    return res
+      .status(404)
+      .json({ error: "hold_not_found", message: "Hold not found." });
+  if (outcome === "conflict")
+    return res.status(409).json({
+      error: "approval_conflict",
+      message: "Hold already resolved or expired.",
+    });
   res.json({ ok: true, result: { queued: true } });
 });
 async function selected(req) {

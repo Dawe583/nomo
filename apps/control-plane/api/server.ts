@@ -1648,7 +1648,7 @@ async function route(
         });
       response.setHeader(
         "content-disposition",
-        'attachment; filename="void-ledger.json"',
+        'attachment; filename="nomo-ledger.json"',
       );
       // A bundle without the key that authenticated it is silently
       // unverifiable downstream, so the verification block travels with it.
@@ -2065,7 +2065,7 @@ async function route(
     }).catch(() => undefined);
     response.setHeader(
       "content-disposition",
-      'attachment; filename="void-records.json"',
+      'attachment; filename="nomo-records.json"',
     );
     if (page === undefined)
       return sendJson(response, 200, {
@@ -2227,7 +2227,7 @@ async function handleFeed(
         integrity: false,
         checked: 0,
         message:
-          "No recorded calls yet. Start an agent session or connect an existing VOID workspace.",
+          "No recorded calls yet. Start an agent session or connect an existing NOMO workspace.",
       });
     }
     throw error;
@@ -2307,7 +2307,7 @@ async function handleVerify(
       verificationKey: verificationSummary(options.verificationKey),
       reason:
         (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? "No ledger yet. Run an agent through void-proxy in this workspace, then refresh."
+          ? "No ledger yet. Run an agent through nomo-proxy in this workspace, then refresh."
           : "Ledger integrity or signature validation failed. Inspect the ledger locally before trusting these records.",
     });
   }
@@ -2744,6 +2744,13 @@ function parseDecision(value: unknown): ApprovalDecision | null {
     (typeof body.reason !== "string" ||
       body.reason.length > 2000 ||
       hasControlText(body.reason, true))
+  )
+    return null;
+  // PR #156 A.6.5: a denial without a reason is refused here as well as in
+  // the dashboard, the same rule the hosted decision route applies.
+  if (
+    body.kind === "denied" &&
+    (typeof body.reason !== "string" || body.reason.trim() === "")
   )
     return null;
   return body.reason === undefined
@@ -3206,7 +3213,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     host,
     () => {
       console.log(
-        `VOID control plane API listening on http://127.0.0.1:${port}`,
+        `NOMO control plane API listening on http://127.0.0.1:${port}`,
       );
     },
   );

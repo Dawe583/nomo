@@ -152,7 +152,7 @@ test("previously signed document operations without runtime markers retain legac
   const args = { path: "old.md", content: "legacy" };
   const change = executeWorkspaceTool(f.app.workspace(f.session.id), {
     id: "legacy-operation",
-    name: "void_workspace_write",
+    name: "nomo_workspace_write",
     arguments: args,
   });
   // Reuse the unchanged legacy commit boundary to create a pre-runtime record.
@@ -163,7 +163,7 @@ test("previously signed document operations without runtime markers retain legac
   await legacy.commitWorkspace(
     legacy.sessions.get(f.session.id),
     change.state,
-    "void_workspace_write",
+    "nomo_workspace_write",
     args,
     "execute:completed",
     change.operation,

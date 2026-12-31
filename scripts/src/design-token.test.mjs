@@ -25,6 +25,9 @@ import { join } from "node:path";
 const TOKENS = [
   {
     file: "apps/control-plane/ui/src/styles.css",
+    // The visual layer main.tsx imports after styles.css. It repaints the same
+    // surface's tokens, so it is part of this token file, not a fourth palette.
+    overlay: "apps/control-plane/ui/src/polish.css",
     canvas: "--canvas",
     surface: "apps/control-plane/ui",
   },
@@ -55,12 +58,15 @@ const LITERAL_EXEMPT = new Map([
 const STYLESHEETS = [
   "apps/control-plane/ui/src/styles.css",
   "apps/control-plane/ui/src/chat.css",
+  "apps/control-plane/ui/src/polish.css",
   "apps/control-plane/web/workbench.css",
   "site/styles.css",
 ];
 
 const read = (file) => readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-const tokenFiles = new Set(TOKENS.map((token) => token.file));
+const tokenFiles = new Set(
+  TOKENS.flatMap((token) => [token.file, token.overlay].filter(Boolean)),
+);
 
 /** A colour literal. `transparent`, `currentColor` and `inherit` are not colours. */
 const LITERAL = new RegExp(
@@ -70,9 +76,11 @@ const LITERAL = new RegExp(
 
 /** The token's value in the default, light theme, from the first declaration. */
 function lightCanvas(spec) {
-  const text = read(spec.file);
+  // The overlay loads last, so its value is the one the browser paints.
+  const file = spec.overlay ?? spec.file;
+  const text = read(file);
   const match = new RegExp(`${spec.canvas}\\s*:\\s*([^;}]+)`).exec(text);
-  assert.ok(match, `${spec.file} does not declare ${spec.canvas}`);
+  assert.ok(match, `${file} does not declare ${spec.canvas}`);
   return normalise(match[1]);
 }
 
