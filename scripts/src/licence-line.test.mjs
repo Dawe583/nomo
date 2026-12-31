@@ -69,6 +69,10 @@ const LICENCE_LINE = new Map([
     { status: "closed", why: "the hosted control plane, paid and closed" },
   ],
   [
+    "apps/landing",
+    { status: "open", why: "the static marketing landing page, covered by the root licence" },
+  ],
+  [
     "apps/tui-preview",
     { status: "open", why: "a static preview of the TUI with no paid decision in it" },
   ],
@@ -81,7 +85,7 @@ const LICENCE_LINE = new Map([
   ],
   [".agents", { status: "open", why: "repository tooling, covered by the root licence" }],
   [".devin", { status: "open", why: "agent instructions and repository tooling, covered by the root licence" }],
-  [".github", { status: "open", why: "disabled workflow definitions, covered by the root licence" }],
+  [".github", { status: "open", why: "workflow definitions, covered by the root licence" }],
   [".gitlab", { status: "open", why: "issue templates, covered by the root licence" }],
   [".nomo", { status: "open", why: "the tracked work graph, covered by the root licence" }],
   [".ua", { status: "open", why: "generated repository understanding indexes, covered by the root licence" }],
@@ -108,6 +112,13 @@ const LICENCE_LINE = new Map([
     {
       status: "open",
       why: "the browser front end for the local workbench, and it makes no paid decision",
+    },
+  ],
+  [
+    "integrations",
+    {
+      status: "open",
+      why: "editor integrations (the Neovim launcher), covered by the root licence",
     },
   ],
   ["marketing", { status: "open", why: "site assets, covered by the root licence" }],

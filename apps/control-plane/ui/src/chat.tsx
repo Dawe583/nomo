@@ -1,3 +1,4 @@
+import { toolLabel } from "./format";
 import { ProviderNotice, RunStatus } from "./workspace-status";
 import { providerStatus, runState, runCanStop, runBlocksInput } from "./workspace-state";
 import { SessionContext } from "./session-context";
@@ -173,7 +174,7 @@ function ToolCard({
     >
       <summary>
         <span className="tool-glyph" aria-hidden="true">⌘</span>
-        <span className="tool-name">{tool}</span>
+        <span className="tool-name" title={tool}>{toolLabel(tool)}</span>
         {live && <span className="tool-pulse" aria-hidden="true" />}
         <Badge value={status}>{toolStatusLabel(status, t)}</Badge>
         {duration && (
@@ -1109,7 +1110,7 @@ export function Chat({
             <div className="inline-approval" key={a.holdId}>
               <span>
                 {t("Vyžaduje rozhodnutí", "Needs a decision")}:{" "}
-                <strong>{a.call?.tool}</strong>
+                <strong title={a.call?.tool}>{toolLabel(a.call?.tool)}</strong>
               </span>
               <button onClick={() => setApproval(a)}>
                 {t("Zkontrolovat a rozhodnout", "Review and decide")}

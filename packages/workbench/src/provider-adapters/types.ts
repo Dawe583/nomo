@@ -169,6 +169,8 @@ export type AwsCredentialProvider = () => Promise<{
   readonly sessionToken?: string;
 }>;
 export type ProviderAdapterDependencies = {
+  /** Where "Sign in with ChatGPT" keeps its tokens. */
+  readonly chatGptDirectory?: string;
   readonly awsCredentialProvider?: AwsCredentialProvider;
 };
 

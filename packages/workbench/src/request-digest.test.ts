@@ -36,7 +36,7 @@ function conversation(count: number) {
           tool_calls: [
             {
               id: `call-${index}`,
-              function: { name: "void_workspace_write", arguments: { path: `a-${index}.md` } },
+              function: { name: "nomo_workspace_write", arguments: { path: `a-${index}.md` } },
             },
           ],
         }

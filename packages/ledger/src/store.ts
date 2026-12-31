@@ -491,8 +491,16 @@ async function lastEntry(file: string): Promise<JsonlReceipt | null> {
       // sequence, so byte offsets are safe here; only the candidate line is
       // decoded, because the window itself may begin in the middle of a code
       // point from an earlier line.
-      const end = buffer.lastIndexOf(0x0a);
-      const start = end <= 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      //
+      // Blank lines are stepped over, the same way read() skips them. Taking a
+      // trailing blank line for an empty ledger would restart the chain at
+      // genesis on top of the records already there.
+      let end = buffer.lastIndexOf(0x0a);
+      let start = end <= 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      while (start >= 0 && isBlank(buffer.subarray(start + 1, end))) {
+        end = start;
+        start = end === 0 ? -1 : buffer.lastIndexOf(0x0a, end - 1);
+      }
       const rawLine = end < 0 ? Buffer.alloc(0) : buffer.subarray(start + 1, end);
       if (rawLine.length !== 0) {
         try {
@@ -515,6 +523,10 @@ async function lastEntry(file: string): Promise<JsonlReceipt | null> {
   } finally {
     await handle.close();
   }
+}
+
+function isBlank(line: Uint8Array): boolean {
+  return line.every((byte) => byte === 0x20 || byte === 0x09 || byte === 0x0d);
 }
 
 async function readOrEmpty(file: string): Promise<string> {

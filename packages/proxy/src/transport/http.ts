@@ -163,12 +163,20 @@ export function upstreamHttp(url: URL, options: HttpTransportOptions = {}): Upst
         });
         resetIdle();
         await handleResponse(response, (line) => {
+          // A stream that delivered something was healthy. The limit is for
+          // consecutive failures, not for every reconnect of a long session.
+          reconnectAttempts = 0;
           resetIdle();
           events.onMessage(line);
         });
       } catch (error) {
         if (!closed) {
-          if (idle) report(new Error("HTTP upstream GET stream idle; reconnect required"));
+          if (idle) {
+            // A quiet stream that stayed open for the whole idle window is not
+            // a failure that counts towards giving up.
+            reconnectAttempts = 0;
+            report(new Error("HTTP upstream GET stream idle; reconnect required"));
+          }
           else if (!isAbortError(error)) {
             if (error instanceof HttpUpstreamError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
               canReconnect = false;

@@ -1,3 +1,4 @@
+import {openNeovim} from "./neovim.ts";
 /**
  * Rust TUI frontend: the default `nomo tui` surface since the 2026-12-03 flip.
  *
@@ -62,6 +63,9 @@ const RUST_PALETTE = [
   ["documents", "Workspace documents and operations"],
   ["learned", "Rules mined from the verified chain"],
   ["harness scores", "Verified harness score detail"],
+  ["harness list", "Lessons awaiting your approval"],
+  ["harness style", "Compare style instructions on new conversations"],
+  ["harness progress", "Corrections and refusals before and after lessons"],
   ["health", "Subsystem health"],
   ["tools", "Tool catalog with schemas"],
   ["models", "Open the model catalog picker"],
@@ -107,6 +111,22 @@ const RUST_PALETTE = [
   ["revoke-agent", "Revoke a local agent identity"],
 ] as const;
 
+/** Cargo's executable suffix for the given platform. */
+const executableSuffix = (platform: NodeJS.Platform): string =>
+  platform === "win32" ? ".exe" : "";
+
+/** Default build locations of the Rust client for the given executable suffix. */
+export function rustBinaryPaths(
+  root: string,
+  suffix: string,
+): { debug: string; release: string } {
+  const name = `nomo-tui${suffix}`;
+  return {
+    debug: join(root, "target", "debug", name),
+    release: join(root, "target", "release", name),
+  };
+}
+
 /**
  * Locate the Rust client binary. `NOMO_TUI_RS_BIN` wins whenever it names an
  * existing file, including a file outside the crate tree. Otherwise both
@@ -119,19 +139,44 @@ const RUST_PALETTE = [
  * `root` defaults to the checkout's crate root and exists for tests, which
  * need to point the search at a fixture tree.
  */
+/** The prebuilt client a release package carries beside its bundle. */
+function packagedRustBinary(): string | undefined {
+  const binary = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "native",
+    `${process.platform}-${process.arch}`,
+    "nomo-tui",
+  );
+  return existsSync(binary) ? binary : undefined;
+}
+
 export function resolveRustBinary(
   env: NodeJS.ProcessEnv,
   root: string = crateRoot,
+  suffix: string = executableSuffix(process.platform),
 ): string | undefined {
   const override = env.NOMO_TUI_RS_BIN;
   if (override) return existsSync(override) ? override : undefined;
-  const debug = join(root, "target", "debug", "nomo-tui");
-  const release = join(root, "target", "release", "nomo-tui");
+  const { debug, release } = rustBinaryPaths(root, suffix);
   const hasDebug = existsSync(debug);
   const hasRelease = existsSync(release);
-  if (!hasDebug) return hasRelease ? release : undefined;
+  if (!hasDebug && !hasRelease) return packagedRustBinary();
+  if (!hasDebug) return release;
   if (!hasRelease) return debug;
   return statSync(release).mtimeMs >= statSync(debug).mtimeMs ? release : debug;
+}
+
+/** True when a binary exists, is named by the operator, or can be built here. */
+export function rustFrontendBuildable(
+  env: NodeJS.ProcessEnv,
+  root: string = crateRoot,
+): boolean {
+  return Boolean(
+    env.NOMO_TUI_RS_BIN ||
+      resolveRustBinary(env, root) ||
+      existsSync(join(root, "Cargo.toml")),
+  );
 }
 
 export type RustFrontendResult = {
@@ -169,7 +214,7 @@ export function runRustFrontend(
   if (!binary) {
     const reason = env.NOMO_TUI_RS_BIN
       ? `NOMO_TUI_RS_BIN points at ${env.NOMO_TUI_RS_BIN}, which does not exist`
-      : `no nomo-tui binary under ${crateRoot}/target; the installer and nomo update build it with cargo build --release in packages/tui-rs (--offline cannot work on a machine whose dependency cache is empty)`;
+      : `no nomo-tui${executableSuffix(process.platform)} binary under ${crateRoot}/target; the installer and nomo update build it with cargo build --release in packages/tui-rs (--offline cannot work on a machine whose dependency cache is empty)`;
     throw new Error(
       `Rust frontend unavailable: ${reason}; or run with --frontend ts`,
     );
@@ -194,6 +239,7 @@ export function runRustFrontend(
       output: child.stdin,
     },
     {
+      projectEditor:openNeovim,
       palette: RUST_PALETTE.map(([command, description]) => ({
         command,
         description,

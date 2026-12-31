@@ -177,11 +177,18 @@ pub fn project_prompt(message: &str, pin: Option<&str>) -> String {
     if let Some(event) = pin {
         draft.push_str(&format!("Selected session event:\n{event}\n"));
     }
-    for line in message.lines() {
+    // Keep selection context outside the strict unified-diff grammar.
+    let (patch, selection) = message.split_once("\nSelected in Neovim · c to ask NOMO\n").unwrap_or((message, ""));
+    for line in patch.lines() {
         draft.push_str(&clean(line));
         draft.push('\n');
     }
     draft.push_str("Requested change: ");
+    if !selection.is_empty() {
+        draft.push_str("Focus on the following selected lines as code context:\n");
+        draft.push_str(&clean(selection));
+        draft.push_str("\nInstruction: ");
+    }
     draft
 }
 

@@ -17,7 +17,7 @@ const baseProfile: AgentProfile = {
   id: "audit-helper",
   name: "Audit helper",
   systemPrompt: "Inspect the signed workspace.",
-  allowedTools: ["void_workspace_list"],
+  allowedTools: ["nomo_workspace_list"],
   policyProfile: "default",
   maxTurns: 2,
   maxContextTokens: 4096,
@@ -49,7 +49,7 @@ test("review surface exposes before, after and parentBound, and signed chain rec
     id: "audit-parent",
     name: "Audit parent",
     systemPrompt: "Work inside narrow bounds.",
-    allowedTools: ["void_workspace_list", "void_workspace_read"],
+    allowedTools: ["nomo_workspace_list", "nomo_workspace_read"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 8192,
@@ -67,7 +67,7 @@ test("review surface exposes before, after and parentBound, and signed chain rec
   const pendingCreate = (await app.pendingApprovalsFor(session.id))[0] as any;
   assert.ok(pendingCreate?.profileReview, "pending approval must expose profileReview");
   assert.deepEqual(pendingCreate.profileReview.parentBound, {
-    allowedTools: ["void_workspace_list", "void_workspace_read"],
+    allowedTools: ["nomo_workspace_list", "nomo_workspace_read"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 8192,
@@ -97,7 +97,7 @@ test("review surface exposes before, after and parentBound, and signed chain rec
   assert.equal(createRecord.harnessProfile.digest, created.proposalDigest);
   assert.equal(typeof createRecord.harnessProfile.atSeq, "number");
   assert.deepEqual(createRecord.harnessProfile.parentBound, {
-    allowedTools: ["void_workspace_list", "void_workspace_read"],
+    allowedTools: ["nomo_workspace_list", "nomo_workspace_read"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 8192,

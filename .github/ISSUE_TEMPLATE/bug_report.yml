@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a reproducible problem with NOMO
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        **Security vulnerability?** Do not open a public issue. Use [GitHub private vulnerability reporting](https://github.com/Dawe583/nomo/security/advisories/new) and read the [security policy](https://github.com/Dawe583/nomo/blob/main/SECURITY.md).
+
+        **This issue is public.** Remove credentials, tokens, prompts, model responses, transcripts, personal information and private paths. Prefer reproduction with the synthetic fixtures in the repository.
+
+        Before submitting, search [existing issues](https://github.com/Dawe583/nomo/issues).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - MCP proxy
+        - Policy engine and reversibility registry
+        - Connectors, managed runtime and recovery
+        - Signed ledger or offline verifier
+        - CLI or SDK
+        - Rust terminal or TypeScript terminal fallback
+        - Local web interface
+        - Installation
+        - Documentation
+        - Other or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and paste a short, redacted error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give numbered steps and the exact command or action, with sensitive values removed.
+      placeholder: |-
+        1. Run node scripts/src/moment.mjs from a fresh checkout
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe what you expected to happen and why.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: NOMO version (nomo --version) or output of git rev-parse --short HEAD, operating system and architecture, Node.js version, and pnpm or Rust version if relevant.
+      placeholder: |-
+        NOMO 1.0.1
+        Linux x86_64
+        Node.js 24
+        pnpm 10
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional redacted logs, a minimal policy, or the relevant documentation.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues for the same problem.
+          required: true
+        - label: I removed sensitive information, and this is not a security vulnerability report.
+          required: true

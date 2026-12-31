@@ -115,6 +115,26 @@ export class Session {
       : acceptable[0];
   }
 
+  /**
+   * The agent reporting progress on a request the upstream sent it. The token
+   * it holds is the id this session minted, so the upstream gets its own token
+   * back. Null when no live server request carries that token.
+   */
+  translateAgentProgress(
+    message: JsonRpcNotification,
+  ): JsonRpcNotification | null {
+    const token = readRequestIdParam(message.params, "progressToken");
+    if (token === null || this.#upstreamIdForServerRequest(token) === null) {
+      return null;
+    }
+    const originalToken = this.#progressTokens.get(token);
+    if (originalToken === undefined) return null;
+    return {
+      ...message,
+      params: { ...message.params, progressToken: originalToken },
+    };
+  }
+
   translateCancellation(agentId: JsonRpcId): JsonRpcNotification | null {
     const upstreamId = this.#agentToUpstream.get(agentId);
     if (upstreamId === undefined) {

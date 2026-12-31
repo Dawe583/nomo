@@ -1,3 +1,7 @@
+import { PROVIDER_PRESETS } from "./provider-defaults.ts";
+import { harnessItems } from "./tui-harness-admin.ts";
+import { CONFIGURABLE_PROVIDER_DESCRIPTORS } from "./provider-catalog.ts";
+import { RecoveryConflict, type RecoveryDecision } from "./project-workspace.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -113,6 +117,8 @@ export type TuiProviderModelsProjection = {
  * real `Workbench` satisfies it; the shape is spelled out so the boundary the
  * protocol depends on is visible in one place. */
 export type TuiTransportWorkbench = {
+  configure?: import("./index.ts").Workbench["configure"];
+  connectChatGpt?: import("./index.ts").Workbench["connectChatGpt"];
   start(
     prompt: string,
     model?: string,
@@ -133,22 +139,30 @@ export type TuiTransportWorkbench = {
    * skill snapshot type does not leak into the transport surface; the wire
    * only ever carries the display-safe offer derived from it. */
   takeProjectPreview?(id:string): {runId:string; target?:import("./project-suggestion.ts").ProjectExcerpt | undefined} | undefined;
+  editorChange?(id:string,path:string,expected:string):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorGit?(id:string):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorHistory?(id:string,seq:number):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorProposal?(id:string,targets:readonly import("./project-editor.ts").EditorTarget[]):Promise<import("./project-editor.ts").EditorReview>;
   stageProjectAnswer?(
     sessionId: string,
     path: string,
     first: number,
     last: number,
     confirmedDigest?: string,
-  ): Promise<{ diff: string; digest: string }>;
+  ): Promise<{ diff: string; digest: string; revision?: string }>;
   projectWorkspaceStatus?(): Promise<
     import("./project-workspace.ts").ProjectWorkspaceStatus | null
   >;
   projectWorkspaceDiff?(
     path: string,
   ): Promise<{ digest: string; file: { diff: string; operation: string } }>;
+  applyProjectBatch?(id:string,runId:string,files:readonly (import("./project-suggestion.ts").ProjectSpan & {digest:string})[]):Promise<void>;
+  projectBatchUndo?(id:string,seq:number,confirmed?:string):Promise<{digest:string;diff:string;count:number}>;
   applyProjectWorkspaceChange?(
     path: string,
     digest: string,
+    sessionId?: string,
+    revision?: string,
   ): Promise<{ alreadyApplied: boolean }>;
   confirmProjectAccess(
     projectRoot: string,
@@ -160,6 +174,7 @@ export type TuiTransportWorkbench = {
       lockedHash: string;
       drifted: boolean;
     }[],
+    resolution?: RecoveryDecision,
   ): Promise<{
     readonly rootDigest: string;
     readonly restoredSessions: number;
@@ -422,6 +437,16 @@ export type TuiTransportWorkbench = {
    * rejected rather than clamped into a different value than the operator
    * typed. Absent on a workbench that cannot mutate harness state. */
   patchHarnessSettings?(body: Record<string, unknown>): unknown;
+  /** The harness proposal gate. Absent on a workbench without a harness. */
+  harnessProgress?(): string;
+  harnessStyle?(command: string, value?: string): {
+    readonly digest: string;
+    readonly notice: string;
+    readonly lines: readonly string[];
+  };
+  pendingApprovalsFor?(sessionId: string): Promise<Parameters<typeof harnessItems>[0]>;
+  approveHarnessProposal?(sessionId: string, digest: string): Promise<unknown>;
+  rejectHarnessProposal?(sessionId: string, digest: string, reason?: string): Promise<unknown>;
   /** Text selection patch (currently refinementModel). Validates strictly ,
    * empty string is the honest unset selection, never a rejection. Absent
    * under the same rule as patchHarnessSettings. */
@@ -429,6 +454,7 @@ export type TuiTransportWorkbench = {
 };
 
 export type TuiTransportServerOptions = {
+  readonly projectEditor?:import("./project-editor.ts").ProjectEditor;
   /** Transcript page bound; defaults to the protocol default inside the
    * snapshot adapter. The server never loads more than one page into a
    * snapshot. */
@@ -519,6 +545,62 @@ const bounded = (error: unknown): string =>
  * streaming invariant requires either a full snapshot or every granular
  * event. Exported so tests can pump to the cap without magic numbers. */
 export const TUI_WIRE_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+/** Connect one public preset. The catalog read is the key check, and a failed
+ *  attempt keeps the previous configuration. Errors never carry the key. */
+async function connectPreset(
+  app: Pick<TuiTransportWorkbench, "configure">,
+  providerId: string,
+  apiKey: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (typeof app.configure !== "function")
+    throw new Error("this workbench cannot connect providers");
+  // OpenAI is not a compatible preset: it goes through its Responses adapter,
+  // the same descriptor an OPENAI_API_KEY in the environment uses.
+  if (providerId === "openai") {
+    const descriptor = CONFIGURABLE_PROVIDER_DESCRIPTORS.find(
+      (entry) => entry.providerId === "openai" && entry.transport === "openai-responses",
+    );
+    if (!descriptor?.endpoint || !descriptor.model)
+      throw new Error("OpenAI is missing from the provider manifest.");
+    if (!apiKey) throw new Error("OpenAI needs an API key.");
+    try {
+      await app.configure({
+        providerId: descriptor.providerId,
+        transport: descriptor.transport,
+        baseUrl: descriptor.endpoint,
+        auth: { kind: "api-key", apiKey },
+        model: descriptor.model,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "connection failed";
+      throw new Error(`Could not connect OpenAI: ${message.replaceAll(apiKey, "[key]")}`);
+    }
+    return;
+  }
+  const preset = PROVIDER_PRESETS.find((entry) => entry.id === providerId);
+  if (!preset) throw new Error("Unknown provider, nothing changed.");
+  const keyless = ("local" in preset && preset.local) || preset.id === "pollinations" || preset.id === "puter";
+  if (!apiKey && !keyless) throw new Error(`${preset.name} needs an API key.`);
+  // OpenRouter lists models to anyone, so its key is checked on its own route.
+  if (preset.id === "openrouter") {
+    const check = await fetcher(`${preset.baseUrl}/key`, {
+      headers: { authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!check.ok) throw new Error(`OpenRouter refused that key (${check.status}), nothing changed.`);
+  }
+  try {
+    // Keyless endpoints still receive a placeholder, as the loopback path does.
+    await app.configure({ baseUrl: preset.baseUrl, apiKey: apiKey || "local-only", kind: preset.kind });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "connection failed";
+    throw new Error(
+      `Could not connect ${preset.name}: ${apiKey ? message.replaceAll(apiKey, "[key]") : message}`,
+    );
+  }
+}
+
 /** Inbound pending-input cap (F1, security review 2026-12-01): output had
  * the stream-debt cap since r22b but input accumulation was unbounded, a
  * newline-less stream or one giant line grew memory until the host died.
@@ -643,11 +725,44 @@ export function createTuiTransportServer(
         path: string;
         digest: string;
         token: string;
+        sourceSession?: string | undefined;
+        undo?:{id:string;seq:number};
+        message?:string;
+        studio?:{id:string;review:import("./project-editor.ts").EditorReview;apply?:()=>Promise<void>};
+        all?: { token:string; files: (import("./project-suggestion.ts").ProjectSpan & {digest:string})[] };
         proposal?: { id: string; first: number; last: number; batch?:AutoReview };
       }
     | undefined;
   // The offer is consumed once. Skill content stays in this process.
   let pendingOffer = options.projectOffer;
+  let recovery:
+    | { offer: NonNullable<typeof pendingOffer>; token: string; preview: string }
+    | undefined;
+  async function openReviewedProject(
+    offer: NonNullable<typeof pendingOffer>,
+    decision?: RecoveryDecision,
+  ) {
+    try {
+      await app.confirmProjectAccess(offer.root, offer.skills, decision);
+    } catch (error) {
+      if (!(error instanceof RecoveryConflict)) throw error;
+      recovery = { offer, token: randomUUID(), preview: error.preview };
+      publish();
+      emit({
+        type: "project.reviewed",
+        recovery: true,
+        token: recovery.token,
+        message: error.review,
+      });
+      return;
+    }
+    publish();
+    if (decision)
+      emit({
+        type: "project.reviewed",
+        message: "Recovery complete. Project ready.",
+      });
+  }
   const offerWire = () =>
     pendingOffer === undefined
       ? undefined
@@ -3176,13 +3291,165 @@ export function createTuiTransportServer(
           path,
           digest,
           token: randomUUID(),
-          proposal: { id, first, last },
+          message, proposal: { id, first, last },
         };
         emit({ type: "project.reviewed", message, token: reviewed.token });
         return;
       }
+      if (intent.type === "project.git") {
+        reviewed = undefined;
+        const id = projectedSessionId();
+        if (!options.projectEditor || !id || !app.editorGit)
+          throw new Error("Confirm a local project first.");
+        const files = await app.editorGit(id);
+        if (id !== projectedSessionId()) throw new Error("Session changed.");
+        await options.projectEditor(files, "edit", true);
+        emit({ type: "project.reviewed", message: "Git history closed." });
+        return;
+      }
+      if (intent.type === "project.editor") {
+        const editor = options.projectEditor;
+        const id = projectedSessionId();
+        if (!editor || !id)
+          throw new Error(
+            "Neovim requires the local terminal and a project session.",
+          );
+        const prior = reviewed;
+        reviewed = undefined;
+        if (intent.seq !== undefined) {
+          if (!app.editorHistory)
+            throw new Error("Timeline editor unavailable.");
+          const snapshots = await app.editorHistory(id, intent.seq);
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          await editor(snapshots, intent.mode, true);
+          emit({
+            type: "project.reviewed",
+            message: "Timeline · read-only comparison closed.",
+          });
+          return;
+        }
+        if (!prior || prior.token !== intent.token)
+          throw new Error("Expired editor review.");
+        try {
+          if (
+            !prior.studio &&
+            !prior.proposal &&
+            prior.sourceSession === id &&
+            app.editorChange
+          ) {
+            const files = await app.editorChange(id, prior.path, prior.digest);
+            await editor(files, intent.mode, true);
+            if (projectedSessionId() !== id)
+              throw new Error("Session changed.");
+            reviewed = { ...prior, token: randomUUID() };
+            emit({
+              type: "project.reviewed",
+              message: prior.message!,
+              token: reviewed.token,
+            });
+            return;
+          }
+          let studio = prior.studio;
+          if (!studio) {
+            const proposal = prior.proposal;
+            if (!app.editorProposal || !proposal || proposal.id !== id)
+              throw new Error("Open an AI proposal to edit it.");
+            const files = prior.all?.files ?? [
+              {
+                path: prior.path,
+                first: proposal.first,
+                last: proposal.last,
+                digest: prior.digest,
+              },
+            ];
+            studio = { id, review: await app.editorProposal(id, files) };
+          }
+          if (id !== projectedSessionId() || studio.id !== id)
+            throw new Error("Session changed.");
+          const { drafts, selection } = await editor(
+            studio.review.files,
+            intent.mode,
+            false,
+          );
+          const prepared = await studio.review.prepare(drafts);
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          const files = studio.review.files.map((file, i) => ({
+            ...file,
+            ai: file.ai ?? file.draft,
+            draft: drafts[i]!,
+          }));
+          if (selection)
+            prepared.message +=
+              "\nSelected in Neovim · c to ask NOMO\n" + selection;
+          if (prepared.message.length > 65536)
+            throw new Error("Review exceeds the display limit.");
+          reviewed = {
+            path: prior.path,
+            digest: "",
+            token: randomUUID(),
+            studio: {
+              id,
+              review: { ...studio.review, files },
+              apply: prepared.apply,
+            },
+            message: prepared.message,
+          };
+          emit({
+            type: "project.reviewed",
+            message: prepared.message,
+            token: reviewed.token,
+          });
+        } catch (error) {
+          if (prior.message && id === projectedSessionId()) {
+            reviewed = {
+              ...prior,
+              token: randomUUID(),
+              ...(prior.all
+                ? { all: { ...prior.all, token: randomUUID() } }
+                : {}),
+            };
+            const message = bounded(error) + "\n" + prior.message;
+            if (message.length <= 65536) {
+              emit({
+                type: "project.reviewed",
+                message,
+                token: reviewed.token,
+                ...(reviewed.all ? { allToken: reviewed.all.token } : {}),
+              });
+              return;
+            }
+          }
+          throw error;
+        }
+        return;
+      }
+      if (intent.type === "project.undo") {
+        reviewed = undefined;
+        const id = projectedSessionId();
+        if (!id || !app.projectBatchUndo)
+          throw new Error("No project batch selected.");
+        const { digest, diff, count } = await app.projectBatchUndo(
+          id,
+          intent.seq,
+        );
+        if (id !== projectedSessionId()) throw new Error("Session changed.");
+        reviewed = {
+          token: randomUUID(),
+          path: "",
+          digest,
+          undo: { id, seq: intent.seq },
+        };
+        emit({
+          type: "project.reviewed",
+          undo: true,
+          token: reviewed.token,
+          message: "Undo batch · " + count + " files · reverse diff\n" + diff,
+        });
+        return;
+      }
       if (intent.type === "project.review") {
         reviewed = undefined;
+        const sourceSession = projectedSessionId();
         const status = await app.projectWorkspaceStatus?.();
         if (!status)
           throw new Error(
@@ -3218,34 +3485,91 @@ export function createTuiTransportServer(
           file.diff;
         if (message.length > 65536)
           throw new Error("Diff exceeds the review limit.");
-        reviewed = { path: change.path, digest, token: randomUUID() };
+        reviewed = { message, path: change.path, digest, token: randomUUID(), sourceSession };
         emit({ type: "project.reviewed", message, token: reviewed.token });
         return;
       }
       if (intent.type === "project.apply") {
         if (
           !reviewed ||
-          reviewed.token !== intent.token ||
+          (reviewed.token !== intent.token && reviewed.all?.token !== intent.token) ||
           !app.applyProjectWorkspaceChange
         )
           throw new Error("Review the current change again before applying.");
         const change = reviewed;
         reviewed = undefined;
+        if(change.studio){
+          if(change.studio.id!==projectedSessionId()||!change.studio.apply)throw new Error("Session changed.");
+          await change.studio.apply();
+          emit({type:"project.reviewed",message:"Studio edits applied · Timeline → U to undo"});
+          return;
+        }
+        if (change.undo) {
+          const { id, seq } = change.undo;
+          if (!app.projectBatchUndo || id !== projectedSessionId())
+            throw new Error("Session changed.");
+          const { count } = await app.projectBatchUndo(id, seq, change.digest);
+          emit({
+            type: "project.reviewed",
+            message: "Undo complete. Restored " + count + " files.",
+          });
+          return;
+        }
+        if (change.all && intent.token === change.all.token) {
+          const batch = change.proposal?.batch;
+          if (
+            !batch ||
+            !app.applyProjectBatch ||
+            batch.id !== projectedSessionId()
+          )
+            throw new Error("Review all files again.");
+          await app.applyProjectBatch(batch.id, batch.runId, change.all.files);
+          emit({
+            type: "project.reviewed",
+            message:
+              "Applied all " +
+              change.all.files.length +
+              " files · Timeline → U to undo\n" +
+              change.all.files
+                .map((file) => JSON.stringify(file.path))
+                .join("\n"),
+          });
+          return;
+        }
+        if (change.proposal?.batch && app.applyProjectBatch) {
+          const { id, first, last, batch } = change.proposal;
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          await app.applyProjectBatch(id, batch.runId, [
+            { path: change.path, first, last, digest: change.digest },
+          ]);
+          if (batch.remaining.length) await previewNext(batch, change.path);
+          else
+            emit({
+              type: "project.reviewed",
+              message:
+                "Applied to original project: " + JSON.stringify(change.path),
+            });
+          return;
+        }
+        let revision: string | undefined;
         if (change.proposal) {
           const { id, first, last } = change.proposal;
           if (!app.stageProjectAnswer || id !== projectedSessionId())
             throw new Error("Session changed. Review again.");
-          await app.stageProjectAnswer(
+          const staged = await app.stageProjectAnswer(
             id,
             change.path,
             first,
             last,
             change.digest,
           );
+          revision = staged.revision;
         }
         const result = await app.applyProjectWorkspaceChange(
           change.path,
           change.digest,
+          change.proposal?.id ?? change.sourceSession,
+          revision,
         );
         const batch=change.proposal?.batch;
         if (batch?.remaining.length) {
@@ -3272,16 +3596,27 @@ export function createTuiTransportServer(
         pendingOffer = undefined;
         if (intent.decision === "confirmed") {
           try {
-            await app.confirmProjectAccess(offer.root, offer.skills);
+            await openReviewedProject(offer);
           } catch (error) {
-            // A failed confirmation must not pretend the offer is still open:
-            // the operator reads the rejection and can restart with --project
-            // rather than deciding twice on drifted skill material.
             publish();
             throw error;
           }
+        } else publish();
+        return;
+      }
+      if (intent.type === "project.recover") {
+        if (!recovery || recovery.token !== intent.token)
+          throw new Error("Recovery preview expired. Reopen this project.");
+        const { offer, preview } = recovery;
+        recovery = undefined;
+        if (intent.choice === "later") {
+          emit({
+            type: "project.reviewed",
+            message: "Recovery postponed. Reopen the project to continue.",
+          });
+        } else {
+          await openReviewedProject(offer, { preview, choice: intent.choice });
         }
-        publish();
         return;
       }
       if (intent.type === "workspace.undo-preview") {
@@ -3935,6 +4270,18 @@ export function createTuiTransportServer(
         });
         return;
       }
+      if (intent.type === "provider.connect") {
+        if (intent.providerId === "chatgpt") {
+          if (typeof app.connectChatGpt !== "function")
+            throw new Error("this workbench cannot sign in with ChatGPT");
+          await app.connectChatGpt((url) => emit({ type: "provider.signin", url }));
+        } else {
+          await connectPreset(app, intent.providerId, intent.apiKey);
+        }
+        publish();
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
       if (intent.type === "session.model.select") {
         if (typeof app.selectSessionModel !== "function")
           throw new Error(
@@ -4028,6 +4375,55 @@ export function createTuiTransportServer(
         });
         return;
       }
+      if (intent.type === "harness.admin") {
+        if (!app.pendingApprovalsFor || !app.approveHarnessProposal || !app.rejectHarnessProposal)
+          throw new Error("this workbench has no harness to administer");
+        if (!app.allViews().some((view) => view.id === intent.sessionId))
+          throw new Error(`unknown session ${intent.sessionId}`);
+        let notice = "";
+        if (intent.verb === "style") {
+          if (!app.harnessStyle) throw new Error("this workbench has no style search");
+          const status = app.harnessStyle(intent.command!, intent.value);
+          emit({
+            type: "harness.admin-result",
+            result: {
+              sessionId: intent.sessionId,
+              notice: status.notice,
+              items: [{ digest: status.digest, complete: true, lines: status.lines }],
+              style: true,
+            },
+          });
+          emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+          return;
+        }
+        if (intent.verb === "approve") {
+          const item = harnessItems(await app.pendingApprovalsFor(intent.sessionId))
+            .find((candidate) => candidate.digest === intent.digest);
+          if (!item?.complete)
+            throw new Error("No proposal shown in full matches that digest. Use /harness list, or the CLI for a very large one.");
+          await app.approveHarnessProposal(intent.sessionId, intent.digest!);
+          notice = "Approved. The lesson applies from the next turn.";
+          publish();
+        } else if (intent.verb === "reject") {
+          await app.rejectHarnessProposal(intent.sessionId, intent.digest!, "rejected in the terminal");
+          notice = "Rejected. Nothing changed.";
+          publish();
+        }
+        const items = intent.verb === "progress"
+          ? []
+          : harnessItems(await app.pendingApprovalsFor(intent.sessionId));
+        if (intent.verb === "progress") {
+          if (!app.harnessProgress) throw new Error("this workbench cannot measure progress");
+          notice = app.harnessProgress();
+        }
+        notice ||= `${items.length} awaiting a decision in this conversation.`;
+        emit({
+          type: "harness.admin-result",
+          result: { sessionId: intent.sessionId, notice, items },
+        });
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
+        return;
+      }
       if (intent.type === "session.compact") {
         if (typeof app.compact !== "function")
           throw new Error(
@@ -4112,6 +4508,10 @@ export function createTuiTransportServer(
       throw new Error(`unsupported intent`);
     } catch (error) {
       if (
+        intent.type === "project.recover" ||
+        intent.type === "project.git" ||
+        intent.type === "project.editor" ||
+        intent.type === "project.undo" ||
         intent.type === "project.apply" ||
         intent.type === "project.review" ||
         intent.type === "project.stage"
@@ -4132,23 +4532,86 @@ export function createTuiTransportServer(
 
   // Every diff gets its own approval. Cancelling discards the rest of the
   // review. Nothing from a cancelled or hidden run can become a write.
-  async function previewNext(batch: AutoReview, applied?:string) {
-    const {id,runId,remaining,count}=batch;
-    const target=remaining[0];
-    const current=()=>!closed && id===projectedSessionId() && app.allViews().some(v=>v.id===id && v.runId===runId && v.status==="idle");
+  async function previewNext(batch: AutoReview, applied?: string) {
+    const { id, runId, remaining, count } = batch;
+    const target = remaining[0];
+    const current = () =>
+      !closed &&
+      id === projectedSessionId() &&
+      app
+        .allViews()
+        .some((v) => v.id === id && v.runId === runId && v.status === "idle");
     if (!target || !current() || !app.stageProjectAnswer) return;
-    const {path,first,last}=target;
-    const prefix=applied ? "Applied: "+JSON.stringify(applied)+"\n" : "";
+    const { path, first, last } = target;
+    const prefix = applied ? "Applied: " + JSON.stringify(applied) + "\n" : "";
     try {
-      const {diff,digest}=await app.stageProjectAnswer(id,path,first,last);
-      if(!current())return;
-      const position=count>1 ? (count-remaining.length+1)+"/"+count+" · " : "";
-      const message=prefix+position+"Local model: "+JSON.stringify(path)+" · "+first+(first===last?"":"–"+last)+"\n"+diff;
-      if (message.length > 65536) throw new Error("Diff exceeds the review limit.");
-      reviewed={path,digest,token:randomUUID(),proposal:{id,first,last,batch:{...batch,remaining:remaining.slice(1)}}};
-      emit({type:"project.reviewed",message,token:reviewed.token});
+      const { diff, digest } = await app.stageProjectAnswer(
+        id,
+        path,
+        first,
+        last,
+      );
+      if (!current()) return;
+      const position =
+        count > 1 ? count - remaining.length + 1 + "/" + count + " · " : "";
+      // Validate every pending replacement before offering the first write.
+      const files = [{ path, first, last, digest }];
+      let diffs = diff;
+      for (const peer of remaining.slice(1)) {
+        const next = await app.stageProjectAnswer(
+          id,
+          peer.path,
+          peer.first,
+          peer.last,
+        );
+        if (!current()) return;
+        files.push({ ...peer, digest: next.digest });
+        diffs += next.diff;
+      }
+      const hint =
+        remaining.length > 1
+          ? "B  Apply all " +
+            remaining.length +
+            " files  ·  A  First file only  ·  c  Revise all\n"
+          : "";
+      const message =
+        prefix +
+        hint +
+        position +
+        "Local model: " +
+        JSON.stringify(path) +
+        " · " +
+        first +
+        (first === last ? "" : "-" + last) +
+        "\n" +
+        diffs;
+      if (message.length > 65536)
+        throw new Error("Diff exceeds the review limit.");
+      const all = files.length > 1 ? { token: randomUUID(), files } : undefined;
+      reviewed = {
+        path,
+        digest,
+        token: randomUUID(),
+        message, ...(all ? { all } : {}),
+        proposal: {
+          id,
+          first,
+          last,
+          batch: { ...batch, remaining: remaining.slice(1) },
+        },
+      };
+      emit({
+        type: "project.reviewed",
+        message,
+        token: reviewed.token,
+        ...(all ? { allToken: all.token } : {}),
+      });
     } catch (error) {
-      if(current())emit({type:"project.reviewed",message:prefix+"No write proposed: "+bounded(error)});
+      if (current())
+        emit({
+          type: "project.reviewed",
+          message: prefix + "No write proposed: " + bounded(error),
+        });
     }
   }
   const unsubscribe = app.subscribe(() => {
@@ -4163,7 +4626,8 @@ export function createTuiTransportServer(
       return;
     }
     const {path,first,last,related}=preview.target;
-    const remaining = [{path,first,last},...(related??[]).map(({path,first,last})=>({path,first,last}))];
+    const spans = [{path,first,last},...(related??[]).map(({path,first,last})=>({path,first,last}))];
+    const remaining = spans.filter((span,i)=>spans.findIndex(p=>p.path===span.path)===i);
     void previewNext({id,runId:preview.runId,remaining,count:remaining.length});
   });
 

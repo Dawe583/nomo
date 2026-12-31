@@ -198,3 +198,23 @@ describe("the CLI approval channel", () => {
     assert.equal(args.credentials.password, "sekret-99");
   });
 });
+
+describe("the approval row hides credentials in every common spelling", () => {
+  const row = (value: string) =>
+    renderHold({ ...call, id: "h0001", heldAt: 0, expiresAt: 1000, args: { command: value } }, 0, 0);
+  for (const [name, value, secret] of [
+    ["Basic authorization", "curl -H 'Authorization: Basic dXNlcjpodW50ZXIy' https://api.test", "dXNlcjpodW50ZXIy"],
+    ["lowercase bearer", "authorization: bearer abc123secret", "abc123secret"],
+    ["Token scheme", "Authorization: Token abc123secret", "abc123secret"],
+    ["password without a username", "redis://:hunter2@cache.test:6379", "hunter2"],
+    ["token used as the username", "git clone https://ghp_abc123secret@github.com/a/b.git", "ghp_abc123secret"],
+  ] as const) {
+    test(name, () => {
+      assert.ok(!row(value).includes(secret), row(value));
+    });
+  }
+  test("the host and the rest of the command stay readable", () => {
+    const shown = row("curl -H 'Authorization: Basic Zm9v' https://api.test/a?mail=x@y.test");
+    assert.ok(shown.includes("https://api.test/a?mail=x@y.test"), shown);
+  });
+});

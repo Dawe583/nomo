@@ -37,7 +37,7 @@ async function governedSession(t: test.TestContext) {
       const request = JSON.parse(String(options?.body));
       const tool = request.tools.find(
         (item: { function: { description: string } }) =>
-          item.function.description.startsWith("void_workspace_write:"),
+          item.function.description.startsWith("nomo_workspace_write:"),
       );
       assert.ok(tool, "the profile must offer the document write tool");
       return Response.json({ choices: [{ message: { role: "assistant",
@@ -63,7 +63,7 @@ async function governedSession(t: test.TestContext) {
     id: PROFILE,
     name: "Attribution fixture",
     systemPrompt: "Write the requested document.",
-    allowedTools: ["void_workspace_write"],
+    allowedTools: ["nomo_workspace_write"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 131_072,
@@ -104,7 +104,7 @@ test("a governed workbench record names the policy, the rule, the model and the 
     .map((entry) => entry.body as Body)
     .filter(
       (entry) =>
-        entry.tool === "void_workspace_write" &&
+        entry.tool === "nomo_workspace_write" &&
         typeof entry.decision === "string" &&
         entry.decision.startsWith("hold"),
     );
@@ -121,7 +121,7 @@ test("a governed workbench record names the policy, the rule, the model and the 
 
   const toolRecords = (evidence.entries as JsonlEntry[])
     .map((entry) => entry.body as Body)
-    .filter((entry) => entry.tool === "void_workspace_write");
+    .filter((entry) => entry.tool === "nomo_workspace_write");
   assert.ok(toolRecords.length >= 3, "hold, resolution and execution are recorded");
   for (const body of toolRecords) assert.deepEqual(body.harnessEval, EVAL_CASE);
 });
@@ -181,7 +181,7 @@ test("mismatched eval reward and tool identities are refused before chain writes
       caseId: EVAL_CASE.caseId,
       variantId: EVAL_CASE.variantId,
       run: EVAL_CASE.run + 1,
-      toolName: "void_workspace_read",
+      toolName: "nomo_workspace_read",
       toolClass: "r0",
       ok: true,
       execution: EVAL_TOOL_EXECUTION,
@@ -209,7 +209,7 @@ test("an undo names the record it inverts, and the chain still verifies", async 
   assert.equal(after!.result.ok, true);
   const undo = (after!.entries as JsonlEntry[])
     .map((entry) => entry.body as Body)
-    .filter((body) => body.tool === "void_workspace_undo");
+    .filter((body) => body.tool === "nomo_workspace_undo");
   assert.equal(undo.length, 1);
   assert.deepEqual(undo[0]!.reversal, { seq: forward.seq, digest: forward.hash });
 });
@@ -235,7 +235,7 @@ test("an undo whose forward record is not in the chain is refused", async (t) =>
   const evidence = await restarted.ledger(f.session.workspace);
   assert.equal(
     (evidence!.entries as JsonlEntry[]).some(
-      (entry) => (entry.body as Body).tool === "void_workspace_undo",
+      (entry) => (entry.body as Body).tool === "nomo_workspace_undo",
     ),
     false,
     "a refused undo writes no record",

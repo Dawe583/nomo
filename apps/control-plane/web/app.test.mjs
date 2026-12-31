@@ -32,6 +32,7 @@ test("URL and decision builders encode identifiers and fix decision attribution"
   const request = decisionRequest("hold/1", "approved");
   assert.equal(request.url, "/api/approvals/hold%2F1/decision");
   assert.deepEqual(JSON.parse(request.options.body), { kind: "approved", by: "control-plane" });
+  assert.deepEqual(JSON.parse(decisionRequest("x", "denied", "too risky").options.body), { kind: "denied", by: "control-plane", reason: "too risky" });
   assert.throws(() => decisionRequest("x", "allow"), /decision/);
 });
 
