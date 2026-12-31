@@ -38,7 +38,7 @@ delete manifest.publishConfig;
 manifest.private = true;
 
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-copyFileSync(join(root, "packages/cli/README.npm.md"), join(destination, "README.md"));
+copyFileSync(join(root, "README.md"), join(destination, "README.md"));
 copyFileSync(join(root, "NOTICE"), join(destination, "NOTICE"));
 console.log(`prepared ${manifest.name}@${manifest.version} at ${destination}`);
 // loadPack resolves "../packs/" from the bundled module, which is the package root.
