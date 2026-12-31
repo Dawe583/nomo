@@ -29,7 +29,7 @@ npm install -g https://github.com/Dawe583/nomo/releases/latest/download/nomo-cli
 nomo
 ```
 
-The release carries the terminal client for macOS (Apple silicon and Intel) and Linux (x64 and arm64). On Windows, `nomo` falls back to the TypeScript terminal UI. To remove it, run `npm uninstall -g nomo-cli`.
+Type `/connect` in the terminal to add a model provider. The release carries the terminal client for macOS (Apple silicon and Intel) and Linux (x64 and arm64). On Windows, `nomo` falls back to the TypeScript terminal UI. To remove it, run `npm uninstall -g nomo-cli`.
 
 ### Put NOMO in front of an MCP server
 
