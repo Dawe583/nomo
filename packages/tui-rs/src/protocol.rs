@@ -737,6 +737,25 @@ pub struct WireExportResult {
     pub entries_count: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct WireHarnessItem {
+    pub digest: String,
+    /// False when the server could not fit the whole proposal on the wire.
+    pub complete: bool,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireHarnessAdmin {
+    pub session_id: String,
+    pub notice: String,
+    pub items: Vec<WireHarnessItem>,
+    /// A style search status, shown without proposal numbers.
+    #[serde(default)]
+    pub style: bool,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -794,6 +813,7 @@ pub enum ServerEvent {
     SessionUpdated(WireSession),
     ApprovalChanged(WireApproval),
     ProviderChanged(WireProvider),
+    ProviderSignIn(String),
     IntentAccepted(String),
     IntentRejected {
         idempotency_key: Option<String>,
@@ -805,6 +825,8 @@ pub enum ServerEvent {
     UndoPreviewResult(WireUndoPreviewResult),
     /// The compaction outcome: the confirmation closes with the counts.
     CompactResult(WireCompactResult),
+    /// The pending harness proposals, after a list or a decision.
+    HarnessAdminResult(WireHarnessAdmin),
     /// The export outcome: path and bytes for the notice.
     ExportResult(WireExportResult),
     RecoveryPlanResult(WireRecoveryPlan),
@@ -814,6 +836,9 @@ pub enum ServerEvent {
     DocumentContent(WireDocumentContent),
     ProjectReviewed {
         message: String,
+        all_token: Option<String>,
+        undo: bool,
+        recovery: bool,
         token: Option<String>,
     },
     /// The lazy diff-review answer: the viewer builds its hunks from it.
@@ -897,6 +922,12 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             };
             ServerLine::Event(ServerEvent::ProviderChanged(provider))
         }
+        "provider.signin" => {
+            let Some(url) = event.get("url").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ProviderSignIn(url.to_string()))
+        }
         "intent.accepted" => {
             let Some(key) = event.get("idempotencyKey").and_then(|v| v.as_str()) else {
                 return ServerLine::Malformed;
@@ -927,6 +958,9 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::ProjectReviewed {
+                recovery: event["recovery"].as_bool().unwrap_or(false),
+                undo: event["undo"].as_bool().unwrap_or(false),
+                all_token: event["allToken"].as_str().map(str::to_owned),
                 message: message.to_string(),
                 token: event["token"].as_str().map(str::to_owned),
             })
@@ -978,6 +1012,13 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::RecoveryStatusResult(result))
+        }
+        "harness.admin-result" => {
+            let Ok(result) = serde_json::from_value::<WireHarnessAdmin>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::HarnessAdminResult(result))
         }
         "session.compact-result" => {
             let Ok(result) = serde_json::from_value::<WireCompactResult>(event["result"].clone())
@@ -1191,6 +1232,19 @@ pub fn project_review_intent(index: Option<usize>) -> Option<String> {
     Some(envelope(intent))
 }
 
+pub fn project_recover_intent(token: &str, choice: &str) -> Option<String> {
+    if !matches!(choice, "keep" | "restore" | "later" | "previous" | "next" | "commit" | "fileBack" | "fileNext") {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type":"project.recover", "token":token, "choice":choice
+    })))
+}
+
+pub fn project_undo_intent(seq: u64) -> Option<String> {
+    Some(envelope(serde_json::json!({"type":"project.undo","seq":seq})))
+}
+
 pub fn project_apply_intent(token: &str) -> Option<String> {
     Some(envelope(
         serde_json::json!({"type":"project.apply","token":token}),
@@ -1335,6 +1389,24 @@ pub fn session_patch_intent(
     })))
 }
 
+/// provider.connect: the server maps the preset id to its endpoint, checks
+/// the key by reading the model catalog and saves it on success.
+pub fn provider_connect_intent(provider_id: &str, api_key: &str, idempotency_key: &str) -> Option<String> {
+    if provider_id.trim().is_empty()
+        || provider_id.len() > 80
+        || api_key.len() > 4096
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    Some(envelope(serde_json::json!({
+        "type": "provider.connect",
+        "providerId": provider_id,
+        "apiKey": api_key,
+        "idempotencyKey": idempotency_key,
+    })))
+}
+
 /// session.model.select, the TS session-scoped model override. Naturally
 /// convergent like settings.patch: applying the same model twice converges,
 /// so the key dedupes retries only; settle-state and catalog refusals are
@@ -1358,6 +1430,64 @@ pub fn session_model_select_intent(
         "modelId": model_id,
         "idempotencyKey": idempotency_key,
     })))
+}
+
+/// harness.admin, the proposal gate. approve and reject name the full digest
+/// of a proposal the operator was shown.
+pub fn harness_admin_intent(
+    session_id: &str,
+    verb: &str,
+    digest: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    let digest_ok = match (verb, digest) {
+        ("list" | "progress", None) => true,
+        ("approve" | "reject", Some(value)) => {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        _ => false,
+    };
+    if !digest_ok || !valid_session_id(session_id) || !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "harness.admin",
+        "sessionId": session_id,
+        "verb": verb,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(value) = digest {
+        intent["digest"] = value.into();
+    }
+    Some(envelope(intent))
+}
+
+/// harness.admin for the style search. The value is the instruction for add
+/// and the shown digest for start and use.
+pub fn harness_style_intent(
+    session_id: &str,
+    command: &str,
+    value: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    if !matches!(command, "status" | "add" | "start" | "use" | "off" | "clear")
+        || value.is_some_and(|text| text.is_empty() || text.chars().count() > 400)
+        || !valid_session_id(session_id)
+        || !valid_idempotency_key(idempotency_key)
+    {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "harness.admin",
+        "sessionId": session_id,
+        "verb": "style",
+        "command": command,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(text) = value {
+        intent["value"] = text.into();
+    }
+    Some(envelope(intent))
 }
 
 /// session.compact, context compaction drift-checked by tail seq. The seq
@@ -1704,4 +1834,18 @@ pub fn documents_diff_intent(operation_id: &str) -> Option<String> {
         "type": "documents.diff",
         "operationId": operation_id,
     })))
+}
+
+pub fn project_editor_intent(token: Option<&str>, seq: Option<u64>, diff: bool) -> Option<String> {
+    let mut request = serde_json::json!({"type":"project.editor", "mode": if diff {"diff"} else {"edit"}});
+    match (token, seq) {
+        (Some(t), None) => request["token"] = t.into(),
+        (None, Some(n)) if n > 0 => request["seq"] = n.into(),
+        _ => return None,
+    }
+    Some(envelope(request))
+}
+
+pub fn project_git_intent() -> Option<String> {
+    Some(envelope(serde_json::json!({"type":"project.git"})))
 }

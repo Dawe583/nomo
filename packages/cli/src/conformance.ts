@@ -494,13 +494,13 @@ export async function managedDocumentsConformanceFixture(
       (content === null
         ? {
             id: "operation",
-            name: "void_workspace_delete",
+            name: "nomo_workspace_delete",
             arguments: { path: other },
             at: stamp,
           }
         : {
             id: "operation",
-            name: "void_workspace_write",
+            name: "nomo_workspace_write",
             arguments: { path: other, content },
             at: stamp,
           }) as unknown as Json;

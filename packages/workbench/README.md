@@ -631,8 +631,8 @@ it. Promotion to `deny` is an operator act: they read the count and write the
 rule themselves.
 
 The test `packages/workbench/src/harness-tools.test.ts` proves the two tools
-the agent may call: `void_harness_add` proposes a lesson and
-`void_harness_forget` proposes that one be forgotten. The tool writes a
+the agent may call: `nomo_harness_add` proposes a lesson and
+`nomo_harness_forget` proposes that one be forgotten. The tool writes a
 proposal, never a change: a proposal is inert until an operator approves its
 exact digest, and an approval is a human act with a human reading the text.
 An agent that could write its own instructions would be an agent that could

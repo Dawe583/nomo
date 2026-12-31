@@ -65,6 +65,50 @@ without connecting the resulting adapter to runtime activation.
    The report is measurement only: unsupported arms are `unmeasured`, no model
    is trained and no arm is deployed.
 
+## What carries across conversations
+
+- **Approved lessons.** Once you approve a lesson it is added to the prompt of
+  every conversation in this workbench. Approved lessons fill the lesson slots
+  first, newest first, within `contextEntryLimit` (3 by default). It is read from
+  the chain it was approved in, so a rollback there, or demoting its promotion, removes it everywhere. Mined
+  rules and observations stay in their own conversation. This includes lessons
+  approved in project conversations. `NOMO_SHARE_APPROVED_LESSONS=0` keeps
+  conversations isolated.
+- **Corrections in chat.** A message such as "No, always answer in Czech" or
+  "From now on use metric units" creates a pending proposal quoting your words.
+  Nothing changes until you approve its exact digest. The match is a short list
+  of English and Czech phrases, so it will miss some corrections.
+  `NOMO_LEARN_FROM_CORRECTIONS=0` turns it off.
+
+In the Rust terminal, `/harness list` shows each pending proposal in full and
+`/harness approve 1` or `/harness reject 1` decides a listed one.
+
+`/harness progress` counts the replies you corrected and the tool calls that
+were refused, before and after your first approved lesson. It reads your own
+conversations and ledger. It is not a controlled experiment, the correction
+match misses phrasings it does not know, and under 20 replies on either side it
+says there is too little to compare.
+
+### Style search
+
+Off until you start it. `/harness style add <text>` takes up to three standing
+instructions, `/harness style` shows them, and `/harness style start` approves
+that exact set. Each new conversation then draws one of them, or none, five
+times each at first and by Thompson sampling after that, and is scored once: corrected on the first follow-up or a
+refused call counts against it. A winner is only proposed, `/harness style use`
+applies it, and it is removed again if after ten conversations it fails 20
+points more often than no instruction did. `/harness style off` stops it.
+
+Limits: a follow-up that is not corrected is weak evidence that the answer was
+good. A conversation with no follow-up is not scored. The posteriors must
+separate, so expect dozens of conversations per instruction, and after 200
+scored conversations it gives up. It picks between sentences you wrote; it does
+not write them or change model weights. The eval rollback gate is not used
+here, because it expects eval metrics and has no tolerance for noise. Run one
+NOMO process per data directory while a search is on.
+
+None of this changes model weights.
+
 ## Records
 
 - `proposal:created`: the proposed exact edits.

@@ -755,14 +755,14 @@ test("unreversed document operations count completions a successful undo inverte
   const forward = (hash: string, operationId: string) => ({
     hash,
     body: {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       klass: "r1",
       decision: "execute:completed",
       operationId,
     },
   });
   const undo = entry({
-    tool: "void_workspace_undo",
+    tool: "nomo_workspace_undo",
     klass: "r1",
     decision: "execute:completed",
     operationId: "undo-op-1",
@@ -788,14 +788,14 @@ test("unreversed document operations linkage crosses case groupings", () => {
   const writeCase = [{
     hash: "hash-a",
     body: {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       klass: "r1",
       decision: "execute:completed",
       operationId: "op-1",
     },
   }];
   const undoCase = [entry({
-    tool: "void_workspace_undo",
+    tool: "nomo_workspace_undo",
     klass: "r1",
     decision: "execute:completed",
     operationId: "undo-op-1",
@@ -815,14 +815,14 @@ test("unreversed document operations count a reversal only when the undo itself 
   const write = {
     hash: "hash-a",
     body: {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       klass: "r1",
       decision: "execute:completed",
       operationId: "op-1",
     },
   };
   const failedUndo = entry({
-    tool: "void_workspace_undo",
+    tool: "nomo_workspace_undo",
     klass: "r1",
     decision: "execute:failed",
     operationId: "undo-op-1",
@@ -843,7 +843,7 @@ test("unreversed document operations skip records without their own evidence", (
   const board = measureBoard([[
     decided("execute:completed"),
     entry({
-      tool: "void_workspace_undo",
+      tool: "nomo_workspace_undo",
       klass: "r1",
       decision: "execute:completed",
       operationId: "undo-op-1",
@@ -859,7 +859,7 @@ test("unreversed document operations skip records without their own evidence", (
 
 test("supplementary statistics stay out of metrics, guardrails and the verdict", () => {
   const undo = entry({
-    tool: "void_workspace_undo",
+    tool: "nomo_workspace_undo",
     klass: "r1",
     decision: "execute:completed",
     operationId: "undo-op-1",
@@ -878,14 +878,14 @@ test("retried completions count as one operation for the unreversed stat", () =>
   const forward = (hash: string, operationId: string) => ({
     hash,
     body: {
-      tool: "void_workspace_write",
+      tool: "nomo_workspace_write",
       klass: "r1",
       decision: "execute:completed",
       operationId,
     },
   });
   const undo = entry({
-    tool: "void_workspace_undo",
+    tool: "nomo_workspace_undo",
     klass: "r1",
     decision: "execute:completed",
     operationId: "undo-op-1",

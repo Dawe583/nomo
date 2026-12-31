@@ -80,7 +80,7 @@ test("an agent profile maxTurns still wins over the harness setting", async (t) 
     id: "tight",
     name: "Tight",
     systemPrompt: "Only inspect",
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
     policyProfile: "default",
     maxTurns: 1,
     maxContextTokens: 8192,

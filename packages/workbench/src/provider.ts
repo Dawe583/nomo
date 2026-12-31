@@ -22,6 +22,10 @@ export class ProviderRequestError extends Error {
         ? "Token Harbor requires email verification. Open your confirmation email or request a new one at https://tokenharbor.ai/dashboard, then reconnect."
         : code === "customer_verification_required"
           ? "Vercel AI Gateway requires account verification. Add a card in Vercel AI Gateway settings or connect your own provider key."
+          : code === "opencode_balance"
+            ? "Your OpenCode balance is empty. Add balance at https://opencode.ai, then try again."
+          : code === "opencode_no_go"
+            ? "This OpenCode workspace has no Go subscription. Subscribe or use a key from a workspace that has Go."
           : status === 503
             ? `Provider service unavailable (HTTP 503).${retryAfter === undefined ? " Try again later." : ` Retry after ${retryAfter}s.`}`
             : `Provider request failed (HTTP ${status}). Check credentials, model access or rate limits.`,
@@ -137,6 +141,17 @@ function hasOpenRouterCatalogMetadata(config: ProviderConfig): boolean {
     return false;
   }
 }
+/** A catalog row without per-model protocol data is taken at its word. */
+function speaksChatCompletions(model: object): boolean {
+  const api = (model as { api?: unknown }).api;
+  if (typeof api !== "object" || api === null) return true;
+  return "chat-completions" in api;
+}
+
+function isOpenCodeFree(id: string): boolean {
+  return id === "big-pickle" || /-free$/.test(id);
+}
+
 /**
  * Resolve the model catalog for a configured provider.
  *
@@ -280,6 +295,7 @@ export class CompatibleProvider implements ProviderClient {
    * settings still gets NOMO's conservative ones. */
   private readonly resolveSettings: () => HarnessSettings;
   private readonly completions: OpenAICompletionsAdapter;
+  private readonly sessionTag = `nomo-${randomUUID()}`;
   private readonly anthropic: AnthropicMessagesAdapter;
   constructor(
     config: ProviderConfig,
@@ -368,6 +384,11 @@ export class CompatibleProvider implements ProviderClient {
     }
     return this.modelsFrom(catalog);
   }
+  /** OpenCode serves one catalog over several wire protocols and asks every
+   *  client for a session id so it can route a conversation consistently. */
+  private get isOpenCode(): boolean {
+    return this.base.origin === "https://opencode.ai";
+  }
   private modelsFrom(data: readonly unknown[]): readonly Model[] {
     const openRouterCatalog = hasOpenRouterCatalogMetadata(this.config);
     return data
@@ -393,8 +414,15 @@ export class CompatibleProvider implements ProviderClient {
           model.id.trim().length > 0 &&
           (!("type" in model) ||
             model.type === "language" ||
-            (this.config.kind === "anthropic" && model.type === "model")),
+            model.type === "chat" ||
+            (this.config.kind === "anthropic" && model.type === "model")) &&
+          // Only models this client can actually call: OpenCode also lists
+          // messages-only and responses-only models under the same catalog.
+          (!this.isOpenCode || speaksChatCompletions(model)),
       )
+      // OpenCode refuses its free models to other clients, so they must not
+      // end up as the default.
+      .sort((a, b) => (this.isOpenCode ? Number(isOpenCodeFree(a.id)) - Number(isOpenCodeFree(b.id)) : 0))
       .map((model) => {
         const reportedContextWindow =
           model.context_length ?? model.top_provider?.context_length;
@@ -737,6 +765,7 @@ export class CompatibleProvider implements ProviderClient {
               : {}),
           "content-type": "application/json",
           ...(accept ? { accept } : {}),
+          ...(this.isOpenCode ? { "x-opencode-session": this.sessionTag } : {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: "error",
@@ -774,6 +803,11 @@ export class CompatibleProvider implements ProviderClient {
             code = error.error.type;
         } catch {}
       }
+      // OpenCode's billing refusals say what to do; only the status and a fixed
+      // sentence are surfaced, never the upstream body.
+      if (this.isOpenCode && response.status === 402) code = "opencode_balance";
+      if (this.isOpenCode && response.status === 403 && this.base.pathname.startsWith("/zen/go/"))
+        code = "opencode_no_go";
       const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
       await response.body?.cancel().catch(() => {});
       throw new ProviderRequestError(response.status, code, retryAfter);

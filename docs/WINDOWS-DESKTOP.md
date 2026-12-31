@@ -1,5 +1,9 @@
 # Windows desktop
 
+> **The desktop application was removed from this repository in December 2026.**
+> `apps/desktop` and the `pnpm desktop:*` scripts no longer exist. This page is a
+> historical record; do not run its commands.
+
 > Historical workflow references below describe retired hosted jobs. They are not active verification or release gates.
 
 ## Release scope

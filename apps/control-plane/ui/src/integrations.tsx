@@ -183,7 +183,7 @@ export function Integrations() {
                 </p>
                 {integration.connected && (
                   <p className="muted">
-                    {integration.toolCount ?? integration.tools?.length ?? ", "}{" "}
+                    {integration.toolCount ?? integration.tools?.length ?? t("neznámý počet", "unknown")}{" "}
                     {t("nástrojů", "tools")}
                     {integration.connectedAt
                       ? " · " +
@@ -475,7 +475,7 @@ export function IntegrationContext({
                 <li key={integration.id}>
                   <strong>{integration.name}</strong>
                   <span>
-                    {integration.toolCount ?? integration.tools?.length ?? ", "}{" "}
+                    {integration.toolCount ?? integration.tools?.length ?? t("neznámý počet", "unknown")}{" "}
                     {t("nástrojů", "tools")}
                   </span>
                 </li>
