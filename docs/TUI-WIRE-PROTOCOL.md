@@ -46,7 +46,7 @@ Client → server:
 | `run.stop` | stop the active run |
 | `approval.decide` / `project.decide` | hold decisions |
 | `session.create` / `session.select` / `session.patch` / `session.branch` / `session.compact` / `session.export` | session lifecycle |
-| `harness.admin` | list, approve or reject harness proposals; approve and reject name the full digest |
+| `harness.admin` | progress report, list, approve or reject harness proposals; approve and reject name the full digest |
 | `settings.patch` | harness settings writes |
 | `workspace.document-read` / `document-edit` / `undo` / `recovery-plan` / `recovery-apply` / `recovery-status` | document + recovery mutations |
 | `palette.execute` / `view.select` | navigation |

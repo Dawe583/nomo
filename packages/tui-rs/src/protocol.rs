@@ -1438,7 +1438,7 @@ pub fn harness_admin_intent(
     idempotency_key: &str,
 ) -> Option<String> {
     let digest_ok = match (verb, digest) {
-        ("list", None) => true,
+        ("list" | "progress", None) => true,
         ("approve" | "reject", Some(value)) => {
             value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
         }

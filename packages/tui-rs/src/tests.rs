@@ -14491,7 +14491,11 @@ fn learned_and_harness_scores_open_the_wire_surfaces() {
         SlashAction::OpenHarnessScores => {}
         other => panic!("/harness scores opens the wire detail surface, got {other:?}"),
     }
-    for (input, expected) in [("/harness", "list"), ("/harness list", "list")] {
+    for (input, expected) in [
+        ("/harness", "list"),
+        ("/harness list", "list"),
+        ("/harness progress", "progress"),
+    ] {
         match interpret(input, &state, false) {
             SlashAction::HarnessAdmin { verb, target } => {
                 assert_eq!((verb, target), (expected, None));

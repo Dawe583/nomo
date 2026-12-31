@@ -438,6 +438,7 @@ export type TuiTransportWorkbench = {
    * typed. Absent on a workbench that cannot mutate harness state. */
   patchHarnessSettings?(body: Record<string, unknown>): unknown;
   /** The harness proposal gate. Absent on a workbench without a harness. */
+  harnessProgress?(): string;
   pendingApprovalsFor?(sessionId: string): Promise<Parameters<typeof harnessItems>[0]>;
   approveHarnessProposal?(sessionId: string, digest: string): Promise<unknown>;
   rejectHarnessProposal?(sessionId: string, digest: string, reason?: string): Promise<unknown>;
@@ -4388,7 +4389,13 @@ export function createTuiTransportServer(
           notice = "Rejected. Nothing changed.";
           publish();
         }
-        const items = harnessItems(await app.pendingApprovalsFor(intent.sessionId));
+        const items = intent.verb === "progress"
+          ? []
+          : harnessItems(await app.pendingApprovalsFor(intent.sessionId));
+        if (intent.verb === "progress") {
+          if (!app.harnessProgress) throw new Error("this workbench cannot measure progress");
+          notice = app.harnessProgress();
+        }
         notice ||= `${items.length} awaiting a decision in this conversation.`;
         emit({
           type: "harness.admin-result",

@@ -654,6 +654,10 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                     verb: "list",
                     target: None,
                 },
+                ("progress", None, false) => SlashAction::HarnessAdmin {
+                    verb: "progress",
+                    target: None,
+                },
                 ("approve", Some(target), false) => SlashAction::HarnessAdmin {
                     verb: "approve",
                     target: Some(target),
@@ -5753,12 +5757,11 @@ pub fn harness_proposal_lines(result: &crate::protocol::WireHarnessAdmin, width:
     let width = width.max(16);
     let mut rows = Vec::new();
     let mut push = |text: &str| {
-        let chars: Vec<char> = text.chars().collect();
-        if chars.is_empty() {
-            return;
-        }
-        for chunk in chars.chunks(width) {
-            rows.push(chunk.iter().collect::<String>());
+        for line in text.split('\n') {
+            let chars: Vec<char> = line.chars().collect();
+            for chunk in chars.chunks(width) {
+                rows.push(chunk.iter().collect::<String>());
+            }
         }
     };
     if !result.notice.is_empty() {

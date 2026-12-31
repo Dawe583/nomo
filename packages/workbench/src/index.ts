@@ -283,6 +283,7 @@ import {
   type RefinementProposal,
 } from "./refine-pass.ts";
 import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
+import { measureProgress, progressText } from "./harness-progress.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -8071,6 +8072,16 @@ export class Workbench {
         { digest: created.proposalDigest },
         "harness.review",
       );
+  }
+
+  /** What your own use shows before and after the first approved lesson. */
+  harnessProgress(): string {
+    return progressText(
+      measureProgress(
+        this.allViews().map((view) => view.events),
+        Object.values(this.evidence),
+      ),
+    );
   }
 
   async harnessEntries(workspace: string): Promise<HarnessEntry[]> {

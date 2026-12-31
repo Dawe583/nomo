@@ -83,6 +83,12 @@ without connecting the resulting adapter to runtime activation.
 In the Rust terminal, `/harness list` shows each pending proposal in full and
 `/harness approve 1` or `/harness reject 1` decides a listed one.
 
+`/harness progress` counts the replies you corrected and the tool calls that
+were refused, before and after your first approved lesson. It reads your own
+conversations and ledger. It is not a controlled experiment, the correction
+match misses phrasings it does not know, and under 20 replies on either side it
+says there is too little to compare.
+
 None of this changes model weights.
 
 ## Records
