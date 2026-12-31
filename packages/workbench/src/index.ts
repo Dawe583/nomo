@@ -190,7 +190,7 @@ import type {
 import {
   applyProjectWorkspaceChange as applyWorkspaceProjectChange,
   writeProjectBatch,
-  reverseProjectBatch,
+  reverseProjectBatch, editorSource, editorHistory, editedProposal,
   BatchRollbackError,
   type BatchEdit,
   createProjectWorkspace,
@@ -3260,6 +3260,138 @@ export class Workbench {
         throw new Error("Run changed. Review again.");
       await this.writeReviewedBatch(session, binding, edits);
     });
+  }
+
+  async editorChange(id: string, path: string, expected: string) {
+    const binding = this.projectAccess;
+    if (!binding || this.sessions.get(id)?.projectBinding !== binding)
+      throw new Error("Confirm this session’s project first.");
+    const files: import("./project-editor.ts").EditorFile[] = [];
+    const { digest } = await projectWorkspaceDiff(
+      binding.workspace,
+      path,
+      32768,
+      (file) => files.push(file),
+    );
+    if (this.projectAccess !== binding || digest !== expected)
+      throw new Error("Change is stale. Review again.");
+    return files;
+  }
+  async editorGit(id: string) {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!session || !binding || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const { gitReview } = await import("./project-editor.ts");
+    return gitReview(binding.workspace);
+  }
+
+  async editorHistory(id: string, seq: number) {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!session || !binding || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const selected = session.view.events.find((e) => e.seq === seq);
+    const batch = session.view.events.find(
+      (e) =>
+        e.type === "project.batch" &&
+        e.payload?.batchId === selected?.payload?.batchId,
+    );
+    if (
+      !batch ||
+      batch.payload?.rootDigest !== binding.rootDigest ||
+      !Array.isArray(batch.payload.receipts)
+    )
+      throw new Error(
+        "Select an applied or recovered project batch in Timeline.",
+      );
+    return editorHistory(binding.workspace, batch.payload.receipts);
+  }
+
+  async editorProposal(
+    id: string,
+    targets: readonly import("./project-editor.ts").EditorTarget[],
+  ): Promise<import("./project-editor.ts").EditorReview> {
+    const session = this.sessions.get(id),
+      binding = this.projectAccess;
+    if (!binding || !session || session.projectBinding !== binding)
+      throw new Error("Confirm this session's project first.");
+    const run = session.view.runId;
+    const check = () => {
+      if (
+        this.sessions.get(id) !== session ||
+        this.projectAccess !== binding ||
+        session.projectBinding !== binding ||
+        session.view.runId !== run ||
+        session.view.status !== "idle"
+      )
+        throw new Error("Session changed. Review again.");
+    };
+    const files: import("./project-editor.ts").EditorFile[] = [];
+    for (const target of targets) {
+      let edit: BatchEdit | undefined;
+      const staged = await this.stageProjectAnswer(
+        id,
+        target.path,
+        target.first,
+        target.last,
+        undefined,
+        (e) => {
+          edit = e;
+        },
+      );
+      if (!edit || staged.digest !== target.digest)
+        throw new Error("Proposal changed. Review again.");
+      files.push(await editorSource(binding.workspace, edit));
+    }
+    check();
+    return {
+      files,
+      prepare: async (drafts) => {
+        check();
+        if (drafts.length !== files.length)
+          throw new Error("Missing editor buffers.");
+        const edits: BatchEdit[] = [];
+        let diff = "";
+        for (const [i, file] of files.entries()) {
+          const proposal = editedProposal(
+            binding.rootDigest,
+            file.path,
+            file.base,
+            drafts[i]!,
+          );
+          if (!proposal) continue;
+          await editorSource(binding.workspace, proposal.edit);
+          edits.push(proposal.edit);
+          diff += proposal.diff;
+        }
+        if (!edits.length) throw new Error("No changes left after editing.");
+        if (diff.length > 64000)
+          throw new Error("Edited diff exceeds review limit.");
+        let added = 0, removed = 0;
+        for (const line of diff.split("\n")) {
+          if (line.startsWith("+")) added++;
+          if (line.startsWith("-")) removed++;
+        }
+        added -= edits.length;
+        removed -= edits.length;
+        const span = Math.round(16 * added / Math.max(1, added + removed));
+        return {
+          message: [
+            "◆ NOMO  /  STUDIO     ·     REVIEW",
+            "▰".repeat(span) + "▱".repeat(16 - span) + "   +" + added + "   −" + removed,
+            "A  Review all " + edits.length + " edited files together",
+            "",
+            diff,
+          ].join("\n"),
+          apply: () =>
+            this.runProjectOperationSerial(async () => {
+              check();
+              await this.writeReviewedBatch(session, binding, edits);
+            }),
+        };
+      },
+    };
   }
 
   async projectBatchUndo(id: string, seq: number, confirmed?: string) {

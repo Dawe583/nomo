@@ -763,6 +763,8 @@ export type TuiIntent =
     }
   | { readonly type: "project.stage"; readonly target: string }
   | { readonly type: "project.recover"; readonly token: string; readonly choice: "keep"|"restore"|"later"|"previous"|"next"|"commit"|"fileBack"|"fileNext" }
+  | {readonly type:"project.git"}
+  | { readonly type:"project.editor";readonly mode:"edit"|"diff"; readonly token?:string; readonly seq?:number }
   | { readonly type: "project.undo"; readonly seq: number }
   | { readonly type: "project.review"; readonly index?: number }
   | { readonly type: "project.apply"; readonly token: string }
@@ -1153,6 +1155,26 @@ export function parseTuiIntent(
     return {
       type: value.type,
       choice: value.choice,
+      token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
+    };
+  }
+  if (value.type === "project.git") return { type: value.type };
+  if (value.type === "project.editor") {
+    if (value.mode !== "edit" && value.mode !== "diff")
+      invalid("Invalid editor mode");
+    if (value.seq !== undefined) {
+      if (
+        value.token !== undefined ||
+        typeof value.seq !== "number" ||
+        !Number.isSafeInteger(value.seq) ||
+        value.seq < 1
+      )
+        invalid("Invalid editor event");
+      return { type: value.type, mode: value.mode, seq: value.seq };
+    }
+    return {
+      type: value.type,
+      mode: value.mode,
       token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
     };
   }

@@ -1160,3 +1160,28 @@ test("Timeline reverses recovery per side, including deletion, and compensates f
   assert.equal(await readFile(copy, "utf8"), "private\npassword=do-not-show\n");
   await assert.rejects(reverseProjectBatch(workspace, rows), /changed outside/);
 });
+
+test("Neovim history retains both images after undo and Git excludes protected files", async (t) => {
+  const { workspace, edits, root } = await batchFixture(t);
+  const { editorHistory, editorSource } =
+    await import("./project-workspace.ts");
+  const { gitReview } = await import("./project-editor.ts");
+  execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
+  const files = await gitReview(workspace);
+  const log = files.map((f) => f.draft.toString()).join("");
+  assert.match(log, /answer = 42/);
+  assert.doesNotMatch(log, /tracked-secret|private-key|key-material/);
+  const receipts = await writeProjectBatch(workspace, edits, async () => {});
+  const undo = await reverseProjectBatch(workspace, receipts);
+  await writeProjectBatch(workspace, undo.edits, async () => {});
+  const images = await editorHistory(workspace, receipts);
+  assert.equal(images.length, 2);
+  assert.equal(images[0]!.base.toString(), "old\r\n");
+  assert.equal(images[0]!.draft.toString(), "new\r\n");
+  await writeFile(join(root, "one.ts"), "external");
+  await assert.rejects(editorSource(workspace, edits[0]!), /changed outside/);
+  await assert.rejects(
+    editorHistory(workspace, [{ ...receipts[0]!, path: "../outside" }]),
+    /Invalid/,
+  );
+});

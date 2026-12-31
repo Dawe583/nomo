@@ -134,6 +134,10 @@ export type TuiTransportWorkbench = {
    * skill snapshot type does not leak into the transport surface; the wire
    * only ever carries the display-safe offer derived from it. */
   takeProjectPreview?(id:string): {runId:string; target?:import("./project-suggestion.ts").ProjectExcerpt | undefined} | undefined;
+  editorChange?(id:string,path:string,expected:string):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorGit?(id:string):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorHistory?(id:string,seq:number):Promise<import("./project-editor.ts").EditorFile[]>;
+  editorProposal?(id:string,targets:readonly import("./project-editor.ts").EditorTarget[]):Promise<import("./project-editor.ts").EditorReview>;
   stageProjectAnswer?(
     sessionId: string,
     path: string,
@@ -435,6 +439,7 @@ export type TuiTransportWorkbench = {
 };
 
 export type TuiTransportServerOptions = {
+  readonly projectEditor?:import("./project-editor.ts").ProjectEditor;
   /** Transcript page bound; defaults to the protocol default inside the
    * snapshot adapter. The server never loads more than one page into a
    * snapshot. */
@@ -651,6 +656,8 @@ export function createTuiTransportServer(
         token: string;
         sourceSession?: string | undefined;
         undo?:{id:string;seq:number};
+        message?:string;
+        studio?:{id:string;review:import("./project-editor.ts").EditorReview;apply?:()=>Promise<void>};
         all?: { token:string; files: (import("./project-suggestion.ts").ProjectSpan & {digest:string})[] };
         proposal?: { id: string; first: number; last: number; batch?:AutoReview };
       }
@@ -3213,9 +3220,136 @@ export function createTuiTransportServer(
           path,
           digest,
           token: randomUUID(),
-          proposal: { id, first, last },
+          message, proposal: { id, first, last },
         };
         emit({ type: "project.reviewed", message, token: reviewed.token });
+        return;
+      }
+      if (intent.type === "project.git") {
+        reviewed = undefined;
+        const id = projectedSessionId();
+        if (!options.projectEditor || !id || !app.editorGit)
+          throw new Error("Confirm a local project first.");
+        const files = await app.editorGit(id);
+        if (id !== projectedSessionId()) throw new Error("Session changed.");
+        await options.projectEditor(files, "edit", true);
+        emit({ type: "project.reviewed", message: "Git history closed." });
+        return;
+      }
+      if (intent.type === "project.editor") {
+        const editor = options.projectEditor;
+        const id = projectedSessionId();
+        if (!editor || !id)
+          throw new Error(
+            "Neovim requires the local terminal and a project session.",
+          );
+        const prior = reviewed;
+        reviewed = undefined;
+        if (intent.seq !== undefined) {
+          if (!app.editorHistory)
+            throw new Error("Timeline editor unavailable.");
+          const snapshots = await app.editorHistory(id, intent.seq);
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          await editor(snapshots, intent.mode, true);
+          emit({
+            type: "project.reviewed",
+            message: "Timeline · read-only comparison closed.",
+          });
+          return;
+        }
+        if (!prior || prior.token !== intent.token)
+          throw new Error("Expired editor review.");
+        try {
+          if (
+            !prior.studio &&
+            !prior.proposal &&
+            prior.sourceSession === id &&
+            app.editorChange
+          ) {
+            const files = await app.editorChange(id, prior.path, prior.digest);
+            await editor(files, intent.mode, true);
+            if (projectedSessionId() !== id)
+              throw new Error("Session changed.");
+            reviewed = { ...prior, token: randomUUID() };
+            emit({
+              type: "project.reviewed",
+              message: prior.message!,
+              token: reviewed.token,
+            });
+            return;
+          }
+          let studio = prior.studio;
+          if (!studio) {
+            const proposal = prior.proposal;
+            if (!app.editorProposal || !proposal || proposal.id !== id)
+              throw new Error("Open an AI proposal to edit it.");
+            const files = prior.all?.files ?? [
+              {
+                path: prior.path,
+                first: proposal.first,
+                last: proposal.last,
+                digest: prior.digest,
+              },
+            ];
+            studio = { id, review: await app.editorProposal(id, files) };
+          }
+          if (id !== projectedSessionId() || studio.id !== id)
+            throw new Error("Session changed.");
+          const { drafts, selection } = await editor(
+            studio.review.files,
+            intent.mode,
+            false,
+          );
+          const prepared = await studio.review.prepare(drafts);
+          if (id !== projectedSessionId()) throw new Error("Session changed.");
+          const files = studio.review.files.map((file, i) => ({
+            ...file,
+            ai: file.ai ?? file.draft,
+            draft: drafts[i]!,
+          }));
+          if (selection)
+            prepared.message +=
+              "\nSelected in Neovim · c to ask NOMO\n" + selection;
+          if (prepared.message.length > 65536)
+            throw new Error("Review exceeds the display limit.");
+          reviewed = {
+            path: prior.path,
+            digest: "",
+            token: randomUUID(),
+            studio: {
+              id,
+              review: { ...studio.review, files },
+              apply: prepared.apply,
+            },
+            message: prepared.message,
+          };
+          emit({
+            type: "project.reviewed",
+            message: prepared.message,
+            token: reviewed.token,
+          });
+        } catch (error) {
+          if (prior.message && id === projectedSessionId()) {
+            reviewed = {
+              ...prior,
+              token: randomUUID(),
+              ...(prior.all
+                ? { all: { ...prior.all, token: randomUUID() } }
+                : {}),
+            };
+            const message = bounded(error) + "\n" + prior.message;
+            if (message.length <= 65536) {
+              emit({
+                type: "project.reviewed",
+                message,
+                token: reviewed.token,
+                ...(reviewed.all ? { allToken: reviewed.all.token } : {}),
+              });
+              return;
+            }
+          }
+          throw error;
+        }
         return;
       }
       if (intent.type === "project.undo") {
@@ -3280,7 +3414,7 @@ export function createTuiTransportServer(
           file.diff;
         if (message.length > 65536)
           throw new Error("Diff exceeds the review limit.");
-        reviewed = { path: change.path, digest, token: randomUUID(), sourceSession };
+        reviewed = { message, path: change.path, digest, token: randomUUID(), sourceSession };
         emit({ type: "project.reviewed", message, token: reviewed.token });
         return;
       }
@@ -3293,6 +3427,12 @@ export function createTuiTransportServer(
           throw new Error("Review the current change again before applying.");
         const change = reviewed;
         reviewed = undefined;
+        if(change.studio){
+          if(change.studio.id!==projectedSessionId()||!change.studio.apply)throw new Error("Session changed.");
+          await change.studio.apply();
+          emit({type:"project.reviewed",message:"Studio edits applied · Timeline → U to undo"});
+          return;
+        }
         if (change.undo) {
           const { id, seq } = change.undo;
           if (!app.projectBatchUndo || id !== projectedSessionId())
@@ -4237,6 +4377,8 @@ export function createTuiTransportServer(
     } catch (error) {
       if (
         intent.type === "project.recover" ||
+        intent.type === "project.git" ||
+        intent.type === "project.editor" ||
         intent.type === "project.undo" ||
         intent.type === "project.apply" ||
         intent.type === "project.review" ||
@@ -4318,7 +4460,7 @@ export function createTuiTransportServer(
         path,
         digest,
         token: randomUUID(),
-        ...(all ? { all } : {}),
+        message, ...(all ? { all } : {}),
         proposal: {
           id,
           first,

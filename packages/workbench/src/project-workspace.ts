@@ -406,6 +406,7 @@ export async function projectWorkspaceDiff(
   workspace: ProjectWorkspace,
   path: string,
   maxBytes = 32_768,
+  capture?: (file:import("./project-editor.ts").EditorFile)=>void,
 ): Promise<{ readonly digest: string; readonly file: ProjectWorkspaceChange & { readonly diff: string } }> {
   return withProjectWorkspaceLock(workspace, async (current) => {
     if (!isValidRelativePath(path) || isProtectedProjectPath(path))
@@ -427,6 +428,7 @@ export async function projectWorkspaceDiff(
     if (change.operation !== "delete" && !after)
       throw new ProjectWorkspaceConflictError("Project file changed while its diff was read.");
     const diff = unifiedProjectDiff(path, before?.bytes ?? Buffer.alloc(0), after?.bytes ?? Buffer.alloc(0), maxBytes);
+    capture?.({path,base:before?.bytes??Buffer.alloc(0),draft:after?.bytes??Buffer.alloc(0)});
     return { digest: change.digest, file: { ...change, diff } };
   });
 }
@@ -744,6 +746,86 @@ async function replaceBatchFile(
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+
+export function editedProposal(
+  root: string,
+  path: string,
+  base: Buffer,
+  bytes: Buffer,
+) {
+  if (base.equals(bytes)) return;
+  if (bytes.length > 2 * 1024 * 1024 || bytes.includes(0))
+    throw new Error("Expected a text draft up to 2 MiB.");
+  const beforeHash = hash(base),
+    afterHash = hash(bytes);
+  const digest = changeDigest(root, path, "update", beforeHash, afterHash);
+  const diff = unifiedProjectDiff(path, base, bytes, 32768);
+  if (!diff.includes("@@") || shareRedactSecrets(diff) !== diff)
+    throw new Error(
+      "Cannot safely display this edit. Check for credentials or encoding changes.",
+    );
+  return { edit: { path, beforeHash, afterHash, bytes, digest }, diff };
+}
+
+export async function editorSource(
+  workspace: ProjectWorkspace,
+  edit: BatchEdit,
+) {
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    checkReceipt(current, edit);
+    await checkedFile(current.source, edit.path, edit.beforeHash);
+    const original = await checkedFile(
+      current.root,
+      edit.path,
+      edit.beforeHash,
+    );
+    return { path: edit.path, base: original.bytes, draft: edit.bytes };
+  });
+}
+
+// Keep verified postimages for historical comparisons even after later edits.
+async function savePostimage(
+  current: ProjectWorkspace,
+  row: BatchReceipt,
+  bytes: Buffer,
+) {
+  await batchBackup(current, "after:" + row.digest, row.afterHash, bytes);
+}
+
+export async function editorHistory(
+  workspace: ProjectWorkspace,
+  receipts: readonly BatchReceipt[],
+) {
+  return withProjectWorkspaceLock(workspace, async (current) => {
+    if (!validBatch(receipts)) throw new Error("Invalid history.");
+    const files = [];
+    for (const row of receipts) {
+      checkReceipt(current, row, true);
+      const base =
+        row.beforeHash === "missing"
+          ? Buffer.alloc(0)
+          : await batchBackup(current, row.digest, row.beforeHash);
+      const id = "after:" + row.digest;
+      const saved = join(current.backups, hash(Buffer.from(id)) + ".bak");
+      const draft = (await exists(saved))
+        ? await batchBackup(current, id, row.afterHash)
+        : (
+            await checkedFile(
+              receiptRoots(current, row)[0]!,
+              row.path,
+              row.afterHash,
+            )
+          ).bytes;
+      files.push({
+        path: (row.side ? row.side + "/" : "") + row.path,
+        base,
+        draft,
+      });
+    }
+    return files;
+  });
 }
 
 export async function reverseProjectBatch(
@@ -1411,6 +1493,7 @@ async function recoverPendingBatch(
       row.digest = receiptDigest(current, row);
       if (item.file)
         await batchBackup(current, row.digest, row.beforeHash, item.file.bytes);
+      await savePostimage(current,row,output(item)!);
       recovered.push(row);
     }
     await syncDirectory(current.backups);
@@ -1506,6 +1589,7 @@ export async function writeProjectBatch(
         row.beforeHash,
         original.bytes,
       );
+      if(!row.side)await savePostimage(current,row,row.bytes);
       prepared.push({ row, backup });
     }
     const receipts = edits.map(

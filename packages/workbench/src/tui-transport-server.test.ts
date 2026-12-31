@@ -125,6 +125,7 @@ type Harness = {
 const connect = (
   app: Parameters<typeof createTuiTransportServer>[0],
   projectOffer?: NonNullable<Parameters<typeof createTuiTransportServer>[2]>["projectOffer"],
+  projectEditor?:import("./project-editor.ts").ProjectEditor,
 ): Harness => {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -153,7 +154,7 @@ const connect = (
   output.on("close", () => {
     serverClosed = true;
   });
-  const server = createTuiTransportServer(app, { input, output }, projectOffer ? { projectOffer } : {});
+  const server = createTuiTransportServer(app, { input, output }, {...(projectOffer?{projectOffer}:{}),...(projectEditor?{projectEditor}:{})});
   const harness = {
     envelopes,
     close: () => server.close(),
@@ -7247,4 +7248,63 @@ test("recovery only accepts the current preview once after project consent", asy
     await waitFor(() => reviews().length === n, "consume or reject");
   }
   assert.deepEqual(calls, ["open", "keep"]);
+});
+
+test("Neovim replaces review capabilities, never applies on exit and consumes approval once", async (t) => {
+  const fixture = await isolatedWorkbench(t, async (url) =>
+    String(url).endsWith("/models") ? modelsReply() : jsonReply("ready"),
+  );
+  await fixture.app.start("review", "fixture");
+  await fixture.app.settled();
+  let writes = 0;
+  const peer = connect(
+    {
+      ...recoveryCountingApp(fixture.app, { applies: 0 }),
+      async stageProjectAnswer() {
+        return { diff: "-original\n+draft", digest: "one" };
+      },
+      async editorProposal() {
+        return {
+          files: [
+            {
+              path: "a.ts",
+              base: Buffer.from("original"),
+              draft: Buffer.from("draft"),
+            },
+          ],
+          async prepare(drafts) {
+            assert.equal(drafts[0]?.toString(), "edited");
+            return {
+              message: "-original\n+edited",
+              async apply() {
+                writes++;
+              },
+            };
+          },
+        };
+      },
+      async applyProjectWorkspaceChange() {
+        throw new Error("unreviewed write");
+      },
+    },
+    undefined,
+    async () => ({ drafts: [Buffer.from("edited")] }),
+  );
+  t.after(() => peer.close());
+  const reviews = () => eventsOf(peer.envelopes, "project.reviewed");
+  peer.intent({ type: "project.stage", target: "a.ts:1" });
+  await waitFor(() => reviews().length === 1, "proposal");
+  const a = reviews()[0]!.event;
+  assert.ok(a.type === "project.reviewed" && a.token);
+  peer.intent({ type: "project.editor", mode: "diff", token: a.token });
+  await waitFor(() => reviews().length === 2, "editor");
+  const b = reviews()[1]!.event;
+  assert.ok(b.type === "project.reviewed" && b.token);
+  assert.notEqual(a.token, b.token);
+  assert.equal(writes, 0);
+  for (const [i, token] of [a.token, b.token, b.token].entries()) {
+    peer.intent({ type: "project.apply", token });
+    await waitFor(() => reviews().length === i + 3, "apply");
+    assert.equal(writes, i === 0 ? 0 : 1);
+  }
 });
