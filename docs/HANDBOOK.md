@@ -174,6 +174,16 @@ pnpm link --global
 nomo doctor
 ```
 
+The default terminal client is written in Rust and `pnpm install` does not build
+it. With a Rust toolchain (`cargo`) installed, build it once from the repository
+root:
+
+```sh
+pnpm tui:rs
+```
+
+Without `cargo`, use the TypeScript client with `nomo tui --frontend ts`.
+
 Repeat the link if you move the checkout or switch clones. From the repository
 root, `pnpm nomo`, `./nomo` on macOS/Linux, or `.\nomo.cmd` on Windows works
 without a global link. `nomo doctor` reports the terminal, the Node version,
@@ -333,8 +343,12 @@ a bug.
 pnpm tui
 ```
 
+This needs the Rust client from section 4. Without it the command stops with
+`Rust frontend unavailable`; run `pnpm tui --frontend ts` instead.
+
 Type `/help` for the command list, `?` to reach the help tab, and `/status` to
-see what NOMO resolved. The mode indicator in the status bar always reads
+see what NOMO resolved. In the TypeScript client the mode indicator in the status
+bar always reads
 `local only, not enforced`; section 9 explains why that is not a defect in your
 setup.
 
@@ -364,19 +378,24 @@ export NVIDIA_API_KEY=...
 nomo tui
 ```
 
-NOMO reads no credential ahead of the one an operator chose. The TUI preset
-takes `NVIDIA_API_KEY` from the host environment, and the GUI Qwen preset takes
-`DASHSCOPE_API_KEY`; no other key reaches a provider in either surface. This is
-a choice an operator makes, not a default NOMO makes. The TUI says so directly:
-`Set NVIDIA_API_KEY in the host environment, then reopen NOMO. No key is
-accepted in chat.`
+A provider you connected yourself always wins. When none is connected, NOMO
+tries `NVIDIA_API_KEY`, then `DASHSCOPE_API_KEY` (Qwen), then `OPENAI_API_KEY`
+from the host environment. `OPENROUTER_API_KEY` makes OpenRouter appear among the
+configured providers without connecting it.
+
+**In the terminal.** Type `/connect` (also `/login` or `/providers`) in the
+default client, pick a provider and type the key into the masked field.
+`/connect anthropic` opens that field directly. The key is checked against the
+provider before it is saved, and a failed attempt keeps the previous setup.
+Anthropic is connected with an API key only. `/logout` is not available in this
+client yet; use `nomo tui --frontend ts`.
 
 **Stored, for an operator.** In the GUI, open **Settings**, then **Model
 provider**. Pick a preset, paste the key into the password field, press **Connect
 and validate**. The key is encrypted on the server and the field is cleared. The
 success notice is `Provider connected. The key is encrypted on the server.`
 
-**Never type a key into the chat.** The TUI refuses commands that look like
+**Never type a key into the chat.** The masked `/connect` field is not the chat. The TUI refuses commands that look like
 credential material, and the GUI has no field in the composer.
 
 When no credential resolves, the status badge reads **Setup required** and
@@ -385,11 +404,13 @@ provider, because a silent provider switch is exactly the failure an operator
 cannot see.
 
 The presets available in the GUI are NVIDIA NIM (`https://integrate.api.nvidia.com/v1`),
-OpenCode Zen, Pollinations (free, no key), TokenRouter, Puter (free, no key),
-Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google Gemini, Groq, DeepSeek
-and the Vercel AI Gateway, plus Ollama and LM Studio, the two local endpoints,
-and a custom OpenAI-compatible endpoint. Both surfaces list the same presets;
-choosing one is what connects it. Provider
+OpenCode Zen, OpenCode Go, Pollinations (free, no key), TokenRouter, Puter (free,
+no key), Qwen (Alibaba DashScope), OpenRouter, Anthropic, Google Gemini, Groq,
+DeepSeek, the Vercel AI Gateway, Mistral, xAI, Together AI, Cerebras and
+Fireworks, plus Ollama and LM Studio, the two local endpoints, and a custom
+OpenAI-compatible endpoint. The terminal `/connect` picker offers the same list
+without NVIDIA NIM, Puter and the custom endpoint, and adds OpenAI with an API
+key. Provider
 status is one of: `Ready`, `Setup required`, `Rate limited` (with the earliest
 retry time), `Unavailable`.
 
@@ -414,7 +435,16 @@ the GUI has a document history view the TUI does not.
 `pnpm tui`, or `nomo tui`. Options: `--once` renders one static frame and exits
 (the one-shot render is always colourless), `--view <tab>`, `--session <id>`,
 `--data-dir <path>`, `--import-provider opencode:zen|opencode:tokenrouter`,
-`--project <path>`, `--skill <id>` (repeatable), and `--help`.
+`--project <path>`, `--skill <id>` (repeatable), `--frontend ts|rust`, and
+`--help`.
+
+There are two terminal clients. The Rust client is the default. The TypeScript
+client runs with `--frontend ts`, and NOMO switches to it by itself for `--once`,
+`--import-provider` and `--view mcp`. **Sections 8.1 to 8.6 describe the
+TypeScript client.** The Rust client shows panels over the chat instead of tabs
+and has its own keys: see `/keybindings` and `/discover` inside it, or the header
+of `packages/tui-rs/src/main.rs`. It answers some administration commands below
+with a notice that they are not available there.
 
 `--project` opens one operator-approved project: the workspace sees it through
 `nomo_project_exec`, a command that runs in a disposable, network-disabled
@@ -1202,7 +1232,7 @@ Permission comes from the policy and, where the policy says hold, from a human.
 ## 15. The desktop applications (removed)
 
 The desktop shell (Tauri, apps/desktop) was removed from this repository in
-December 2026. There is no desktop application to install or build, and the
+December 2026. There is no desktop application to install or build, and
 the desktop entries in pnpm (`desktop:setup` and the rest) no longer exist. Historical records may still mention
 it. The terminal UI and the web app are the supported interactive surfaces;
 the prebuilt-binary distribution question is open and intentionally
