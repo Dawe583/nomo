@@ -80,6 +80,9 @@ without connecting the resulting adapter to runtime activation.
   of English and Czech phrases, so it will miss some corrections.
   `NOMO_LEARN_FROM_CORRECTIONS=0` turns it off.
 
+In the Rust terminal, `/harness list` shows each pending proposal in full and
+`/harness approve 1` or `/harness reject 1` decides a listed one.
+
 None of this changes model weights.
 
 ## Records

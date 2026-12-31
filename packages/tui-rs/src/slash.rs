@@ -56,6 +56,8 @@ pub enum SlashAction {
     /// /harness scores, the descriptive scoring detail over the same
     /// server-mined wire surface the ledger score row reads (r46).
     OpenHarnessScores,
+    /// /harness list, approve and reject. The target is a list number or digest.
+    HarnessAdmin { verb: &'static str, target: Option<String> },
     /// Open the documents/operations overlay.
     OpenDocuments,
     /// /undo, opens the documents panel with guidance to select an
@@ -639,22 +641,32 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
         ),
         "learned" => SlashAction::OpenLearned,
         "harness" => {
-            // Only the scores verb crosses: it reads the server-mined wire
-            // surface exactly like /learned. The administration verbs
-            // (review, approve, reject, harness switching) mutate harness
-            // state and stay refused honestly rather than faked.
-            let verb = text.split_whitespace().nth(1).unwrap_or("");
-            if verb == "scores" {
-                SlashAction::OpenHarnessScores
-            } else if verb.is_empty() {
-                // Bare /harness names the one supported verb instead of
-                // pretending the command does not exist at all.
-                SlashAction::Notice(
-                    "/harness scores opens the learned wire; /harness is not available in the Rust frontend yet, use nomo tui (TypeScript) for it"
+            // scores reads the mined wire surface like /learned; list, approve
+            // and reject are the proposal gate. Review and harness switching
+            // stay in the TypeScript frontend.
+            let mut words = text.split_whitespace().skip(1);
+            let verb = words.next().unwrap_or("");
+            let target = words.next().map(str::to_string);
+            let extra = words.next().is_some();
+            match (verb, target, extra) {
+                ("scores", None, false) => SlashAction::OpenHarnessScores,
+                ("" | "list", None, false) => SlashAction::HarnessAdmin {
+                    verb: "list",
+                    target: None,
+                },
+                ("approve", Some(target), false) => SlashAction::HarnessAdmin {
+                    verb: "approve",
+                    target: Some(target),
+                },
+                ("reject", Some(target), false) => SlashAction::HarnessAdmin {
+                    verb: "reject",
+                    target: Some(target),
+                },
+                ("approve" | "reject", _, _) => SlashAction::Notice(
+                    "Use /harness approve <number> or /harness reject <number> from /harness list"
                         .to_string(),
-                )
-            } else {
-                SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}"))
+                ),
+                _ => SlashAction::Notice(format!("/{canonical} {UNSUPPORTED_NOTE}")),
             }
         }
         "documents" => SlashAction::OpenDocuments,
@@ -5709,4 +5721,73 @@ pub fn theme_command(
         preset,
         notice,
     }
+}
+
+/// The digest behind `/harness approve|reject <target>`. Only a proposal that
+/// was listed for this conversation qualifies, and approval needs it in full.
+pub fn resolve_harness_target(
+    listed: Option<&crate::protocol::WireHarnessAdmin>,
+    session_id: &str,
+    verb: &str,
+    target: &str,
+) -> Result<String, &'static str> {
+    let listed = listed
+        .filter(|result| result.session_id == session_id)
+        .ok_or("Run /harness list first, then approve or reject by number")?;
+    let item = match target.parse::<usize>() {
+        Ok(number) if number >= 1 && number <= listed.items.len() => &listed.items[number - 1],
+        _ => listed
+            .items
+            .iter()
+            .find(|item| item.digest == target)
+            .ok_or("No listed proposal matches, run /harness list")?,
+    };
+    if verb == "approve" && !item.complete {
+        return Err("That proposal is too large to show here, approve it from the CLI");
+    }
+    Ok(item.digest.clone())
+}
+
+/// The proposal panel. Text is wrapped, never cut, to the panel width.
+pub fn harness_proposal_lines(result: &crate::protocol::WireHarnessAdmin, width: usize) -> Vec<String> {
+    let width = width.max(16);
+    let mut rows = Vec::new();
+    let mut push = |text: &str| {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
+            return;
+        }
+        for chunk in chars.chunks(width) {
+            rows.push(chunk.iter().collect::<String>());
+        }
+    };
+    if !result.notice.is_empty() {
+        push(&result.notice);
+    }
+    for (index, item) in result.items.iter().enumerate() {
+        push(&format!("[{}] {}", index + 1, &item.digest[..item.digest.len().min(12)]));
+        for line in &item.lines {
+            push(line);
+        }
+        if !item.complete {
+            push("(cut off: approve from the CLI)");
+        }
+    }
+    if !result.items.is_empty() {
+        push("/harness approve <number> | reject <number>");
+    }
+    rows
+}
+
+/// The newest "Lesson proposed" row a snapshot carries, as (session, seq).
+pub fn proposal_row(event: &crate::protocol::ServerEvent) -> Option<(String, u64)> {
+    let crate::protocol::ServerEvent::Snapshot(snapshot) = event else {
+        return None;
+    };
+    let page = snapshot.transcript.as_ref()?;
+    page.events
+        .iter()
+        .rev()
+        .find(|row| row.text.starts_with("Lesson proposed"))
+        .map(|row| (page.session_id.clone(), row.seq))
 }

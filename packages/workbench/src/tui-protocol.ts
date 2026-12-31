@@ -690,6 +690,14 @@ export type TuiServerEvent =
       readonly result: TuiCompactResult;
     }
   | {
+      readonly type: "harness.admin-result";
+      readonly result: {
+        readonly sessionId: string;
+        readonly notice: string;
+        readonly items: readonly import("./tui-harness-admin.ts").TuiHarnessItem[];
+      };
+    }
+  | {
       readonly type: "session.export-result";
       readonly result: TuiExportResult;
     }
@@ -808,6 +816,13 @@ export type TuiIntent =
   | {
       readonly type: "agent.revoke";
       readonly agentId: string;
+      readonly idempotencyKey: string;
+    }
+  | {
+      readonly type: "harness.admin";
+      readonly sessionId: string;
+      readonly verb: "list" | "approve" | "reject";
+      readonly digest?: string;
       readonly idempotencyKey: string;
     }
   | {
@@ -1294,6 +1309,22 @@ export function parseTuiIntent(
     return {
       type: "agent.revoke",
       agentId: text(value.agentId, "agentId", 240),
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "harness.admin") {
+    const sessionId = text(value.sessionId, "sessionId", 160);
+    const verb = value.verb;
+    if (verb !== "list" && verb !== "approve" && verb !== "reject")
+      invalid("verb must be list, approve or reject");
+    const digest = value.digest;
+    if (verb === "list" ? digest !== undefined : typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
+      invalid("digest must be a full sha256 for approve and reject only");
+    return {
+      type: "harness.admin",
+      sessionId,
+      verb,
+      ...(typeof digest === "string" ? { digest } : {}),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -2295,6 +2326,14 @@ function wireServerEvent(event: Record<string, unknown>): void {
       invalidProtocolMessage(
         "event.result.previewDigest must be a 64-character lowercase hex sha256",
       );
+    return;
+  }
+  if (type === "harness.admin-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.sessionId, "event.result.sessionId", 160);
+    wireText(result.notice, "event.result.notice", 500);
+    if (wireArray(result.items, "event.result.items").length > 20)
+      invalidProtocolMessage("event.result.items holds at most 20 proposals");
     return;
   }
   if (type === "session.compact-result") {
