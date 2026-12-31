@@ -10,6 +10,7 @@ import type {
   ProviderTransport,
 } from "./types.ts";
 import { OpenAIResponsesAdapter } from "./openai-responses.ts";
+import { ChatGptProvider } from "../chatgpt.ts";
 import { AzureOpenAIResponsesAdapter } from "./openai-responses.ts";
 import { GoogleGenerativeAIAdapter } from "./google-generative-ai.ts";
 import { BedrockConverseStreamAdapter } from "./bedrock-converse-stream.ts";
@@ -81,6 +82,11 @@ export function createProviderClient(
   settings: Partial<HarnessSettings> | (() => HarnessSettings) = {},
   dependencies: ProviderAdapterDependencies = {},
 ): ProviderClient {
+  // ChatGPT sign-in keeps its tokens outside the profile and refreshes them.
+  if (!("auth" in config) && config.providerId === "chatgpt") {
+    if (!dependencies.chatGptDirectory) throw new Error("ChatGPT sign-in is not available here.");
+    return new ChatGptProvider(dependencies.chatGptDirectory, request, settings);
+  }
   const blockedApi = blockedProviderApi(config);
   if (blockedApi) {
     throw new Error(`Provider API ${blockedApi} is unavailable: ${PROVIDER_API_BLOCKERS[blockedApi].reason}`);

@@ -221,6 +221,7 @@ import {
 } from "../../ledger/src/canonical.ts";
 import { signingPreimage } from "../../ledger/src/index.ts";
 import { dataDir } from "../../ledger/src/paths.ts";
+import { CHATGPT_BASE_URL, CHATGPT_PLACEHOLDER_KEY, signInWithChatGpt } from "./chatgpt.ts";
 import { envValue, normalizeOwnedEnv } from "../../ledger/src/env-compat.ts";
 import {
   resolveVerificationKey,
@@ -281,6 +282,8 @@ import {
   type RefinementEdit,
   type RefinementProposal,
 } from "./refine-pass.ts";
+import { CORRECTION_SUMMARY, correctionText } from "./chat-corrections.ts";
+import { measureProgress, progressText } from "./harness-progress.ts";
 import {
   resolveLensCount,
   reviewRanNote,
@@ -591,6 +594,14 @@ export function denialText(
       : "Change the connector policy or ask the operator to approve this class.";
   return `NOMO denied ${tool} (${klass}) by ${basis}.${why} ${remedy} Do not retry with reworded arguments.`;
 }
+/** Text an operator approved, as opposed to something mined from the chain. */
+function isApprovedLesson(entry: HarnessEntry): boolean {
+  return (
+    entry.kind === "lesson" &&
+    entry.decidedByOperator !== false &&
+    !entry.content.includes("Not written by an operator")
+  );
+}
 /**
  * The learned-entry block for one prompt, or "" when there is nothing to add.
  *
@@ -609,10 +620,33 @@ function retrievalPrompt(
   query: string,
   settings: HarnessSettings,
 ) {
-  const ranked = rankEntries(entries, queryTermsFrom({ user: query }), {
+  let ranked = rankEntries(entries, queryTermsFrom({ user: query }), {
     perKindLimit: settings.contextEntryLimit,
     contentChars: settings.contextCharsPerEntry,
   });
+  // An approved lesson is a standing instruction: it takes the lesson slots
+  // first, even when the latest message shares no word with it.
+  const limit = settings.contextEntryLimit;
+  const matched = ranked.filter((row) => isApprovedLesson(row.entry));
+  const carried = new Set(matched.map((row) => row.entry.id));
+  const standing = entries
+    .filter((item) => isApprovedLesson(item) && !carried.has(item.id))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((entry) => ({
+      entry: {
+        ...entry,
+        content: entry.content.slice(0, settings.contextCharsPerEntry),
+      },
+      score: 0,
+    }));
+  const lessons = [
+    ...matched,
+    ...standing,
+    ...ranked.filter(
+      (row) => row.entry.kind === "lesson" && !isApprovedLesson(row.entry),
+    ),
+  ].slice(0, limit);
+  ranked = [...lessons, ...ranked.filter((row) => row.entry.kind !== "lesson")];
   const rendered = renderPromptBlock(ranked, new Date().toISOString());
   return {
     text: rendered.block,
@@ -1465,6 +1499,7 @@ export class ProjectWorkspaceEvidenceError extends Error {
 }
 
 export class Workbench {
+  private readonly corrections = new Map<string, string>();
   private readonly noTools: boolean;
   private readonly localEditPort: number | undefined;
   private readonly env: Readonly<NodeJS.ProcessEnv>;
@@ -1674,6 +1709,7 @@ export class Workbench {
   }> = [];
   private readonly fetcher: typeof fetch;
   private readonly providerDependencies: ProviderAdapterDependencies;
+  private readonly chatGptDirectory: string;
   constructor(
     env: Readonly<NodeJS.ProcessEnv> = process.env,
     fetcher: typeof fetch = fetch,
@@ -1682,7 +1718,6 @@ export class Workbench {
   ) {
     this.noTools = options.noTools === true;
     this.localEditPort = options.localEditPort;
-    this.providerDependencies = providerDependencies;
     for (const runner of options.agentRunners ?? []) {
       const id = runner.describe().id;
       if (!id || this.agentRunners.has(id))
@@ -1729,6 +1764,12 @@ export class Workbench {
           )
         : undefined;
     this.fetcher = fetcher;
+    this.chatGptDirectory = join(
+      envValue(this.env, "NOMO_DATA_DIR") ??
+        join(envValue(this.env, "NOMO_LEDGER_DIR") ?? join(dataDir(homedir())), "workbench"),
+      "chatgpt",
+    );
+    this.providerDependencies = { ...providerDependencies, chatGptDirectory: this.chatGptDirectory };
     this.storage = new LocalStorage(
       envValue(this.env, "NOMO_DATA_DIR") ??
         join(
@@ -2257,6 +2298,16 @@ export class Workbench {
       this.providerDependencies,
     );
     return catalogFor(provider, config);
+  }
+  /** Browser sign-in, then the same catalog check and save as any provider. */
+  async connectChatGpt(onUrl: (url: string) => void): Promise<void> {
+    await signInWithChatGpt(this.chatGptDirectory, onUrl, { request: this.fetcher });
+    await this.configure({
+      baseUrl: CHATGPT_BASE_URL,
+      apiKey: CHATGPT_PLACEHOLDER_KEY,
+      kind: "compatible",
+      providerId: "chatgpt",
+    });
   }
   async configure(
     input: WorkbenchProviderConfig,
@@ -5437,12 +5488,19 @@ export class Workbench {
     key?: string,
     images?: readonly ModelImageInput[],
   ): void {
+    const answered =
+      this.sessions.get(id)?.messages.some((m) => m.role === "assistant") ?? false;
     this.sendTurn(
       id,
       prompt,
       key,
       (images ?? []).map((image) => ({ ...image, id: randomUUID() })),
     );
+    // Only what the operator typed is read for corrections, never a goal or
+    // continuation prompt the workbench wrote itself.
+    const text = correctionText(prompt, answered);
+    if (text) this.corrections.set(id, text);
+    else this.corrections.delete(id);
   }
   private sendTurn(
     id: string,
@@ -7509,6 +7567,25 @@ export class Workbench {
     args: Record<string, unknown>,
     approval?: { by?: string; reason?: string },
   ) {
+    // A request the document tools refuse, such as deleting a file this
+    // conversation does not have, is an answer to the model. Nothing can be
+    // dispatched for it, so it is recorded like any refused document call and
+    // returned, never thrown as an operation that needs reconciling.
+    const refused = executeWorkspaceTool(this.workspace(session.view.id), {
+      id,
+      name,
+      arguments: args,
+    });
+    if (refused.result.isError) {
+      await this.commitWorkspace(
+        session,
+        refused.state,
+        name,
+        args,
+        "execute:failed",
+      );
+      return refused.result;
+    }
     const runtime = await this.documentRuntime(session, approval);
     const result = await runtime.execute({
       workspace: session.view.workspace,
@@ -7867,15 +7944,18 @@ export class Workbench {
       (name) => name !== workspace,
     );
     const operatorEntries = await this.operatorHarnessEntries();
+    const approved = await this.approvedLessons(workspace);
     // A brand-new session's own chain cannot hold an entry yet (mining runs
     // after dispatch), so with no shared or operator scope there is nothing
     // to read. The fast path matters: an extra await before the first
     // provider call widens the window in which a Stop can arrive before the
     // run registers.
     if (firstTurn && shared.length === 0 && operatorEntries.length === 0)
-      return [];
+      return approved;
     const entries = await this.harnessEntries(workspace);
-    const byId = new Map(operatorEntries.map((entry) => [entry.id, entry]));
+    const byId = new Map(
+      [...approved, ...operatorEntries].map((entry) => [entry.id, entry]),
+    );
     for (const name of shared)
       for (const entry of await this.harnessEntries(name))
         if (!byId.has(entry.id)) byId.set(entry.id, entry);
@@ -7883,6 +7963,125 @@ export class Workbench {
     // id: the local chain is the narrower and newer statement.
     for (const entry of entries) byId.set(entry.id, entry);
     return [...byId.values()];
+  }
+
+  /**
+   * Lessons the operator approved in other conversations.
+   *
+   * Read from each source chain at prompt time rather than copied, so a
+   * rollback or a removal there takes effect everywhere at once. Mined rules
+   * and observations stay where they were mined.
+   * `NOMO_SHARE_APPROVED_LESSONS=0` keeps every conversation isolated.
+   */
+  private async approvedLessons(current: string): Promise<HarnessEntry[]> {
+    if (this.env.NOMO_SHARE_APPROVED_LESSONS === "0") return [];
+    // Demoting a promotion also stops those entries from being shared.
+    const promotions = (await this.ledger(OPERATOR_HARNESS_WORKSPACE))?.entries ?? [];
+    const demoted = new Set<string>();
+    const sent = new Map<unknown, readonly HarnessEntry[]>();
+    for (const entry of promotions) {
+      const body = entry.body as Record<string, unknown>;
+      const record = body.harnessPromotion as Record<string, unknown> | undefined;
+      if (!record) continue;
+      if (body.decision === "promotion:activated") {
+        const list = (record.entries ?? []) as readonly HarnessEntry[];
+        sent.set(record.digest, list);
+        for (const item of list) demoted.delete(item.id);
+      } else if (body.decision === "promotion:demoted")
+        for (const item of sent.get(record.digest) ?? []) demoted.add(item.id);
+    }
+    const out: HarnessEntry[] = [];
+    for (const [name, chain] of Object.entries(this.evidence)) {
+      if (name === current || name === OPERATOR_HARNESS_WORKSPACE) continue;
+      if (
+        !chain.some(
+          (entry) =>
+            (entry.body as Record<string, unknown>).decision ===
+            "proposal:activated",
+        )
+      )
+        continue;
+      out.push(
+        ...(await this.harnessEntries(name)).filter(
+          (entry) => isApprovedLesson(entry) && !demoted.has(entry.id),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /**
+   * Turn a correction typed in chat into a pending proposal. It changes
+   * nothing until the operator approves that exact text.
+   * `NOMO_LEARN_FROM_CORRECTIONS=0` turns this off.
+   */
+  private async proposeFromCorrection(session: Session): Promise<void> {
+    if (this.env.NOMO_LEARN_FROM_CORRECTIONS === "0" || this.closing) return;
+    const content = session.messages.find((m) => m.role === "user")?.content;
+    const opening =
+      session.messages.filter((m) => m.role === "user").length === 1 &&
+      typeof content === "string";
+    const text =
+      this.corrections.get(session.view.id) ??
+      (opening ? correctionText(content as string, false) : null);
+    this.corrections.delete(session.view.id);
+    if (!text || secretLikeText(text, this.knownSecretValues())) return;
+    const workspace = session.view.workspace;
+    const lesson = `The operator said: "${text}"`;
+    // The same words already proposed, approved or rejected are not repeated.
+    const seen = (this.evidence[workspace] ?? []).some((entry) =>
+      JSON.stringify(
+        (entry.body as Record<string, unknown>).harnessProposal ?? "",
+      ).includes(JSON.stringify(lesson).slice(1, -1)),
+    );
+    if (seen) return;
+    await this.locked(async () => {
+      await this.ledger(workspace);
+      const state = this.documents[workspace] ?? createWorkspace();
+      this.documents[workspace] ??= state;
+      await this.commitWorkspace(
+        session,
+        state,
+        "harness.correction",
+        { text },
+        "correction:noted",
+        undefined,
+        { by: "operator" },
+      );
+    });
+    const created = await this.refineHarness(session.view.id, {
+      summary: CORRECTION_SUMMARY,
+      rationale: "The operator corrected the agent in chat.",
+      expectedOutcome: "Later answers follow the correction.",
+      edits: [
+        {
+          action: "create",
+          kind: "memory",
+          title: text.slice(0, 80),
+          content: lesson,
+          reason: "operator correction",
+          derivedFromSeq: this.chainHead(workspace),
+        },
+      ],
+    });
+    if (created.proposalDigest)
+      this.event(
+        session,
+        "tool",
+        `Lesson proposed from your correction. Nothing changes until you approve it. Review it with /harness list, or approve ${created.proposalDigest}`,
+        { digest: created.proposalDigest },
+        "harness.review",
+      );
+  }
+
+  /** What your own use shows before and after the first approved lesson. */
+  harnessProgress(): string {
+    return progressText(
+      measureProgress(
+        this.allViews().map((view) => view.events),
+        Object.values(this.evidence),
+      ),
+    );
   }
 
   async harnessEntries(workspace: string): Promise<HarnessEntry[]> {
@@ -8017,8 +8216,12 @@ export class Workbench {
         throw new Error(
           "That activation created or updated no promotable harness entry.",
         );
-      const entries = refinement.overrides.map((item) => promotionEntry(item));
-      if (entries.some((entry) => entry.kind !== "lesson"))
+      // An activation's overrides can also carry mined rules from the same
+      // conversation. Those stay behind; the approved lessons travel.
+      const entries = refinement.overrides
+        .filter((item) => isApprovedLesson(item as HarnessEntry))
+        .map((item) => promotionEntry(item));
+      if (entries.length === 0)
         throw new Error(
           "Only harness lessons can be promoted; mined observations and rules stay in their conversation chain.",
         );
@@ -8497,7 +8700,12 @@ export class Workbench {
       );
       if (!pending)
         throw new Error("No pending refinement matches that digest.");
-      if (proof.entries.length !== pending.atSeq)
+      // A new memory line is exactly the text shown, whatever was logged since.
+      // Edits, deletions, prompts, skills and profiles still need a fresh review.
+      const additive = pending.proposal.edits.every(
+        (edit) => edit.action === "create" && edit.kind === "memory",
+      );
+      if (!additive && proof.entries.length !== pending.atSeq)
         throw new Error(
           "The chain moved after the proposal was reviewed. Ask for a new proposal.",
         );
@@ -12686,6 +12894,10 @@ export class Workbench {
       // that failed is not settled: there is nothing to learn from an outcome
       // nobody knows.
       if (session.view.status === "idle") {
+        // Before anything else appends a turn: a correction is only a proposal.
+        await this.proposeFromCorrection(session).catch((error) =>
+          this.reportHarnessFailure(session, error),
+        );
         // A goal continuation is the operator's own next step, so it is
         // serviced before the harness spends a call on learning.
         await this.serviceGoal(session).catch(() => {});

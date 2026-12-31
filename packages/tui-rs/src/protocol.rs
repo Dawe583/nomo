@@ -737,6 +737,22 @@ pub struct WireExportResult {
     pub entries_count: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct WireHarnessItem {
+    pub digest: String,
+    /// False when the server could not fit the whole proposal on the wire.
+    pub complete: bool,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireHarnessAdmin {
+    pub session_id: String,
+    pub notice: String,
+    pub items: Vec<WireHarnessItem>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -794,6 +810,7 @@ pub enum ServerEvent {
     SessionUpdated(WireSession),
     ApprovalChanged(WireApproval),
     ProviderChanged(WireProvider),
+    ProviderSignIn(String),
     IntentAccepted(String),
     IntentRejected {
         idempotency_key: Option<String>,
@@ -805,6 +822,8 @@ pub enum ServerEvent {
     UndoPreviewResult(WireUndoPreviewResult),
     /// The compaction outcome: the confirmation closes with the counts.
     CompactResult(WireCompactResult),
+    /// The pending harness proposals, after a list or a decision.
+    HarnessAdminResult(WireHarnessAdmin),
     /// The export outcome: path and bytes for the notice.
     ExportResult(WireExportResult),
     RecoveryPlanResult(WireRecoveryPlan),
@@ -900,6 +919,12 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
             };
             ServerLine::Event(ServerEvent::ProviderChanged(provider))
         }
+        "provider.signin" => {
+            let Some(url) = event.get("url").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ProviderSignIn(url.to_string()))
+        }
         "intent.accepted" => {
             let Some(key) = event.get("idempotencyKey").and_then(|v| v.as_str()) else {
                 return ServerLine::Malformed;
@@ -984,6 +1009,13 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::RecoveryStatusResult(result))
+        }
+        "harness.admin-result" => {
+            let Ok(result) = serde_json::from_value::<WireHarnessAdmin>(event["result"].clone())
+            else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::HarnessAdminResult(result))
         }
         "session.compact-result" => {
             let Ok(result) = serde_json::from_value::<WireCompactResult>(event["result"].clone())
@@ -1395,6 +1427,36 @@ pub fn session_model_select_intent(
         "modelId": model_id,
         "idempotencyKey": idempotency_key,
     })))
+}
+
+/// harness.admin, the proposal gate. approve and reject name the full digest
+/// of a proposal the operator was shown.
+pub fn harness_admin_intent(
+    session_id: &str,
+    verb: &str,
+    digest: Option<&str>,
+    idempotency_key: &str,
+) -> Option<String> {
+    let digest_ok = match (verb, digest) {
+        ("list" | "progress", None) => true,
+        ("approve" | "reject", Some(value)) => {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        _ => false,
+    };
+    if !digest_ok || !valid_session_id(session_id) || !valid_idempotency_key(idempotency_key) {
+        return None;
+    }
+    let mut intent = serde_json::json!({
+        "type": "harness.admin",
+        "sessionId": session_id,
+        "verb": verb,
+        "idempotencyKey": idempotency_key,
+    });
+    if let Some(value) = digest {
+        intent["digest"] = value.into();
+    }
+    Some(envelope(intent))
 }
 
 /// session.compact, context compaction drift-checked by tail seq. The seq
