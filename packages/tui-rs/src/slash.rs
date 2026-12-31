@@ -58,6 +58,8 @@ pub enum SlashAction {
     OpenHarnessScores,
     /// /harness list, approve and reject. The target is a list number or digest.
     HarnessAdmin { verb: &'static str, target: Option<String> },
+    /// /harness style: status, add, start, use, off and clear.
+    HarnessStyle { command: &'static str, value: Option<String> },
     /// Open the documents/operations overlay.
     OpenDocuments,
     /// /undo, opens the documents panel with guidance to select an
@@ -644,6 +646,9 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
             // scores reads the mined wire surface like /learned; list, approve
             // and reject are the proposal gate. Review and harness switching
             // stay in the TypeScript frontend.
+            if let Some(action) = harness_style_action(text) {
+                return action;
+            }
             let mut words = text.split_whitespace().skip(1);
             let verb = words.next().unwrap_or("");
             let target = words.next().map(str::to_string);
@@ -5767,6 +5772,12 @@ pub fn harness_proposal_lines(result: &crate::protocol::WireHarnessAdmin, width:
     if !result.notice.is_empty() {
         push(&result.notice);
     }
+    if result.style {
+        for line in result.items.iter().flat_map(|item| &item.lines) {
+            push(line);
+        }
+        return rows;
+    }
     for (index, item) in result.items.iter().enumerate() {
         push(&format!("[{}] {}", index + 1, &item.digest[..item.digest.len().min(12)]));
         for line in &item.lines {
@@ -5793,4 +5804,33 @@ pub fn proposal_row(event: &crate::protocol::ServerEvent) -> Option<(String, u64
         .rev()
         .find(|row| row.text.starts_with("Lesson proposed"))
         .map(|row| (page.session_id.clone(), row.seq))
+}
+
+/// `/harness style ...`, None when the command is something else.
+fn harness_style_action(text: &str) -> Option<SlashAction> {
+    let rest = text.split_once(char::is_whitespace)?.1.trim_start();
+    let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if word != "style" {
+        return None;
+    }
+    let tail = tail.trim();
+    let (command, value) = tail.split_once(char::is_whitespace).unwrap_or((tail, ""));
+    let value = value.trim();
+    let command = match (command, value.is_empty()) {
+        ("" | "status", true) => "status",
+        ("add", false) => "add",
+        ("start", true) => "start",
+        ("use", true) => "use",
+        ("off", true) => "off",
+        ("clear", true) => "clear",
+        _ => {
+            return Some(SlashAction::Notice(
+                "Use /harness style, or style add <text>, start, use, off, clear".to_string(),
+            ))
+        }
+    };
+    Some(SlashAction::HarnessStyle {
+        command,
+        value: (!value.is_empty()).then(|| value.to_string()),
+    })
 }
