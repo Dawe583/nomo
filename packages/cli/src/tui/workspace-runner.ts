@@ -52,7 +52,7 @@ import {
   kittyTabIconsTransfer,
 } from "./brand.ts";
 import { detectCapabilities } from "./caps.ts";
-import { runRustFrontend } from "./rust-frontend.ts";
+import { runRustFrontend, rustFrontendBuildable } from "./rust-frontend.ts";
 import {
   OSC52_CLIPBOARD_MAX_BYTES,
   copyTextToClipboard,
@@ -1357,6 +1357,17 @@ export async function runWorkspaceTui(
   }
   if ((localPort || noTools) && frontend !== "rust")
     throw Error("--local-port and --no-tools require interactive Rust TUI");
+  // A packaged install ships no Rust crate, so there is nothing to build. The
+  // default then lands on the TypeScript frontend instead of failing.
+  if (
+    frontend === "rust" &&
+    !frontendExplicit &&
+    !localPort &&
+    !noTools &&
+    interactive &&
+    !rustFrontendBuildable(env)
+  )
+    frontend = "ts";
   if (frontend === "rust") {
     if (!interactive) {
       console.error(
