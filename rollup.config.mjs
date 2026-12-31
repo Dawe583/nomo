@@ -124,6 +124,19 @@ const bundleVersion = (version) => ({
 });
 
 /**
+ * A public release must not carry files from the closed directories. The one
+ * the CLI imports is swapped for an open stand-in that reports no sources.
+ */
+const publicRelease = {
+  name: "nomo-public-release",
+  resolveId(source) {
+    if (process.env.NOMO_PUBLIC_RELEASE !== "1") return null;
+    if (!source.endsWith("/apps/control-plane/api/desktop-setup.ts")) return null;
+    return new URL("packages/cli/src/tui/desktop-setup.public.ts", import.meta.url).pathname;
+  },
+};
+
+/**
  * @param {{ root?: string, outDir?: string }} [options]
  * @returns {import("rollup").RollupOptions}
  */
@@ -133,6 +146,7 @@ export function bundleOptions({ root, outDir } = {}) {
     input: new URL("packages/cli/bin/nomo.mjs", import.meta.url).pathname,
     external: isExternal,
     plugins: [
+      publicRelease,
       workspaceSource,
       bundleVersion(readPackageVersion(base)),
       stripTypes(base),

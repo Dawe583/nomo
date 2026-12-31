@@ -2,6 +2,19 @@
 
 All notable user-facing changes since the first repository commit.
 
+## 1.1.0 - 2026-12-31
+
+### Added
+
+- `/connect` in the Rust terminal UI adds a model provider with a masked API key (OpenCode Zen and Go, Anthropic, OpenAI and other presets). `/providers` lists them.
+- Approved lessons carry across conversations, and chat corrections can propose new ones.
+- ChatGPT sign-in (Plus or Pro) in the same menu. Not yet verified with a live account.
+- The GitHub release ships the CLI and terminal UI as `nomo-cli.tgz`. The web UI is not part of it.
+
+### Fixed
+
+- OpenCode Zen and Go model lists, session header and billing errors.
+
 ## 1.0.1 - 2026-12-20
 
 Source-level release-readiness update. Local verification only; not a production, hosted-deployment, or sales-readiness claim. Includes commits `eeac657d` through `8b63d710` and the follow-up release-readiness changes described below.

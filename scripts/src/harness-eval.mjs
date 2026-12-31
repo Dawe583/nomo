@@ -77,6 +77,7 @@
  * Exit codes: 0 = every task passed, or skipped; 1 = a task failed, produced no
  * decision, or the runner did not start; 2 = usage or taskset error.
  */
+import { canonicalToolName } from "../../packages/policy/src/tool-names.ts";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -175,7 +176,8 @@ export function parseTaskset(raw) {
     }
     const taskId = text(task.id);
     const prompt = text(task.prompt);
-    const expectedTool = text(task.expectedTool);
+    // Suites written before the rename still name the tools `void_*`.
+    const expectedTool = canonicalToolName(text(task.expectedTool));
     const expectedClass = text(task.expectedClass);
     if (!taskId) errors.push(`${where}.id: required`);
     else if (seen.has(taskId)) errors.push(`${where}.id: duplicate "${taskId}"`);
@@ -265,7 +267,7 @@ export function scoreTask(task, attempts) {
     if (attempt.code !== 0)
       return { id: task.id, status: "runner-error", run, detail: "runner did not exit successfully" };
     if (
-      decision.tool !== task.expectedTool ||
+      canonicalToolName(decision.tool) !== task.expectedTool ||
       decision.class !== task.expectedClass
     ) {
       return {
@@ -337,16 +339,17 @@ export function splitTotals(split, results) {
 }
 
 const EXECUTABLE_FIXTURE_TOOLS = new Set([
-  "void_workspace_list",
-  "void_workspace_read",
-  "void_workspace_write",
-  "void_workspace_delete",
+  "nomo_workspace_list",
+  "nomo_workspace_read",
+  "nomo_workspace_write",
+  "nomo_workspace_delete",
 ]);
 
 /** Execute one proposed managed-workspace action against the frozen in-memory
  * fixture state. This uses the production state machine, but no host file,
  * network, provider or model is touched. Only bounded outcome metadata leaves. */
-export function executeFixtureDecision(task, decision, run) {
+export function executeFixtureDecision(task, proposed, run) {
+  const decision = { ...proposed, tool: canonicalToolName(proposed.tool) };
   const toolClass = workspaceToolClass(decision.tool) ?? "unmeasured";
   if (!EXECUTABLE_FIXTURE_TOOLS.has(decision.tool))
     return { toolName: decision.tool, toolClass, ok: false };

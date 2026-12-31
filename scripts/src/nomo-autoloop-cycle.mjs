@@ -13,7 +13,7 @@
  * the same governed path a person's run uses. The firing cannot write this
  * graph: its only host-reaching tool is `nomo_project_exec`, which is r3 and
  * therefore needs an approval hold that an unattended run never receives, and
- * `void_workspace_write` writes a managed document, not a host file. So this
+ * `nomo_workspace_write` writes a managed document, not a host file. So this
  * script reads the settled firing back and records it: an evidence line for
  * every firing, and `done` only when the node's own declared verifier exits 0.
  * The firing's own words are never taken as proof.

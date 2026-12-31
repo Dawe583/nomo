@@ -1,3 +1,4 @@
+import { shortId, toolLabel } from "./format";
 import { ProviderNotice, RunStatus } from "./workspace-status";
 import { runCanStop, runState, RUN_STATES } from "./workspace-state";
 import { ApprovalReview } from "./approval-review";
@@ -166,7 +167,8 @@ export function Sessions({ navigate }: { navigate: (path: string) => void }) {
 }
 export function Overview({ navigate }: { navigate: (path: string) => void }) {
   const t = useText();
-  const query = useApi("/api/overview");
+  // Holds expire within seconds, so poll at the same rate as the inbox.
+  const query = useApi("/api/overview", true, 5000);
   const data = query.data;
   const metrics =
     data?.counts ?? data?.overview?.counts ?? data?.overview ?? data ?? {};
@@ -212,8 +214,8 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
           [t("Dokumenty", "Documents"), "documents", "/documents"],
         ].map(([label, key, path]) => (
           <button key={key} onClick={() => navigate(path)}>
-            <span>{label}</span>
-            <strong>{metrics[key] ?? ", "}</strong>
+            <span><Icon name={path.slice(1)} />{label}</span>
+            <strong>{metrics[key] ?? t("neznámé", "unknown")}</strong>
             <span aria-hidden="true">↗</span>
           </button>
         ))}
@@ -223,7 +225,7 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
         <ul className="fleet-meta">
           <li>
             <span>{t("Agent", "Agent")}</span>
-            <strong>{data?.agentId ?? ", "}</strong>
+            <strong title={data?.agentId}>{shortId(data?.agentId ?? t("žádný", "none"))}</strong>
           </li>
           <li>
             <span>{t("Stav běhu", "Run state")}</span>
@@ -231,7 +233,7 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
           </li>
           <li>
             <span>{t("Nevyřízená volání v běhu", "Unresolved in-flight calls")}</span>
-            <strong>{data?.inFlight ?? ", "}</strong>
+            <strong>{data?.inFlight ?? t("neznámé", "unknown")}</strong>
             {typeof data?.inFlight === "number" && data.inFlight > 0 && (
               <small>
                 {t(
@@ -270,7 +272,9 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
                   .filter(([, value]) => value !== undefined)
                   .map(([name, value]) => (
                     <span key={name} data-field={name}>
-                      {String(value)}
+                      {name === "at" && Number.isFinite(Date.parse(String(value)))
+                        ? new Date(String(value)).toLocaleTimeString(t("cs-CZ", "en-GB"))
+                        : String(value).replaceAll("_", " ")}
                     </span>
                   ))}
               </li>
@@ -332,7 +336,7 @@ export function Runs({ navigate }: { navigate: (path: string) => void }) {
     <DataTable key={state} endpoint={"/api/runs?state=" + state}
       columns={[
         { key: "id", label: t("Běh", "Run") },
-        { key: "sessionId", label: t("Konverzace", "Conversation"), render: row => <button className="text-button" onClick={() => navigate("/chat/" + row.sessionId)}>{row.title ?? row.sessionId}</button> },
+        { key: "sessionId", label: t("Konverzace", "Conversation"), render: row => <button className="text-button" onClick={() => navigate("/chat/" + row.sessionId)}>{row.title ?? shortId(row.sessionId)}</button> },
         { key: "state", label: t("Stav", "State"), render: row => <RunStatus run={row} /> },
         { key: "progress", label: t("Průběh", "Progress"), render: row => typeof row.progress === "number" ? `${Math.round(row.progress * 100)}%` : t("Neznámý", "Unknown") },
         { key: "reconcileRequired", label: t("Kontrola výsledku", "Reconciliation"), render: row => runState(row) === "unknown" ? t("Nutná kontrola, neopakovat", "Check required, do not retry") : row.reconcileRequired === false ? t("Nevyžadována", "Not required") : t("Neznámá", "Unknown") },
@@ -421,24 +425,22 @@ export function Approvals() {
                 data-risk={klass}
               >
                 <div className="approval-card-head">
-                  <strong>{plainAction(r)}</strong>
+                  <strong>{plainAction(r, t)}</strong>
                   <Badge value={klass} />
                   <Badge value={r.status} />
                 </div>
                 <p className="muted">
-                  {r.call?.tool ?? r.tool ?? ", "} ·{" "}
+                  <code title={r.call?.tool ?? r.tool}>{toolLabel(r.call?.tool ?? r.tool)}</code> ·{" "}
                   {t("prostor", "workspace")}{" "}
                   {r.call?.workspace ?? "unknown"} ·{" "}
                   {t("vyprší", "expires")}{" "}
                   {r.expiresAt
                     ? new Date(r.expiresAt).toLocaleString(t("cs-CZ", "en-GB"))
-                    : ", "}
+                    : t("neznámé", "unknown")}
                 </p>
-                <p className="approval-rationale">
-                  {r.reason ??
-                    r.rationale ??
-                    t("Server důvod neposkytl.", "The server gave no rationale.")}
-                </p>
+                {(r.reason ?? r.rationale) && (
+                  <p className="approval-rationale">{r.reason ?? r.rationale}</p>
+                )}
                 <div className="actions">
                   <button
                     className={settled ? "" : "primary"}
@@ -665,7 +667,7 @@ export function Models({ navigate }: { navigate: (path: string) => void }) {
                 <p className="muted">
                   {t("Cena", "Price")}:{" "}
                   {m.pricing ? json(m.pricing) : t("neověřena", "unverified")} ·{" "}
-                  {t("Kontext", "Context")}: {m.contextLength ?? ", "}
+                  {t("Kontext", "Context")}: {m.contextLength ?? t("neznámý", "unknown")}
                 </p>
               </div>
               <button

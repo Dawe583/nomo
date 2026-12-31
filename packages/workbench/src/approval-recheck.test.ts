@@ -37,7 +37,7 @@ const profile = {
   id: "policy-review",
   name: "Policy review",
   systemPrompt: "Write only through the reviewed tool.",
-  allowedTools: ["void_workspace_write"],
+  allowedTools: ["nomo_workspace_write"],
   policyProfile: "operator",
   maxTurns: 2,
   maxContextTokens: 8192,
@@ -58,7 +58,7 @@ function writeCallFetcher() {
       tools: Array<{ function: { name: string; description: string } }>;
     };
     const write = body.tools.find((item) =>
-      item.function.description.startsWith("void_workspace_write:"),
+      item.function.description.startsWith("nomo_workspace_write:"),
     );
     assert.ok(write, "the profile's write tool must be in the catalog");
     return Response.json({
@@ -342,7 +342,7 @@ test("a stop inside the locked ledger window refuses the managed write", async (
       tools: Array<{ function: { name: string; description: string } }>;
     };
     const write = body.tools.find((item) =>
-      item.function.description.startsWith("void_workspace_write:"),
+      item.function.description.startsWith("nomo_workspace_write:"),
     );
     assert.ok(write, "the write tool must be in the catalog");
     return Response.json({
@@ -383,7 +383,7 @@ test("a stop inside the locked ledger window refuses the managed write", async (
         (event) =>
           event.type === "tool.started" &&
           (event.payload as { tool?: string } | undefined)?.tool ===
-            "void_workspace_write",
+            "nomo_workspace_write",
       );
     if (abortOnLedger && started && sessionId !== undefined) {
       abortOnLedger = false;

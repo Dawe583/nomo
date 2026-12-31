@@ -2,47 +2,30 @@
 
 This repository uses Node's built in test runner only. Tests import from `node:test` and `node:assert/strict`. Do not add test dependencies and do not use loose `node:assert`.
 
-## Package test commands
+## The gate
 
-Run package tests from the repository root with these exact commands:
-
-```sh
-cd packages/registry && node --test src/evaluate.test.ts src/facts.test.ts src/index.test.ts
-cd packages/ledger && node --test src/index.test.ts
-cd packages/proxy && node --test src/forward/forward.test.ts src/forward/tools.test.ts src/index.test.ts src/relay/notifications.test.ts src/relay/requests.test.ts src/session.test.ts src/transport/stdio.test.ts
-cd packages/policy && node --test src/channels/cli.test.ts src/hold.test.ts src/index.test.ts src/rules.test.ts src/skeptics.test.ts
-cd packages/connectors && node --test src/index.test.ts
-cd packages/cli && node --test src/classify.test.ts src/index.test.ts src/tui/tui.test.ts
-```
-
-## Typecheck commands
-
-Run TypeScript checks per package:
+From the repository root:
 
 ```sh
-cd packages/registry && CI=true npx tsc -p tsconfig.json
-cd packages/ledger && CI=true npx tsc -p tsconfig.json
-cd packages/proxy && CI=true npx tsc -p tsconfig.json
-cd packages/policy && CI=true npx tsc -p tsconfig.json
-cd packages/connectors && CI=true npx tsc -p tsconfig.json
-cd packages/cli && CI=true npx tsc -p tsconfig.json
+pnpm run check
 ```
 
-## Workspace wide loop
+It runs the typecheck and every test suite, the same as `pnpm test`. Node 24 or
+newer is required.
 
-Use this when you are allowed to run every package test in order:
+## One package
 
-```python
-from pathlib import Path
-import subprocess
+Each package has `test` and `typecheck` scripts. `node --test` finds every test
+file in the package, so no file list has to be kept up to date:
 
-for package in sorted(Path("packages").iterdir()):
-    tests = sorted(package.rglob("*.test.ts"))
-    if not tests:
-        continue
-    args = ["node", "--test", *[str(path.relative_to(package)) for path in tests]]
-    subprocess.run(args, cwd=package, check=True)
+```sh
+pnpm --filter @nomo/policy test
+pnpm --filter @nomo/policy typecheck
 ```
+
+The names are `@nomo/registry`, `@nomo/ledger`, `@nomo/proxy`, `@nomo/policy`,
+`@nomo/connectors` and `@nomo/cli`, among others. `pnpm run typecheck` checks
+the whole workspace.
 
 ## Moment script
 

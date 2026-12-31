@@ -49,10 +49,10 @@ export const DEMO_MODEL = "meta/llama-3.3-70b-instruct";
  * keep growing. */
 const demoWorkspaceTools = workspaceTools.filter((tool) =>
   [
-    "void_workspace_list",
-    "void_workspace_read",
-    "void_workspace_write",
-    "void_workspace_delete",
+    "nomo_workspace_list",
+    "nomo_workspace_read",
+    "nomo_workspace_write",
+    "nomo_workspace_delete",
   ].includes(tool.name),
 );
 
@@ -350,11 +350,11 @@ export function demoRouter(dependencies = {}) {
                 throw fail("Demo run expired.", 409);
               const input = { id: randomUUID(), name, arguments: args };
               if (
-                name === "void_workspace_write" ||
-                name === "void_workspace_delete"
+                name === "nomo_workspace_write" ||
+                name === "nomo_workspace_delete"
               ) {
                 if (
-                  name === "void_workspace_write" &&
+                  name === "nomo_workspace_write" &&
                   (typeof args.content !== "string" ||
                     args.content.length > 16000)
                 )
@@ -388,7 +388,7 @@ export function demoRouter(dependencies = {}) {
           });
           state.visible.push({
             role: "tool",
-            content: name.replace("void_workspace_", "Document "),
+            content: name.replace("nomo_workspace_", "Document "),
           });
         }
         if (turn === 2)
