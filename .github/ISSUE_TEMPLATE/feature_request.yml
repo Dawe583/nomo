@@ -1,0 +1,71 @@
+name: Feature request
+description: Suggest an improvement or propose a new connector
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        Read [CONTRIBUTING.md](https://github.com/Dawe583/nomo/blob/main/CONTRIBUTING.md) first. Connector changes need prior agreement, so use this form to propose one before writing code. Do not include secrets or private data.
+
+        For security vulnerabilities, use [GitHub private vulnerability reporting](https://github.com/Dawe583/nomo/security/advisories/new).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - MCP proxy
+        - Policy engine and reversibility registry
+        - Connectors, managed runtime and recovery
+        - Signed ledger or offline verifier
+        - CLI or SDK
+        - Rust terminal or TypeScript terminal fallback
+        - Local web interface
+        - Installation
+        - Documentation
+        - Other or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and use case
+      description: What are you trying to do, and what prevents it today? Describe a concrete use case, such as one a solo developer protecting one system would encounter.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like. For a connector, name the API, the state each call changes, and any source documentation.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Optional workarounds or other approaches you considered.
+    validations:
+      required: false
+  - type: textarea
+    id: security
+    attributes:
+      label: Effect on approvals and records
+      description: Optional. Explain any effect on classification, policy decisions, approval holds, the signed ledger or recovery.
+    validations:
+      required: false
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to work on this change.
+          required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues for a similar request.
+          required: true
