@@ -107,6 +107,36 @@ export const PROVIDER_PRESETS = [
     kind: "compatible",
   },
   {
+    id: "mistral",
+    name: "Mistral",
+    baseUrl: "https://api.mistral.ai/v1",
+    kind: "compatible",
+  },
+  {
+    id: "xai",
+    name: "xAI",
+    baseUrl: "https://api.x.ai/v1",
+    kind: "compatible",
+  },
+  {
+    id: "together",
+    name: "Together AI",
+    baseUrl: "https://api.together.xyz/v1",
+    kind: "compatible",
+  },
+  {
+    id: "cerebras",
+    name: "Cerebras",
+    baseUrl: "https://api.cerebras.ai/v1",
+    kind: "compatible",
+  },
+  {
+    id: "fireworks",
+    name: "Fireworks",
+    baseUrl: "https://api.fireworks.ai/inference/v1",
+    kind: "compatible",
+  },
+  {
     id: "ollama",
     name: "Ollama",
     baseUrl: "http://localhost:11434/v1",
