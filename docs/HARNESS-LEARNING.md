@@ -65,6 +65,23 @@ without connecting the resulting adapter to runtime activation.
    The report is measurement only: unsupported arms are `unmeasured`, no model
    is trained and no arm is deployed.
 
+## What carries across conversations
+
+- **Approved lessons.** Once you approve a lesson it is added to the prompt of
+  every conversation in this workbench. Approved lessons fill the lesson slots
+  first, newest first, within `contextEntryLimit` (3 by default). It is read from
+  the chain it was approved in, so a rollback there, or demoting its promotion, removes it everywhere. Mined
+  rules and observations stay in their own conversation. This includes lessons
+  approved in project conversations. `NOMO_SHARE_APPROVED_LESSONS=0` keeps
+  conversations isolated.
+- **Corrections in chat.** A message such as "No, always answer in Czech" or
+  "From now on use metric units" creates a pending proposal quoting your words.
+  Nothing changes until you approve its exact digest. The match is a short list
+  of English and Czech phrases, so it will miss some corrections.
+  `NOMO_LEARN_FROM_CORRECTIONS=0` turns it off.
+
+None of this changes model weights.
+
 ## Records
 
 - `proposal:created`: the proposed exact edits.
