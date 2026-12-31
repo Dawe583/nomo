@@ -11,7 +11,7 @@ local function launch(opts)
     if #text > 4096 or text:find('[%z\1-\8\11-\31\127]') then
       return vim.notify('Select up to 4096 bytes of plain text', vim.log.levels.WARN)
     end
-    prompt = ('Review %s lines %d–%d\n%s\nRequested change: '):format(
+    prompt = ('Review %s lines %d-%d\n%s\nRequested change: '):format(
       vim.fn.expand('%:t'):gsub('%c', '?'), opts.line1, opts.line2, text)
   end
   local cmd = vim.deepcopy(vim.g.nomo_command or {'nomo', 'tui'})

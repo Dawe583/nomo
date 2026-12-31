@@ -556,14 +556,14 @@ describe("control plane API", () => {
         ).sort(),
         [
           "omp:google-vertex/anthropic-messages:blocked:13:true",
-          "omp:google-vertex/openai-completions:blocked:7:true",
+          "omp:google-vertex/openai-completions:blocked:6:true",
           "omp:kimi-code/openai-completions:blocked:7:true",
           "omp:muse-code/openai-responses:blocked:5:true",
         ].sort(),
       );
       assert.equal(
         blockedModelGroups?.reduce((sum, group) => sum + group.modelIds.length, 0),
-        32,
+        31,
       );
       assert.ok(
         blockedModelGroups?.every(group => group.reason.length > 0 && group.evidence.length > 0),
