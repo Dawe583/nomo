@@ -3295,3 +3295,17 @@ test("apply evidence failures return the outcome and whether bytes were written"
     );
   }
 });
+
+test("overview counts pending proxy holds, and an unreadable queue reads unknown", async () => {
+  const ledger = await seedLedger();
+  const hold = (holdId: string) => ({ holdId, call: { tool: "postgres.row.delete", klass: "r3" }, expiresAt: Date.now() + 60_000, status: "pending" }) as unknown as PendingApproval;
+  await withServer(ledger, async (origin) => {
+    const overview = await fetch(origin + "/api/overview").then((r) => r.json()) as { pendingApprovals: unknown };
+    assert.equal(overview.pendingApprovals, 2);
+  }, { approvals: { pending: () => [hold("hold-a"), hold("hold-b")], decide: () => ({}) } });
+  await withServer(ledger, async (origin) => {
+    const response = await fetch(origin + "/api/overview");
+    assert.equal(response.status, 200);
+    assert.equal(((await response.json()) as { pendingApprovals: unknown }).pendingApprovals, null);
+  }, { approvals: { pending: () => { throw new Error("unreadable"); }, decide: () => ({}) } });
+});

@@ -167,7 +167,8 @@ export function Sessions({ navigate }: { navigate: (path: string) => void }) {
 }
 export function Overview({ navigate }: { navigate: (path: string) => void }) {
   const t = useText();
-  const query = useApi("/api/overview");
+  // Holds expire within seconds, so poll at the same rate as the inbox.
+  const query = useApi("/api/overview", true, 5000);
   const data = query.data;
   const metrics =
     data?.counts ?? data?.overview?.counts ?? data?.overview ?? data ?? {};
@@ -214,7 +215,7 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
         ].map(([label, key, path]) => (
           <button key={key} onClick={() => navigate(path)}>
             <span><Icon name={path.slice(1)} />{label}</span>
-            <strong>{metrics[key] ?? "0"}</strong>
+            <strong>{metrics[key] ?? t("neznámé", "unknown")}</strong>
             <span aria-hidden="true">↗</span>
           </button>
         ))}
@@ -232,7 +233,7 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
           </li>
           <li>
             <span>{t("Nevyřízená volání v běhu", "Unresolved in-flight calls")}</span>
-            <strong>{data?.inFlight ?? "0"}</strong>
+            <strong>{data?.inFlight ?? t("neznámé", "unknown")}</strong>
             {typeof data?.inFlight === "number" && data.inFlight > 0 && (
               <small>
                 {t(
