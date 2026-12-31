@@ -1071,7 +1071,8 @@ Four properties make the format growable without breaking your file:
    everything of that class.
 3. Because keys AND together, adding a sixth key later is additive and cannot
    change what an existing file means.
-4. Every rule carries a stable `id`, and the ledger records the matched rule
+4. Rules have no `id` key: adding one is a load error. The matched rule is named
+   by its position in the file, counted from zero, and the ledger records it
    together with a digest of the policy text, so an audit can say which file
    produced a decision.
 

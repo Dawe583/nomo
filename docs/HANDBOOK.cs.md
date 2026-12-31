@@ -956,8 +956,10 @@ AND. Seznam v jednom klíči je OR.
    té třídy.
 3. Protože se klíče spojují AND, přidání šestého klíče později je aditivní a
    nemůže změnit význam existujícího souboru.
-4. Každé pravidlo má stabilní `id` a ledger zapisuje shodnuté pravidlo spolu s
-   digestem textu policy, takže audit umí říct, který soubor rozhodnutí vyrobil.
+4. Pravidla nemají klíč `id`: jeho přidání je chyba načtení. Shodnuté pravidlo
+   se určuje pořadím v souboru, počítaným od nuly, a ledger ho zapisuje spolu s
+   otiskem textu policy, takže audit umí říct, který soubor rozhodnutí
+   vydal.
 
 **Defaulty, a rozlišení dvou různých selhání:**
 
