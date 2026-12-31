@@ -225,7 +225,7 @@ export function Overview({ navigate }: { navigate: (path: string) => void }) {
         <ul className="fleet-meta">
           <li>
             <span>{t("Agent", "Agent")}</span>
-            <strong title={data?.agentId}>{shortId(data?.agentId ?? "none")}</strong>
+            <strong title={data?.agentId}>{shortId(data?.agentId ?? t("žádný", "none"))}</strong>
           </li>
           <li>
             <span>{t("Stav běhu", "Run state")}</span>
@@ -425,7 +425,7 @@ export function Approvals() {
                 data-risk={klass}
               >
                 <div className="approval-card-head">
-                  <strong>{plainAction(r)}</strong>
+                  <strong>{plainAction(r, t)}</strong>
                   <Badge value={klass} />
                   <Badge value={r.status} />
                 </div>
