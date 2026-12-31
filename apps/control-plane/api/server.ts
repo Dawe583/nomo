@@ -1019,9 +1019,14 @@ async function route(
         // prompt, so the overview cannot leak one either.
         const events = options.fleetEvents.latest(5);
         const agentRun = data.runs[0];
+        // The same union the inbox shows: proxy file-broker holds plus this
+        // process's own. An unreadable queue is unknown, never zero.
+        const pendingApprovals = await readPendingApprovals(options.approvals)
+          .then((records) => records.filter((r) => r.status === "pending").length)
+          .catch(() => null);
         return sendJson(response, 200, {
           ...data.overview,
-          pendingApprovals: wb.pending().length,
+          pendingApprovals,
           documents: wb.documentsList().length,
           agentId: agentRun?.id,
           runState: agentRun?.state,
