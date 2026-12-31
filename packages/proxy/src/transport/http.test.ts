@@ -264,6 +264,30 @@ describe("upstreamHttp", () => {
     }
   });
 
+  test("a GET stream that delivered messages does not use up the reconnect budget", async () => {
+    const timers: Array<() => void> = [];
+    const delays: number[] = [];
+    const errors: Error[] = [];
+    const messages: string[] = [];
+    const upstream = upstreamHttp(new URL("http://127.0.0.1/mcp"), {
+      reconnectDelayMs: 10,
+      clock: { setTimeout(callback, ms) { delays.push(ms); timers.push(callback); return timers.length; }, clearTimeout() {} },
+      fetch: async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }),
+      events: { onMessage(line) { messages.push(line); }, onClose() {}, onError(error) { errors.push(error); } },
+    });
+    try {
+      for (let index = 0; index < 8; index += 1) {
+        await waitFor(() => timers.length === index + 1);
+        timers[index]?.();
+      }
+      await waitFor(() => messages.length === 9);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(delays.slice(0, 8), Array(8).fill(10));
+    } finally {
+      upstream.close();
+    }
+  });
+
   test("aborts and reports an idle SSE GET without replaying POST", async () => {
     let gets = 0;
     const server = createServer((request, response) => {

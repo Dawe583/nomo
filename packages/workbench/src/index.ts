@@ -7509,6 +7509,25 @@ export class Workbench {
     args: Record<string, unknown>,
     approval?: { by?: string; reason?: string },
   ) {
+    // A request the document tools refuse, such as deleting a file this
+    // conversation does not have, is an answer to the model. Nothing can be
+    // dispatched for it, so it is recorded like any refused document call and
+    // returned, never thrown as an operation that needs reconciling.
+    const refused = executeWorkspaceTool(this.workspace(session.view.id), {
+      id,
+      name,
+      arguments: args,
+    });
+    if (refused.result.isError) {
+      await this.commitWorkspace(
+        session,
+        refused.state,
+        name,
+        args,
+        "execute:failed",
+      );
+      return refused.result;
+    }
     const runtime = await this.documentRuntime(session, approval);
     const result = await runtime.execute({
       workspace: session.view.workspace,
