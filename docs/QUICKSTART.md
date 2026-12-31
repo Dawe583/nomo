@@ -19,8 +19,8 @@ pnpm --version
 pnpm install --frozen-lockfile
 ```
 
-See [Install](INSTALL.md) if pnpm is missing or you want a `nomo` command
-available everywhere. Run the remaining commands from the repository root.
+To get a `nomo` command available everywhere instead, install the latest
+release as described in the [README](../README.md#install). Run the remaining commands from the repository root.
 
 ## 2. See a scripted approval
 
@@ -153,5 +153,5 @@ pinned verification key remain under `~/.nomo`.
   review holds with `nomo approvals --dir <dir>` and
   `nomo approve <holdId> --by <name> --dir <dir>`. Interactive approval was not
   run as part of this walkthrough.
-- Open the terminal or local web interface as described in [Install](INSTALL.md).
-- Browse the [documentation index](README.md).
+- Open the terminal or local web interface as described in the
+  [README](../README.md) and [handbook](HANDBOOK.md).
