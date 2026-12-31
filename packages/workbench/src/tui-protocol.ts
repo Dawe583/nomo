@@ -662,6 +662,7 @@ export type TuiServerEvent =
   | { readonly type: "session.updated"; readonly session: TuiSessionSummary }
   | { readonly type: "approval.changed"; readonly approval: TuiApprovalSummary }
   | { readonly type: "provider.changed"; readonly provider: TuiProviderStatus }
+  | { readonly type: "provider.signin"; readonly url: string }
   | {
       readonly type: "intent.accepted";
       readonly idempotencyKey: string;
@@ -2238,6 +2239,10 @@ function wireServerEvent(event: Record<string, unknown>): void {
   }
   if (type === "approval.changed") {
     wireApproval(event.approval, "event.approval");
+    return;
+  }
+  if (type === "provider.signin") {
+    wireText(event.url, "event.url", 4096);
     return;
   }
   if (type === "provider.changed") {

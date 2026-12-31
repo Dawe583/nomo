@@ -2172,6 +2172,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             }
                             if connect_pending.as_ref().is_some_and(|p| p.0 == key.as_str()) {
+                                if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                    connect_overlay = None;
+                                }
                                 if let Some((_, label)) = connect_pending.take() {
                                     announce!(
                                         notice,
@@ -2305,6 +2308,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        protocol::ServerEvent::ProviderSignIn(url) => {
+                            connect_overlay = Some(connect::Connect::signing_in(url.clone()));
+                        }
                         protocol::ServerEvent::IntentRejected {
                             idempotency_key,
                             message,
@@ -2346,6 +2352,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 if connect_pending.as_ref().is_some_and(|p| p.0 == key) {
                                     connect_pending = None;
+                                    if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                        connect_overlay = None;
+                                    }
                                     announce!(
                                         notice,
                                         toasts,

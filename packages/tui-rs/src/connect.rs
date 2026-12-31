@@ -17,6 +17,7 @@ pub const PROVIDERS: &[(&str, &str, bool)] = &[
     ("opencode-go", "OpenCode Go", true),
     ("anthropic", "Anthropic (API key)", true),
     ("openai", "OpenAI (API key)", true),
+    ("chatgpt", "ChatGPT sign-in (Plus or Pro)", false),
     ("google", "Google Gemini", true),
     ("openrouter", "OpenRouter", true),
     ("groq", "Groq", true),
@@ -41,6 +42,8 @@ pub struct Connect {
     selected: usize,
     entering: bool,
     key: String,
+    /// Set while the browser sign-in is running.
+    sign_in_url: Option<String>,
 }
 
 pub enum Outcome {
@@ -65,6 +68,17 @@ impl Connect {
         connect
     }
 
+    pub fn signing_in(url: String) -> Self {
+        Self {
+            sign_in_url: Some(url),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_signing_in(&self) -> bool {
+        self.sign_in_url.is_some()
+    }
+
     fn submit(&mut self) -> Outcome {
         let (provider_id, label, _) = PROVIDERS[self.selected];
         Outcome::Submit {
@@ -83,6 +97,23 @@ impl Connect {
     }
 
     pub fn handle(&mut self, input: &Event) -> Outcome {
+        if let Some(url) = &self.sign_in_url {
+            if let Event::Key(key) = input {
+                if key.kind == KeyEventKind::Press {
+                    match key.code {
+                        KeyCode::Esc => return Outcome::Close,
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            return Outcome::Close
+                        }
+                        KeyCode::Char('c') => {
+                            let _ = crate::clipboard::copy_detached(url.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return Outcome::Stay;
+        }
         match input {
             Event::Paste(text) if self.entering => self.push(text),
             Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -126,6 +157,17 @@ impl Connect {
     pub fn lines(&self, height: usize) -> Vec<Line<'static>> {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().add_modifier(Modifier::DIM);
+        if let Some(url) = &self.sign_in_url {
+            let mut lines = vec![
+                Line::from(Span::styled("Finish signing in in your browser", bold)),
+                Line::from(Span::styled("c copy the link  Esc hide", dim)),
+                Line::raw(""),
+            ];
+            // Cut into rows that fit the box, so the whole link stays readable.
+            let chars: Vec<char> = url.chars().collect();
+            lines.extend(chars.chunks(48).map(|row| Line::raw(row.iter().collect::<String>())));
+            return lines;
+        }
         if self.entering {
             let mask: String = "*".repeat(self.key.chars().count().min(48));
             return vec![
@@ -166,7 +208,7 @@ impl Connect {
     pub fn draw(&self, frame: &mut Frame) {
         let area = frame.area();
         let width = area.width.min(52);
-        let height = area.height.min(20);
+        let height = area.height.min(if self.sign_in_url.is_some() { 24 } else { 20 });
         let rect = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,

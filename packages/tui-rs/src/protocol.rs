@@ -794,6 +794,7 @@ pub enum ServerEvent {
     SessionUpdated(WireSession),
     ApprovalChanged(WireApproval),
     ProviderChanged(WireProvider),
+    ProviderSignIn(String),
     IntentAccepted(String),
     IntentRejected {
         idempotency_key: Option<String>,
@@ -899,6 +900,12 @@ pub fn parse_server_line(raw: &str) -> ServerLine {
                 return ServerLine::Malformed;
             };
             ServerLine::Event(ServerEvent::ProviderChanged(provider))
+        }
+        "provider.signin" => {
+            let Some(url) = event.get("url").and_then(|v| v.as_str()) else {
+                return ServerLine::Malformed;
+            };
+            ServerLine::Event(ServerEvent::ProviderSignIn(url.to_string()))
         }
         "intent.accepted" => {
             let Some(key) = event.get("idempotencyKey").and_then(|v| v.as_str()) else {
