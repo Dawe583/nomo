@@ -142,7 +142,10 @@ export async function verifyAttestation(
   ledgerEntries: readonly JsonlEntry[],
   options: { readonly publicKey: PublicKeyLookup },
 ): Promise<VerifyAttestationResult> {
-  const chain = await verifyChain(ledgerEntries);
+  // Entry signatures are checked under the same trusted key lookup as the
+  // attestation itself. The hash chain alone does not cover signatures, so a
+  // ledger whose entry signatures were stripped or forged still matched.
+  const chain = await verifyChain(ledgerEntries, { publicKey: options.publicKey });
   if (!chain.ok) return { ok: false, reason: `ledger mismatch: ${chain.reason}` };
   if (doc.entriesCount !== ledgerEntries.length)
     return { ok: false, reason: `entries count mismatch: attestation ${doc.entriesCount}, ledger ${ledgerEntries.length}` };
@@ -176,7 +179,9 @@ export async function verifyAnchor(
   ledgerEntries: readonly JsonlEntry[],
   options: { readonly publicKey: PublicKeyLookup },
 ): Promise<AnchorMatch> {
-  const chain = await verifyChain(ledgerEntries);
+  // Growth past the anchor is allowed, but grown records must still carry a
+  // valid signature: the anchor only vouches for the prefix it covers.
+  const chain = await verifyChain(ledgerEntries, { publicKey: options.publicKey });
   if (!chain.ok) return { ok: false, reason: `ledger mismatch: ${chain.reason}` };
   if (doc.headSeq !== doc.entriesCount)
     return { ok: false, reason: `anchor head seq ${doc.headSeq} and entry count ${doc.entriesCount} disagree` };
