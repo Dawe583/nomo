@@ -205,6 +205,7 @@
 
 mod charts;
 mod clipboard;
+mod connect;
 mod draft_store;
 mod icons;
 mod ledger;
@@ -1514,6 +1515,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // In-flight session.model.select keys: key -> the model id requested,
     // so the acceptance notice can name what actually applied and the
     // rejection surfaces the server's verbatim refusal text.
+    let mut connect_overlay: Option<connect::Connect> = None;
+    let mut connect_pending: Option<(String, &'static str)> = None;
     let mut model_select_pending: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     // Fresh-start flag armed by /new or /clear: the next plain prompt
@@ -2168,6 +2171,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         .to_string()
                                 );
                             }
+                            if connect_pending.as_ref().is_some_and(|p| p.0 == key.as_str()) {
+                                if let Some((_, label)) = connect_pending.take() {
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "provider-connect",
+                                        crate::toast::ToastKind::Success,
+                                        format!("{label} connected. Pick a model with /model")
+                                    );
+                                }
+                            }
                             if let Some(model_id) = model_select_pending.remove(key.as_str()) {
                                 // The session row echoes the new model on the
                                 // republished snapshot; the notice names what
@@ -2328,6 +2342,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         "settings-patch",
                                         crate::toast::ToastKind::Danger,
                                         format!("settings patch refused: {message}")
+                                    );
+                                }
+                                if connect_pending.as_ref().is_some_and(|p| p.0 == key) {
+                                    connect_pending = None;
+                                    announce!(
+                                        notice,
+                                        toasts,
+                                        "provider-connect",
+                                        crate::toast::ToastKind::Danger,
+                                        message.clone()
                                     );
                                 }
                                 if model_select_pending.remove(key).is_some() {
@@ -3586,8 +3610,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             painted_overlays =
                 render::PaintedOverlays::from_frame(size.0 as usize, &lines, &toast_rows);
             let strip_row = (size.1 as usize).saturating_sub(1 + usize::from(notice.is_some()));
-            let frame =
-                terminal.draw(|frame| draw_lines(frame, &lines, ui_theme, Some(strip_row)))?;
+            let frame = terminal.draw(|frame| {
+                draw_lines(frame, &lines, ui_theme, Some(strip_row));
+                if let Some(overlay) = &connect_overlay {
+                    overlay.draw(frame);
+                }
+            })?;
             let frame_matches = (frame.area.width, frame.area.height) == size;
             compact_yielding = compact_takeover && frame_matches;
             let front_ready = frame_matches && decision_count == 1 && decision_complete;
@@ -3679,6 +3707,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Resolve physical input before translating dashboard clicks to navigation keys.
         let input = event::read()?;
+        // The connect overlay owns keys, paste and mouse while open, so a key
+        // can never reach the composer or a decision underneath it.
+        if let Some(overlay) = connect_overlay.as_mut() {
+            if !matches!(input, Event::Resize(..)) {
+                match overlay.handle(&input) {
+                    connect::Outcome::Stay => {}
+                    connect::Outcome::Close => connect_overlay = None,
+                    connect::Outcome::Submit {
+                        provider_id,
+                        label,
+                        api_key,
+                    } => {
+                        connect_overlay = None;
+                        let key_out = next_idempotency_key();
+                        match protocol::provider_connect_intent(provider_id, &api_key, &key_out) {
+                            Some(line) => {
+                                connect_pending = Some((key_out, label));
+                                notice = Some(format!("connecting to {label}..."));
+                                emit(&mut protocol_out, Some(line))?;
+                            }
+                            None => notice = Some("that key is too long, nothing sent".to_string()),
+                        }
+                    }
+                }
+                redraw = true;
+                continue;
+            }
+        }
         // A tab change never sends the draft or confirms a pending choice.
         if let Some(current) = workspace_page.filter(|_| app.connected) {
             let target = match &input {
@@ -7035,6 +7091,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         help_scroll = None;
                                         usage_panel_scroll = None;
                                         palette_panel = None;
+                                    }
+                                    SlashAction::OpenConnect(argument) => {
+                                        connect_overlay = Some(connect::Connect::open(&argument));
                                     }
                                     SlashAction::OpenLearned => {
                                         // Server-mined surface: the wire
