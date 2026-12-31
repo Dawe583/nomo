@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion, useScroll, useSpring, useTransform, type MotionValue } from "motion/react";
-import { Command } from "cmdk";
 import { GithubLogo, List, MagnifyingGlass, Moon, Sun, X } from "@phosphor-icons/react";
 import { SITE_LINKS } from "@/content/landingContent";
 import { NomoMark } from "./NomoMark";
-import { copyText, SIM_COMMAND } from "./Rest";
+
+// The command menu (cmdk and its dialog) is fetched the first time it is wanted.
+const loadCommandMenu = () => import("./CommandMenu");
+const CommandMenu = lazy(loadCommandMenu);
 
 const NAV = [["product", "Product"], ["what", "Architecture"], ["how", "Pipeline"], ["compare", "Comparison"], ["surfaces", "Surfaces"], ["install", "Install"], ["faq", "FAQ"]] as const;
 
@@ -14,6 +16,8 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
   const [menu, setMenu] = useState(false);
   const [cmd, setCmd] = useState(false);
   const [current, setCurrent] = useState("");
+  const [used, setUsed] = useState(false);
+  if (cmd && !used) setUsed(true);
   const { scrollYProgress } = useScroll();
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmd((o) => !o); } };
@@ -37,7 +41,7 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
           ))}
         </nav>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setCmd(true)} aria-label="Open command menu" className={btn}><MagnifyingGlass size={17} /></button>
+          <button type="button" onClick={() => setCmd(true)} onPointerEnter={loadCommandMenu} onFocus={loadCommandMenu} aria-label="Open command menu" className={btn}><MagnifyingGlass size={17} /></button>
           <button type="button" onClick={toggle} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} className={btn}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
           <a href={SITE_LINKS.github} target="_blank" rel="noreferrer" aria-label="NOMO on GitHub" className={`${btn} max-sm:hidden`}><GithubLogo size={18} weight="fill" /></a>
           <button type="button" onClick={() => setMenu((m) => !m)} aria-label="Toggle menu" aria-expanded={menu} className={`${btn} lg:hidden`}>{menu ? <X size={18} /> : <List size={18} />}</button>
@@ -56,18 +60,11 @@ export function Nav({ dark, toggle }: { dark: boolean; toggle: () => void }) {
           </motion.div>
         )}
       </AnimatePresence>
-      <Command.Dialog open={cmd} onOpenChange={setCmd} label="Command menu">
-        <div className="overflow-hidden rounded-lg border border-border bg-card shadow-2xl">
-          <Command.Input placeholder="Jump to a section or run an action" className="w-full border-b border-border bg-transparent px-4 py-4 outline-none" />
-          <Command.List className="max-h-72 overflow-auto p-2 text-sm text-muted-foreground">
-            <Command.Empty className="p-4">No match.</Command.Empty>
-            {NAV.map(([id, l]) => <Command.Item key={id} onSelect={() => run(() => jump(id))} className="cursor-pointer rounded-lg px-3 py-2.5">{l}</Command.Item>)}
-            <Command.Item onSelect={() => run(() => copyText(SIM_COMMAND))} className="cursor-pointer rounded-lg px-3 py-2.5">Copy simulation commands</Command.Item>
-            <Command.Item onSelect={() => run(toggle)} className="cursor-pointer rounded-lg px-3 py-2.5">Switch theme</Command.Item>
-            <Command.Item onSelect={() => run(() => { location.href = SITE_LINKS.github; })} className="cursor-pointer rounded-lg px-3 py-2.5">Open GitHub</Command.Item>
-          </Command.List>
-        </div>
-      </Command.Dialog>
+      {used && (
+        <Suspense fallback={null}>
+          <CommandMenu open={cmd} onOpenChange={setCmd} sections={NAV} run={run} toggle={toggle} />
+        </Suspense>
+      )}
     </header>
   );
 }
