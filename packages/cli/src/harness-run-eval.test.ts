@@ -25,7 +25,7 @@ test("run-eval drives a real governed production run and the chain carries its c
       const request = JSON.parse(String(options?.body));
       const tool = request.tools.find(
         (item: { function: { description: string } }) =>
-          item.function.description.startsWith("void_workspace_list:"),
+          item.function.description.startsWith("nomo_workspace_list:"),
       );
       assert.ok(tool, "the run must offer the managed document list tool");
       return Response.json({ choices: [{ message: { role: "assistant",
@@ -106,7 +106,7 @@ test("run-eval drives a real governed production run and the chain carries its c
   assert.equal(turn, turnsAfterCommand, "a conflicting keyed eval request must not start a provider run");
   const proof = await fixture.app.ledger(session.workspace);
   const entries = (proof?.entries ?? []).map((entry) => entry.body as Record<string, unknown>);
-  const calls = entries.filter((body) => body.tool === "void_workspace_list");
+  const calls = entries.filter((body) => body.tool === "nomo_workspace_list");
   assert.ok(calls.length >= 1, "the governed production tool call must be recorded");
   for (const body of calls) assert.deepEqual(body.harnessEval, EVAL_CASE);
   const gates = entries.filter((body) => body.tool === "harness.eval-gate");

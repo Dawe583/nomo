@@ -104,7 +104,7 @@ test("a child profile cannot recover a tool its parent lacked", async (t) => {
     id: "child-with-write",
     name: "Child with write",
     systemPrompt: "Attempt to write.",
-    allowedTools: ["nomo_delegate", "void_workspace_write"],
+    allowedTools: ["nomo_delegate", "nomo_workspace_write"],
     policyProfile: "default",
     maxTurns: 4,
     maxContextTokens: 32768,
@@ -124,7 +124,7 @@ test("a child profile cannot recover a tool its parent lacked", async (t) => {
   const tools = (fixture.app as unknown as {
     sessions: Map<string, { tools?: Array<{ name: string }> }>;
   }).sessions.get(childId)!.tools ?? [];
-  assert.equal(tools.some((tool) => tool.name === "void_workspace_write"), false);
+  assert.equal(tools.some((tool) => tool.name === "nomo_workspace_write"), false);
   assert.equal(tools.some((tool) => tool.name === "nomo_delegate"), false);
   await fixture.app.verifySubagent(parent.id, childId);
 });

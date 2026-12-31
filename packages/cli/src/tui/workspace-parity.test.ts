@@ -3065,21 +3065,21 @@ test("/learned reports what the signed chain taught, and what it may not overrid
   internals.proofs.set(id, [
     {
       body: {
-        tool: "void_workspace_delete",
+        tool: "nomo_workspace_delete",
         klass: "r1",
         decision: "deny:policy",
       },
     },
     {
       body: {
-        tool: "void_workspace_delete",
+        tool: "nomo_workspace_delete",
         klass: "r1",
         decision: "deny:policy",
       },
     },
     {
       body: {
-        tool: "void_workspace_delete",
+        tool: "nomo_workspace_delete",
         klass: "r1",
         decision: "deny:policy",
       },
@@ -3088,7 +3088,7 @@ test("/learned reports what the signed chain taught, and what it may not overrid
 
   await ui.command("/learned");
   const text = ui.lines().join("\n");
-  assert.match(text, /void_workspace_delete \(r1\) -> hold/);
+  assert.match(text, /nomo_workspace_delete \(r1\) -> hold/);
   // The precedence is the whole safety property, so the view has to say it.
   assert.match(text, /evidence, not authority/);
   assert.match(text, /appended after the/);
@@ -3097,14 +3097,14 @@ test("/learned reports what the signed chain taught, and what it may not overrid
   internals.proofs.set(id, [
     {
       body: {
-        tool: "void_workspace_delete",
+        tool: "nomo_workspace_delete",
         klass: "r1",
         decision: "deny:policy",
       },
     },
     {
       body: {
-        tool: "void_workspace_delete",
+        tool: "nomo_workspace_delete",
         klass: "r1",
         decision: "deny:policy",
       },
@@ -3113,7 +3113,7 @@ test("/learned reports what the signed chain taught, and what it may not overrid
   await ui.command("/learned");
   assert.doesNotMatch(
     ui.lines().join("\n"),
-    /void_workspace_delete \(r1\) -> hold/,
+    /nomo_workspace_delete \(r1\) -> hold/,
   );
 });
 test("the pet rides in the header and never costs a row at any size", async (t) => {

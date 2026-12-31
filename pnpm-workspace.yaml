@@ -3,6 +3,7 @@ packages:
   - packages/*
   - scripts
   - apps/control-plane/ui
+  - apps/landing
 
 autoInstallPeers: false
 

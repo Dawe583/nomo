@@ -41,6 +41,7 @@
  * `harnessRefinement.profiles` fallback and is untouched by anything here.
  */
 
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { validateAgentProfile, type AgentProfile } from "./agents.ts";
 import { BASE_SYSTEM_PROMPT_ID } from "./refine-pass.ts";
 
@@ -307,7 +308,9 @@ function readParentBound(value: unknown): ParentBound {
   if (!isChainSequence(value.maxContextTokens) || value.maxContextTokens === 0)
     throw new Error("The parent bound is malformed.");
   return Object.freeze({
-    allowedTools: Object.freeze([...new Set(tools as string[])].sort()),
+    allowedTools: Object.freeze(
+      [...new Set((tools as string[]).map(canonicalToolName))].sort(),
+    ),
     policyProfile: value.policyProfile.trim(),
     maxTurns: value.maxTurns,
     maxContextTokens: value.maxContextTokens,

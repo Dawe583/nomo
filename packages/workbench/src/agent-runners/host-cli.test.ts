@@ -654,9 +654,15 @@ test("the child environment is exactly the allowlist even when the caller widens
     ["HOME", "NO_COLOR", "PATH", "TMPDIR"],
     "the host child receives the allowlist and nothing else",
   );
+  // Which of those a shell exports differs: bash adds all three, dash only PWD.
   assert.deepEqual(
-    names.filter((name) => !HOST_CLI_ENV_ALLOWLIST.includes(name as never) && name !== "NO_COLOR").sort(),
-    ["PWD", "SHLVL", "_"],
+    names.filter(
+      (name) =>
+        !HOST_CLI_ENV_ALLOWLIST.includes(name as never) &&
+        name !== "NO_COLOR" &&
+        !shellAdded.has(name),
+    ),
+    [],
     "the only extra names are the ones the fixture shell adds itself",
   );
   assert.ok(!childEnv.includes("sk-ant-fixture-provider"));

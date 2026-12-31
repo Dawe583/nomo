@@ -1871,8 +1871,8 @@ fn role_labels_are_styled_without_changing_text() {
     let buffer = terminal.backend().buffer();
     let text = (0..30).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
     assert_eq!(text.trim_end(), "  assistant answer");
-    // The default palette's success tone is the TS #5cc094 green.
-    assert_eq!(buffer[(2, 0)].fg, Color::Rgb(0x5c, 0xc0, 0x94));
+    // Orbit success stays high contrast on a dark terminal.
+    assert_eq!(buffer[(2, 0)].fg, Color::Rgb(0x83, 0xf5, 0xc1));
     assert!(buffer[(2, 0)].modifier.contains(Modifier::BOLD));
     assert_eq!(buffer[(11, 0)].fg, Color::Reset);
     // NO_COLOR path: no foreground, bold/dim degradation only.
@@ -14420,18 +14420,18 @@ fn vim_terminal_setup_output_style_refusals_verbatim() {
 }
 
 #[test]
-fn provider_administration_refusals_name_the_boundary() {
+fn connect_commands_open_the_provider_overlay() {
     let state = fixture_state();
-    for command in ["login", "connect", "logout", "providers"] {
-        match interpret(&format!("/{command}"), &state, false) {
-            SlashAction::Notice(note) => {
-                assert!(note.contains("provider administration"), "{note}");
-                assert!(note.contains("TS-only by design"), "{note}");
-                assert!(!note.contains("yet"), "never a false promise: {note}");
-            }
-            _ => panic!("/{command} must refuse honestly"),
+    for command in ["login", "connect", "providers"] {
+        match interpret(&format!("/{command} anthropic"), &state, false) {
+            SlashAction::OpenConnect(argument) => assert_eq!(argument, "anthropic"),
+            _ => panic!("/{command} must open the connect overlay"),
         }
     }
+    assert!(matches!(
+        interpret("/logout", &state, false),
+        SlashAction::Notice(_)
+    ));
 }
 
 fn learned_wire_panel(
@@ -14491,12 +14491,25 @@ fn learned_and_harness_scores_open_the_wire_surfaces() {
         SlashAction::OpenHarnessScores => {}
         other => panic!("/harness scores opens the wire detail surface, got {other:?}"),
     }
-    for input in [
-        "/harness review",
-        "/harness approve abc",
-        "/harness cloud",
-        "/harness",
+    for (input, expected) in [
+        ("/harness", "list"),
+        ("/harness list", "list"),
+        ("/harness progress", "progress"),
     ] {
+        match interpret(input, &state, false) {
+            SlashAction::HarnessAdmin { verb, target } => {
+                assert_eq!((verb, target), (expected, None));
+            }
+            other => panic!("{input} lists proposals, got {other:?}"),
+        }
+    }
+    match interpret("/harness approve 1", &state, false) {
+        SlashAction::HarnessAdmin { verb, target } => {
+            assert_eq!((verb, target.as_deref()), ("approve", Some("1")));
+        }
+        other => panic!("approve takes a listed number, got {other:?}"),
+    }
+    for input in ["/harness review", "/harness cloud"] {
         match interpret(input, &state, false) {
             SlashAction::Notice(note) => assert!(note.contains("not available"), "{note}"),
             other => panic!("{input} stays refused, got {other:?}"),
@@ -18121,4 +18134,129 @@ fn session_views_follow_pin_resize_and_handle_unknown_capacity() {
         }
     }
     assert!(view.key(KeyCode::Esc));
+}
+
+#[test]
+fn separate_batch_approval_never_replaces_the_single_file_token() {
+    let line = r#"{"version":1,"event":{"type":"project.reviewed","message":"review","token":"first","allToken":"batch"}}"#;
+    let ServerLine::Event(ServerEvent::ProjectReviewed { token, all_token, .. }) =
+        parse_server_line(line)
+    else {
+        panic!("missing review");
+    };
+    assert_eq!(token.as_deref(), Some("first"));
+    assert_eq!(all_token.as_deref(), Some("batch"));
+}
+
+#[test]
+fn timeline_undo_requests_a_preview_without_write_authority() {
+    let line = crate::protocol::project_undo_intent(17).unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(wire["intent"], serde_json::json!({"type":"project.undo","seq":17}));
+    let preview = r#"{"version":1,"event":{"type":"project.reviewed","message":"reverse","token":"once","undo":true}}"#;
+    assert!(matches!(parse_server_line(preview), ServerLine::Event(ServerEvent::ProjectReviewed { undo:true, .. })));
+}
+
+#[test]
+fn recovery_confirmation_identifies_only_the_selected_file() {
+    let source = "RECOVERY   /   2 remaining\n▸  Original  checkout.mjs\n   Original  another.mjs\n\n-current\n+backup";
+    for width in [38, 72, 120] {
+        for keep in [true, false] {
+            let question = crate::recovery_confirmation(source, keep, width, &UNICODE_SYMBOLS).concat();
+            assert!(question.contains("checkout.mjs"));
+            assert!(!question.contains("another.mjs"));
+            assert!(question.contains(if keep { "KEEP CURRENT" } else { "RESTORE BACKUP" }));
+        }
+    }
+}
+
+#[test]
+fn recovery_keys_send_only_the_opaque_preview_and_selected_action() {
+    for choice in ["keep", "restore", "later", "previous", "next", "commit", "fileBack", "fileNext"] {
+        let line = crate::protocol::project_recover_intent("once", choice).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire["intent"],serde_json::json!({"type":"project.recover","token":"once","choice":choice}));
+    }
+    assert!(crate::protocol::project_recover_intent("once", "apply").is_none());
+}
+
+#[test]
+fn recovery_confirmation_distinguishes_staging_from_final_apply() {
+    let source = "BLOCK RECOVERY\n▸  Original  x.rs\nBLOCK 2 / 3   ·   Saved: Keep";
+    let block = crate::recovery_confirmation(source, false, 72, &UNICODE_SYMBOLS).concat();
+    assert!(block.contains("BLOCK 2 / 3"));
+    let result = crate::recovery_confirmation("RESULT RECOVERY\n▸  Original  x.rs", false, 72, &UNICODE_SYMBOLS).concat();
+    assert!(result.contains("APPLY REVIEWED RESULT"));
+    assert!(!result.contains("RESTORE BACKUP"));
+}
+
+#[test]
+fn editor_requests_never_carry_paths_or_source() {
+    use crate::protocol::project_editor_intent as editor;
+    assert!(editor(None, None, false).is_none());
+    assert!(editor(Some("one"), Some(1), true).is_none());
+    let msg: serde_json::Value = serde_json::from_str(&editor(None, Some(7), true).unwrap()).unwrap();
+    assert_eq!(msg["intent"],serde_json::json!({"type":"project.editor","seq":7,"mode":"diff"}));
+}
+
+#[test]
+fn studio_selection_is_request_context_outside_the_patch() {
+    let draft = crate::review::project_prompt("◆ NOMO\n--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-x\n+y\n\nSelected in Neovim · c to ask NOMO\na 1-1\ny", None);
+    let (patch, context) = draft.split_once("\nRequested change: ").unwrap();
+    assert!(patch.trim_end().ends_with("+y"));
+    assert!(context.contains("a 1-1"));
+}
+
+#[test]
+fn harness_approval_needs_a_listed_and_complete_proposal() {
+    use crate::protocol::{harness_admin_intent, WireHarnessAdmin, WireHarnessItem};
+    use crate::slash::{harness_proposal_lines, resolve_harness_target};
+    let digest = "a".repeat(64);
+    let cut = "b".repeat(64);
+    let listed = WireHarnessAdmin {
+        session_id: "s1".into(),
+        style: false,
+        notice: String::new(),
+        items: vec![
+            WireHarnessItem {
+                digest: digest.clone(),
+                complete: true,
+                lines: vec!["x".repeat(130)],
+            },
+            WireHarnessItem {
+                digest: cut.clone(),
+                complete: false,
+                lines: vec![],
+            },
+        ],
+    };
+    assert_eq!(resolve_harness_target(Some(&listed), "s1", "approve", "1"), Ok(digest.clone()));
+    assert!(resolve_harness_target(Some(&listed), "s1", "approve", "2").is_err());
+    assert_eq!(resolve_harness_target(Some(&listed), "s1", "reject", "2"), Ok(cut));
+    assert!(resolve_harness_target(Some(&listed), "s2", "approve", "1").is_err());
+    assert!(resolve_harness_target(None, "s1", "approve", &digest).is_err());
+    assert!(resolve_harness_target(Some(&listed), "s1", "approve", "3").is_err());
+    let rows = harness_proposal_lines(&listed, 50);
+    assert!(rows.iter().all(|row| row.chars().count() <= 50));
+    assert_eq!(rows.iter().map(|row| row.matches('x').count()).sum::<usize>(), 130);
+    assert!(harness_admin_intent("s1", "approve", Some(&digest), "cli-12345678").is_some());
+    assert!(harness_admin_intent("s1", "approve", None, "cli-12345678").is_none());
+}
+
+#[test]
+fn harness_style_commands_keep_the_whole_instruction() {
+    let state = fixture_state();
+    match interpret("/harness style add Answer in Czech, briefly.", &state, false) {
+        SlashAction::HarnessStyle { command, value } => {
+            assert_eq!((command, value.as_deref()), ("add", Some("Answer in Czech, briefly.")));
+        }
+        other => panic!("style add, got {other:?}"),
+    }
+    for (input, expected) in [("/harness style", "status"), ("/harness style start", "start"), ("/harness style off", "off")] {
+        match interpret(input, &state, false) {
+            SlashAction::HarnessStyle { command, value } => assert_eq!((command, value), (expected, None)),
+            other => panic!("{input}, got {other:?}"),
+        }
+    }
+    assert!(matches!(interpret("/harness style start now", &state, false), SlashAction::Notice(_)));
 }

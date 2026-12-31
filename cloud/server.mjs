@@ -483,7 +483,7 @@ app.patch("/api/sessions/:id/documents", async (req, res) => {
       c,
       {
         id: randomUUID(),
-        name: "void_workspace_write",
+        name: "nomo_workspace_write",
         arguments: input,
       },
       "web-operator",
@@ -600,7 +600,7 @@ app.post("/api/sessions/:id/branches", async (req, res) => {
           c,
           {
             id: randomUUID(),
-            name: "void_workspace_write",
+            name: "nomo_workspace_write",
             arguments: { path, content },
           },
           "web-operator",
@@ -945,7 +945,7 @@ async function applyManagedUndo(req, id, operationId) {
       {
         workspace: s.workspace,
         at: new Date().toISOString(),
-        tool: "void_workspace_undo",
+        tool: "nomo_workspace_undo",
         klass: "r1",
         decision: "execute:completed",
         argsDigest: await sha256Hex(

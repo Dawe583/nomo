@@ -160,8 +160,11 @@ test("a later session retrieves a learning scope only when the operator names it
   );
 });
 
-test("without a named scope a later session sees no earlier entry", async (t) => {
+test("with sharing turned off a later session sees no earlier entry", async (t) => {
   const { app, session, bodies } = await fixture(t);
+  (
+    app as unknown as { env: Record<string, string | undefined> }
+  ).env.NOMO_SHARE_APPROVED_LESSONS = "0";
   const created = await app.refineHarness(session.id, lessonProposal());
   assert.equal(created.awaitingApproval.length, 1);
   const pending = await app.pendingApprovalsFor(session.id);
@@ -175,7 +178,7 @@ test("without a named scope a later session sees no earlier entry", async (t) =>
   assert.equal(
     firstTurn.includes("learned-entry digest"),
     false,
-    "isolation is the default; sharing is an explicit operator choice",
+    "the operator turned sharing off",
   );
 });
 
@@ -351,7 +354,7 @@ test("each provider turn records bounded content-free retrieval hits with the re
         function: { name: string; description: string };
       }>;
       const list = tools.find((tool) =>
-        tool.function.description.startsWith("void_workspace_list:"),
+        tool.function.description.startsWith("nomo_workspace_list:"),
       );
       assert.ok(list);
       return Response.json({

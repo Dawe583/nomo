@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://nomo.dsak.tech/sitemap.xml

@@ -12,6 +12,7 @@
  * signed chain of the workspace, and neither holds a proposal in process
  * memory.
  */
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -524,7 +525,8 @@ async function evalUsageEvidence(
   for (const entry of rootEntries) {
     const body = objectRecord(entry.body);
     if (
-      body?.tool === "void_subagent_spawn" &&
+      body !== null &&
+      canonicalToolName(String(body.tool)) === "nomo_subagent_spawn" &&
       matchesEvalAttribution(body, attribution) &&
       typeof body.childWorkspace === "string" &&
       body.childWorkspace.length > 0 &&

@@ -44,6 +44,7 @@ import {
 // nothing loads after the entry has painted.
 import "./styles.css";
 import "./chat.css";
+import "./polish.css";
 import { ComponentGallery } from "./gallery";
 import { isGalleryRequest } from "./gallery-path";
 // Imported statically, not through `lazy()`. The sign in screen is the one

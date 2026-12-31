@@ -32,7 +32,7 @@ function advertisedWriteTool(init: unknown): string {
   const body = JSON.parse(String((init as { body?: unknown })?.body ?? "{}")) as {
     tools?: Array<{ function: { name: string; description?: string } }>;
   };
-  const hit = (body.tools ?? []).find((x) => x.function.description?.startsWith("void_workspace_write:"));
+  const hit = (body.tools ?? []).find((x) => x.function.description?.startsWith("nomo_workspace_write:"));
   assert.ok(hit, "the write tool must be offered to the provider");
   return hit.function.name;
 }
@@ -95,7 +95,7 @@ test("a provider-driven tool call lands in the attested chain", async (t) => {
 
   const verified = await app.ledger(workspace);
   assert.ok(verified, "the dispatch path must leave a verifiable chain, not only a snapshot");
-  const record = verified.entries.find((entry) => (entry.body as Record<string, unknown>).tool === "void_workspace_write");
+  const record = verified.entries.find((entry) => (entry.body as Record<string, unknown>).tool === "nomo_workspace_write");
   assert.ok(record, "the write must be present in the attested chain");
   assert.equal((record.body as Record<string, unknown>).decision, "execute:completed");
   assert.ok(record.signature, "an attested entry must carry its signature");
@@ -150,14 +150,14 @@ test("attest refuses to mint a key for a workbench that cannot sign", async (t) 
   const args = { path: "note.md", content: "evidence" };
   const change = executeWorkspaceTool(signer.workspace(first.id), {
     id: "operation",
-    name: "void_workspace_write",
+    name: "nomo_workspace_write",
     arguments: args,
   });
   const internals = internalsOf(signer);
   await internals.commitWorkspace(
     internals.sessions.get(first.id),
     change.state,
-    "void_workspace_write",
+    "nomo_workspace_write",
     args,
     "execute:completed",
     change.operation,
