@@ -662,6 +662,7 @@ export type TuiServerEvent =
   | { readonly type: "session.updated"; readonly session: TuiSessionSummary }
   | { readonly type: "approval.changed"; readonly approval: TuiApprovalSummary }
   | { readonly type: "provider.changed"; readonly provider: TuiProviderStatus }
+  | { readonly type: "provider.signin"; readonly url: string }
   | {
       readonly type: "intent.accepted";
       readonly idempotencyKey: string;
@@ -673,6 +674,9 @@ export type TuiServerEvent =
     }
   | {
       readonly type: "project.reviewed";
+      readonly recovery?: boolean;
+      readonly allToken?: string;
+      readonly undo?: boolean;
       readonly message: string;
       readonly token?: string;
     }
@@ -684,6 +688,15 @@ export type TuiServerEvent =
   | {
       readonly type: "session.compact-result";
       readonly result: TuiCompactResult;
+    }
+  | {
+      readonly type: "harness.admin-result";
+      readonly result: {
+        readonly sessionId: string;
+        readonly notice: string;
+        readonly items: readonly import("./tui-harness-admin.ts").TuiHarnessItem[];
+        readonly style?: boolean;
+      };
     }
   | {
       readonly type: "session.export-result";
@@ -759,9 +772,20 @@ export type TuiIntent =
       readonly reason?: string;
     }
   | { readonly type: "project.stage"; readonly target: string }
+  | { readonly type: "project.recover"; readonly token: string; readonly choice: "keep"|"restore"|"later"|"previous"|"next"|"commit"|"fileBack"|"fileNext" }
+  | {readonly type:"project.git"}
+  | { readonly type:"project.editor";readonly mode:"edit"|"diff"; readonly token?:string; readonly seq?:number }
+  | { readonly type: "project.undo"; readonly seq: number }
   | { readonly type: "project.review"; readonly index?: number }
   | { readonly type: "project.apply"; readonly token: string }
   | { readonly type: "palette.execute"; readonly command: string }
+  | {
+      /** The key is write-only: it is never echoed, logged or cached. */
+      readonly type: "provider.connect";
+      readonly providerId: string;
+      readonly apiKey: string;
+      readonly idempotencyKey: string;
+    }
   | {
       readonly type: "project.decide";
       readonly decision: "confirmed" | "refused";
@@ -793,6 +817,15 @@ export type TuiIntent =
   | {
       readonly type: "agent.revoke";
       readonly agentId: string;
+      readonly idempotencyKey: string;
+    }
+  | {
+      readonly type: "harness.admin";
+      readonly sessionId: string;
+      readonly verb: "list" | "approve" | "reject" | "progress" | "style";
+      readonly command?: "status" | "add" | "start" | "use" | "off" | "clear";
+      readonly value?: string;
+      readonly digest?: string;
       readonly idempotencyKey: string;
     }
   | {
@@ -1133,6 +1166,48 @@ export function parseTuiIntent(
   }
   if (value.type === "project.stage")
     return { type: value.type, target: text(value.target, "target", 4100) };
+  if (value.type === "project.recover") {
+    if (
+      value.choice !== "keep" &&
+      value.choice !== "restore" &&
+      value.choice !== "previous" &&
+      value.choice !== "next" &&
+      value.choice !== "commit" &&
+      value.choice !== "fileBack" &&
+      value.choice !== "fileNext" &&
+      value.choice !== "later"
+    )
+      invalid("Invalid recovery decision");
+    return {
+      type: value.type,
+      choice: value.choice,
+      token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
+    };
+  }
+  if (value.type === "project.git") return { type: value.type };
+  if (value.type === "project.editor") {
+    if (value.mode !== "edit" && value.mode !== "diff")
+      invalid("Invalid editor mode");
+    if (value.seq !== undefined) {
+      if (
+        value.token !== undefined ||
+        typeof value.seq !== "number" ||
+        !Number.isSafeInteger(value.seq) ||
+        value.seq < 1
+      )
+        invalid("Invalid editor event");
+      return { type: value.type, mode: value.mode, seq: value.seq };
+    }
+    return {
+      type: value.type,
+      mode: value.mode,
+      token: text(value.token, "token", 36, { pattern: /^[a-f0-9-]{36}$/ }),
+    };
+  }
+  if (value.type === "project.undo") {
+    if (typeof value.seq!=="number" || !Number.isSafeInteger(value.seq) || value.seq<1) invalid("Expected a Timeline event number");
+    return { type:value.type,seq:value.seq };
+  }
   if (value.type === "project.review") {
     if (value.index === undefined) return { type: value.type };
     if (
@@ -1211,6 +1286,20 @@ export function parseTuiIntent(
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
+  if (value.type === "provider.connect") {
+    if (
+      typeof value.apiKey !== "string" ||
+      value.apiKey.length > 4096 ||
+      /\s/.test(value.apiKey)
+    )
+      invalid("apiKey must be text without spaces, up to 4096 characters");
+    return {
+      type: "provider.connect",
+      providerId: text(value.providerId, "providerId", 80),
+      apiKey: value.apiKey as string,
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
   if (value.type === "session.model.select") {
     return {
       type: "session.model.select",
@@ -1223,6 +1312,36 @@ export function parseTuiIntent(
     return {
       type: "agent.revoke",
       agentId: text(value.agentId, "agentId", 240),
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "harness.admin") {
+    const sessionId = text(value.sessionId, "sessionId", 160);
+    const verb = value.verb;
+    if (verb === "style") {
+      const command = value.command;
+      if (command !== "status" && command !== "add" && command !== "start" &&
+          command !== "use" && command !== "off" && command !== "clear")
+        invalid("command must be status, add, start, use, off or clear");
+      return {
+        type: "harness.admin",
+        sessionId,
+        verb,
+        command,
+        ...(value.value === undefined ? {} : { value: text(value.value, "value", 400) }),
+        idempotencyKey: idempotencyKey(value.idempotencyKey),
+      };
+    }
+    if (verb !== "list" && verb !== "approve" && verb !== "reject" && verb !== "progress")
+      invalid("verb must be list, approve, reject or progress");
+    const digest = value.digest;
+    if (verb === "list" || verb === "progress" ? digest !== undefined : typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
+      invalid("digest must be a full sha256 for approve and reject only");
+    return {
+      type: "harness.admin",
+      sessionId,
+      verb,
+      ...(typeof digest === "string" ? { digest } : {}),
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }
@@ -2170,6 +2289,10 @@ function wireServerEvent(event: Record<string, unknown>): void {
     wireApproval(event.approval, "event.approval");
     return;
   }
+  if (type === "provider.signin") {
+    wireText(event.url, "event.url", 4096);
+    return;
+  }
   if (type === "provider.changed") {
     wireProvider(event.provider, "event.provider");
     return;
@@ -2189,6 +2312,9 @@ function wireServerEvent(event: Record<string, unknown>): void {
   if (type === "project.reviewed") {
     wireText(event.message, "event.message", 65536);
     if (event.token !== undefined) wireText(event.token, "event.token", 36);
+    if (event.recovery !== undefined && typeof event.recovery!=="boolean") invalidProtocolMessage("Invalid recovery marker");
+    if (event.undo !== undefined && typeof event.undo!=="boolean") invalid("Invalid undo marker");
+    if (event.allToken !== undefined) wireText(event.allToken, "event.allToken", 36);
     return;
   }
   if (type === "diagnostic") {
@@ -2217,6 +2343,14 @@ function wireServerEvent(event: Record<string, unknown>): void {
       invalidProtocolMessage(
         "event.result.previewDigest must be a 64-character lowercase hex sha256",
       );
+    return;
+  }
+  if (type === "harness.admin-result") {
+    const result = wireRecord(event.result, "event.result");
+    wireText(result.sessionId, "event.result.sessionId", 160);
+    wireText(result.notice, "event.result.notice", 500);
+    if (wireArray(result.items, "event.result.items").length > 20)
+      invalidProtocolMessage("event.result.items holds at most 20 proposals");
     return;
   }
   if (type === "session.compact-result") {

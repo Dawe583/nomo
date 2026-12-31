@@ -1,6 +1,6 @@
 {
  "schemaVersion": 1,
- "updatedAt": "2026-12-29T21:21:47.457Z",
+ "updatedAt": "2026-12-31T18:01:06.211Z",
  "authority": [
   "docs/CONTEXT.md",
   "docs/DECISIONS.md",
@@ -12114,6 +12114,407 @@
    "stopCondition": "Session workspace only. One targeted repair after diagnosis. Fast-forward only on clean main.",
    "evidence": [
     "Assigned nomo-motion worktree. cargo test --locked --offline: 705 passed, zero failures. Release build OK. PTY synthetic wire fixtures at 112x34: /review, diff, two votes, stale rejection, confirmation and exact selective edit with expected revision, event pin, manual prompt submission. Project feedback fixture: /changes 1 to composer and submit, no project.apply. git diff --check clean. Main publication verified separately through git ls-remote."
+   ]
+  },
+  {
+   "id": "qwen-review-live",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "change-review"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/slash.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/review.rs",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Clean test project, local Qwen, actual composer feedback, apply, tests and requested main push"
+   ],
+   "verifier": [
+    "Project tests, PTY, focused checks, graph, git remote SHA"
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Observed Qwen repeating the unchanged function around one statement. The locator picked the declaration despite the return-line instruction. Feedback selected that declaration again. Neither candidate applied.",
+    "807eab8a + 874b327c. On an isolated Git clone via nomo tui PTY, loopback Qwen3.5-0.8B MLX: 0/3 passing before confirmation, 3/3 after composer correction and after follow-up via /changes 1. Only retry.mjs changed. Two project.applied events. Identical output refused. Model stopped.",
+    "cargo test --locked --offline: 705 passed. node --test --test-concurrency=1 packages/workbench/src/project-*.test.ts packages/workbench/src/tui-*.test.ts: 183 passed, 2 sandbox skips, zero failures. Workbench tsc --noEmit and git diff --check passed. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "composer-batch",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "qwen-review-live"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Review multiline and linked file corrections together. Verify independent consent and stale content protection."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX via nomo tui PTY, isolated two-module JS Git project and fresh clone. Composer revised four lines at once. 0/2 before consent, 1/2 after first A/Y, 2/2 after second. Both Timeline receipts present. Test file unchanged. Server stopped.",
+    "New fixture initially raced the workspace lock. Serialized like the transport. Workbench project and TUI tests 188 passed, 2 container skips. Rust 705 passed. TypeScript, diff and graph checks passed. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "composer-hunks",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "composer-batch"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/draft_store.rs"
+   ],
+   "acceptance": [
+    "Separated hunks preserve gaps, explicit batch approval rechecks every file, local PTY and main publication."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX via release TUI PTY on a Git clone. Composer corrected lines 1 and 103 in two files. B then Y applied all four edits, 0/2 to 2/2 tests, separate Timeline receipts. Second clone: external edit before Y stopped both writes. Model stopped.",
+    "Concurrent draft test hit documented 50 ms lock timeout. Test now retries WouldBlock once after both initial attempts. Rust 706 passed. Workbench project and TUI tests 191 passed, 2 sandbox skips, TypeScript clean after narrowing fixture run ID. Graph and diff checked. Verify remote separately."
+   ]
+  },
+  {
+   "id": "batch-rollback",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "composer-hunks"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/tui-rs/src/views.rs"
+   ],
+   "acceptance": [
+    "Restore originals and workspace on partial batch errors. Timeline reverse preview, confirmation, stale guard. Live Qwen and main verification."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX in release TUI, 2 Git clones. Read-only second parent forced an actual mid-write error. Originals and copies restored. Successful B/Y changed four lines across two files. Timeline U/A/Y from batch and from child receipt returned clean Git status. External change and replay refused. Qwen stopped.",
+    "Rust 707 passed. Workbench project and TUI tests 197 passed, 2 container skips. Covered failed final persistence, ledger, undo, backup tampering and external conflicts. TypeScript, graph and diff checks passed. In-process rollback only. Verify publication separately with ls-remote."
+   ]
+  },
+  {
+   "id": "batch-recovery",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "batch-rollback"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts"
+   ],
+   "acceptance": [
+    "Durable journal and re-entry under project lock. SIGKILL on apply and undo with local Qwen fixture. Verify main."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX with nomo tui on an isolated Git clone. SIGKILL after first original rename on Apply restored a clean clone on reopen. SIGKILL during undo recovered both approved files, 2/2 project tests passed. SIGKILL after Timeline persistence and before journal deletion retained committed contents. U/A/Y returned clean Git status. Qwen stopped.",
+    "Workbench project/TUI tests 201 passed, 2 sandbox skips, TypeScript clean. Dead lock, commit boundary, repeat open, external edit, corrupt journal and backup checked. Physical power loss not reproduced. Verify remote main after fast forward."
+   ]
+  },
+  {
+   "id": "recovery-conflict-view",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "batch-recovery"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Show recovery diff after project approval, permit explicit per-file keep/restore with stale guard, test live Qwen and publish."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5-0.8B MLX in release nomo tui on an isolated Git clone. SIGKILL after the first original write. External edits in both files. TUI refreshed a stale restore diff, kept the latest shipping version, postponed via Esc, reopened at 54x21 with one conflict, restored checkout via r/Y. Git verified only the intended local edit remained and journal was cleared. Both modules passed node --check. Qwen stopped.",
+    "709 Rust tests passed. Workbench project and TUI tests 206 passed, two container skips. Verified deletion, external drift, separate workspace, masking, replay rejection. TypeScript, release build and diff checks passed. Verify publication separately."
+   ]
+  },
+  {
+   "id": "recovery-blocks",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-conflict-view"
+   ],
+   "status": "done",
+   "scope": [
+    ".nomo/work-state.json",
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Review independent changes, guard stale choices and apply once per file."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY, Git checkout fixture, SIGKILL during batch, keep first and restore last, cmp and node --check passed. Model stopped.",
+    "709 Rust tests passed, release built. Workbench project and TUI tests 207 passed, two sandbox skips. Typecheck passed. Stale refresh, staged cancellation, CRLF and missing final newline verified."
+   ]
+  },
+  {
+   "id": "recovery-resume",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-blocks"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts"
+   ],
+   "acceptance": [
+    "Resume saved decisions after Esc and process death; reject stale previews."
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Git fixture Qwen3.5 MLX PTY: interrupted write, keep block 1, Esc and reopen at 2, restore block 2, SIGKILL process group and reopen at 3 with both decisions, restore last. cmp, node --check and journal cleanup verified. MLX stopped.",
+    "709 Rust tests passed. 208 project and TUI tests passed, two sandbox skips. Typecheck and diff checks passed. Verified stale and replayed previews."
+   ]
+  },
+  {
+   "id": "recovery-review",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-resume"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Revisit choices, preview merged result then explicitly apply"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Qwen3.5 MLX PTY interrupted Git project write, staged three restores, revisited first and changed to keep, skipped saved decisions, verified two-hunk final diff and unchanged file before and after Esc and reopen. A/Y, cmp, node --check and journal cleanup passed. MLX stopped.",
+    "710 Rust tests and 209 Workbench project/TUI tests passed, two sandbox skips. Release built, typecheck clean. Early commit rejected and stale final preview refreshed."
+   ]
+  },
+  {
+   "id": "recovery-batch-review",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-review"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs"
+   ],
+   "acceptance": [
+    "Navigate files, stage choices and approve all recovery changes once"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY with B/Y on two Git files. Interrupted first rename, changed both files externally. f/b navigation, four choices, single diff including workspace rollback. Git diff unchanged before A/Y. Injected second rename failure, confirmed first write and rollback by cmp. Reopen, End A/Y, byte comparison and node --check passed, journal removed. MLX stopped.",
+    "710 Rust tests, 210 Workbench project and TUI tests passed. Two container skips. Typecheck, release build and diff checks passed. Verified stale batch approval and resume."
+   ]
+  },
+  {
+   "id": "undo-recovery",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "recovery-batch-review"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts"
+   ],
+   "acceptance": [
+    "Review and undo an approved recovery via Timeline"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local Qwen3.5 MLX PTY with interrupted two-file B/Y, external changes, joint recovery, restart, /timeline U, read-only reverse diff, End A/Y. Git diff matched pre-recovery bytes and workspace copy restored separately. MLX stopped. Corrected unique file counts after live run.",
+    "710 Rust tests, 211 Workbench project and TUI tests passed. Two container skips. Typecheck and diff checks passed. Verified missing original, divergent copy, redaction, drift, failed history persistence and SIGKILL during undo."
+   ]
+  },
+  {
+   "id": "nomo-neovim",
+   "owner": "codex-nomo-motion",
+   "dependsOn": [
+    "undo-recovery"
+   ],
+   "status": "done",
+   "scope": [
+    "packages/workbench/src/project-workspace.ts",
+    "packages/workbench/src/project-workspace.test.ts",
+    "packages/workbench/src/index.ts",
+    "packages/workbench/src/tui-transport-server.ts",
+    "packages/workbench/src/tui-protocol.ts",
+    "packages/workbench/src/project-editor.ts",
+    "packages/workbench/src/project-editor.test.ts",
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/protocol.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/cli/src/tui/rust-frontend.ts",
+    "packages/cli/src/tui/neovim.ts",
+    "docs/neovim.md",
+    "packages/workbench/src/tui-transport-server.test.ts",
+    "integrations/nomo.nvim/plugin/nomo.lua",
+    "packages/tui-rs/src/review.rs",
+    "packages/tui-rs/src/render.rs"
+   ],
+   "acceptance": [
+    "Review and edit isolated proposals and inspect Timeline diffs in NOMO Neovim"
+   ],
+   "verifier": [
+    "Local Qwen PTY, Git fixture, Workbench tests, TypeScript, Rust, graph, remote main."
+   ],
+   "stopCondition": "Isolated local fixture only. One targeted repair per diagnosed failure. Clean fast-forward main.",
+   "evidence": [
+    "Local MLX Qwen3.5 PTY, Git fixture, E and D two-file edits, T three panes, visual context to composer, no original writes before approval, A/Y, 2/2 fixture tests, Timeline D, U and Git history. Final run exercised cancellation, refreshed +4/-4 review and approval. MLX stopped.",
+    "712 Rust tests, 215 Workbench and 9 CLI tests passed, two sandbox skips, typechecks clean. Optional launcher command checked with echo. External Neovim 0.12.5; native terminal apps not separately tested."
+   ]
+  },
+  {
+   "id": "orbit-studio",
+   "owner": "codex-nomo-motion",
+   "status": "done",
+   "dependsOn": [
+    "nomo-neovim"
+   ],
+   "scope": [
+    "packages/tui-rs/src/main.rs",
+    "packages/tui-rs/src/state.rs",
+    "packages/tui-rs/src/render.rs",
+    "packages/tui-rs/src/render/studio.rs",
+    "packages/tui-rs/src/views.rs",
+    "packages/tui-rs/src/orbit.rs",
+    "packages/tui-rs/src/preferences.rs",
+    "packages/tui-rs/src/theme.rs",
+    "packages/tui-rs/src/tests.rs",
+    "packages/workbench/src/project-suggestion.ts",
+    "packages/workbench/src/project-suggestion.test.ts"
+   ],
+   "acceptance": [
+    "Orbit Sessions, project tree and tool detail from local state",
+    "Default Orbit chat, settings alignment, reviewed fixture edit and main publication"
+   ],
+   "verifier": [
+    "cargo check --offline --locked",
+    "cargo build --release --offline --locked",
+    "git diff --check",
+    "node scripts/src/work-graph-check.mjs",
+    "Ghostty Qwen",
+    "cargo test --locked --offline",
+    "node --test",
+    "origin/main equality"
+   ],
+   "stopCondition": "Isolated nomo-motion checkout only. One repair per check.",
+   "evidence": [
+    "Debug compilation surfaced scope and formatter issues. Restored module registrations and used running_width. Final cargo check and optimized offline build passed with 10 warnings. git diff --check and graph validation clean. No runtime tests, remote PR query, merge or publication. Bounded wire previews only.",
+    "4a811930 62a8d591. Ghostty 107x74 via PTY, loopback MLX Qwen3.5 0.8B thinking disabled, Neovim original and draft 42 to 49, A then Y, node check.mjs exit 0. Five tabs, Timeline, Git W view, project map local fallback confirmed. Initial slow model connection closed. GitHub gh list worked in normal CLI, isolated home showed unavailable (401). No authenticated panel verification.",
+    "cargo test --locked --offline: 715 passed, release built. Workbench and CLI selected suites: 224 passed, 2 sandbox skips. Workbench tsc --noEmit, git diff --check, graph clean. MLX stopped."
    ]
   }
  ]

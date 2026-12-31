@@ -770,19 +770,19 @@ def scenario_chat(tui):
 
 def scenario_tools(tui):
     """A command opens the panel, lists real tools and inspects one."""
-    tui.command("/tools void_workspace_write")
+    tui.command("/tools nomo_workspace_write")
     tui.expect("Tools")
-    tui.expect("void_workspace_write")
+    tui.expect("nomo_workspace_write")
     tui.expect("Esc returns to Chat")
     tui.enter()
-    tui.expect("Schema: void_workspace_write")
+    tui.expect("Schema: nomo_workspace_write")
     tui.expect("r1 -- workspace")
     if tui.rows >= 20:
         tui.expect("PROPERTIES")
         tui.expect("content: string, required")
     tui.send("\x1b")
     tui.pump(0.6)
-    tui.expect("void_workspace_write")
+    tui.expect("nomo_workspace_write")
     tui.send("\t")
     tui.pump(0.6)
     tui.expect("NOMO  Chat")

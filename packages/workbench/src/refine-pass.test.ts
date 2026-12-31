@@ -107,7 +107,7 @@ test("subagent profile edits validate separately and do not become lessons", () 
     id: "promoted-helper",
     name: "Helper",
     systemPrompt: "Inspect only.",
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
     policyProfile: "default",
     maxTurns: 1,
     maxContextTokens: 4096,

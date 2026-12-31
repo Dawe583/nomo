@@ -192,7 +192,7 @@ test("automatic compaction runs when the agent token budget would refuse the nex
     id: "budgeted",
     name: "Budgeted",
     systemPrompt: "Only inspect",
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
     policyProfile: "default",
     maxTurns: 2,
     maxContextTokens: 32768,
@@ -263,7 +263,7 @@ test("automatic compaction does not summarize its own summary inside one run", a
     }
     mainRequests += 1;
     if (mainRequests === 1) {
-      const list = body.tools?.find((tool) => tool.function.description.startsWith("void_workspace_list:"));
+      const list = body.tools?.find((tool) => tool.function.description.startsWith("nomo_workspace_list:"));
       assert.ok(list);
       return Response.json({
         choices: [{

@@ -43,7 +43,7 @@ test("tool call arguments never travel", () => {
         {
           id: "call-1",
           type: "function",
-          function: { name: "void_workspace_write", arguments: '{"content":"a document body"}' },
+          function: { name: "nomo_workspace_write", arguments: '{"content":"a document body"}' },
         },
       ],
     }),

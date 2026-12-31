@@ -86,8 +86,8 @@ test("read-only tool catalog exposes only read tools for plan and read-only mode
     const session = await app.start("Inspect only", "fixture");
     await app.settled();
     const names = app.availableTools().tools.map((tool) => tool.name);
-    assert.deepEqual(names, ["void_workspace_list", "void_workspace_read"]);
-    assert.deepEqual(app.availableTools(session.id).tools.map((tool) => tool.name), ["void_workspace_list", "void_workspace_read"]);
+    assert.deepEqual(names, ["nomo_workspace_list", "nomo_workspace_read"]);
+    assert.deepEqual(app.availableTools(session.id).tools.map((tool) => tool.name), ["nomo_workspace_list", "nomo_workspace_read"]);
   }
 });
 
@@ -98,7 +98,7 @@ test("a crafted model write call is refused before dispatch in read-only mode", 
     turn++;
     if (turn === 1) {
       const body = JSON.parse(String(options?.body));
-      const write = body.tools.find((item: { function: { description: string } }) => item.function.description.startsWith("void_workspace_write:"));
+      const write = body.tools.find((item: { function: { description: string } }) => item.function.description.startsWith("nomo_workspace_write:"));
       return Response.json({ choices: [{ message: { role: "assistant", tool_calls: [{ id: "write-1", type: "function", function: { name: write.function.name, arguments: JSON.stringify({ path: "owned", content: "owned" }) } }] }, finish_reason: "tool_calls" }] });
     }
     return complete();

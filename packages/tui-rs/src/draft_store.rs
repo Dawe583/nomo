@@ -443,7 +443,14 @@ mod tests {
                 scope.spawn(move || {
                     store.set(Some(key), key);
                     ready.wait();
-                    store.save().unwrap();
+                    // A loaded runner can exhaust the 50 ms UI lock budget.
+                    // Retry only contention, once both first attempts finished.
+                    let result = store.save();
+                    ready.wait();
+                    if let Err(error) = result {
+                        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                        store.save().unwrap();
+                    }
                 });
             }
         });

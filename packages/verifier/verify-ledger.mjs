@@ -650,7 +650,7 @@ function selftest() {
       const body = {
         workspace: "selftest",
         at: `2026-09-17T00:00:0${index}Z`,
-        tool: "void_workspace_write",
+        tool: "nomo_workspace_write",
         klass: "r1",
         decision: "execute:completed",
         note: text,
