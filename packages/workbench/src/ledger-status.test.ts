@@ -31,7 +31,7 @@ async function twoRecordChain(t: test.TestContext) {
         tools: Array<{ function: { name: string; description: string } }>;
       };
       const tool = request.tools.find((item) =>
-        String(item.function.description).startsWith("void_workspace_list:"),
+        String(item.function.description).startsWith("nomo_workspace_list:"),
       );
       assert.ok(tool, "the default profile must offer the workspace list tool");
       return Response.json({

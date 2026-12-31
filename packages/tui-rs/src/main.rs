@@ -1512,6 +1512,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // /settings can send while an edit prompt patch is already away.
     let mut settings_patches_pending: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // The key of the last harness intent, so a refusal is said out loud.
+    let mut harness_pending: Option<String> = None;
+    // The proposal row already announced, per conversation and seq.
+    let mut lesson_announced: Option<(String, u64)> = None;
     // In-flight session.model.select keys: key -> the model id requested,
     // so the acceptance notice can name what actually applied and the
     // rejection surfaces the server's verbatim refusal text.
@@ -2086,6 +2090,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             // it, the result carries no idempotency key.
                             export_last_result = Some(result.clone());
                         }
+                        protocol::ServerEvent::HarnessAdminResult(result) => {
+                            // Only the conversation on screen may open a panel.
+                            if result.session_id == app.session_id {
+                                let width = 56usize.min((size.0 as usize).saturating_sub(6));
+                                detail_panel = Some((
+                                    if result.style { "harness style" } else { "harness proposals" }.to_string(),
+                                    slash::harness_proposal_lines(result, width.saturating_sub(3)),
+                                    0,
+                                ));
+                                browser = None;
+                                approvals_panel = None;
+                                help_scroll = None;
+                                usage_panel_scroll = None;
+                            }
+                        }
                         protocol::ServerEvent::CompactResult(result) => {
                             // The outcome closes the confirmation and opens
                             // the result surface, counts the operator reads
@@ -2172,6 +2191,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 );
                             }
                             if connect_pending.as_ref().is_some_and(|p| p.0 == key.as_str()) {
+                                if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                    connect_overlay = None;
+                                }
                                 if let Some((_, label)) = connect_pending.take() {
                                     announce!(
                                         notice,
@@ -2305,6 +2327,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                         }
+                        protocol::ServerEvent::ProviderSignIn(url) => {
+                            connect_overlay = Some(connect::Connect::signing_in(url.clone()));
+                        }
                         protocol::ServerEvent::IntentRejected {
                             idempotency_key,
                             message,
@@ -2331,6 +2356,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     format!("undo refused: {message}")
                                 );
                             }
+                            if harness_pending.is_some()
+                                && harness_pending.as_deref() == idempotency_key.as_deref()
+                            {
+                                harness_pending = None;
+                                announce!(
+                                    notice,
+                                    toasts,
+                                    "harness",
+                                    crate::toast::ToastKind::Danger,
+                                    format!("harness: {message}")
+                                );
+                            }
                             if let Some(key) = idempotency_key.as_deref() {
                                 prompt_history.resolve_creation(key, None);
                                 if settings_patches_pending.remove(key) {
@@ -2346,6 +2383,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 if connect_pending.as_ref().is_some_and(|p| p.0 == key) {
                                     connect_pending = None;
+                                    if connect_overlay.as_ref().is_some_and(|c| c.is_signing_in()) {
+                                        connect_overlay = None;
+                                    }
                                     announce!(
                                         notice,
                                         toasts,
@@ -2544,6 +2584,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     String::new()
                                 };
                             let _ = writeln!(log, "{name}{detail}");
+                        }
+                    }
+                    // Tool rows stay out of the chat, so a proposal made from
+                    // a correction is announced here or it goes unseen.
+                    if let Some(found) = slash::proposal_row(&event) {
+                        if lesson_announced.as_ref() != Some(&found) {
+                            lesson_announced = Some(found);
+                            announce!(
+                                notice,
+                                toasts,
+                                "harness",
+                                crate::toast::ToastKind::Info,
+                                "Lesson: /harness list".to_string()
+                            );
                         }
                     }
                     if app.apply(event) {
@@ -7109,6 +7163,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         approvals_panel = None;
                                         help_scroll = None;
                                         usage_panel_scroll = None;
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::HarnessAdmin { verb, target } => {
+                                        let digest = match target.as_deref() {
+                                            Some(target) => slash::resolve_harness_target(
+                                                app.harness_proposals.as_ref(),
+                                                &app.session_id,
+                                                verb,
+                                                target,
+                                            )
+                                            .map(Some),
+                                            None => Ok(None),
+                                        };
+                                        match digest {
+                                            Ok(digest) => match {
+                                                let key = protocol::next_idempotency_key();
+                                                harness_pending = Some(key.clone());
+                                                protocol::harness_admin_intent(
+                                                    &app.session_id,
+                                                    verb,
+                                                    digest.as_deref(),
+                                                    &key,
+                                                )
+                                            } {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "Select a conversation first".to_string(),
+                                                    )
+                                                }
+                                            },
+                                            Err(problem) => notice = Some(problem.to_string()),
+                                        }
+                                        palette_panel = None;
+                                    }
+                                    SlashAction::HarnessStyle { command, value } => {
+                                        // start and use approve what was on
+                                        // screen, so they send its digest.
+                                        let value = if matches!(command, "start" | "use") {
+                                            app.harness_style
+                                                .as_ref()
+                                                .and_then(|shown| shown.items.first())
+                                                .map(|item| item.digest.clone())
+                                                .filter(|digest| !digest.is_empty())
+                                        } else {
+                                            value
+                                        };
+                                        if matches!(command, "start" | "use") && value.is_none() {
+                                            notice = Some("Run /harness style first".to_string());
+                                        } else {
+                                            let key = protocol::next_idempotency_key();
+                                            harness_pending = Some(key.clone());
+                                            match protocol::harness_style_intent(
+                                                &app.session_id,
+                                                command,
+                                                value.as_deref(),
+                                                &key,
+                                            ) {
+                                                Some(line) => {
+                                                    protocol_out.write_all(line.as_bytes())?;
+                                                    protocol_out.write_all(b"\n")?;
+                                                    protocol_out.flush()?;
+                                                }
+                                                None => {
+                                                    notice = Some(
+                                                        "Select a conversation first".to_string(),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         palette_panel = None;
                                     }
                                     SlashAction::OpenHarnessScores => {

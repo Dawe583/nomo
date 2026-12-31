@@ -164,7 +164,7 @@ test("a goal continuation waits behind a spawn commit instead of overfilling the
     markCommit = resolve;
   });
   internal.commitWorkspace = async (...args: unknown[]) => {
-    if (args[2] === "void_subagent_spawn") {
+    if (args[2] === "nomo_subagent_spawn") {
       markCommit();
       await commitGate;
     }
@@ -326,7 +326,7 @@ test("a promoted workspace profile configures a child without widening its tool 
     id: "promoted-helper",
     name: "Helper",
     systemPrompt: "Inspect only.",
-    allowedTools: ["void_workspace_list"],
+    allowedTools: ["nomo_workspace_list"],
     policyProfile: "default",
     maxTurns: 1,
     maxContextTokens: 4096,
@@ -363,7 +363,7 @@ test("a promoted workspace profile configures a child without widening its tool 
     childSession.messages[0]!.content,
     /Active agent profile \(promoted-helper\): Inspect only\./,
   );
-  assert.deepEqual(childSession.tools.map((tool) => tool.name), ["void_workspace_list"]);
+  assert.deepEqual(childSession.tools.map((tool) => tool.name), ["nomo_workspace_list"]);
   assert.equal(child.agent, profile.id);
 });
 
@@ -444,7 +444,7 @@ test("idempotency key collision with a different prompt is rejected", async (t) 
   );
 });
 
-test("spawn writes a void_subagent_spawn entry to the parent chain", async (t) => {
+test("spawn writes a nomo_subagent_spawn entry to the parent chain", async (t) => {
   const { app } = await isolatedWorkbench(t, ((u: string) => models()) as unknown as typeof fetch, {});
   await app.settled();
   const parent = await app.start("Parent request", "fixture");
@@ -452,8 +452,8 @@ test("spawn writes a void_subagent_spawn entry to the parent chain", async (t) =
   const proof = await app.ledger(parent.workspace);
   assert.ok(proof, "ledger proof for parent workspace");
   const entries = (proof as { entries: Array<{ body: Record<string, unknown> }> }).entries;
-  const entry = entries.find((e) => e.body.tool === "void_subagent_spawn");
-  assert.ok(entry, "expected a void_subagent_spawn entry");
+  const entry = entries.find((e) => e.body.tool === "nomo_subagent_spawn");
+  assert.ok(entry, "expected a nomo_subagent_spawn entry");
   assert.equal(entry!.body.decision, "spawn:completed");
   assert.ok(entry!.body.promptSha256, "prompt digest present");
   assert.equal(JSON.stringify(entry!.body).includes("Delegated payload"), false, "no raw prompt in ledger");
@@ -811,12 +811,12 @@ test("legacy assistant completion without result metadata fails closed", async (
 
 test("same-named tools from other connectors are outside the parent's scope", () => {
   const parentTools = [
-    { name: "void_workspace_read" },
+    { name: "nomo_workspace_read" },
     { name: "lookup", connectorId: "parent-connector" },
   ];
   const childTools = [
     parentTools[0]!,
-    { name: "void_workspace_read", connectorId: "new-connector" },
+    { name: "nomo_workspace_read", connectorId: "new-connector" },
     parentTools[1]!,
     { name: "lookup", connectorId: "replacement-connector" },
   ];
@@ -828,7 +828,7 @@ test("same-named tools from other connectors are outside the parent's scope", ()
 });
 
 test("spawn excludes a same-named tool from a connector added after the parent", async (t) => {
-  const server = await toolCatalogServer("void_workspace_read");
+  const server = await toolCatalogServer("nomo_workspace_read");
   t.after(() => server.close());
   const { app } = await isolatedWorkbench(t, successFetcher, {});
   const parent = await app.start("Parent request", "fixture");
@@ -845,7 +845,7 @@ test("spawn excludes a same-named tool from a connector added after the parent",
       .availableTools(child.id)
       .tools.some(
         (tool) =>
-          tool.name === "void_workspace_read" &&
+          tool.name === "nomo_workspace_read" &&
           tool.source === connectorId,
       ),
     false,

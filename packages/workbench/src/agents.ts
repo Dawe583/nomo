@@ -1,3 +1,4 @@
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
 import { spawn } from "node:child_process";
 
 export type AgentProfile = {
@@ -65,7 +66,7 @@ export function validateAgentProfile(
     id: obj.id.trim(),
     name: obj.name.trim(),
     systemPrompt: obj.systemPrompt,
-    allowedTools: [...obj.allowedTools] as string[],
+    allowedTools: [...new Set((obj.allowedTools as string[]).map(canonicalToolName))],
     policyProfile: obj.policyProfile.trim(),
     maxTurns,
     maxContextTokens,
