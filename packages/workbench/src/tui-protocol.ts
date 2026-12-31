@@ -770,6 +770,13 @@ export type TuiIntent =
   | { readonly type: "project.apply"; readonly token: string }
   | { readonly type: "palette.execute"; readonly command: string }
   | {
+      /** The key is write-only: it is never echoed, logged or cached. */
+      readonly type: "provider.connect";
+      readonly providerId: string;
+      readonly apiKey: string;
+      readonly idempotencyKey: string;
+    }
+  | {
       readonly type: "project.decide";
       readonly decision: "confirmed" | "refused";
     }
@@ -1257,6 +1264,20 @@ export function parseTuiIntent(
       type: "session.patch",
       sessionId,
       patch,
+      idempotencyKey: idempotencyKey(value.idempotencyKey),
+    };
+  }
+  if (value.type === "provider.connect") {
+    if (
+      typeof value.apiKey !== "string" ||
+      value.apiKey.length > 4096 ||
+      /\s/.test(value.apiKey)
+    )
+      invalid("apiKey must be text without spaces, up to 4096 characters");
+    return {
+      type: "provider.connect",
+      providerId: text(value.providerId, "providerId", 80),
+      apiKey: value.apiKey as string,
       idempotencyKey: idempotencyKey(value.idempotencyKey),
     };
   }

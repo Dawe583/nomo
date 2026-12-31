@@ -1,3 +1,5 @@
+import { PROVIDER_PRESETS } from "./provider-defaults.ts";
+import { CONFIGURABLE_PROVIDER_DESCRIPTORS } from "./provider-catalog.ts";
 import { RecoveryConflict, type RecoveryDecision } from "./project-workspace.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
@@ -114,6 +116,7 @@ export type TuiProviderModelsProjection = {
  * real `Workbench` satisfies it; the shape is spelled out so the boundary the
  * protocol depends on is visible in one place. */
 export type TuiTransportWorkbench = {
+  configure?: import("./index.ts").Workbench["configure"];
   start(
     prompt: string,
     model?: string,
@@ -530,6 +533,62 @@ const bounded = (error: unknown): string =>
  * streaming invariant requires either a full snapshot or every granular
  * event. Exported so tests can pump to the cap without magic numbers. */
 export const TUI_WIRE_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+/** Connect one public preset. The catalog read is the key check, and a failed
+ *  attempt keeps the previous configuration. Errors never carry the key. */
+async function connectPreset(
+  app: Pick<TuiTransportWorkbench, "configure">,
+  providerId: string,
+  apiKey: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (typeof app.configure !== "function")
+    throw new Error("this workbench cannot connect providers");
+  // OpenAI is not a compatible preset: it goes through its Responses adapter,
+  // the same descriptor an OPENAI_API_KEY in the environment uses.
+  if (providerId === "openai") {
+    const descriptor = CONFIGURABLE_PROVIDER_DESCRIPTORS.find(
+      (entry) => entry.providerId === "openai" && entry.transport === "openai-responses",
+    );
+    if (!descriptor?.endpoint || !descriptor.model)
+      throw new Error("OpenAI is missing from the provider manifest.");
+    if (!apiKey) throw new Error("OpenAI needs an API key.");
+    try {
+      await app.configure({
+        providerId: descriptor.providerId,
+        transport: descriptor.transport,
+        baseUrl: descriptor.endpoint,
+        auth: { kind: "api-key", apiKey },
+        model: descriptor.model,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "connection failed";
+      throw new Error(`Could not connect OpenAI: ${message.replaceAll(apiKey, "[key]")}`);
+    }
+    return;
+  }
+  const preset = PROVIDER_PRESETS.find((entry) => entry.id === providerId);
+  if (!preset) throw new Error("Unknown provider, nothing changed.");
+  const keyless = ("local" in preset && preset.local) || preset.id === "pollinations" || preset.id === "puter";
+  if (!apiKey && !keyless) throw new Error(`${preset.name} needs an API key.`);
+  // OpenRouter lists models to anyone, so its key is checked on its own route.
+  if (preset.id === "openrouter") {
+    const check = await fetcher(`${preset.baseUrl}/key`, {
+      headers: { authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!check.ok) throw new Error(`OpenRouter refused that key (${check.status}), nothing changed.`);
+  }
+  try {
+    // Keyless endpoints still receive a placeholder, as the loopback path does.
+    await app.configure({ baseUrl: preset.baseUrl, apiKey: apiKey || "local-only", kind: preset.kind });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "connection failed";
+    throw new Error(
+      `Could not connect ${preset.name}: ${apiKey ? message.replaceAll(apiKey, "[key]") : message}`,
+    );
+  }
+}
+
 /** Inbound pending-input cap (F1, security review 2026-12-01): output had
  * the stream-debt cap since r22b but input accumulation was unbounded, a
  * newline-less stream or one giant line grew memory until the host died.
@@ -4197,6 +4256,12 @@ export function createTuiTransportServer(
           type: "intent.accepted",
           idempotencyKey: intent.idempotencyKey,
         });
+        return;
+      }
+      if (intent.type === "provider.connect") {
+        await connectPreset(app, intent.providerId, intent.apiKey);
+        publish();
+        emit({ type: "intent.accepted", idempotencyKey: intent.idempotencyKey });
         return;
       }
       if (intent.type === "session.model.select") {
