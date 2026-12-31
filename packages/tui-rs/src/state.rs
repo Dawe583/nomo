@@ -246,6 +246,9 @@ impl Mode {
 
 #[derive(Default)]
 pub struct ClientState {
+    pub stream: crate::orbit::Stream,
+    pub github_pulls: Vec<String>,
+    pub checkout: crate::orbit::Snapshot,
     /// True once the first snapshot has arrived; before that the UI shows a
     /// waiting surface rather than fabricated session facts.
     pub connected: bool,
@@ -569,6 +572,9 @@ impl ClientState {
                 // the transient deltas: the operator saw them even though
                 // they never became rows. Synthesized rows never come
                 // through here.
+                if event.seq > self.latest_wire_seq {
+                    self.stream.record(&event);
+                }
                 self.latest_wire_seq = self.latest_wire_seq.max(event.seq);
                 let wire_type = event.event_type.clone().unwrap_or_default();
                 if wire_type == "reasoning.delta" {
@@ -739,6 +745,9 @@ impl ClientState {
                     self.server_diagnostics.drain(..drop);
                 }
             }
+        }
+        if self.session_id != previous_session {
+            self.stream = Default::default();
         }
         self.session_id != previous_session
     }

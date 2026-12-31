@@ -1871,8 +1871,8 @@ fn role_labels_are_styled_without_changing_text() {
     let buffer = terminal.backend().buffer();
     let text = (0..30).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
     assert_eq!(text.trim_end(), "  assistant answer");
-    // The default palette's success tone is the TS #5cc094 green.
-    assert_eq!(buffer[(2, 0)].fg, Color::Rgb(0x5c, 0xc0, 0x94));
+    // Orbit success stays high contrast on a dark terminal.
+    assert_eq!(buffer[(2, 0)].fg, Color::Rgb(0x83, 0xf5, 0xc1));
     assert!(buffer[(2, 0)].modifier.contains(Modifier::BOLD));
     assert_eq!(buffer[(11, 0)].fg, Color::Reset);
     // NO_COLOR path: no foreground, bold/dim degradation only.

@@ -225,6 +225,7 @@ mod tests;
 mod theme;
 mod review;
 mod views;
+mod orbit;
 pub mod toast;
 
 use crossterm::{
@@ -1598,6 +1599,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut quit = false;
     let mut prompt_history = PromptHistory::default();
     let mut markdown_cache = render::MarkdownCache::new();
+    let mut git_target: Option<String> = None;
+    let mut pr_job: Option<std::thread::JoinHandle<Vec<String>>> = None;
+    let mut git_job: Option<std::thread::JoinHandle<orbit::Snapshot>> = None;
+    let mut next_git = std::time::Instant::now();
+    let mut git_open = false;
     let mut redraw = true;
     // Motion frame counter and run-clock origin: the tick loop advances the
     // frame only while a run is active, so idle sessions never repaint and
@@ -2821,6 +2827,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             thread::sleep(Duration::from_millis(20));
             continue;
         }
+        if pr_job.as_ref().is_some_and(|job| job.is_finished()) {
+            app.github_pulls = pr_job.take().unwrap().join().unwrap_or_default();
+            redraw = true;
+        }
+        if git_job.as_ref().is_some_and(|job| job.is_finished()) {
+            app.checkout = git_job.take().unwrap().join().unwrap_or_default();
+            redraw = true;
+        }
+        let visible_git = browser.is_some() || explorer.as_ref().is_some_and(|v| v.needs_checkout());
+        if visible_git && !git_open {
+            next_git = std::time::Instant::now();
+        }
+        git_open = visible_git;
+        if visible_git && git_job.is_none() && std::time::Instant::now() >= next_git {
+            next_git = std::time::Instant::now() + Duration::from_secs(20);
+            let target = git_target.clone();
+            let full = explorer.as_ref().is_some_and(|v| v.needs_checkout());
+            git_job = std::thread::Builder::new()
+                .name("orbit-local".into())
+                .spawn(move || orbit::snapshot(target, full))
+                .ok();
+        }
         if redraw || updated {
             let mut decision_count = 0;
             let mut decision_complete = false;
@@ -3805,7 +3833,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             other => other,
         };
         if motion_enabled && matches!(input, Event::Key(_) | Event::Paste(_)) {
-            intro_ticks = 7;
+            intro_ticks = if settings_open || browser.is_some() { 40 } else { 7 };
         }
         if let Some(row) = prompt_row {
             let margin = render::chat_panel_margin_x(size.0 as usize);
@@ -5484,6 +5512,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 if let Some(view) = explorer.as_mut() {
+                    if view.git_page() && key.code == KeyCode::Char('P') {
+                        if pr_job.is_none() {
+                            pr_job = std::thread::Builder::new().name("orbit-pr".into()).spawn(orbit::pull_requests).ok();
+                            app.github_pulls = vec![if pr_job.is_some() {"Loading pull requests…"} else {"Cannot start gh"}.into()];
+                        }
+                        redraw = true;
+                        continue;
+                    }
+                    if view.git_page() && matches!(key.code, KeyCode::Char('W' | '0')) {
+                        let target = view.worktree(&app);
+                        if git_job.is_some() {
+                            notice = Some("Local Git is refreshing".into());
+                        } else if key.code == KeyCode::Char('0') || target.is_some() {
+                            git_target = if key.code == KeyCode::Char('0') {
+                                None
+                            } else {
+                                target
+                            };
+                            next_git = std::time::Instant::now();
+                            notice = Some("Git view only · session directory unchanged".into());
+                        } else {
+                            notice = Some("Select a worktree first".into());
+                        }
+                        redraw = true;
+                        continue;
+                    }
                     if key.code == KeyCode::Char('G') && view.undo_seq().is_some() {
                         suspend_editor_tty()?;
                         editing_external = true;
