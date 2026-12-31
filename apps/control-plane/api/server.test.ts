@@ -1594,7 +1594,7 @@ test("local API rejects rebinding and cross-origin reads and decisions", async (
     assert.equal(decisions, 0);
     const allowed = await fetch(`${origin}/api/approvals/h1/decision`, {
       method: "POST", headers: { origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
-      body: JSON.stringify({ kind: "denied", by: "local operator" }),
+      body: JSON.stringify({ kind: "denied", by: "local operator", reason: "same-origin denial" }),
     });
     assert.equal(allowed.status, 200);
     assert.equal(decisions, 1);
@@ -2979,6 +2979,42 @@ test("decision input is bounded before it reaches durable evidence", async () =>
     const fine = await post({ kind: "approved", by: "x".repeat(160), reason: `line one\nline two\t${"x".repeat(1982)}` });
     assert.equal(fine.status, 200);
     assert.equal(decideCalls.length, 1);
+  }, { approvals });
+});
+
+test("a local denial without a reason is refused before it reaches the broker", async () => {
+  const ledgerPath = await seedLedger(1);
+  const decideCalls: unknown[] = [];
+  const approvals: ApprovalBroker = {
+    pending: () => [],
+    decide(holdId, decision) {
+      decideCalls.push({ holdId, decision });
+      return { status: "denied" };
+    },
+  };
+  await withServer(ledgerPath, async (origin) => {
+    const post = (body: unknown) =>
+      fetch(`${origin}/api/approvals/hold-1/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    for (const body of [
+      { kind: "denied", by: "operator" },
+      { kind: "denied", by: "operator", reason: "" },
+      { kind: "denied", by: "operator", reason: "   " },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.deepEqual(await response.json(), { error: "invalid_decision" });
+    }
+    assert.deepEqual(decideCalls, [], "a denial without a reason reached the broker");
+    const denied = await post({ kind: "denied", by: "operator", reason: "wrong file" });
+    assert.equal(denied.status, 200);
+    assert.deepEqual(decideCalls, [{
+      holdId: "hold-1",
+      decision: { kind: "denied", by: "local-operator", reason: "wrong file" },
+    }]);
   }, { approvals });
 });
 

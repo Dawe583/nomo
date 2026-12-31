@@ -11,11 +11,11 @@ export function feedUrl(workspace, limit = 50) {
   return `/api/feed?${params}`;
 }
 
-export function decisionRequest(id, kind) {
+export function decisionRequest(id, kind, reason) {
   if (!id || (kind !== "approved" && kind !== "denied")) throw new Error("invalid approval decision");
   return {
     url: `/api/approvals/${encodeURIComponent(id)}/decision`,
-    options: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, by: "control-plane" }) },
+    options: { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind, by: "control-plane", ...(reason ? { reason } : {}) }) },
   };
 }
 
@@ -196,7 +196,7 @@ export function createApp({ document, fetch, now, timer, page, workspace, limit 
       return false;
     } finally { pending.delete("verify"); }
   }
-  async function decide(id, kind) {
+  async function decide(id, kind, reason) {
     const record = approvals.find(record => record.holdId === id);
     const state = states.get(id) ?? "idle";
     if (state !== "idle" || record?.status !== "pending" || expiry(record.expiresAt) <= now()) return false;
@@ -204,7 +204,7 @@ export function createApp({ document, fetch, now, timer, page, workspace, limit 
     drawApprovals();
     setText("decision-status", "Submitting decision. Waiting for the API.");
     try {
-      const { url, options } = decisionRequest(id, kind);
+      const { url, options } = decisionRequest(id, kind, reason);
       const result = await request(url, options);
       if (result?.ok !== true || (result.result !== true && result.result?.queued !== true)) throw new Error("Decision not accepted. Refresh to check the hold status.");
       if (result.result?.queued) queued.add(id);
@@ -265,7 +265,12 @@ if (typeof document !== "undefined") {
     const app = createApp({ document, fetch: window.fetch.bind(window), now: Date.now, timer: window, page: script.dataset.page, workspace, limit: 50 });
     document.getElementById("approvals-list")?.addEventListener("click", event => {
       const button = event.target.closest("button[data-hold-id]");
-      if (button && !button.disabled) void app.decide(button.dataset.holdId, button.dataset.decision);
+      if (!button || button.disabled) return;
+      const { holdId, decision } = button.dataset;
+      // A denial needs a reason: the API refuses one without it.
+      const reason = decision === "denied" ? window.prompt("Reason for denying (kept in the audit record)")?.trim() : undefined;
+      if (decision === "denied" && !reason) return;
+      void app.decide(holdId, decision, reason);
     });
     document.getElementById("verify-button")?.addEventListener("click", () => { void app.refresh(); });
     for (const id of ["class-filter", "decision-filter"]) document.getElementById(id)?.addEventListener("change", app.drawFeed);
