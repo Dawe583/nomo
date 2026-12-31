@@ -34,6 +34,8 @@
  * harness does as well and is accurate enough there.
  */
 
+import { canonicalToolName } from "../../policy/src/tool-names.ts";
+
 /** A ledger entry, as far as this module reads it. Deliberately structural:
  * the miner does not need the chain type and must not depend on it, so a
  * rolled-back or truncated chain cannot make this module fail to load. */
@@ -288,11 +290,11 @@ type Tally = {
 };
 
 /** Control-plane lifecycle records that are not another model tool call.
- * `void_subagent_spawn` is the consequence of an already governed delegation
+ * `nomo_subagent_spawn` is the consequence of an already governed delegation
  * call; counting it again would double-count delegation in decision rates.
  */
 function measurementTool(tool: string): boolean {
-  return tool !== "" && !tool.startsWith("harness.") && tool !== "void_subagent_spawn";
+  return tool !== "" && !tool.startsWith("harness.") && canonicalToolName(tool) !== "nomo_subagent_spawn";
 }
 
 function emptyTally(): Tally {
@@ -546,7 +548,7 @@ export function measureBoard(
     for (const entry of entries) {
       const record = body(entry);
       if (record === null) continue;
-      if (str(record, "tool") !== "void_workspace_undo") continue;
+      if (canonicalToolName(str(record, "tool")) !== "nomo_workspace_undo") continue;
       if (str(record, "decision") !== "execute:completed") continue;
       const reversal = record.reversal;
       if (reversal === null || typeof reversal !== "object" || Array.isArray(reversal))
@@ -565,7 +567,7 @@ export function measureBoard(
       const record = body(entry);
       if (record === null) continue;
       const tool = str(record, "tool");
-      if (!measurementTool(tool) || tool === "void_workspace_undo") continue;
+      if (!measurementTool(tool) || canonicalToolName(tool) === "nomo_workspace_undo") continue;
       if (str(record, "decision") !== "execute:completed") continue;
       if (typeof record.operationId !== "string" || record.operationId === "") continue;
       if (typeof entry.hash !== "string" || entry.hash === "") continue;

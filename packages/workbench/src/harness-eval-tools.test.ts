@@ -12,7 +12,7 @@ const input = (): EvalToolInput => ({
   caseId: "read-existing",
   variantId: "sha256:" + "a".repeat(64),
   run: 1,
-  toolName: "void_workspace_read",
+  toolName: "nomo_workspace_read",
   toolClass: "r0",
   ok: true,
   execution: EVAL_TOOL_EXECUTION,

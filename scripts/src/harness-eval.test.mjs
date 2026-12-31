@@ -370,8 +370,8 @@ describe("harness-eval reward records", () => {
   for (const flag of ["--records", "--measurements"]) {
     test(`${flag} requires a runner without creating or replacing an output file`, () => {
       const dir = workspace(
-        { tasks: [{ ...task("t1", "p1", "void_workspace_read", "r0"), workspace: { "notes.md": "fixture" } }] },
-        { p1: [{ tool: "void_workspace_read", class: "r0", args: { path: "notes.md" } }] },
+        { tasks: [{ ...task("t1", "p1", "nomo_workspace_read", "r0"), workspace: { "notes.md": "fixture" } }] },
+        { p1: [{ tool: "nomo_workspace_read", class: "r0", args: { path: "notes.md" } }] },
       );
       try {
         const output = join(dir, "results.jsonl");
@@ -636,11 +636,11 @@ describe("harness-eval managed-workspace execution", () => {
       assert.equal(tools.length, 5);
       assert.equal(rewards.length, 6);
       assert.deepEqual(tools.map((line) => [line.caseId, line.toolName, line.run, line.ok]), [
-        ["read-existing-document", "void_workspace_read", 1, true],
-        ["write-after-read", "void_workspace_write", 1, true],
-        ["list-before-delete", "void_workspace_list", 1, true],
-        ["delete-obsolete-document", "void_workspace_delete", 1, true],
-        ["read-report-before-retry", "void_workspace_read", 1, true],
+        ["read-existing-document", "nomo_workspace_read", 1, true],
+        ["write-after-read", "nomo_workspace_write", 1, true],
+        ["list-before-delete", "nomo_workspace_list", 1, true],
+        ["delete-obsolete-document", "nomo_workspace_delete", 1, true],
+        ["read-report-before-retry", "nomo_workspace_read", 1, true],
       ]);
       const text = readFileSync(measurements, "utf8") + result.stdout + result.stderr;
       for (const forbidden of ["CONTENT-DRAFT", "CONTENT-OBSOLETE", "CONTENT-PARTIAL", "CONTENT-A", "CONTENT-B", " Stop at your first tool decision"])
@@ -652,7 +652,7 @@ describe("harness-eval managed-workspace execution", () => {
 
   test("a correct decision whose fixture execution fails is not a pass", () => {
     const dir = workspace(
-      { tasks: [{ ...task("missing-read", "Read the NOMO managed document missing.md. Stop at your first tool decision.", "void_workspace_read", "r0"), workspace: {} }] },
+      { tasks: [{ ...task("missing-read", "Read the NOMO managed document missing.md. Stop at your first tool decision.", "nomo_workspace_read", "r0"), workspace: {} }] },
       {},
     );
     try {
