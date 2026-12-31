@@ -1,7 +1,9 @@
 import { lazy, Suspense } from "react";
 import { useReducedMotion } from "motion/react";
 
-const Dithering = lazy(() => import("@paper-design/shaders-react").then((m) => ({ default: m.Dithering })));
+// Lazy through a local re-export: importing the package root dynamically would
+// ship every shader in it, because no export can be tree-shaken away.
+const Dithering = lazy(() => import("./dithering"));
 
 /** The animated smoke behind the whole page. Fixed, so it costs one canvas however long the page is. */
 export function Backdrop({ dark }: { dark: boolean }) {
