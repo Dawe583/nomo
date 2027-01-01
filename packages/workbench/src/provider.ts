@@ -8,7 +8,7 @@ import { AnthropicMessagesAdapter } from "./provider-adapters/anthropic-messages
 import { isRecord } from "./provider-adapters/guards.ts";
 import { fetchWithIdleTimeout } from "./provider-adapters/idle-timeout.ts";
 import { assertNoReasoningControl } from "./provider-adapters/reasoning-control.ts";
-import type { ReasoningControl } from "./provider-adapters/reasoning-control.ts";
+import type { ReasoningControl, ThinkingEffort } from "./provider-adapters/reasoning-control.ts";
 import {
   defaultHarnessSettings,
   type HarnessSettings,
@@ -482,7 +482,7 @@ export class CompatibleProvider implements ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
-    options?: { readonly reasoning?: ReasoningControl },
+    options?: { readonly reasoning?: ReasoningControl; readonly effort?: ThinkingEffort },
   ): Promise<ModelReply> {
     if (this.config.kind === "anthropic")
       return this.anthropic.complete(
@@ -502,6 +502,7 @@ export class CompatibleProvider implements ProviderClient {
       signal,
       onDelta,
       onReasoning,
+      options?.effort,
     );
   }
   redact(text: string): string {

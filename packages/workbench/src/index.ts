@@ -389,6 +389,7 @@ import {
   reasoningControlOrDefault,
   ReasoningControlError,
 } from "./provider-adapters/reasoning-control.ts";
+import { isEffort, type ThinkingEffort } from "./provider-adapters/reasoning-control.ts";
 import type { ReasoningControl } from "./provider-adapters/reasoning-control.ts";
 import type { JsonObject } from "../../proxy/src/rpc.ts";
 
@@ -425,6 +426,7 @@ export type SessionView = {
   /** Provider-native reasoning generation/display state fixed for this session.
    * Absence in older snapshots means the safe fallback: provider default. */
   readonly reasoning?: ReasoningControl;
+  readonly effort?: ThinkingEffort;
   readonly createdAt?: string;
   readonly updatedAt?: string;
   readonly pinned?: boolean;
@@ -2130,6 +2132,9 @@ export class Workbench {
           view: {
             ...item.view,
             reasoning: restoredReasoning,
+            effort: isEffort(item.view.effort) && restoredReasoning.mode === "provider-default" &&
+              ["openai-completions","openai-responses"].includes(providerTransportForConfig(sessionIdentity) ?? "")
+              ? item.view.effort : undefined,
             status:
               item.view.status === "running"
                 ? "unknown"
@@ -2555,6 +2560,7 @@ export class Workbench {
     session.view = {
       ...session.view,
       model: modelId,
+      ...(modelId === previous.model ? {} : { effort: undefined, reasoning: DEFAULT_REASONING_CONTROL }),
       updatedAt: new Date().toISOString(),
     };
     try {
@@ -5582,7 +5588,7 @@ export class Workbench {
     const tail = session.messages.at(-1);
     if (session.view.status === "failed" && tail?.role === "assistant" &&
         tail.tool_calls?.length &&
-        session.view.events.findLast(e => e.kind === "error")?.text ===
+        [...session.view.events].reverse().find(e => e.kind === "error")?.text ===
           "Provider requested a tool outside the approved MCP catalog.") {
       session.messages.pop();
     }
@@ -5768,7 +5774,7 @@ export class Workbench {
         // conversation, so it carries the same fixed reasoning setting the
         // conversational call does. Leaving it out would make the one hidden
         // model call in the run behave differently from every visible one.
-        { reasoning: session.view.reasoning },
+        { reasoning: session.view.reasoning, ...(session.view.effort ? {effort: session.view.effort} : {}) },
       );
       const text = (reply.message.content ?? "").trim();
       return {
@@ -6343,7 +6349,10 @@ export class Workbench {
         `Session not found. ${JSON.stringify(id)} is not a live session in this workspace; the registry holds ${this.sessions.size}.`,
       );
     const patch = sessionPatch(body);
-    if (patch.reasoning) {
+    const effort = body.effort;
+    if ("effort" in body && (Object.keys(body).length !== 1 || (effort !== "auto" && !isEffort(effort))))
+      throw new Error("Choose auto, low, medium or high.");
+    if (patch.reasoning || "effort" in body) {
       if (
         session.recoveryBlock ||
         this.jobs.has(id) ||
@@ -6353,18 +6362,25 @@ export class Workbench {
           "reasoning_active",
           "Reasoning control can change only after the active run settles.",
         );
-      assertReasoningControlSupported(
-        providerTransportForConfig(session.config),
-        session.view.model,
-        patch.reasoning,
-      );
+      const transport = providerTransportForConfig(session.config);
+      if (patch.reasoning)
+        assertReasoningControlSupported(transport, session.view.model, patch.reasoning);
+      if (isEffort(effort) && transport !== "openai-completions" && transport !== "openai-responses")
+        throw new Error("This provider does not support effort levels. Use auto or a supported thinking mode.");
     }
+    const previous = session.view;
     session.view = {
-      ...session.view,
+      ...previous,
       ...patch,
+      ...("effort" in body
+        ? { effort: isEffort(effort) ? effort : undefined, reasoning: DEFAULT_REASONING_CONTROL }
+        : patch.reasoning ? { effort: undefined } : {}),
       updatedAt: new Date().toISOString(),
     };
-    this.persist();
+    try { this.persist(); } catch (error) {
+      session.view = previous;
+      throw error;
+    }
     return this.view(session);
   }
   /**
@@ -12716,7 +12732,7 @@ export class Workbench {
                 persistFlush();
               } else scheduleFlush();
             },
-            { reasoning: session.view.reasoning },
+            { reasoning: session.view.reasoning, ...(session.view.effort ? {effort: session.view.effort} : {}) },
           ),
           // Raced rather than relied on through the signal alone: a transport
           // that never settles would otherwise keep the run alive past its

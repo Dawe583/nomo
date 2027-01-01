@@ -39,6 +39,7 @@ export type TuiSessionSummary = {
   readonly id: string;
   readonly workspace: string;
   readonly model: string;
+  readonly effort?: "low" | "medium" | "high" | "enabled" | "disabled";
   /** Operator-chosen session metadata, present only when it differs from
    * the create-time derivation (R31): a title equal to the derived first
    * prompt stays absent and the client derives it as today. Absent never
@@ -1560,6 +1561,8 @@ function wireSession(value: unknown, field: string): void {
   const session = wireRecord(value, field);
   wireText(session.id, `${field}.id`, 160);
   wireText(session.workspace, `${field}.workspace`, 240);
+  if (session.effort !== undefined && (typeof session.effort !== "string" || !["low","medium","high","enabled","disabled"].includes(session.effort)))
+    invalid("Invalid session effort");
   wireText(session.model, `${field}.model`, 240);
   if (session.title !== undefined)
     wireText(session.title, `${field}.title`, 160);
@@ -2575,6 +2578,8 @@ export function tuiSessionSummary(view: SessionView): TuiSessionSummary {
     id: view.id,
     workspace: view.workspace,
     model: view.model,
+    ...(view.effort ? { effort: view.effort } :
+      view.reasoning && view.reasoning.mode !== "provider-default" ? { effort: view.reasoning.mode } : {}),
     ...(carryTitle ? { title: view.title } : {}),
     ...(view.archived === undefined ? {} : { archived: view.archived }),
     ...(view.pinned === undefined ? {} : { pinned: view.pinned }),

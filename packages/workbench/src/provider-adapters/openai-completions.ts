@@ -47,10 +47,12 @@ export class OpenAICompletionsAdapter {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
+    effort?: import("./reasoning-control.ts").ThinkingEffort,
   ): Promise<ModelReply> {
     const settings = this.dependencies.resolveSettings();
     const body = {
       model,
+      ...(effort ? { reasoning_effort: effort } : {}),
       messages,
       ...(tools.length ? { tools } : {}),
       max_tokens: settings.maxOutputTokens,

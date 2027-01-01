@@ -1,5 +1,5 @@
 import type { Model, ModelMessage, ModelReply } from "../provider.ts";
-import type { ReasoningControl } from "./reasoning-control.ts";
+import type { ReasoningControl, ThinkingEffort } from "./reasoning-control.ts";
 
 /**
  * Pinned provider APIs not implemented by Workbench. These names remain
@@ -214,7 +214,7 @@ export interface ProviderClient {
     signal: AbortSignal,
     onDelta?: (text: string) => void | Promise<void>,
     onReasoning?: (text: string) => void | Promise<void>,
-    options?: { readonly reasoning?: ReasoningControl },
+    options?: { readonly reasoning?: ReasoningControl; readonly effort?: ThinkingEffort },
   ): Promise<ModelReply>;
   redact(text: string): string;
 }

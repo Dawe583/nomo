@@ -4246,11 +4246,11 @@ export function createTuiTransportServer(
             "project rebinding is an authority decision, not wire metadata, the wire carries title, pinned, archived and tags only",
           );
         const unknown = keys.filter(
-          (key) => !["title", "pinned", "archived", "tags"].includes(key),
+          (key) => !["title", "pinned", "archived", "tags", "effort", "reasoning"].includes(key),
         );
         if (unknown.length > 0)
           throw new Error(
-            `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived and tags.`,
+            `Unknown session patch keys: ${unknown.join(", ")}. The wire carries title, pinned, archived, tags, effort and reasoning.`,
           );
         // A thrown patchSession (unknown session, invalid value shapes) is
         // rejection, not a crash, the validation verdict is the answer.

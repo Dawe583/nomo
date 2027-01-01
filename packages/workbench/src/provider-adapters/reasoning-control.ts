@@ -9,6 +9,11 @@
  * control exists in the API.
  */
 
+export type ThinkingEffort = "low" | "medium" | "high";
+export function isEffort(value: unknown): value is ThinkingEffort {
+  return value === "low" || value === "medium" || value === "high";
+}
+
 export const REASONING_MODES = [
   "provider-default",
   "enabled",
