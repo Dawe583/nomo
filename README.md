@@ -29,22 +29,60 @@ npm install -g https://github.com/Dawe583/nomo/releases/latest/download/nomo-cli
 nomo
 ```
 
-Type `/connect` in the terminal to add a model provider. The release carries the terminal client for macOS (Apple silicon and Intel) and Linux (x64 and arm64). On Windows, `nomo` falls back to the TypeScript terminal UI. To remove it, run `npm uninstall -g nomo-cli`.
+The release carries the terminal client for macOS (Apple silicon and Intel) and Linux (x64 and arm64). Of these, only the Linux x64 build had been run when 1.1.1 was published. On Windows, `nomo` falls back to the TypeScript terminal UI. To update, run the install command again. To remove it, run `npm uninstall -g nomo-cli`.
+
+### Connect a model
+
+In the terminal client on macOS or Linux, type `/connect` (`/providers` and `/login` open the same menu), pick a provider and type its API key into the masked field. The menu offers OpenCode Zen, OpenCode Go, Anthropic, OpenAI, ChatGPT sign-in (Plus or Pro), Google Gemini, OpenRouter, Groq, DeepSeek, Mistral, xAI, Together AI, Cerebras, Fireworks, Qwen, TokenRouter, Vercel AI Gateway, Ollama, LM Studio and Pollinations. Replies from a live provider and the ChatGPT sign-in had not been verified when 1.1.1 was published.
+
+The TypeScript terminal UI has no key menu. Set `OPENAI_API_KEY`, `DASHSCOPE_API_KEY` or `NVIDIA_API_KEY` before you start it. See [handbook section 6](docs/HANDBOOK.md) for other ways to connect.
+
+### Lessons and style
+
+A correction you type in chat can propose a lesson. Nothing changes until you approve it, and approved lessons carry into later conversations. These commands are in the Rust terminal client:
+
+| Command | What it does |
+|---|---|
+| `/harness list` | Show proposals waiting for you. `/harness approve <number>` or `/harness reject <number>` decides one. |
+| `/harness scores` | Show what the harness measured. |
+| `/harness progress` | Count corrected replies and refused calls before and after your first approved lesson. It is a count of your own use, not proof that the lesson caused a change. |
+| `/harness style` | Compare up to three style instructions you write. |
+
+For a style comparison, add each instruction with `/harness style add <text>`, run `/harness style` to see the set, then `/harness style start`. If one does better than no instruction, `/harness style` says so and `/harness style use` applies it. `/harness style off` stops and `/harness style clear` removes the instructions. No model weights are trained.
 
 ### Put NOMO in front of an MCP server
 
-Start from a shipped policy (`strict`, `balanced` or `dev`), then point your MCP client at `nomo run` instead of at the server itself:
+Point your MCP client at `nomo run` instead of at the server itself. This example wraps the reference filesystem server. Save the policy as `files.yaml`:
 
-```sh
-curl -fsSLO https://raw.githubusercontent.com/Dawe583/nomo/main/packages/policy/packs/balanced.yaml
+```yaml
+version: 1
+rules:
+  - match:
+      tool: [read_text_file, list_directory]
+      class: unknown
+    decision: allow
+    rationale: these two only read, so they go through and are recorded
+  - match:
+      tool: [write_file, edit_file]
+      class: unknown
+    decision: hold
+    seconds: 120
+    notify: [cli]
+    rationale: a person decides before a file changes
+  - match: {}
+    decision: deny
+    rationale: every other tool is refused
 ```
+
+Then use this in your MCP client. Replace the three `/absolute/path` values:
 
 ```json
 {
   "mcpServers": {
     "files": {
       "command": "nomo",
-      "args": ["run", "--policy", "/absolute/path/balanced.yaml",
+      "args": ["run", "--policy", "/absolute/path/files.yaml",
+               "--ledger-dir", "/absolute/path/nomo-ledger",
                "--upstream", "npx",
                "--args", "-y,@modelcontextprotocol/server-filesystem,/absolute/path/project"]
     }
@@ -52,7 +90,9 @@ curl -fsSLO https://raw.githubusercontent.com/Dawe583/nomo/main/packages/policy/
 }
 ```
 
-Held calls wait for you. List them with `nomo approvals`, then run `nomo approve <holdId> --by <your-name>`, adding `--deny` to refuse.
+`--ledger-dir` is where NOMO writes the signed record. The proxy does not start without it. Held calls wait for you, here for up to 120 seconds. List them with `nomo approvals`, then run `nomo approve <holdId> --by <your-name>`, adding `--deny` to refuse. Your MCP client may have its own, shorter timeout.
+
+The shipped [policy packs](packages/policy/packs) (`strict`, `balanced`, `dev`) decide by reversibility class. A tool NOMO does not know counts as `R3`, so `balanced` refuses every filesystem server tool, reads included. Name the tools you trust, as above.
 
 ## One tool, two decisions
 
@@ -327,6 +367,7 @@ The development binary is `node packages/cli/bin/nomo.mjs`. A packaged release e
 | Control plane API and UI | `apps/control-plane` | Closed and paid. Carries its own `LICENSE`. |
 | Native iOS companion | `apps/apple` | Generated from `apps/apple/project.yml`. |
 | Hosted cloud | `cloud` | Closed and paid. The account broker, encrypted document store, entitlement gate and merchant of record. |
+| Paid channels | `paid` | Closed and paid. The Slack approval channel. Carries its own `LICENSE`. |
 
 ### Beta scope
 
@@ -372,7 +413,7 @@ See [`docs/BETA.md`](docs/BETA.md) for supported features, verification evidence
 
 The **Apache 2.0** licence covers the registry, ledger, proxy, policy engine, CLI, connectors and standalone verifier. Full text is in [`LICENSE`](LICENSE); the registry's own caveat travels in [`NOTICE`](NOTICE) and with the data wherever the data goes.
 
-`apps/control-plane` and `cloud` are the closed, paid parts and are **not** covered by the root licence; each carries its own `LICENSE`. `cloud` is the hosted server: the account broker, the encrypted store behind customer documents, the entitlement gate and the merchant of record. It reads the open spine rather than replacing it, so the part that decides whether an agent's write is allowed stays readable. The line is in [`docs/DECISIONS.md`](docs/DECISIONS.md) section 5, along with the rule it exists to hold: **a feature never moves from open to paid.**
+`apps/control-plane`, `cloud` and `paid` are the closed, paid parts and are **not** covered by the root licence; each carries its own `LICENSE`. `paid` holds the Slack approval channel. `cloud` is the hosted server: the account broker, the encrypted store behind customer documents, the entitlement gate and the merchant of record. It reads the open spine rather than replacing it, so the part that decides whether an agent's write is allowed stays readable. The line is in [`docs/DECISIONS.md`](docs/DECISIONS.md) section 5, along with the rule it exists to hold: **a feature never moves from open to paid.**
 
 The source-only `@nomo/verifier` package has zero dependencies and runs independently of the NOMO runtime.
 

@@ -18260,3 +18260,93 @@ fn harness_style_commands_keep_the_whole_instruction() {
     }
     assert!(matches!(interpret("/harness style start now", &state, false), SlashAction::Notice(_)));
 }
+
+#[test]
+fn paired_tool_cards_redact_before_preview_and_keep_public_output() {
+    use crate::render::{compact_tool_text, scan_tool_pairing, tool_block_body};
+    for tool in ["bash", "read_file", "edit_file", "write_file", "listing"] {
+        let mut start = todo_row(1, "tool", "tool.started", "request");
+        start.payload = Some(serde_json::json!({
+            "tool": tool, "callId": "one",
+            "arguments": {
+                "command": "check token=INK99",
+                "path": "notes?password=ROW91",
+                "content": "public note\n-----BEGIN PRIVATE KEY-----\nLIME81\n-----END PRIVATE KEY-----",
+                "old_str": "private_key=INK99",
+                "new_str": "public note"
+            }
+        }));
+        let pairing = scan_tool_pairing(&[start.clone()]);
+        let mut result = todo_row(2, "tool", "tool.result", "fallback token=INK99");
+        for (error, output) in [(false, true), (true, true), (false, false)] {
+            let text = if output { "public note\nsecret=VIOLET9\n\u{1b}[31mfinished\u{1b}[0m" } else { "" };
+            result.payload = Some(serde_json::json!({
+                "tool": tool, "callId": "one",
+                "result": {"isError": error, "content":[{"type":"text", "text":text}]}
+            }));
+            for expanded in [false, true] {
+                let body = tool_block_body(&result, &pairing, expanded).join("\n");
+                let lines = [body.as_str(), &compact_tool_text(&start), &compact_tool_text(&result)].join("\n");
+                for canary in ["INK99", "VIOLET9", "ROW91", "LIME81", "\u{1b}", "[31m"] {
+                    assert!(!lines.contains(canary), "{tool} leaked synthetic field {canary}");
+                }
+                if output {
+                    assert!(body.contains("public note"), "{tool} lost public output");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tool_code_masks_before_character_limits() {
+    let rows = crate::render::code_preview_rows("notes?token=ROW91", "ok token=INK99", 12, 4, None, None, false);
+    let joined = rows.join("\n");
+    assert!(!joined.contains("INK") && !joined.contains("ROW91"));
+    assert!(joined.contains("ok token="));
+}
+
+#[test]
+fn preview_redaction_preserves_source_line_numbers() {
+    use crate::render::{code_preview_rows, diff_preview_rows};
+    // A multiline key block must not collapse the recorded line count: the
+    // safe line after it keeps its source number and the hidden count stays
+    // true, in both the numbered Read card and the diff preview.
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n-----END RSA PRIVATE KEY-----\nsafe_after\n";
+    let read = code_preview_rows("Output", block, 1000, 24, Some(10), Some(100), true);
+    let safe_row = read
+        .iter()
+        .find(|row| row.contains("safe_after"))
+        .expect("safe row");
+    assert!(safe_row.contains("14"), "{read:?}");
+    assert!(read.iter().any(|row| row.contains("86 more lines")), "{read:?}");
+    assert!(!read.join("\n").contains("AAAA"), "key body masked");
+    let diff = diff_preview_rows("f.txt", "", block, Some(10), 40, 4000);
+    let diff_safe = diff
+        .iter()
+        .find(|row| row.contains("safe_after"))
+        .expect("diff safe");
+    assert!(diff_safe.contains("+14"), "{diff:?}");
+    assert!(!diff.join("\n").contains("AAAA"), "key body masked");
+    // EOF without a trailing newline: the block's last line must still be
+    // counted. The old placeholder plus newlines dropped it in str::lines().
+    let eof = "safe_before\n-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n-----END RSA PRIVATE KEY-----";
+    let eof_rows = code_preview_rows("Output", eof, 1000, 24, Some(10), Some(14), true);
+    assert!(eof_rows[0].contains("lines 10-14 of 14"), "{eof_rows:?}");
+    assert!(!eof_rows.iter().any(|row| row.contains("more lines")), "{eof_rows:?}");
+    assert!(!eof_rows.join("\n").contains("AAAA"), "key body masked");
+    // Unterminated block ending in LF: `$` swallows the terminator, which
+    // must not become a phantom extra row.
+    let unterminated = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\nBBBB\n";
+    let unterminated_rows =
+        code_preview_rows("Output", unterminated, 1000, 24, Some(10), Some(12), true);
+    assert!(
+        unterminated_rows[0].contains("lines 10-12 of 12"),
+        "{unterminated_rows:?}"
+    );
+    assert!(
+        !unterminated_rows.iter().any(|row| row.contains("more lines")),
+        "{unterminated_rows:?}"
+    );
+    assert!(!unterminated_rows.join("\n").contains("AAAA"), "key body masked");
+}
