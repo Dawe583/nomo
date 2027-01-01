@@ -155,7 +155,14 @@ try:
     tui.pump(0.3)
     tui.type("go")
     tui.send("\r")
-    tui.pump(2.0)
+    # Read the strip once the run has finished: a busy run owns the first
+    # segment and the chip columns move under the click.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        tui.pump(0.3)
+        if "idle fixture-model" in tui.text():
+            break
+    tui.pump(0.5)
 
     row = strip_row_index(tui)
     line = tui.row_text(row)
