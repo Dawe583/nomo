@@ -963,6 +963,10 @@ function narrowWindowsAcl(
 
 function aclToken(principal: string): string {
   const trimmed = principal.trim();
+  // These two names contain a space, so the last word alone names nobody and
+  // icacls would leave the entry in place.
+  if (/(^| )OWNER RIGHTS$/i.test(trimmed)) return "*S-1-3-4";
+  if (/(^| )CREATOR OWNER$/i.test(trimmed)) return "*S-1-3-0";
   const space = trimmed.lastIndexOf(" ");
   const token = space === -1 ? trimmed : trimmed.slice(space + 1);
   return token.toUpperCase().startsWith("S-1-") ? `*${token}` : token;
