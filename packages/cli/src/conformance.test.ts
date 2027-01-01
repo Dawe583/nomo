@@ -78,7 +78,7 @@ test("conformance refuses production config and unknown adapters before running"
     );
 });
 
-test("a scenario no fixture implements is refused instead of measured as its nearest implemented neighbour", async () => {
+test("a scenario no fixture implements is refused instead of measured as its nearest implemented neighbour", { skip: process.platform === "win32" && "git.managed is unsupported on Windows" }, async () => {
   // `fixtureFor` casts the profile's published operation to the fixture's
   // scenario union, so an operation a profile lists and no fixture builds
   // used to fall through to the nearest implemented one and report that
