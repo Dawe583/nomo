@@ -11,6 +11,10 @@ maintainer can see; GitHub has *Security advisories > Report a vulnerability* on
 `Dawe583/nomo`. Both reach the same person and neither puts the report on a
 public timeline.
 
+If GitHub shows no **Report a vulnerability** button, private reporting is not
+switched on there. Open an issue that only asks for a private contact, with no
+details about the problem.
+
 Include the platform and Node version, the commit you tested, the exact command
 or request, and what an attacker gains. `docs/THREAT-MODEL.md` is worth reading
 before writing it up, because it states plainly which of NOMO's guarantees are
@@ -24,7 +28,7 @@ are published with the advisory when the release goes out.
 
 No credential, key or connection string is committed here. `.env*` is ignored,
 and repository checks supplement the rule that nothing in this tree should
-hold one. The repository does not use hosted CI as a security or release gate.
+hold one. The hosted CI workflow holds no secrets and deploys nothing.
 
 What is held elsewhere, and where:
 
@@ -52,11 +56,10 @@ If a secret is committed by accident, say so in the report rather than opening a
 public issue about the commit. Removing it from history is not the fix; rotation
 is.
 
-## Local verification
+## Verification
 
-This repository does not use GitHub Actions or another hosted CI pipeline as
-a verification or release gate. Verify changes locally with the commands
-listed in the applicable project instructions. Local test results do not
-prove behavior on a clean machine, on another operating system, or in a
-deployed environment. Security still depends on the controls described in
+GitHub Actions runs `.github/workflows/ci.yml` on pull requests and on pushes
+to `main`. A passing run, like a local test pass, does not prove behavior on an
+operating system it did not run on, or in a deployed environment.
+Security still depends on the controls described in
 `docs/THREAT-MODEL.md`; a local test pass is not a security certification.

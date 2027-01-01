@@ -3,7 +3,23 @@
 The internal workspace package is `@nomo/cli`. The standalone CLI release is
 bundled as `@dawe583/nomo` for GitHub Packages.
 
+## Install the release
+
+With Node.js 24 or newer:
+
+```sh
+npm install --global https://github.com/Dawe583/nomo/releases/latest/download/nomo-cli.tgz
+nomo
+```
+
+This package includes the Rust terminal client for macOS and Linux. Run the
+same command again to update. `nomo update` is only for a git checkout made by
+the install script.
+
 ## Install from GitHub Packages
+
+The `@dawe583/nomo` package has not been published yet, so use the release
+above. The steps below apply once it is.
 
 Create a GitHub personal access token (classic) with `read:packages`. Keep the
 token outside the repository and configure npm:
