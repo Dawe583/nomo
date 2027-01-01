@@ -387,7 +387,8 @@ configured providers without connecting it.
 default client, pick a provider and type the key into the masked field.
 `/connect anthropic` opens that field directly. The key is checked against the
 provider before it is saved, and a failed attempt keeps the previous setup.
-Anthropic is connected with an API key only. `/logout` is not available in this
+Anthropic is connected with an API key only. The same menu has ChatGPT sign-in
+(Plus or Pro), which had not been verified with a live account in 1.1.1. `/logout` is not available in this
 client yet; use `nomo tui --frontend ts`.
 
 **Stored, for an operator.** In the GUI, open **Settings**, then **Model
@@ -410,7 +411,7 @@ DeepSeek, the Vercel AI Gateway, Mistral, xAI, Together AI, Cerebras and
 Fireworks, plus Ollama and LM Studio, the two local endpoints, and a custom
 OpenAI-compatible endpoint. The terminal `/connect` picker offers the same list
 without NVIDIA NIM, Puter and the custom endpoint, and adds OpenAI with an API
-key. Provider
+key and ChatGPT sign-in. Provider
 status is one of: `Ready`, `Setup required`, `Rate limited` (with the earliest
 retry time), `Unavailable`.
 
@@ -508,8 +509,10 @@ Workspace configuration: `/policy`, `/tools`, `/models`, `/permissions` (also
 `/projects`, `/project <ID|none>`, `/project-file <path.json>`, `/agents`,
 `/agent <ID>`, `/agent-file <path.json>`, `/revoke-agent <ID>`.
 
-Providers: `/providers`, `/model <exact-ID>`, `/connect <source-ID>` (also
-`/login`), `/logout`. `/role` lists model roles, `/role set NAME MODEL-ID`
+Providers: `/model <exact-ID>`. In the default client `/connect` (also
+`/providers`, `/login`) opens the provider menu described in section 6. With
+`--frontend ts`, `/providers` lists sources, `/connect <source-ID>` imports one
+and `/logout` disconnects. `/role` lists model roles, `/role set NAME MODEL-ID`
 assigns a model to a role, `/role remove NAME` deletes one assignment.
 `/image path` selects a local PNG, JPEG, GIF or WebP for review, `/image remove
 [number|all]` discards selected images; files are sent only with a text
@@ -520,8 +523,8 @@ Approval and recovery: `/approvals`, `/approve [hold-ID] [reason...]`, `/deny
 `/verify`, `/document <path>`, `/attest`, `/export <ledger|chat|document>`.
 
 Setup and diagnostics: `/doctor`, `/init`, `/conformance`, `/health`,
-`/discover`, `/harness <cloud|prime-agent>`. The two external agent binaries
-behind `/harness` are documented in `docs/AGENT-BINARIES.md`.
+`/discover`. With `--frontend ts`, `/harness <cloud|prime-agent>` switches
+between two external agent binaries, documented in `docs/AGENT-BINARIES.md`.
 
 `/usage` is measured model usage, `/diff-next` steps to the next outstanding
 operation in the same filtered diff list, `/settings` opens the interactive
@@ -538,11 +541,22 @@ that agent's local sessions, drops local grants and writes signed evidence on
 this Workbench only. It is not a fleet-wide revocation, because NOMO has no node
 inventory or acknowledgement barrier.
 
-The harness itself: `/harness scores` shows what the harness measured,
-`/harness review` asks for a review now, and `/harness approve <digest>` and
-`/harness reject <digest> [reason...]` decide a proposal. A proposal stays
-inert until its exact digest is named, and a digest nobody proposed is
-refused by name.
+The harness itself: `/harness scores` shows what the harness measured. A
+proposal stays inert until you approve it, and approved lessons carry into later
+conversations.
+
+In the default client, `/harness list` shows pending proposals and
+`/harness approve <number>` or `/harness reject <number>` decides one.
+`/harness progress` counts corrected replies and refused calls before and after
+the first approved lesson. It is a count, not proof that the lesson caused the
+difference. `/harness style` compares up to three style instructions of at most
+300 characters each: `style add <text>`, `/harness style` to see the set,
+`style start`, then `style use` if one is proposed. `style off` stops and
+`style clear` removes them. No model weights are trained.
+
+With `--frontend ts`, `/harness review` asks for a review now, and
+`/harness approve <digest>` and `/harness reject <digest> [reason...]` decide a
+proposal. `progress` and `style` are not in that frontend.
 
 Every command above takes its argument in the same place; running one with no
 argument prints its own usage line rather than failing opaquely. A command with
