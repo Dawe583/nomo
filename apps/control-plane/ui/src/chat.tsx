@@ -1217,7 +1217,6 @@ export function Chat({
             aria-label={t("Zpráva", "Message")}
             aria-autocomplete="list"
             aria-controls={commandOpen ? "nomo-command-list" : undefined}
-            aria-expanded={commandOpen}
             aria-activedescendant={
               commandOpen && commandItems.length
                 ? `nomo-command-${activeCommand}`
