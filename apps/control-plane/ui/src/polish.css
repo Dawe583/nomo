@@ -46,8 +46,7 @@ button:active { transform: none; filter: brightness(.94); }
 .new-chat:hover { box-shadow: 0 10px 30px -14px var(--ink); }
 .search-button { justify-content: flex-start; background: var(--card); }
 .search-button kbd { margin-left: auto; font: 11px var(--font-code); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; }
-/* Muted text already reads as secondary; fading it again fails contrast. */
-.workspace-name { opacity: .7; }
+/* Muted text already reads as secondary; it is not faded a second time. */
 .recent h2, .sidebar h2 { font: 600 .68rem var(--font-interface) !important; letter-spacing: .09em !important; text-transform: uppercase; color: var(--muted); }
 
 .topbar { border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--canvas) 85%, transparent); backdrop-filter: blur(14px); }
@@ -169,3 +168,6 @@ button:active { transform: none; filter: brightness(.94); }
   .mobile-nav a[aria-current="page"] .nav-icon, .mobile-nav a[aria-current="page"] svg { color: var(--action); }
 }
 .app-loading .app-recovery { letter-spacing: normal; }
+
+.model-button { text-overflow: ellipsis; }
+.row-actions button { min-height: 32px; padding: 0 10px; }
