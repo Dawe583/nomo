@@ -254,6 +254,7 @@ pub struct ClientState {
     pub connected: bool,
     pub session_id: String,
     pub model: String,
+    pub effort: Option<String>,
     pub status: String,
     /// Client-local substring filter over panel rows - /filter arg sets,
     /// bare /filter clears. Never sent over the wire.
@@ -670,6 +671,7 @@ impl ClientState {
                 self.note_wire_title(&session.id.clone(), session.title.as_deref());
                 if session.id == self.session_id {
                     self.model = session.model.clone();
+                    self.effort = session.effort.clone();
                     self.status = session.status.clone();
                     self.run_tokens = session.run_token_count;
                 }
@@ -879,6 +881,7 @@ impl ClientState {
             .as_ref()
             .map(|session| session.id.clone())
             .unwrap_or_default();
+        self.effort = snapshot.session.as_ref().and_then(|row| row.effort.clone());
         self.model = snapshot
             .session
             .as_ref()

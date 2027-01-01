@@ -827,6 +827,10 @@ pub(super) fn toolbar(
     } else {
         String::new()
     };
+    let level = state.effort.as_deref().unwrap_or("auto");
+    let effort = if room >= 32 { format!("Thinking {level}   ") }
+        else if room >= 16 {format!("{level}  ")} else {String::new()};
+    let room = room.saturating_sub(visible_len(&effort));
     let info = if visible_len(&info) + 18 <= room {
         info
     } else {
@@ -837,6 +841,7 @@ pub(super) fn toolbar(
     chrome.row_styled(&[
         (&chat, tint(t, 0.2)),
         (&model, t.style(Tone::Fg)),
+        (&effort, strong(t,Tone::Success)),
         (&info, t.style(Tone::Muted)),
         (send, strong(t, Tone::Info)),
     ])

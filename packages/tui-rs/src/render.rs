@@ -5067,7 +5067,7 @@ pub const KEY_CATALOG: &[KeyHelp] = &[
     KeyHelp { context: "global", keys: "C", action: "context panel, session-scoped context facts (C or Esc closes)" },
     KeyHelp { context: "global", keys: "Y", action: "policy panel, workspace connector consent; /policy and /permissions open the same surface (Y or Esc closes)" },
     KeyHelp { context: "global", keys: "J", action: "projects panel, workspace project rows (J or Esc closes)" },
-    KeyHelp { context: "global", keys: "m", action: "model picker, choose the default model for new sessions" },
+    KeyHelp { context: "global", keys: "m", action: "model picker for this conversation or a new chat" },
     KeyHelp { context: "global", keys: "A", action: "approvals panel" },
     KeyHelp { context: "global", keys: "a / d", action: "approve / deny the first pending hold" },
     KeyHelp { context: "global", keys: "?", action: "this help panel" },

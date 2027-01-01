@@ -22,6 +22,7 @@ pub struct WireSession {
     pub id: String,
     pub workspace: String,
     pub model: String,
+    pub effort: Option<String>,
     /// Operator-chosen title, present only when it differs from the
     /// create-time derivation (R31). Absent means derive-or-underivable,
     /// never untitled.

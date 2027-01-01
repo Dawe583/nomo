@@ -391,6 +391,43 @@ fn picker_catalog<'a>(
     }
 }
 
+fn conversation_picker(app: &ClientState, fresh: bool) -> render::ModelPicker {
+    let full = app.model_catalog.as_deref().unwrap_or(&[]);
+    if app.has_active_session() && !fresh {
+        let provider = app.sessions.iter().find(|row| row.id == app.session_id)
+            .and_then(|row| row.provider.as_deref());
+        let scoped = render::session_scoped_catalog(full, provider);
+        render::ModelPicker::for_catalog(render::ModelPickerScope::Session, &scoped, &app.model)
+    } else {
+        render::ModelPicker::for_catalog(render::ModelPickerScope::Default, full,
+            app.pending_model.as_deref().unwrap_or(&app.model))
+    }
+}
+
+fn effort_rows(index: usize) -> Vec<String> {
+    let labels = ["Provider default", "Low", "Medium", "High", "Enable thinking", "Disable thinking"];
+    let mut rows: Vec<_> = labels.iter().enumerate()
+        .map(|(i, label)| format!(" {}  {}", if i == index { ">" } else { " " }, label))
+        .collect();
+    rows.push("Up/Down   Enter apply   Esc cancel".into());
+    rows.push("Options depend on provider and model.".into());
+    rows
+}
+
+fn send_effort(out: &mut impl Write, id: &str, index: usize,
+    pending: &mut std::collections::HashMap<String, SessionPatchKind>
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = slash::EFFORTS[index];
+    let patch = match value {
+        "enabled" | "disabled" => serde_json::json!({"reasoning":{"mode":value}}),
+        _ => serde_json::json!({"effort":value}),
+    };
+    let key = next_idempotency_key();
+    let line = session_patch_intent(id, patch.as_object().unwrap(), &key);
+    if line.is_some() { pending.insert(key, SessionPatchKind::Effort); }
+    emit(out, line)
+}
+
 enum Input {
     Event(protocol::ServerEvent),
     Malformed,
@@ -591,6 +628,7 @@ struct RetryOverlayState {
 /// honestly: a rename echoes the title, an archive opens the browser.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionPatchKind {
+    Effort,
     Rename,
     Archive,
 }
@@ -1593,6 +1631,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Project-access confirmation: the panel auto-opens when a snapshot
     // carries an offer and nothing else is open; Esc latches dismissal
     // per root so it never loops frame to frame, and P reopens manually.
+    let mut effort_index = 0usize;
     let mut model_picker: Option<render::ModelPicker> = None;
     let mut project_panel_open = false;
     let mut project_dismissed: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2306,6 +2345,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             }
                             if let Some(kind) = session_patches_pending.remove(key.as_str()) {
                                 match kind {
+                                    SessionPatchKind::Effort => notice = Some(format!("Thinking · {}", app.effort.as_deref().unwrap_or("auto"))),
                                     SessionPatchKind::Rename => {
                                         announce!(
                                             notice,
@@ -2428,6 +2468,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 if let Some(kind) = session_patches_pending.remove(key) {
                                     let what = match kind {
+                                        SessionPatchKind::Effort => "effort",
                                         SessionPatchKind::Rename => "rename",
                                         SessionPatchKind::Archive => "archive",
                                     };
@@ -2866,13 +2907,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "tools" => tools_panel_scroll = Some(0),
                     // The workspace status tab shows subsystem health, not /status.
                     "status" => health_panel_scroll = Some(0),
-                    "models" => {
-                        model_picker = Some(render::ModelPicker::for_catalog(
-                            render::ModelPickerScope::Default,
-                            app.model_catalog.as_deref().unwrap_or(&[]),
-                            app.pending_model.as_deref().unwrap_or(&app.model),
-                        ));
-                    }
+                    "models" => model_picker = Some(conversation_picker(&app, fresh_start_armed)),
                     "usage" if app.usage_panel.is_some() => usage_panel_scroll = Some(0),
                     "usage" => {
                         detail_panel = Some(("usage".to_string(), slash::usage_lines(&app), 0))
@@ -4087,38 +4122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         match chip_action {
                             Some(render::StripChip::Model) => {
-                                // The model chip exactly the TypeScript
-                                // chip-action contract: the session-scoped
-                                // picker while a conversation rides the
-                                // wire, the default scope without one -
-                                // never a second path of its own.
-                                let (scope, catalog): (
-                                    render::ModelPickerScope,
-                                    Vec<protocol::WireProviderCatalog>,
-                                ) = if app.has_active_session() {
-                                    let provider_id = app
-                                        .sessions
-                                        .iter()
-                                        .find(|row| row.id == app.session_id)
-                                        .and_then(|row| row.provider.as_deref());
-                                    (
-                                        render::ModelPickerScope::Session,
-                                        render::session_scoped_catalog(
-                                            app.model_catalog.as_deref().unwrap_or(&[]),
-                                            provider_id,
-                                        ),
-                                    )
-                                } else {
-                                    (
-                                        render::ModelPickerScope::Default,
-                                        app.model_catalog.clone().unwrap_or_default(),
-                                    )
-                                };
-                                model_picker = Some(render::ModelPicker::for_catalog(
-                                    scope,
-                                    &catalog,
-                                    app.pending_model.as_deref().unwrap_or(&app.model),
-                                ));
+                                model_picker = Some(conversation_picker(&app, fresh_start_armed));
                                 browser = None;
                                 approvals_panel = None;
                                 help_scroll = None;
@@ -5774,6 +5778,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 // Esc or Enter closes a read-only detail. For /status,
                 // page by its wrapped, painted rows, not Chat's budget.
+                if detail_panel.as_ref().is_some_and(|(title,_,_)|title=="Thinking effort") {
+                    let count = slash::EFFORTS.len();
+                    match key.code {
+                        KeyCode::Esc => detail_panel = None,
+                        KeyCode::Enter => {
+                            send_effort(&mut protocol_out, &app.session_id, effort_index, &mut session_patches_pending)?;
+                            detail_panel = None;
+                        }
+                        KeyCode::Up | KeyCode::Down => {
+                            effort_index = (effort_index + if key.code == KeyCode::Up {count-1} else {1}) % count;
+                            detail_panel = Some(("Thinking effort".into(), effort_rows(effort_index), 0));
+                        }
+                        _ => {}
+                    }
+                    redraw = true;
+                    continue;
+                }
                 if let Some((title, content, scroll)) = &detail_panel {
                     if matches!(title.as_str(), "Recovery conflict" | "Confirm recovery?") {
                         let page = (size.1 as usize).saturating_sub(9).max(1);
@@ -6829,18 +6850,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         detail_panel = None;
                                     }
                                     SlashAction::Quit => quit = true,
+                                    SlashAction::Effort(choice) => {
+                                        if !app.has_active_session() || fresh_start_armed {
+                                            notice = Some("Start a conversation before setting its effort".into());
+                                        } else if let Some(index) = choice {
+                                            send_effort(&mut protocol_out, &app.session_id, index, &mut session_patches_pending)?;
+                                        } else {
+                                            effort_index = slash::EFFORTS.iter().position(|v| Some(*v) == app.effort.as_deref()).unwrap_or(0);
+                                            detail_panel = Some(("Thinking effort".into(), effort_rows(effort_index), 0));
+                                        }
+                                    }
                                     SlashAction::OpenModels => {
-                                        // /models opens the picker in DEFAULT
-                                        // scope exactly like TS (workspace.ts:8733
-                                        // -> openModelPicker() defaults the
-                                        // selection). The session scope has no
-                                        // slash path in TS at all, Alt+P is the
-                                        // only entry.
-                                        model_picker = Some(render::ModelPicker::for_catalog(
-                                            render::ModelPickerScope::Default,
-                                            app.model_catalog.as_deref().unwrap_or(&[]),
-                                            app.pending_model.as_deref().unwrap_or(&app.model),
-                                        ));
+                                        model_picker = Some(conversation_picker(&app, fresh_start_armed));
                                         browser = None;
                                         approvals_panel = None;
                                         help_scroll = None;
@@ -6850,8 +6871,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         project_panel_open = false;
                                     }
                                     SlashAction::SetModel { id, notice: note } => {
-                                        app.pending_model = Some(id);
-                                        notice = Some(note);
+                                        if app.has_active_session() && !fresh_start_armed {
+                                            let key = next_idempotency_key();
+                                            let line = protocol::session_model_select_intent(&app.session_id, &id, &key);
+                                            if line.is_some() { model_select_pending.insert(key, id); }
+                                            emit(&mut protocol_out, line)?;
+                                        } else {
+                                            app.pending_model = Some(id);
+                                            notice = Some(note);
+                                        }
                                     }
                                     SlashAction::OpenStatus => {
                                         detail_panel = Some((
@@ -9154,14 +9182,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         redraw = true;
                     }
                     KeyCode::Char('m') => {
-                        // Key m is the default-scope entry exactly like TS
-                        // Alt+M ("the future default"). The session-scope
-                        // entry is Alt+P below, mirroring TS Alt+P.
-                        model_picker = Some(render::ModelPicker::for_catalog(
-                            render::ModelPickerScope::Default,
-                            app.model_catalog.as_deref().unwrap_or(&[]),
-                            app.pending_model.as_deref().unwrap_or(&app.model),
-                        ));
+                        model_picker = Some(conversation_picker(&app, fresh_start_armed));
                         browser = None;
                         approvals_panel = None;
                         help_scroll = None;

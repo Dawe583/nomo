@@ -37,6 +37,7 @@ pub enum SlashAction {
     Quit,
     /// Open the model picker panel.
     OpenModels,
+    Effort(Option<usize>),
     /// Set the default model for new sessions directly (/model exact-id).
     SetModel { id: String, notice: String },
     /// Open the status detail overlay.
@@ -233,6 +234,8 @@ pub fn stop_refusal(state: &ClientState) -> Option<&'static str> {
 }
 
 /// Decide what a composer submit means. `text` is the raw composer buffer.
+pub const EFFORTS: [&str; 6] = ["auto", "low", "medium", "high", "enabled", "disabled"];
+
 pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> SlashAction {
     if !text.starts_with('/') || text.len() == 1 {
         return SlashAction::Passthrough;
@@ -262,22 +265,20 @@ pub fn interpret(text: &str, state: &ClientState, fresh_start_armed: bool) -> Sl
                 ))
             }
         }
-        "models" => {
-            // TS opens the picker in DEFAULT scope here (workspace.ts:8733
-            // calls openModelPicker() which defaults selection to default);
-            // session scope is Alt+P only, no slash inference exists in TS.
-            SlashAction::OpenModels
+        "models" => SlashAction::OpenModels,
+        "effort" => {
+            let args = text.split_whitespace().skip(1).collect::<Vec<_>>();
+            match args.as_slice() {
+                [] => SlashAction::Effort(None),
+                [value] if EFFORTS.contains(value) => SlashAction::Effort(EFFORTS.iter().position(|v| v == value)),
+                _ => SlashAction::Notice("Use /effort auto, low, medium, high, enabled or disabled".into()),
+            }
         }
         "model" => {
             // First whitespace-delimited argument after the command word.
             let argument = text.split_whitespace().nth(1).unwrap_or("");
             if argument.is_empty() {
-                // TS /model bare never opens the picker: it falls through
-                // to the catalog lookup and throws this verbatim error
-                // (workspace.ts cmd==="model"). /models is the picker path.
-                SlashAction::Notice(
-                    "Select a current connected-provider model ID from /models.".to_string(),
-                )
+                SlashAction::OpenModels
             } else if crate::state::model_exists(&state.model_catalog, argument) {
                 SlashAction::SetModel {
                     id: argument.to_string(),
@@ -5263,7 +5264,8 @@ pub const COMMAND_ROWS: &[(&str, &str)] = &[
         "Harness preset level, or bare to report the current one",
     ),
     ("/memory", "Open the workspace memory panel"),
-    ("/model", "Set the model for new sessions"),
+    ("/model", "Select the conversation model"),
+    ("/effort", "Choose thinking effort"),
     ("/share", "Redacted share preview of this conversation"),
     ("/plan", "Switch to plan mode"),
     (

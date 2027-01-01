@@ -5698,15 +5698,10 @@ fn slash_model_command_validation() {
     use crate::slash::{interpret, SlashAction};
     let mut state = fixture_state();
     apply_line(&mut state, &snapshot_with_catalog(&catalog_json()));
-    // bare /model is the TS refusal verbatim: the picker path is /models,
-    // never /model without an argument (workspace.ts cmd==="model").
-    match interpret("/model", &state, false) {
-        SlashAction::Notice(note) => assert!(
-            note.contains("Select a current connected-provider model ID"),
-            "{note}"
-        ),
-        _ => panic!("bare /model must refuse exactly like TS"),
-    }
+    assert!(matches!(interpret("/model", &state, false), SlashAction::OpenModels));
+    assert!(matches!(interpret("/effort", &state, false), SlashAction::Effort(None)));
+    assert!(matches!(interpret("/effort high", &state, false), SlashAction::Effort(Some(3))));
+    assert!(matches!(interpret("/effort bogus", &state, false), SlashAction::Notice(_)));
     // /models opens the picker.
     assert!(matches!(
         interpret("/models", &state, false),

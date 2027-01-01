@@ -576,3 +576,19 @@ Na tomto počítači byl navíc ověřen živý TokenRouter: GLM vytvořil `tui-
 s obsahem `NOMO TUI works.`, TUI obsah načetlo, explicitní Undo odstranilo
 dokument a ledger ověřil dvě podepsané operace. Nejde o důkaz bezchybnosti
 všech externích providerů, libovolné obnovy napříč systémy ani hotové týmové služby.
+
+## Rust chat controls
+
+Use `/model` and Enter to choose another model from the current conversation's
+provider. The change applies to the next turn. With no conversation, the picker
+sets the next model. Changing models resets reasoning to its provider default.
+
+Use `/effort` in a settled conversation, or type `/effort high` directly.
+Low, medium and high request a level from compatible Chat Completions or
+Responses endpoints. The model may reject or ignore a request. Enabled and
+disabled use supported native thinking controls. `/effort auto` clears the
+override. The composer shows the requested setting.
+
+After a rejected tool name you can type another prompt immediately. NOMO
+does not execute the rejected batch. An unknown execution outcome still
+requires reconciliation.
