@@ -88,7 +88,10 @@ test("a scenario no fixture implements is refused instead of measured as its nea
   const unimplemented = "rebase";
   for (const [adapterId, build] of [
     ["filesystem.managed", () => filesystemConformanceFixture(unimplemented as never)],
-    ["git.managed", () => gitConformanceFixture(unimplemented as never)],
+    // The git adapter refuses Windows before it looks at the scenario.
+    ...(process.platform === "win32"
+      ? []
+      : [["git.managed", () => gitConformanceFixture(unimplemented as never)] as const]),
     ["managed-documents", () => managedDocumentsConformanceFixture(unimplemented as never)],
   ] as const) {
     await assert.rejects(

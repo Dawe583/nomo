@@ -1156,7 +1156,7 @@ async function journeyFixture(
 // a single run, then recover all of it across a fresh runtime. Each step is a
 // separate operation, so this is the shape the acceptance calls for rather
 // than the two-write case already covered.
-test("E0: one recovery job restores a create, write, write, rename and delete journey after restart", async (t) => {
+test("E0: one recovery job restores a create, write, write, rename and delete journey after restart", { skip: process.platform === "win32" && "managed rename is not supported on Windows" }, async (t) => {
   const f = await journeyFixture(t);
   await f.act("op-create", {
     action: "write",
@@ -1208,7 +1208,7 @@ test("E0: one recovery job restores a create, write, write, rename and delete jo
 // Same journey, but a foreign writer replaces the bytes of the newer step after
 // the first inverse lands. The step must conflict, the foreign bytes must
 // survive, and the report must say conflict rather than restored.
-test("E0: a foreign edit injected mid-journey conflicts and is preserved", async (t) => {
+test("E0: a foreign edit injected mid-journey conflicts and is preserved", { skip: process.platform === "win32" && "managed rename is not supported on Windows" }, async (t) => {
   const f = await journeyFixture(t, async (step) => {
     if (step === 1)
       await writeFile(join(f.root, "moved.txt"), "human wrote this");
