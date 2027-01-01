@@ -12,7 +12,7 @@ export function Window({ title, meta, status, children, className = "" }: { titl
         {meta && <span className="flex shrink-0 items-center gap-3">{meta}</span>}
       </div>
       {children}
-      {status && <div className="flex items-center justify-between gap-3 border-t border-white/10 bg-white/[0.025] px-4 py-2 font-mono text-[11px] text-neutral-500">{status}</div>}
+      {status && <div className="flex items-center justify-between gap-3 border-t border-white/10 bg-white/[0.025] px-4 py-2 font-mono text-xs text-neutral-500 sm:text-[11px]">{status}</div>}
     </div>
   );
 }
@@ -27,7 +27,7 @@ export function Code({ code, prompt }: { code: string; prompt?: boolean }) {
       {code.split("\n").map((line, n) => (
         <div key={n} className="flex px-4 hover:bg-white/[0.04]">
           <span className="w-7 shrink-0 select-none text-neutral-600">{prompt ? "$" : n + 1}</span>
-          <code className="whitespace-pre pr-4">{line.split(TOKEN).map((part, k) => (k % 2 ? <span key={k} className={tone(part)}>{part}</span> : part))}</code>
+          <code className="min-w-0 whitespace-pre pr-4 max-sm:whitespace-pre-wrap max-sm:pr-0 max-sm:[overflow-wrap:anywhere]">{line.split(TOKEN).map((part, k) => (k % 2 ? <span key={k} className={tone(part)}>{part}</span> : part))}</code>
         </div>
       ))}
     </pre>

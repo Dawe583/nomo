@@ -15,13 +15,13 @@ const VIEWS = [
 export function Compare() {
   const [v, setV] = useState<(typeof VIEWS)[number]["key"]>("nomo");
   return (
-    <section id="compare" className="border-t border-border py-24 sm:py-32">
-      <div className="wrap grid gap-12 lg:grid-cols-[2fr_3fr]">
-        <div className="lg:sticky lg:top-28 lg:self-start">
+    <section id="compare" className="border-t border-border py-16 sm:py-32">
+      <div className="wrap flex flex-col gap-6 lg:grid lg:grid-cols-[2fr_3fr] lg:gap-12">
+        <div className="contents lg:sticky lg:top-28 lg:block lg:self-start">
           <Heading icon={Scales} label="Comparison" title="A prompt asks. A gate decides." sub={COMPARISON_COPY.subtitle} />
-          <div className="mt-8 flex flex-wrap gap-2">
+          <div className="sticky top-[calc(4rem+env(safe-area-inset-top))] z-20 -mx-5 grid grid-cols-3 gap-2 border-b border-border bg-background/95 px-5 py-3 backdrop-blur lg:static lg:mx-0 lg:mt-8 lg:flex lg:flex-wrap lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
             {VIEWS.map((x) => (
-              <button key={x.key} type="button" onClick={() => setV(x.key)} className="relative cursor-pointer rounded-md border border-border px-4 py-2 text-sm">
+              <button key={x.key} type="button" onClick={() => setV(x.key)} aria-pressed={v === x.key} className="relative min-h-11 cursor-pointer rounded-md border border-border px-2 py-2 text-sm sm:px-4 lg:min-h-0">
                 {v === x.key && <motion.span layoutId="cmp" className="absolute inset-0 rounded-md bg-foreground" transition={{ type: "spring", stiffness: 380, damping: 30 }} />}
                 <span className={`relative ${v === x.key ? "text-background" : "text-muted-foreground"}`}>{x.label}</span>
               </button>
@@ -37,7 +37,7 @@ export function Compare() {
               </dt>
               <AnimatePresence mode="wait" initial={false}>
                 <motion.dd key={v} initial={{ opacity: 0, y: 18, filter: "blur(6px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, y: -12 }} transition={{ duration: 0.22, delay: k * 0.05 }}
-                  className={`mt-2 text-2xl font-medium leading-snug tracking-tight sm:text-3xl ${v === "nomo" ? "text-foreground" : "text-muted-foreground"}`}>
+                  className={`mt-2 text-xl font-medium leading-snug tracking-tight sm:text-3xl ${v === "nomo" ? "text-foreground" : "text-muted-foreground"}`}>
                   {row[v]}
                 </motion.dd>
               </AnimatePresence>
@@ -83,7 +83,7 @@ export function Terminal() {
   }, [seen, run, reduce]);
   let step = 1;
   return (
-    <section className="border-t border-border py-24 sm:py-32">
+    <section className="border-t border-border py-16 sm:py-32">
       <div className="wrap">
         <Heading icon={Database} label="Simulation" title="Watch a delete get stopped." sub="This is the output of the simulation in the repository, trimmed. Both answers are scripted and no database is connected." />
         <ol className="mt-10 grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-2 sm:gap-4">
@@ -103,7 +103,7 @@ export function Terminal() {
         </ol>
         <div ref={ref} className="mt-4">
           <Window title="node scripts/src/moment.mjs"
-            meta={<button type="button" onClick={() => setRun((r) => r + 1)} className="flex cursor-pointer items-center gap-1.5 hover:text-white"><ArrowClockwise size={14} />Replay</button>}
+            meta={<button type="button" onClick={() => setRun((r) => r + 1)} className="tap flex cursor-pointer items-center gap-1.5 hover:text-white"><ArrowClockwise size={14} />Replay</button>}
             status={<><span>fixture data, no database</span><span>{n >= TOTAL ? "done" : "running"}</span></>}>
             <div className="grid md:grid-cols-2">
               {RUNS.map((r, k) => {
@@ -112,7 +112,7 @@ export function Terminal() {
                 step += r.lines.length;
                 const settled = n > first + 1;
                 return (
-                  <div key={r.name} className={`min-h-[22rem] p-5 font-mono text-xs sm:p-6 sm:text-[13px] ${k ? "border-white/10 max-md:border-t md:border-l" : ""}`}>
+                  <div key={r.name} className={`p-5 md:min-h-[22rem] font-mono text-xs sm:p-6 sm:text-[13px] ${k ? "border-white/10 max-md:border-t md:border-l" : ""}`}>
                     <p className={`text-neutral-500 transition-opacity ${n >= head ? "opacity-100" : "opacity-0"}`}>moment: {r.name}</p>
                     <div className="my-6 flex items-end justify-between gap-3 border-b border-white/10 pb-5">
                       <span className="text-neutral-600">orders</span>
@@ -124,7 +124,7 @@ export function Terminal() {
                     <ol className="relative grid gap-4">
                       {r.lines.map((l, j) => (
                         <li key={`${run}-${j}`} className={`flex items-start gap-3 leading-5 transition-all duration-300 ${n >= first + j ? "translate-x-0 opacity-100" : "-translate-x-2 opacity-0"}`}>
-                          <span className={`w-11 shrink-0 rounded-sm text-center text-[10px] font-bold leading-5 ${l.tag ? TAG[l.tag] : "text-neutral-600"}`}>{l.tag ?? "\u2192"}</span>
+                          <span className={`w-11 shrink-0 rounded-sm text-center text-[11px] font-bold sm:text-[10px] leading-5 ${l.tag ? TAG[l.tag] : "text-neutral-600"}`}>{l.tag ?? "\u2192"}</span>
                           <span className={`whitespace-pre-wrap ${l.c ?? "text-neutral-300"}`}>{l.t}</span>
                         </li>
                       ))}
