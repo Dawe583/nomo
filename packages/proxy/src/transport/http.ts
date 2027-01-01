@@ -1,3 +1,4 @@
+import type { JsonRpcId } from "../rpc.ts";
 import type { UpstreamProcess } from "./stdio.ts";
 
 const HTTP_DEFAULT_MAX_BUFFER_SIZE = 10 * 1024 * 1024;
@@ -41,6 +42,13 @@ export class HttpUpstreamError extends Error {
     this.status = status;
   }
 }
+
+/**
+ * Every error this transport reports carries the id of the request it ended, or
+ * null when no single request did (the GET stream, a notification, a response).
+ * One failed POST must not be read as the loss of every other exchange.
+ */
+export type HttpScopedError = Error & { readonly requestId: JsonRpcId | null };
 
 const defaultClock: HttpClock = {
   setTimeout: (callback, ms) => setTimeout(callback, ms),
@@ -113,9 +121,10 @@ export function upstreamHttp(url: URL, options: HttpTransportOptions = {}): Upst
     }
   };
 
-  const report = (error: unknown): void => {
+  const report = (error: unknown, requestId: JsonRpcId | null = null): void => {
     if (!closed) {
-      events.onError(error instanceof Error ? error : new Error(String(error)));
+      const failure = error instanceof Error ? error : new Error(String(error));
+      events.onError(Object.assign(failure, { requestId }));
     }
   };
 
@@ -202,6 +211,7 @@ export function upstreamHttp(url: URL, options: HttpTransportOptions = {}): Upst
       }
       if (authFailed) throw new Error("HTTP upstream authorization failed");
       if (postControllers.size >= maxPendingPosts) throw new Error("HTTP upstream pending POST limit exceeded");
+      const requestId = requestIdOf(line);
 
       const controller = new AbortController();
       postControllers.add(controller);
@@ -225,10 +235,10 @@ export function upstreamHttp(url: URL, options: HttpTransportOptions = {}): Upst
         } catch (error) {
           if (!closed) {
             if (timedOut) {
-              report(new Error("HTTP POST outcome unknown after deadline; reconcile before retry"));
-            } else if (!isAbortError(error)) {
+              report(new Error("HTTP POST outcome unknown after deadline; reconcile before retry"), requestId);
+            } else {
               if (error instanceof HttpUpstreamError && (error.status === 401 || error.status === 403)) authFailed = true;
-              report(error);
+              report(error, requestId);
             }
           }
         } finally {
@@ -258,6 +268,17 @@ export function upstreamHttp(url: URL, options: HttpTransportOptions = {}): Upst
       return () => {};
     },
   };
+}
+
+/** The id a line expects an answer for; null for notifications and responses. */
+function requestIdOf(line: string): JsonRpcId | null {
+  try {
+    const message = JSON.parse(line) as { readonly id?: unknown; readonly method?: unknown };
+    if (typeof message.method !== "string") return null;
+    return typeof message.id === "string" || typeof message.id === "number" ? message.id : null;
+  } catch {
+    return null;
+  }
 }
 
 async function readText(response: Response, maxBufferSize: number): Promise<string> {
