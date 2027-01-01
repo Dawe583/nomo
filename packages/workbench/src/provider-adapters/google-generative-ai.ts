@@ -1,3 +1,4 @@
+import { fetchWithIdleTimeout } from "./idle-timeout.ts";
 import type { Model, ModelMessage, ModelReply, ToolCall } from "../provider.ts";
 import { ProviderRequestError, parseRetryAfter } from "../provider.ts";
 import { defaultHarnessSettings, type HarnessSettings } from "../harness-settings.ts";
@@ -188,21 +189,23 @@ export class GoogleGenerativeAIAdapter implements ProviderClient {
       ? `v1/projects/${encodeURIComponent(this.vertexOptions.projectId)}/locations/${encodeURIComponent(this.vertexOptions.location)}/publishers/google/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
       : `models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
     const url = new URL(modelPath, this.base);
-    const response = await this.fetch(url, body, AbortSignal.any([signal, AbortSignal.timeout(60000)]));
+    const response = await this.fetch(url, body, signal, this.resolveSettings().providerRequestTimeoutMs);
     return this.consume(response, signal, onDelta);
   }
 
   redact(text: string): string { return this.apiKey ? text.split(this.apiKey).join("[redacted]") : text; }
 
-  private async fetch(url: URL, body: unknown, signal: AbortSignal): Promise<Response> {
+  private async fetch(url: URL, body: unknown, signal: AbortSignal, idleMs?: number): Promise<Response> {
     try {
-      const response = await this.request(url, {
+      const init: RequestInit = {
         method: body === undefined ? "GET" : "POST",
         headers: { "x-goog-api-key": this.apiKey, accept: body === undefined ? "application/json" : "text/event-stream", ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: "error",
-        signal,
-      });
+      };
+      const response = idleMs === undefined
+        ? await this.request(url, { ...init, signal })
+        : await fetchWithIdleTimeout(this.request, url, init, signal, idleMs);
       if (response.ok) return response;
       const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
       await response.body?.cancel().catch(() => {});

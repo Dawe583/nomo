@@ -320,7 +320,7 @@ export const HARNESS_SETTINGS: {
   providerRequestTimeoutMs: {
     label: "Provider request timeout (ms)",
     description:
-      "Per-request HTTP timeout for provider completions during a run, separate from the whole-run ceiling.",
+      "Longest wait for a provider to answer, or to send the next piece of a streamed reply, separate from the whole-run ceiling.",
     consumerFile: "provider.ts",
     consumers: ["response"],
     default: 60000,

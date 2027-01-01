@@ -6,6 +6,7 @@ import type {
 import { OpenAICompletionsAdapter } from "./provider-adapters/openai-completions.ts";
 import { AnthropicMessagesAdapter } from "./provider-adapters/anthropic-messages.ts";
 import { isRecord } from "./provider-adapters/guards.ts";
+import { fetchWithIdleTimeout } from "./provider-adapters/idle-timeout.ts";
 import { assertNoReasoningControl } from "./provider-adapters/reasoning-control.ts";
 import type { ReasoningControl } from "./provider-adapters/reasoning-control.ts";
 import {
@@ -752,7 +753,8 @@ export class CompatibleProvider implements ProviderClient {
   ) {
     let response: Response;
     try {
-      response = await this.request(new URL(path, this.base), {
+      const url = new URL(path, this.base);
+      const init: RequestInit = {
         method: body === undefined ? "GET" : "POST",
         headers: {
           ...(this.config.kind === "anthropic"
@@ -769,10 +771,16 @@ export class CompatibleProvider implements ProviderClient {
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: "error",
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
-          : AbortSignal.timeout(15000),
-      });
+      };
+      response = signal
+        ? await fetchWithIdleTimeout(
+            this.request,
+            url,
+            init,
+            signal,
+            this.resolveSettings().providerRequestTimeoutMs,
+          )
+        : await this.request(url, { ...init, signal: AbortSignal.timeout(15000) });
     } catch (error) {
       if (signal?.aborted) {
         if (
