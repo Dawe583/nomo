@@ -1,7 +1,4 @@
-# NOMO agent guidance
+# NOMO
 
-Before NOMO work, read `AGENTS.local.md`, `.opencode/prompts/nomo-system.md`,
-and `docs/agent-work-system.md`. The shared prompt defines the cross-harness
-workflow; the local file defines repository authority and user preferences.
-Follow the graph assigned to the current worktree. An unrelated active node is
-not a global lock.
+Read AGENTS.local.md, .opencode/prompts/nomo-system.md and docs/agent-work-system.md.
+Use the task assigned to the current checkout in .nomo/work-state.json.

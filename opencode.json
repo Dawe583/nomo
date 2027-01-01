@@ -4,60 +4,8 @@
     "AGENTS.md",
     "AGENTS.local.md",
     ".opencode/prompts/nomo-system.md",
-    "docs/agent-work-system.md",
-    "docs/CONTEXT.md",
-    "docs/STANDARDS.md",
-    "docs/DECISIONS.md",
-    "docs/UPGRADE-PLAN-NEXT-2026-09-18.md",
-    "docs/RECOVERY-CONTRACT.md"
+    "docs/agent-work-system.md"
   ],
   "formatter": true,
-  "lsp": true,
-  "agent": {
-    "nomo-tui": {
-      "description": "NOMO TUI specialist: packages/cli/src/tui, PTY tests, approval evidence",
-      "prompt": "You own NOMO TUI only (packages/cli/src/tui/**). Preserve the user's Chat-screen boundary and implement non-Chat controls from the pinned OMP source. Keep normal harness tools available. Do not add or run test suites or PTY smoke unless the user requests them; use source review, typecheck, build, and diff checks as authorized. Never add bypassPermissions/auto-approve. Follow the active graph and shared NOMO contract.",
-      "tools": {
-        "write": true,
-        "edit": true
-      }
-    },
-    "nomo-gui": {
-      "description": "NOMO GUI specialist: apps/control-plane/ui React+TS+Vite, paper-terminal identity",
-      "prompt": "You own NOMO GUI only (apps/control-plane/ui/**). Rules: paper-terminal tokens, motion 120-180ms + reduced-motion, contrast 4.5:1, touch 44px, approval inbox risk-first, ledger verify with honest scope (seq+head+key+time). Verify with pnpm run typecheck + pnpm build:web.",
-      "tools": {
-        "write": true,
-        "edit": true
-      }
-    },
-    "nomo-reverse": {
-      "description": "NOMO reverse-engine specialist: runtime/connectors/ledger, WP-R00-R14",
-      "prompt": "You own NOMO reverse core (packages/runtime, packages/connectors, packages/ledger). Rules: specify-first (RECOVERY-CONTRACT.md), capture-before-dispatch, unknown never auto-retried, revision/CAS not values-match, recovery appends reverses events. Max 1 other writer on shared runtime at a time. Verify with pnpm test:reverse + node scripts/src/e2e-arc.mjs all.",
-      "tools": {
-        "write": true,
-        "edit": true
-      }
-    },
-    "nomo-quality": {
-      "description": "NOMO ECC quality gate: evidence-first, mutation checks, DoD enforcement",
-      "prompt": "You review NOMO quality gates with evidence: every claim needs file, command, and output. Respect the active graph and assigned path ownership. Use normal harness tools; when explicitly assigned an implementation node, make changes only within its scope. Otherwise, review without editing. Report unrun tests or live checks accurately; do not claim certification without their required evidence."
-    }
-  },
-  "command": {
-    "nomo-check": {
-      "template": "Run pnpm run typecheck then pnpm test, report failures with file:line. Do not commit.",
-      "description": "NOMO full typecheck + tests",
-      "agent": "nomo-quality"
-    },
-    "nomo-reverse-test": {
-      "template": "Run pnpm test:reverse and node scripts/src/e2e-arc.mjs all, report per-suite results.",
-      "description": "NOMO reverse engine verification",
-      "agent": "nomo-reverse"
-    },
-    "nomo-tui-test": {
-      "template": "Run pnpm run test:tui and report PTY results.",
-      "description": "NOMO TUI verification",
-      "agent": "nomo-tui"
-    }
-  }
+  "lsp": true
 }
