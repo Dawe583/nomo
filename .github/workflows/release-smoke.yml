@@ -21,6 +21,8 @@ permissions:
 
 jobs:
   smoke:
+    # Windows on ARM is left out: on the hosted runner the first reply took over
+    # a minute and Ctrl-C did not close the terminal in time.
     strategy:
       fail-fast: false
       matrix:
@@ -30,7 +32,6 @@ jobs:
           - macos-latest
           - macos-15-intel
           - windows-latest
-          - windows-11-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
