@@ -54,6 +54,7 @@ class ForkTui:
             "TERM": "xterm-256color",
             "NO_COLOR": "1",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_FIXTURE_STATE": str(self.state_path),
             "NOMO_FIXTURE_LEDGER_SEED": "1",
             "NVIDIA_API_KEY": "local-fixture-credential",

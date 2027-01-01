@@ -195,6 +195,7 @@
 //! only live tail appends need anchoring, and those are tracked exactly.
 //!
 //! Environment:
+//!   NOMO_TUI_TYPE_TO_COMPOSE=0  open the composer explicitly, keys are shortcuts
 //!   NOMO_TUI_SYMBOLS=ascii   ASCII glyphs (default unicode)
 //!   NOMO_TUI_THEME=<name>    color palette (default, paper, dark,
 //!                            high-contrast, solarized-light, solarized-dark,
@@ -1582,6 +1583,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut selection_limit = 1;
     let mut prompt_row = None;
     let mut navigation = false;
+    // NOMO_TUI_TYPE_TO_COMPOSE=0 keeps single-key shortcuts live in Chat until
+    // the composer is opened, instead of typing straight into it.
+    let type_to_compose = std::env::var("NOMO_TUI_TYPE_TO_COMPOSE").as_deref() != Ok("0");
     let mut direct = false;
     let mut nav_clicks = false;
     let mut workspace_page = None;
@@ -2978,6 +2982,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Render the live editor without taking draft ownership until input.
             // Idle shortcuts and async document opens still see an empty editor.
             direct = chat_base_visible
+                && type_to_compose
                 && !navigation
                 && composer.is_none()
                 && search_input.is_none()

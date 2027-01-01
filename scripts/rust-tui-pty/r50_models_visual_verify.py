@@ -179,6 +179,7 @@ class ForkTui:
             "HOME": str(self.directory),
             "TERM": "xterm-256color",
             "NOMO_TUI_MOTION": "0",
+            "NOMO_TUI_TYPE_TO_COMPOSE": "0",
             "NOMO_DATA_DIR": str(self.directory / "data"),
             "NOMO_TUI_RS_BIN": module.require_rust_binary(),
             "NVIDIA_API_KEY": "local-fixture-credential",
