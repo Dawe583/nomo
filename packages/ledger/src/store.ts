@@ -32,6 +32,7 @@ import {
   sanitizeWorkspace,
 } from "./hardening.ts";
 import { dataDir } from "./paths.ts";
+import { withFileLock } from "./file-lock.ts";
 import { envValue } from "./env-compat.ts";
 
 /**
@@ -128,7 +129,7 @@ type FileState = {
 };
 
 // Store objects using this module instance may target the same file. Keep
-// their append queue shared; cross-process coordination remains unsupported.
+// their append queue shared; other processes are held off by a lock file.
 const fileStates = new Map<string, FileState>();
 
 /**
@@ -145,8 +146,8 @@ export function ledgerDir(env: Readonly<NodeJS.ProcessEnv> = process.env): strin
 /**
  * The append is one open, one write, one file fsync: a receipt returned
  * before the bytes reach the disk is the defect the memory fallback in the
- * prior art normalised. Two processes on one workspace file is the Postgres
- * tier's problem, which is the documented boundary of the dev tier.
+ * prior art normalised. Processes on one host take turns through a lock file;
+ * sharing a ledger directory between hosts is still the Postgres tier's job.
  *
  * The fsync is the only part that batches. Appends arriving while one fsync
  * is in flight join it instead of queueing a sync each, which is legal because
@@ -274,7 +275,6 @@ export function jsonlStore(
     state: FileState,
   ): Promise<PendingAppend> => {
     const workspace = workspaceOf(body);
-    await ensureDirectory();
     const [prev, seq] = await headInfo(file(workspace), workspace);
     const keyId = await signer.currentKeyId();
     const hash = await entryHash(body, prev, sha256Hex);
@@ -317,7 +317,9 @@ export function jsonlStore(
       // lives in one file, so appends to different workspaces can still
       // interleave safely. Only the serialisation runs under it.
       const { state, value } = await withTailLock(resolve(file(workspace)), (held) =>
-        appendInner(body, held),
+        ensureDirectory().then(() =>
+          withFileLock(`${file(workspace)}.lock`, () => appendInner(body, held)),
+        ),
       );
       try {
         await syncThrough(state, workspace, value.entry.seq, value.handle);
