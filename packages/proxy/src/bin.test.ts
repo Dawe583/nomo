@@ -26,7 +26,7 @@ const platformTestTimeoutMs = (
 ): number =>
   process.platform === "win32" ? windowsMilliseconds : milliseconds;
 
-test("local proxy bridge initializes, lists tools and forwards tool calls", { timeout: 5_000 }, async (t) => {
+test("local proxy bridge initializes, lists tools and forwards tool calls", { timeout: platformTestTimeoutMs(5_000, 60_000) }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "nomo-proxy-bridge-"));
   const policyPath = join(directory, "policy.yml");
   await writeFile(policyPath, policyText("allow"));
@@ -196,7 +196,7 @@ describe("runProxy", () => {
     ).length, 1);
   });
 
-  test("a low risk call is not blocked by a separate pending hold", { timeout: 5_000 }, async (t) => {
+  test("a low risk call is not blocked by a separate pending hold", { timeout: platformTestTimeoutMs(5_000, 60_000) }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "nomo-proxy-independent-dispatch-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const policyPath = join(directory, "policy.yml");

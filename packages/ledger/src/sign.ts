@@ -266,7 +266,9 @@ function retiredDir(dir: string): string {
 }
 
 function retiredKeyFile(dir: string, keyId: string): string {
-  return join(retiredDir(dir), `${keyId}.spki`);
+  // A key id holds a colon, which NTFS does not allow in a file name. The id is
+  // always derived from the key bytes on read, so the name is only a label.
+  return join(retiredDir(dir), `${keyId.replaceAll(":", "-")}.spki`);
 }
 
 /** The retired public keys on disk, keyed by the id derived from their bytes. */
@@ -282,7 +284,7 @@ async function readRetiredKeys(dir: string): Promise<Map<string, Uint8Array>> {
   for (const name of names) {
     if (!name.endsWith(".spki")) continue;
     const encoded = (await readPrivateFile(
-      retiredKeyFile(dir, name.slice(0, -".spki".length)),
+      join(retiredDir(dir), name),
       "retired development public key file",
     )).toString("utf8").trim();
     const spki = new Uint8Array(Buffer.from(encoded, "base64"));
