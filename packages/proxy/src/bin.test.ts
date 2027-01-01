@@ -678,6 +678,38 @@ describe("runProxy", () => {
     assert.ok(ledger.includes("hold:approved"));
   });
 
+  test("http transport answers the agent when the upstream fails a request", async () => {
+    // The GET stream is refused (allowed by MCP) and every tools/call fails.
+    const server = createServer((request, response) => {
+      request.resume();
+      response.writeHead(request.method === "GET" ? 405 : 500);
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const harness = await makeHttpHarness(
+      { url: `http://127.0.0.1:${port}/mcp`, messages: [], close: async () => {} },
+      "allow",
+    );
+    const run = harness.start();
+
+    harness.input.push(JSON.stringify(toolCall(35, "aws.s3.bucket.delete")));
+    harness.input.push(JSON.stringify({ jsonrpc: "2.0", id: "ping-1", method: "ping" }));
+    await waitFor(() => harness.outputMessages.length === 2, "http failure responses");
+    // The failed ids retired with their rows, so the agent can reuse them.
+    harness.input.push(JSON.stringify({ jsonrpc: "2.0", id: "ping-1", method: "ping" }));
+    await waitFor(() => harness.outputMessages.length === 3, "http reused id response");
+    harness.input.close();
+    await run;
+    await new Promise((resolve) => server.close(resolve));
+
+    const replies = harness.outputMessages as Array<{ readonly id: unknown; readonly error: { readonly message: string } }>;
+    assert.deepEqual(replies.map((reply) => reply.id).sort(), [35, "ping-1", "ping-1"]);
+    for (const reply of replies) {
+      assert.match(reply.error.message, /HTTP 500.*outcome unknown/);
+    }
+  });
+
   test("http transport deny answers locally", async () => {
     const server = await startHttpUpstream();
     const harness = await makeHttpHarness(server, "deny");

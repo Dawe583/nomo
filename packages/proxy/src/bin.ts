@@ -58,7 +58,8 @@ import {
   assertSingleJsonRpcMessage,
 } from "./hardening.ts";
 import { ReadBuffer, spawnUpstream } from "./transport/stdio.ts";
-import { upstreamHttp } from "./transport/http.ts";
+import { HttpUpstreamError, upstreamHttp } from "./transport/http.ts";
+import type { HttpScopedError } from "./transport/http.ts";
 import type { UpstreamProcess } from "./transport/stdio.ts";
 
 export type ProxyPosture = "fail-closed" | "observe" | "observe-only";
@@ -330,6 +331,36 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
     }
   };
 
+  /**
+   * Ends one request whose HTTP exchange failed. No response will come for it,
+   * so the agent gets an error now instead of waiting. The upstream may still
+   * have acted, so the outcome is recorded as unknown, never as a failure.
+   */
+  const failUpstreamRequest = async (upstreamId: JsonRpcId, error: Error): Promise<void> => {
+    const row = [...session.maps.agentToUpstream].find(([, id]) => id === upstreamId);
+    // Already answered or cancelled: nothing is waiting.
+    if (row === undefined) return;
+    const agentId = row[0];
+    try {
+      await finishLegacy(upstreamId, null);
+    } catch {
+      writeError("legacy outcome recording failed");
+    }
+    // The row retires here, so a late response drops as unknown on its own.
+    unknownLegacy.delete(upstreamId);
+    initializeByUpstream.delete(upstreamId);
+    session.drop(agentId);
+    const toolId = activeToolCallsByUpstream.get(upstreamId);
+    activeToolCallsByUpstream.delete(upstreamId);
+    if (toolId !== undefined) activeToolCalls.delete(toolId);
+    const status = error instanceof HttpUpstreamError ? ` (HTTP ${error.status})` : "";
+    sendLocal(jsonRpcError(
+      agentId,
+      INTERNAL_ERROR,
+      `Upstream request failed${status}; outcome unknown, reconcile before retry`,
+    ));
+  };
+
   const forwardToolCall = async (
     request: JsonRpcRequest,
     bound: {
@@ -565,9 +596,21 @@ export async function runProxy(options: ProxyOptions): Promise<void> {
           });
       },
       onClose: handleUpstreamClose,
-      onError() {
+      onError(error) {
         writeError("upstream error");
-        upstreamWork = upstreamWork.then(markPendingLegacyUnknown);
+        if (!("requestId" in error)) {
+          upstreamWork = upstreamWork.then(markPendingLegacyUnknown);
+          return;
+        }
+        // The HTTP transport says which request failed. An idle or refused GET
+        // stream names none and leaves the other exchanges open.
+        const { requestId } = error as HttpScopedError;
+        if (requestId === null) return;
+        upstreamWork = upstreamWork
+          .then(() => failUpstreamRequest(requestId, error))
+          .catch(() => {
+            writeError("upstream failure handling failed");
+          });
       },
     };
     upstream =
