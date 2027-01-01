@@ -337,7 +337,7 @@ try:
     booted = wait_for(
         tui,
         lambda: "waiting for snapshot" not in tui.text()
-        and "i prompt" in tui.text()
+        and "Enter go" in tui.text()
         and "q quit" in tui.text(),
         30, "the default client to paint its header",
     )

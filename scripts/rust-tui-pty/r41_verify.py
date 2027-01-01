@@ -160,7 +160,7 @@ try:
         # only once the transcript holds activity.
         if (
             "waiting for snapshot" not in tui.text()
-            and "no active session" in tui.text()
+            and "no-session" in tui.text()
             and "Start a conversation" in tui.text()
         ):
             booted = True

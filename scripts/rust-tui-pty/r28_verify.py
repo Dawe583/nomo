@@ -379,12 +379,13 @@ try:
     )
     tui.pump(1.5)
     # The composer is a bordered box: everything above its top rail (the
-    # line carrying the Draft label) is the transcript region, inside the
+    # lowest rounded corner) is the transcript region, inside the
     # box the unsubmitted draft legitimately waits. A hidden submit lands
     # the text above the rail.
     lines = tui.text().split("\n")
+    # The lowest box top on screen is the composer's.
     rail = next(
-        (i for i, line in enumerate(lines) if "\u256d" in line and "Draft" in line),
+        (i for i in range(len(lines) - 1, -1, -1) if "\u256d" in lines[i]),
         len(lines),
     )
     leaked = "idle ctrl-q probe" in "\n".join(lines[:rail])
