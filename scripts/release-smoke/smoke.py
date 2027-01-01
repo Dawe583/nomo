@@ -12,7 +12,8 @@ WINDOWS = os.name == "nt"
 EXPECTED = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
 HOME = tempfile.mkdtemp(prefix="nomo-smoke-")
 ENV = dict(os.environ, HOME=HOME, USERPROFILE=HOME, TERM="xterm-256color")
-for key in [k for k in ENV if k.startswith(("NOMO_", "VOID_"))]:
+# The terminal UI refuses to be interactive when CI is set, so drop the runner's markers.
+for key in [k for k in ENV if k in ("CI", "GITHUB_ACTIONS") or k.startswith(("NOMO_", "VOID_"))]:
     del ENV[key]
 
 NOMO = shutil.which("nomo")

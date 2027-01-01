@@ -54,4 +54,6 @@ jobs:
           if [ -n "$VERSION" ]; then url="$BASE/download/v$VERSION/nomo-cli.tgz"
           else url="$BASE/latest/download/nomo-cli.tgz"; fi
           npm install -g "$url"
-          python scripts/release-smoke/smoke.py "$VERSION"
+          # Run outside the checkout: on Windows its own nomo.cmd would shadow the installed one.
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/scripts/release-smoke/smoke.py" "$VERSION"
