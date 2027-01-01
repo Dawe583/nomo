@@ -237,10 +237,10 @@ input.on("line", (line) => {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text }] } }) + "\\n");
   }
 });
-process.on("SIGTERM", () => {
-  appendFileSync(closeMarker, "closed");
-  process.exit(0);
-});
+// close() ends stdin and sends SIGTERM together. Whichever lands first, the
+// marker is written: EOF alone ends this process before the signal arrives.
+process.on("exit", () => appendFileSync(closeMarker, "closed"));
+process.on("SIGTERM", () => process.exit(0));
 `);
     const client = new NomoClient({
       ledgerDir: await mkdtemp(join(dir, "ledger-")),
