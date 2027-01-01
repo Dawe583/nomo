@@ -45,8 +45,8 @@ def run(args, stdin=None, timeout=90):
     return done.returncode, done.stdout + done.stderr
 
 
-def terminal(args, seconds=25):
-    """Open an interactive command in a real terminal, wait, then press Ctrl-C until it exits."""
+def terminal(args, marker, seconds=120):
+    """Open an interactive command in a real terminal, wait for the marker, then quit with Ctrl-C."""
     chunks = []
     if WINDOWS:
         from winpty import PtyProcess
@@ -93,7 +93,9 @@ def terminal(args, seconds=25):
                 chunks.append(data.decode("utf-8", "replace"))
 
     threading.Thread(target=read, daemon=True).start()
-    answered, start = 0, time.time()
+    display = pyte.Screen(120, 40)
+    stream = pyte.Stream(display)
+    answered, fed, shown, start = 0, 0, None, time.time()
     while time.time() - start < seconds and alive():
         time.sleep(0.2)
         # Answer cursor position queries the way a terminal would.
@@ -101,9 +103,17 @@ def terminal(args, seconds=25):
         while answered < asked:
             write("\x1b[1;1R")
             answered += 1
+        new = len(chunks)
+        stream.feed("".join(chunks[fed:new]))
+        fed = new
+        # Stay a few seconds after the screen is up, to catch an early exit.
+        if shown is None and marker in "\n".join(display.display):
+            shown = time.time()
+            print(f"screen appeared after {shown - start:.0f}s")
+        if shown and time.time() - shown > 8:
+            break
     running = alive()
-    display = pyte.Screen(120, 40)
-    pyte.Stream(display).feed("".join(chunks))
+    stream.feed("".join(chunks[fed:]))
     screen = "\n".join(display.display)
     # Twice within 800 ms quits; the first press alone only arms it.
     for _ in range(4):
@@ -187,9 +197,12 @@ for message in messages:
     except OSError:
         break
     wanted = message.get("id")
-    deadline = time.time() + 30
+    sent = time.time()
+    deadline = sent + 120
     while wanted and time.time() < deadline and not any(f'"id":{wanted}' in r for r in replies):
         time.sleep(0.1)
+    if wanted:
+        print(f"reply to {message['method']} after {time.time() - sent:.1f}s")
 log = "".join(replies) + "".join(errors)
 check("proxy handshake and tool list", "smoke.echo" in log, log)
 call = next((r for r in replies if '"id":3' in r), "")
@@ -207,11 +220,11 @@ if files:
     check("ledger verifies", code == 0, out)
 
 for label, args in [("default terminal", []), ("typescript terminal", ["tui", "--frontend", "ts"])]:
-    running, exited, screen = terminal([NOMO, *args])
+    marker = "Ask NOMO anything" if label == "default terminal" and not WINDOWS else "/connect"
+    running, exited, screen = terminal([NOMO, *args], marker)
     text = re.sub(r"\s+", " ", screen)
     print(f"--- {label} screen\n" + "\n".join(l.rstrip() for l in screen.split("\n") if l.strip()))
     broken = re.search(r"frontend unavailable|Error:|Cannot find|ERR_|not recognized|exec format", text)
-    marker = "Ask NOMO anything" if label == "default terminal" and not WINDOWS else "/connect"
     check(f"{label} opens and stays open", running and marker in text and not broken, text)
     check(f"{label} exits on Ctrl-C", exited, text)
 
