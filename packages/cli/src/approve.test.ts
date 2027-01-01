@@ -184,3 +184,19 @@ test("default watcher consumes a decision while the held call waits", async (t) 
       { kind: "released", release: { kind: "approved" } }, JSON.stringify(failures));
   } finally { clearTimeout(timeout); }
 });
+
+test("a fresh install has no holds, a named missing directory is still an error", async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), "nomo-fresh-"));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const out: string[] = [];
+  const io = { stdout: (line: string) => out.push(line), stderr: () => {}, env: {} };
+  assert.equal(await runApprovalsCommand([], io), 0);
+  assert.deepEqual(out, ["no pending holds in state directory"]);
+  assert.equal(await runApprovalsCommand(["--dir", join(home, "missing")], io), 1);
+});

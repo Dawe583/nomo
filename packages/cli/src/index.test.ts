@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseInvocation, withDefaultTui } from "./index.ts";
+import { commandHelp, parseInvocation, withDefaultTui } from "./index.ts";
 
 describe("@nomo/cli", () => {
   test("bare command and leading TUI flags default to the live workspace", () => {
@@ -53,5 +53,24 @@ describe("@nomo/cli", () => {
       command: "update",
       args: ["--check"],
     });
+  });
+
+  test("a mistyped command is offered the real one", () => {
+    const reason = (name: string) => {
+      const parsed = parseInvocation([name]);
+      return parsed.ok ? "" : parsed.reason;
+    };
+    assert.match(reason("verfiy"), /Did you mean `nomo verify`\?/);
+    assert.match(reason("doctr"), /Did you mean `nomo doctor`\?/);
+    assert.match(reason("connect"), /type \/connect/);
+    assert.doesNotMatch(reason("frobnicate"), /Did you mean/);
+  });
+
+  test("--help after a command answers with its usage", () => {
+    assert.match(commandHelp(["watch", "--help"]) ?? "", /nomo watch/);
+    assert.match(commandHelp(["ledger", "verify", "-h"]) ?? "", /--ledger/);
+    assert.equal(commandHelp(["agent", "--prompt", "--help"]), undefined);
+    assert.equal(commandHelp(["harness", "--help"]), undefined);
+    assert.equal(commandHelp(["verify"]), undefined);
   });
 });

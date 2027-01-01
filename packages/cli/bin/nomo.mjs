@@ -11,16 +11,31 @@
 
 import "./silence-experimental-warning.mjs";
 
-import { parseInvocation, withDefaultTui } from "../src/argv.ts";
+import {
+  commandHelp,
+  helpText,
+  parseInvocation,
+  withDefaultTui,
+} from "../src/argv.ts";
 
-const rawArgv = process.argv.slice(2);
+let rawArgv = process.argv.slice(2);
+// `nomo help`, `nomo help <command>` and `nomo version` are what a new user types.
+if (rawArgv[0] === "help")
+  rawArgv = rawArgv[1] ? [rawArgv[1], "--help"] : ["--help"];
+else if (rawArgv[0] === "version" && rawArgv.length === 1)
+  rawArgv = ["--version"];
 const argv = withDefaultTui(rawArgv);
 
 const flag = rawArgv.length === 1 ? rawArgv[0] : undefined;
 
 if (flag === "--help" || flag === "-h") {
-  const usage = parseInvocation([]);
-  if (!usage.ok) console.log(usage.reason);
+  console.log(helpText());
+  process.exit(0);
+}
+
+const usage = commandHelp(rawArgv);
+if (usage !== undefined) {
+  console.log(usage);
   process.exit(0);
 }
 
@@ -42,6 +57,16 @@ const parsed = parseInvocation(argv);
 if (!parsed.ok) {
   console.error(parsed.reason);
   process.exit(2);
+}
+
+// Older Node fails later with an unrelated-looking error, so say it here.
+// `doctor` still runs: reporting this is its job.
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+if (nodeMajor < 24 && parsed.command !== "doctor") {
+  console.error(
+    `nomo needs Node 24 or newer, this is Node ${process.versions.node}. Update Node, then run nomo again.`,
+  );
+  process.exit(1);
 }
 
 // One normalization, before anything is dispatched. Commands read `NOMO_*`
